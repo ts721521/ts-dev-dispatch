@@ -1,6 +1,6 @@
 # ZCode isolated offline implementation plan
 
-Authorization date: 2026-09-13  
+Authorization date: 2026-09-13
 Authorization task: `01a09aea-64b5-7fc2-96bd-6951784a5a95`
 
 ## Gates and stop condition
