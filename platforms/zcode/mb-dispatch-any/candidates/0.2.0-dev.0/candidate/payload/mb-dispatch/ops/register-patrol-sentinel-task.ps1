@@ -1,2 +1,1 @@
-REM zcode candidate pending remediation
-exit /b 2
+throw "task registration blocked"

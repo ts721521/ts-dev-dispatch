@@ -1,2 +1,2 @@
-REM zcode candidate pending remediation
-exit /b 2
+WScript.Echo "machine operation blocked"
+WScript.Quit 2

@@ -1,1 +1,5 @@
-raise SystemExit("zcode candidate pending remediation")
+"""Offline API boundary."""
+
+
+def status():
+    return {"platform": "zcode", "offline": True}

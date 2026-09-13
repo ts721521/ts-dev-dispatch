@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import os
@@ -17,21 +18,36 @@ sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
 OVERLAY = ROOT / "platforms/zcode/overlays/0.2.0-dev.0/native"
-SKILL = OVERLAY / "project/.zcode/skills/mb-dispatch"
-SCRIPTS = SKILL / "scripts"
+GENERATED = ROOT / "platforms/zcode/mb-dispatch/candidates/0.2.0-dev.0/candidate"
+GENERATED_SKILL = GENERATED / "project/.zcode/skills/mb-dispatch"
 NOW = datetime(2026, 9, 14, tzinfo=timezone.utc)
 
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(SCRIPTS))
+_REPO_SRC = str(ROOT / "src")
+sys.path.insert(0, _REPO_SRC)
+from mb_dispatch_core import identity as _repo_identity
+from mb_dispatch_core import provider_routing as _repo_routing
+from mb_dispatch_core import state as _repo_state
 
-from mb_dispatch_core import identity, state
-from mb_dispatch_core import provider_routing as routing
+sys.path.remove(_REPO_SRC)
 
-appserver = importlib.import_module("appserver")
-hud = importlib.import_module("hud")
-huddata = importlib.import_module("huddata")
-quota_state = importlib.import_module("quota_state")
-spawn = importlib.import_module("spawn")
+identity = _repo_identity
+routing = _repo_routing
+state = _repo_state
+appserver = None
+hud = None
+huddata = None
+quota_state = None
+spawn = None
+
+_NATIVE_MODULE_NAMES = ("appserver", "hud", "huddata", "quota_state", "spawn")
+
+
+def _candidate_module_name(name: str) -> bool:
+    return (
+        name == "mb_dispatch_core"
+        or name.startswith("mb_dispatch_core.")
+        or name in _NATIVE_MODULE_NAMES
+    )
 
 
 def namespace() -> identity.ConsumerNamespace:
@@ -154,38 +170,127 @@ class NativeCandidateTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.base = Path(self.temporary.name).resolve()
+        self.skill = self.base / "assembled/.zcode/skills/mb-dispatch"
+        shutil.copytree(GENERATED_SKILL, self.skill)
+        self.scripts = self.skill / "scripts"
+        self._load_assembled_candidate()
         self.ns = namespace()
         self.store = state.StateStore.create(self.base, self.ns)
         self.addCleanup(self.store.close)
         self.config = config()
         self.capabilities = capabilities(self.config, self.ns)
 
+    def _load_assembled_candidate(self) -> None:
+        global appserver, hud, huddata, identity, quota_state, routing, spawn, state
+
+        saved_modules = {
+            name: module
+            for name, module in tuple(sys.modules.items())
+            if _candidate_module_name(name)
+        }
+        saved_path = list(sys.path)
+        self._saved_candidate_modules = saved_modules
+        self._saved_import_path = saved_path
+        for name in tuple(sys.modules):
+            if _candidate_module_name(name):
+                sys.modules.pop(name)
+        sys.path.insert(0, str(self.scripts))
+        try:
+            identity = importlib.import_module("mb_dispatch_core.identity")
+            state = importlib.import_module("mb_dispatch_core.state")
+            routing = importlib.import_module("mb_dispatch_core.provider_routing")
+            spawn = importlib.import_module("spawn")
+            hud = importlib.import_module("hud")
+            huddata = importlib.import_module("huddata")
+            quota_state = importlib.import_module("quota_state")
+            appserver = importlib.import_module("appserver")
+            active = {
+                name: module
+                for name, module in sys.modules.items()
+                if _candidate_module_name(name)
+            }
+            self.assertTrue(active)
+            for name, module in active.items():
+                module_path = Path(module.__file__).resolve()
+                self.assertTrue(
+                    module_path.is_relative_to(self.skill),
+                    f"{name} loaded outside assembled candidate: {module_path}",
+                )
+        except Exception:
+            self._restore_modules(saved_modules, saved_path)
+            raise
+        self.addCleanup(self._restore_modules, saved_modules, saved_path)
+
+    @staticmethod
+    def _restore_modules(
+        saved_modules: dict[str, object], saved_path: list[str]
+    ) -> None:
+        global appserver, hud, huddata, identity, quota_state, routing, spawn, state
+
+        for name in tuple(sys.modules):
+            if _candidate_module_name(name):
+                sys.modules.pop(name)
+        sys.modules.update(saved_modules)
+        sys.path[:] = saved_path
+        identity = _repo_identity
+        routing = _repo_routing
+        state = _repo_state
+        appserver = None
+        hud = None
+        huddata = None
+        quota_state = None
+        spawn = None
+
     def stamp_fixture(self) -> Path:
         scripts = self.base / "stamp-scripts"
-        shutil.copytree(SCRIPTS, scripts)
-        shutil.copytree(ROOT / "src/mb_dispatch_core", scripts / "mb_dispatch_core")
+        shutil.copytree(self.scripts, scripts)
         return scripts
 
     def test_overlay_replaces_every_current_native_placeholder(self) -> None:
+        candidate_root = ROOT / "platforms/zcode/mb-dispatch/candidates/0.2.0-dev.0"
         provenance = json.loads(
-            (
-                ROOT
-                / "platforms/zcode/mb-dispatch/candidates/0.2.0-dev.0/provenance.json"
-            ).read_text(encoding="utf-8")
+            (candidate_root / "provenance.json").read_text(encoding="utf-8")
         )
-        blocked = {
-            item["candidate_destination"].removeprefix("candidate/")
+        manifest = json.loads(
+            (candidate_root / "candidate-manifest.json").read_text(encoding="utf-8")
+        )
+        resolved = {
+            item["input_path"]: item
             for item in provenance["files"]
-            if item.get("transform") == "blocking-placeholder"
+            if item.get("transform") == "resolved-by-overlay-v1"
         }
+        inventory = {item["path"]: item for item in provenance["overlay_inventory"]}
         actual_paths = {
             path.relative_to(OVERLAY).as_posix()
             for path in OVERLAY.rglob("*")
             if path.is_file()
         }
-        self.assertEqual(actual_paths, blocked)
+        self.assertEqual(actual_paths, set(resolved))
+        self.assertEqual(actual_paths, set(inventory))
         self.assertEqual(len(actual_paths), 18)
-        skill_text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        self.assertFalse(
+            any(
+                item.get("transform") == "blocking-placeholder"
+                for item in provenance["files"]
+            )
+        )
+        self.assertEqual(manifest["blocking_placeholder_count"], 0)
+        self.assertTrue(manifest["candidate_clean"])
+        for relative in actual_paths:
+            overlay_hash = hashlib.sha256((OVERLAY / relative).read_bytes()).hexdigest()
+            self.assertEqual(
+                resolved[relative]["replaced_transform"], "blocking-placeholder"
+            )
+            self.assertEqual(
+                resolved[relative]["candidate_destination"], f"candidate/{relative}"
+            )
+            self.assertEqual(resolved[relative]["input_sha256"], overlay_hash)
+            self.assertEqual(inventory[relative]["sha256"], overlay_hash)
+            self.assertEqual(
+                hashlib.sha256((GENERATED / relative).read_bytes()).hexdigest(),
+                overlay_hash,
+            )
+        skill_text = (self.skill / "SKILL.md").read_text(encoding="utf-8")
         for phase in (
             "Discover and verify",
             "Plan",
@@ -230,6 +335,48 @@ class NativeCandidateTests(unittest.TestCase):
             "# changed core contract\n", encoding="utf-8"
         )
         self.assertTrue(hud._code_drift(spawn_changed, scripts))
+
+    def test_preloaded_repository_core_is_replaced_by_candidate_modules(self) -> None:
+        self.assertTrue(
+            Path(_repo_identity.__file__).resolve().is_relative_to(ROOT / "src")
+        )
+        self.assertIsNot(identity, _repo_identity)
+        self.assertIsNot(state, _repo_state)
+        self.assertIsNot(routing, _repo_routing)
+        for module in (
+            identity,
+            state,
+            routing,
+            spawn,
+            hud,
+            huddata,
+            quota_state,
+            appserver,
+        ):
+            self.assertTrue(Path(module.__file__).resolve().is_relative_to(self.skill))
+        self.assertIs(
+            self._saved_candidate_modules["mb_dispatch_core.identity"], _repo_identity
+        )
+        self.assertIs(
+            self._saved_candidate_modules["mb_dispatch_core.state"], _repo_state
+        )
+        self.assertIs(
+            self._saved_candidate_modules["mb_dispatch_core.provider_routing"],
+            _repo_routing,
+        )
+
+    def test_candidate_module_swap_restores_complete_module_snapshot(self) -> None:
+        expected = dict(self._saved_candidate_modules)
+        self._restore_modules(expected, self._saved_import_path)
+        restored = {
+            name: module
+            for name, module in sys.modules.items()
+            if _candidate_module_name(name)
+        }
+        self.assertEqual(set(restored), set(expected))
+        for name, module in expected.items():
+            self.assertIs(restored[name], module)
+        self.assertEqual(sys.path, self._saved_import_path)
 
     def test_hud_kill_validates_all_pids_before_side_effect(self) -> None:
         killed: list[int] = []
@@ -488,14 +635,14 @@ class NativeCandidateTests(unittest.TestCase):
 
     def test_task_entrypoints_remain_fixed_blocked(self) -> None:
         result = subprocess.run(
-            [sys.executable, str(SCRIPTS / "patrol.py")],
+            [sys.executable, str(self.scripts / "patrol.py")],
             text=True,
             capture_output=True,
             check=False,
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stderr.strip(), "native task operation blocked")
-        for path in (SKILL / "ops").iterdir():
+        for path in (self.skill / "ops").iterdir():
             self.assertIn(
                 "native task operation blocked", path.read_text(encoding="utf-8")
             )
@@ -524,10 +671,7 @@ class NativeCandidateTests(unittest.TestCase):
         self.assertEqual(findings, [])
 
         fixture = self.base / "candidate/.zcode/skills/mb-dispatch"
-        shutil.copytree(SKILL, fixture)
-        shutil.copytree(
-            ROOT / "src/mb_dispatch_core", fixture / "scripts/mb_dispatch_core"
-        )
+        shutil.copytree(self.skill, fixture)
         environment = os.environ.copy()
         environment["PYTHONPATH"] = ""
         result = subprocess.run(

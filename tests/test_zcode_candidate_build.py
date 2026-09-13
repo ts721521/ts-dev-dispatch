@@ -84,7 +84,7 @@ class CandidateBuildTests(unittest.TestCase):
             self.assertEqual(clean.returncode, 0, clean.stderr)
             relative = Path(
                 "platforms/zcode/mb-dispatch/candidates/0.2.0-dev.0/"
-                "candidate/project/.zcode/skills/mb-dispatch/ops/patrol-sentinel.cmd"
+                "mechanical-baseline/native/ops/patrol-sentinel.cmd"
             )
             candidate = repository / relative
             data = candidate.read_bytes()
@@ -208,10 +208,17 @@ class CandidateBuildTests(unittest.TestCase):
                     manifest["provenance_sha256"],
                     hashlib.sha256(provenance).hexdigest(),
                 )
-                self.assertGreater(manifest["blocking_placeholder_count"], 0)
-                self.assertFalse(manifest["candidate_clean"])
+                self.assertEqual(manifest["blocking_placeholder_count"], 0)
+                self.assertTrue(manifest["candidate_clean"])
+                self.assertFalse(manifest["deployment_allowed"])
                 builder._verify_output(root)
-                audit = json.loads(provenance)["audit"]
+                provenance_data = json.loads(provenance)
+                audit = provenance_data["audit"]
+                self.assertTrue(audit["status"].startswith("pass"))
+                self.assertNotIn(
+                    "blocking-placeholder",
+                    {item["transform"] for item in provenance_data["files"]},
+                )
                 if skill == "mb-dispatch-any":
                     self.assertEqual(
                         audit["input_approved_secret_fixtures"],
@@ -223,7 +230,6 @@ class CandidateBuildTests(unittest.TestCase):
             temp = Path(temporary)
             repo = copy_inputs(temp)
             root = repo / "platforms/zcode/overlays/0.2.0-dev.0/native"
-            root.mkdir(parents=True)
             (root / "extra.py").write_text("extra")
             with self.assertRaises(builder.BuildError):
                 builder.build(repo, temp / "out-extra", CANONICAL_ZIP)
@@ -231,20 +237,7 @@ class CandidateBuildTests(unittest.TestCase):
             temp = Path(temporary)
             repo = copy_inputs(temp)
             root = repo / "platforms/zcode/overlays/0.2.0-dev.0/native"
-            root.mkdir(parents=True)
             overlay = root / "project/.zcode/skills/mb-dispatch/scripts/hud.py"
-            overlay.parent.mkdir(parents=True)
-            overlay.write_bytes(b"overlay\n")
-            config_path = repo / "platforms/zcode/candidate-inputs.json"
-            config = json.loads(config_path.read_text())
-            config["overlays"]["native"]["files"] = [
-                {
-                    "path": "project/.zcode/skills/mb-dispatch/scripts/hud.py",
-                    "sha256": hashlib.sha256(b"overlay\n").hexdigest(),
-                    "size": 8,
-                }
-            ]
-            config_path.write_text(json.dumps(config))
             builder.build(repo, temp / "out-valid", CANONICAL_ZIP)
             overlay.write_bytes(b"drift\n")
             with self.assertRaises(builder.BuildError):
@@ -253,7 +246,6 @@ class CandidateBuildTests(unittest.TestCase):
             temp = Path(temporary)
             repo = copy_inputs(temp)
             root = repo / "platforms/zcode/overlays/0.2.0-dev.0/native"
-            root.mkdir(parents=True)
             target = temp / "outside.py"
             target.write_text("outside")
             try:
@@ -317,8 +309,10 @@ class CandidateBuildTests(unittest.TestCase):
                 entry / "mb_dispatch_core"
                 for entry in (native_entry, payload_entry, router_entry)
             ]
+            adapt_core = payload_entry.parents[1] / "mb_dispatch_core"
             self.assertEqual(snapshot(cores[0]), snapshot(cores[1]))
             self.assertEqual(snapshot(cores[0]), snapshot(cores[2]))
+            self.assertEqual(snapshot(cores[0]), snapshot(adapt_core))
             outside = output / "outside"
             outside.mkdir()
             for entry, core in zip(
@@ -343,10 +337,19 @@ class CandidateBuildTests(unittest.TestCase):
                 for path in core.glob("*.py"):
                     self.assertNotIn("sys.path", path.read_text("utf-8"))
             generic_root = payload_entry.parents[1]
-            self.assertNotIn(
-                "mb_dispatch_core",
-                (generic_root / "adapt.py").read_text("utf-8"),
+            adapt_probe = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import adapt,mb_dispatch_core;print(mb_dispatch_core.__file__)",
+                ],
+                cwd=generic_root,
+                env={**os.environ, "PYTHONPATH": ""},
+                check=True,
+                capture_output=True,
+                text=True,
             )
+            self.assertIn(str(adapt_core), adapt_probe.stdout)
             for manifest in output.glob(
                 "*/candidates/0.2.0-dev.0/candidate-manifest.json"
             ):
@@ -360,6 +363,43 @@ class CandidateBuildTests(unittest.TestCase):
             source.write_bytes(source.read_bytes() + b"drift")
             with self.assertRaises(builder.BuildError):
                 builder.build(repo, temp / "out", CANONICAL_ZIP)
+
+    def test_shared_core_new_machine_or_codex_target_fails_even_with_synced_metadata(
+        self,
+    ) -> None:
+        for injected in (
+            b'\nNEW_ROOT = r"C:\\new-target"\n',
+            b'\nNEW_ROOT = ".codex/skills"\n',
+        ):
+            with self.subTest(injected=injected), TemporaryDirectory() as temporary:
+                temp = Path(temporary)
+                repo = copy_inputs(temp)
+                source = repo / "src/mb_dispatch_core/packaging.py"
+                source.write_bytes(source.read_bytes() + injected)
+                metadata_path = (
+                    repo
+                    / "platforms/zcode/overlays/0.2.0-dev.0/_shared/shared-core.json"
+                )
+                metadata = json.loads(metadata_path.read_text())
+                for module in metadata["modules"]:
+                    if module["path"] == "packaging.py":
+                        raw = source.read_bytes()
+                        module["source_sha256"] = hashlib.sha256(raw).hexdigest()
+                        module["source_size"] = len(raw)
+                        module["output_sha256"] = module["source_sha256"]
+                        module["output_size"] = module["source_size"]
+                metadata["tree_sha256"] = builder._tree(
+                    {
+                        module["path"]: {
+                            "sha256": module["output_sha256"],
+                            "size": module["output_size"],
+                        }
+                        for module in metadata["modules"]
+                    }
+                )
+                metadata_path.write_text(json.dumps(metadata, indent=2) + "\n")
+                with self.assertRaises(builder.BuildError):
+                    builder.build(repo, temp / "out", CANONICAL_ZIP)
 
     def test_missing_wrong_zip_or_legacy_manifest_is_rejected(self) -> None:
         with TemporaryDirectory() as temporary:
