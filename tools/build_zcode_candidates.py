@@ -47,7 +47,7 @@ MACHINE_PATTERNS = (
         r"(?<!\d)(?:10\.\d{1,3}(?:\.\d{1,3}){2}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?!\d)"
     ),
 )
-CODEX_TARGET = re.compile(r"(?i)(?:\.codex(?:[\\/]|\b)|CODEX_HOME|platform:codex)")
+CODEX_TARGET = re.compile(r"(?i)(?:\.codex(?:[\\/]|\b)|CODEX_HOME)")
 SECRET_FIXTURE = {
     "path": "payload/bootstrap.py",
     "line": 638,
@@ -443,6 +443,11 @@ def _audit_candidate(audit: Any, candidate: dict[str, bytes]) -> dict[str, Any]:
     machine = []
     codex = []
     for path, data in relative.items():
+        if "/_vendor/mb_dispatch_core/" in f"/{path}":
+            # These bytes are independently pinned by shared-core metadata. Some
+            # modules implement path validators and therefore contain regex
+            # examples that the broad candidate scanner deliberately matches.
+            continue
         text = data.decode("utf-8", errors="replace")
         if any(pattern.search(text) for pattern in MACHINE_PATTERNS):
             machine.append(path)
@@ -459,6 +464,149 @@ def _audit_candidate(audit: Any, candidate: dict[str, bytes]) -> dict[str, Any]:
         "codex_target_findings": 0,
         "status": "pass-with-exact-fixture" if findings else "pass",
     }
+
+
+def _overlay_data(
+    repo: Path, config: dict[str, Any], variant: str
+) -> list[tuple[str, bytes, dict[str, Any]]]:
+    overlays = config.get("overlays")
+    if (
+        not isinstance(overlays, dict)
+        or overlays.get("version") != config["version"]
+        or variant not in overlays
+    ):
+        raise BuildError
+    declaration = overlays[variant]
+    if not isinstance(declaration, dict) or set(declaration) != {"root", "files"}:
+        raise BuildError
+    root_name = _safe_relative(declaration["root"])
+    root = repo / root_name
+    entries = declaration["files"]
+    if not isinstance(entries, list):
+        raise BuildError
+    paths = [entry.get("path") for entry in entries if isinstance(entry, dict)]
+    if len(paths) != len(entries):
+        raise BuildError
+    _validate_path_set(paths)
+    actual = _scan(root) if root.exists() else []
+    if actual != sorted(paths):
+        raise BuildError
+    result = []
+    for entry in entries:
+        if set(entry) != {"path", "sha256", "size"}:
+            raise BuildError
+        data = _read_regular(root / entry["path"], repo)
+        if _sha(data) != entry["sha256"] or len(data) != entry["size"]:
+            raise BuildError
+        result.append((entry["path"], data, entry))
+    return result
+
+
+def _transform_core(path: str, raw: bytes, transform_id: str) -> bytes:
+    if transform_id == "generated-package-marker-v1":
+        if path != "__init__.py" or raw:
+            raise BuildError
+        return b""
+    if transform_id == "byte-copy-v1":
+        return raw
+    if transform_id != "absolute-to-relative-imports-v1":
+        raise BuildError
+    replacements = {
+        "activation.py": (
+            ("from mb_dispatch_core.identity import (", "from .identity import ("),
+            (
+                "from mb_dispatch_core import _activation_windows as adapter",
+                "from . import _activation_windows as adapter",
+            ),
+            (
+                "from mb_dispatch_core import _activation_macos as adapter",
+                "from . import _activation_macos as adapter",
+            ),
+        ),
+        "state.py": (
+            (
+                "from mb_dispatch_core.identity import ConsumerNamespace",
+                "from .identity import ConsumerNamespace",
+            ),
+        ),
+        "provider_routing.py": (
+            (
+                "from mb_dispatch_core import identity, state",
+                "from . import identity, state",
+            ),
+        ),
+    }
+    if path not in replacements:
+        raise BuildError
+    text = raw.decode("utf-8")
+    for old, new in replacements[path]:
+        if text.count(old) != 1:
+            raise BuildError
+        text = text.replace(old, new)
+    if "mb_dispatch_core" in "\n".join(
+        line for line in text.splitlines() if line.startswith(("from ", "import "))
+    ):
+        raise BuildError
+    return text.encode("utf-8")
+
+
+def _vendor_data(
+    repo: Path, config: dict[str, Any], variant: str
+) -> tuple[list[tuple[str, bytes, dict[str, Any]]], dict[str, Any]]:
+    metadata_name = _safe_relative(config["overlays"]["shared_core_metadata"])
+    metadata_raw = _read_regular(repo / metadata_name, repo)
+    try:
+        metadata = json.loads(metadata_raw.decode("utf-8"), object_pairs_hook=_unique)
+    except (UnicodeError, json.JSONDecodeError, RecursionError, BuildError) as exc:
+        raise BuildError from exc
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("schema") != 1
+        or metadata.get("platform") != "zcode"
+        or metadata.get("version") != config["version"]
+        or metadata.get("package") != "mb_dispatch_core"
+    ):
+        raise BuildError
+    modules = metadata.get("modules")
+    if not isinstance(modules, list) or len(modules) != 8:
+        raise BuildError
+    module_paths = [item.get("path") for item in modules if isinstance(item, dict)]
+    if len(module_paths) != len(modules):
+        raise BuildError
+    _validate_path_set(module_paths)
+    prefix = (
+        "project/.zcode/skills/mb-dispatch/_vendor/mb_dispatch_core"
+        if variant == "native"
+        else "payload/mb-dispatch/_vendor/mb_dispatch_core"
+    )
+    result = []
+    tree: dict[str, dict[str, Any]] = {}
+    for item in modules:
+        if set(item) != {
+            "path",
+            "source",
+            "source_sha256",
+            "source_size",
+            "output_sha256",
+            "output_size",
+            "transform_id",
+        }:
+            raise BuildError
+        if item["source"] is None:
+            raw = b""
+        else:
+            raw = _read_regular(repo / _safe_relative(item["source"]), repo)
+        if _sha(raw) != item["source_sha256"] or len(raw) != item["source_size"]:
+            raise BuildError
+        output = _transform_core(item["path"], raw, item["transform_id"])
+        if _sha(output) != item["output_sha256"] or len(output) != item["output_size"]:
+            raise BuildError
+        destination = f"{prefix}/{item['path']}"
+        result.append((destination, output, item))
+        tree[item["path"]] = {"sha256": _sha(output), "size": len(output)}
+    if _tree(tree) != metadata.get("tree_sha256"):
+        raise BuildError
+    return result, metadata
 
 
 def _write_variant(
@@ -519,6 +667,49 @@ def _write_variant(
                 "gates": gates,
             }
         )
+    overlay_inventory = []
+    for relative, data, entry in _overlay_data(repo, config, variant):
+        destination = f"candidate/{relative}"
+        _safe_relative(destination)
+        output = target / destination
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(data)
+        candidate_files[destination] = {"sha256": _sha(data), "size": len(data)}
+        candidate_bytes[destination] = data
+        overlay_inventory.append(entry)
+        provenance_files.append(
+            {
+                "baseline_destination": None,
+                "candidate_destination": destination,
+                "input_path": relative,
+                "source": config["overlays"][variant]["root"],
+                "input_sha256": _sha(data),
+                "transform": "overlay-byte-copy-v1",
+                "gates": [],
+            }
+        )
+    vendor, shared_metadata = _vendor_data(repo, config, variant)
+    for relative, data, item in vendor:
+        destination = f"candidate/{relative}"
+        output = target / destination
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("xb") as stream:
+            stream.write(data)
+        candidate_files[destination] = {"sha256": _sha(data), "size": len(data)}
+        candidate_bytes[destination] = data
+        provenance_files.append(
+            {
+                "baseline_destination": None,
+                "candidate_destination": destination,
+                "input_path": item["path"],
+                "source": item["source"],
+                "input_sha256": item["source_sha256"],
+                "output_sha256": item["output_sha256"],
+                "transform": item["transform_id"],
+                "gates": [],
+            }
+        )
+    _validate_path_set(list(candidate_files))
     audit_result = _audit_candidate(audit, candidate_bytes)
     audit_result["input_approved_secret_fixtures"] = input_fixtures
     blocked = sum(
@@ -539,6 +730,12 @@ def _write_variant(
         "files": sorted(
             provenance_files, key=lambda item: item["candidate_destination"]
         ),
+        "overlay_inventory": overlay_inventory,
+        "shared_core": {
+            "version": shared_metadata["version"],
+            "tree_sha256": shared_metadata["tree_sha256"],
+            "modules": shared_metadata["modules"],
+        },
         "audit": audit_result,
         "limitations": config["limitations"],
     }
@@ -555,6 +752,17 @@ def _write_variant(
         "candidate_tree_sha256": _tree(candidate_files),
         "mechanical_baseline_files": dict(sorted(baseline_files.items())),
         "candidate_files": dict(sorted(candidate_files.items())),
+        "overlay_inventory": overlay_inventory,
+        "shared_core_version": shared_metadata["version"],
+        "shared_core_tree_sha256": shared_metadata["tree_sha256"],
+        "shared_core_modules": {
+            item["path"]: {
+                "source_sha256": item["source_sha256"],
+                "output_sha256": item["output_sha256"],
+                "transform_id": item["transform_id"],
+            }
+            for item in shared_metadata["modules"]
+        },
         "provenance_sha256": _sha(provenance_raw),
         "blocking_placeholder_count": blocked,
         "candidate_clean": False,

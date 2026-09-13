@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -37,10 +38,14 @@ def copy_inputs(destination: Path) -> Path:
     repo = destination / "repo"
     shutil.copytree(ROOT / "sources", repo / "sources")
     shutil.copytree(ROOT / "tools", repo / "tools")
+    shutil.copytree(ROOT / "src", repo / "src")
     (repo / "platforms/zcode").mkdir(parents=True)
     shutil.copy2(
         ROOT / "platforms/zcode/candidate-inputs.json",
         repo / "platforms/zcode/candidate-inputs.json",
+    )
+    shutil.copytree(
+        ROOT / "platforms/zcode/overlays", repo / "platforms/zcode/overlays"
     )
     return repo
 
@@ -143,6 +148,7 @@ class CandidateBuildTests(unittest.TestCase):
                 ROOT / "tools/source_audit.py", repository / "tools/source_audit.py"
             )
             shutil.copytree(ROOT / "sources", repository / "sources")
+            shutil.copytree(ROOT / "src", repository / "src")
             shutil.copytree(ROOT / "platforms/zcode", repository / "platforms/zcode")
             commands = (
                 ["git", "init", "-q"],
@@ -211,6 +217,128 @@ class CandidateBuildTests(unittest.TestCase):
                         audit["input_approved_secret_fixtures"],
                         [builder.SECRET_FIXTURE],
                     )
+
+    def test_overlay_extra_drift_and_link_are_rejected(self) -> None:
+        with TemporaryDirectory() as temporary:
+            temp = Path(temporary)
+            repo = copy_inputs(temp)
+            root = repo / "platforms/zcode/overlays/0.2.0-dev.0/native"
+            root.mkdir(parents=True)
+            (root / "extra.py").write_text("extra")
+            with self.assertRaises(builder.BuildError):
+                builder.build(repo, temp / "out-extra", CANONICAL_ZIP)
+        with TemporaryDirectory() as temporary:
+            temp = Path(temporary)
+            repo = copy_inputs(temp)
+            root = repo / "platforms/zcode/overlays/0.2.0-dev.0/native"
+            root.mkdir(parents=True)
+            overlay = root / "project/.zcode/skills/mb-dispatch/scripts/hud.py"
+            overlay.parent.mkdir(parents=True)
+            overlay.write_bytes(b"overlay\n")
+            config_path = repo / "platforms/zcode/candidate-inputs.json"
+            config = json.loads(config_path.read_text())
+            config["overlays"]["native"]["files"] = [
+                {
+                    "path": "project/.zcode/skills/mb-dispatch/scripts/hud.py",
+                    "sha256": hashlib.sha256(b"overlay\n").hexdigest(),
+                    "size": 8,
+                }
+            ]
+            config_path.write_text(json.dumps(config))
+            builder.build(repo, temp / "out-valid", CANONICAL_ZIP)
+            overlay.write_bytes(b"drift\n")
+            with self.assertRaises(builder.BuildError):
+                builder.build(repo, temp / "out-drift", CANONICAL_ZIP)
+        with TemporaryDirectory() as temporary:
+            temp = Path(temporary)
+            repo = copy_inputs(temp)
+            root = repo / "platforms/zcode/overlays/0.2.0-dev.0/native"
+            root.mkdir(parents=True)
+            target = temp / "outside.py"
+            target.write_text("outside")
+            try:
+                os.symlink(target, root / "link.py")
+            except OSError:
+                pass
+            else:
+                with self.assertRaises(builder.BuildError):
+                    builder.build(repo, temp / "out-link", CANONICAL_ZIP)
+
+    def test_overlay_paths_use_strict_candidate_rules_and_reparse_guard(self) -> None:
+        config = builder._load(
+            ROOT, ROOT / "platforms/zcode/candidate-inputs.json", CANONICAL_ZIP
+        )
+        invalid_sets = (
+            ["COM1.py"],
+            ["file:stream"],
+            ["e\u0301.py"],
+            ["A/x.py", "a/y.py"],
+            ["a", "a/b.py"],
+        )
+        for paths in invalid_sets:
+            changed = deepcopy(config)
+            changed["overlays"]["native"]["files"] = [
+                {"path": path, "sha256": "0" * 64, "size": 0} for path in paths
+            ]
+            with self.subTest(paths=paths), self.assertRaises(builder.BuildError):
+                builder._overlay_data(ROOT, changed, "native")
+        with TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            (repo / "overlay").mkdir()
+            minimal = {
+                "version": "0.2.0-dev.0",
+                "overlays": {
+                    "native": {"root": "overlay", "files": []},
+                },
+            }
+            with (
+                mock.patch.object(builder, "_is_link", return_value=True),
+                self.assertRaises(builder.BuildError),
+            ):
+                builder._overlay_data(repo, minimal, "native")
+
+    def test_vendor_trees_match_and_import_without_maintenance_pythonpath(self) -> None:
+        with TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            builder.build(ROOT, output, CANONICAL_ZIP)
+            native = (
+                output
+                / "mb-dispatch/candidates/0.2.0-dev.0/candidate/project/.zcode/skills/mb-dispatch/_vendor"
+            )
+            generic = (
+                output
+                / "mb-dispatch-any/candidates/0.2.0-dev.0/candidate/payload/mb-dispatch/_vendor"
+            )
+            self.assertEqual(snapshot(native), snapshot(generic))
+            for vendor in (native, generic):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        (
+                            "import mb_dispatch_core.activation, "
+                            "mb_dispatch_core.packaging, mb_dispatch_core.provider_routing; "
+                            "print(mb_dispatch_core.__file__)"
+                        ),
+                    ],
+                    cwd=vendor,
+                    env={**os.environ, "PYTHONPATH": ""},
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn(str(vendor), result.stdout.strip())
+                for path in (vendor / "mb_dispatch_core").glob("*.py"):
+                    self.assertNotIn("sys.path", path.read_text("utf-8"))
+
+    def test_shared_core_source_change_is_rejected(self) -> None:
+        with TemporaryDirectory() as temporary:
+            temp = Path(temporary)
+            repo = copy_inputs(temp)
+            source = repo / "src/mb_dispatch_core/identity.py"
+            source.write_bytes(source.read_bytes() + b"drift")
+            with self.assertRaises(builder.BuildError):
+                builder.build(repo, temp / "out", CANONICAL_ZIP)
 
     def test_missing_wrong_zip_or_legacy_manifest_is_rejected(self) -> None:
         with TemporaryDirectory() as temporary:

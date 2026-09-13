@@ -3,7 +3,7 @@
   "platform": "zcode",
   "version": "0.2.0-dev.0",
   "published_release": null,
-  "status": "mechanical baseline evidence and fail-closed offline candidate skeleton generated; business remediation, host attribution, acceptance, and deployment pending",
+  "status": "mechanical baseline, deterministic overlay framework, and pinned shared-core vendor generated; business overlays, acceptance, and deployment pending",
   "package_namespace": "zcode/<skill>/<variant>/<version>",
   "installation_target": null,
   "acceptance_namespace": "zcode",
@@ -46,5 +46,33 @@
     "zip_size": 543008,
     "legacy_manifest_sha256": "9e70b90a40dcb03e89e33fc95ad9ab453ad9eeb36a0b5a197485979f5e6e2475",
     "legacy_file_count": 56
+  },
+  "overlay_contract": {
+    "version": "0.2.0-dev.0",
+    "order": [
+      "mechanical-baseline",
+      "safe-copy-or-blocking-placeholder",
+      "variant-overlay",
+      "shared-core-vendor"
+    ],
+    "native_inventory": [],
+    "generic_inventory": [],
+    "direct_candidate_edits": "forbidden"
+  },
+  "shared_core": {
+    "version": "0.2.0-dev.0",
+    "metadata": "overlays/0.2.0-dev.0/_shared/shared-core.json",
+    "modules": [
+      "__init__.py",
+      "packaging.py",
+      "activation.py",
+      "_activation_windows.py",
+      "_activation_macos.py",
+      "identity.py",
+      "state.py",
+      "provider_routing.py"
+    ],
+    "source_duplication_in_overlay": false,
+    "absolute_import_transform": "absolute-to-relative-imports-v1"
   }
 }

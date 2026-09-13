@@ -623,5 +623,17 @@
   "legacy_manifest": {
     "sha256": "9e70b90a40dcb03e89e33fc95ad9ab453ad9eeb36a0b5a197485979f5e6e2475",
     "file_count": 56
+  },
+  "overlays": {
+    "version": "0.2.0-dev.0",
+    "native": {
+      "root": "platforms/zcode/overlays/0.2.0-dev.0/native",
+      "files": []
+    },
+    "generic": {
+      "root": "platforms/zcode/overlays/0.2.0-dev.0/generic",
+      "files": []
+    },
+    "shared_core_metadata": "platforms/zcode/overlays/0.2.0-dev.0/_shared/shared-core.json"
   }
 }
