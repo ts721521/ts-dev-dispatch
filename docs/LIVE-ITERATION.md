@@ -35,12 +35,13 @@ other host to unreviewed edits.
 
 ## Current implementation versus future work
 
-Current tools support source capture, hash checks, source audit and immutable
-imports. [last-import.json](../sources/observed/zcode/windows/last-import.json)
+Current tools support source capture, hash checks, source audit, immutable
+imports and read-only three-way manifest comparison.
+[last-import.json](../sources/observed/zcode/windows/last-import.json)
 records the observed Windows baseline. Its per-target `last_managed_deploy` is
 null because this workflow has not deployed a release.
 
-Automatic three-way integration, release promotion, compare-and-swap deployment
+Automatic content integration, release promotion, compare-and-swap deployment
 and rollback adapters are **proposed future work**, not implemented by this
 baseline-alignment turn. This document does not authorize executing issue 009.
 
@@ -57,6 +58,12 @@ a macOS test result or a Codex release approval.
 
 ## This alignment
 
+The latest successor is the [14:46:25 UTC observation](../sources/observed/zcode/windows/20260913T144625Z-bc4e5973/README.md).
+It preserves 49 prior blobs and records five new blobs after further live changes.
+Native appserver regression and stop/start concerns are recorded in the
+[incremental review](reviews/LIVE-DELTA-144625-REVIEW.md). The following paragraph
+describes the preserved earlier observation, not the current live state.
+
 The 2026-09-13 14:17:23 UTC capture contains 20 native files, 30 installed files
 and 32 distribution files. The original historical baseline is preserved. The
 new manifest references 45 unchanged archived files and stores 9 changed files;
@@ -71,3 +78,30 @@ source capture, secret-pattern classification and reconstruction checks passed.
 Read-only revalidation against the live inputs passed after capture. The result
 binds that observation time; live edits after it will become the next intake.
 This aligns source history without changing any installed source or running task.
+
+## Read-only three-way plan
+
+Run `tools/alignment_plan.py` from this repository against captured manifests:
+
+```text
+python tools/alignment_plan.py --base <last-import-capture>/capture-manifest.json --ours <git-work-capture>/capture-manifest.json --theirs <new-live-capture>/capture-manifest.json --target installed
+```
+
+Use `native`, `installed`, or `unpacked` as separate target views. `base` is the
+last reconciled source capture, `ours` represents the maintained Git source, and
+`theirs` is a fresh read-only live capture. When Git skill source has not changed,
+use the base capture for both `base` and `ours`. This example is a manifest
+comparison, not a content merge or a way to apply release patches fuzzily.
+
+The command reads only the three supplied JSON files, never their `source_path`
+values. Output contains input digests, tree digests and per-file classifications:
+unchanged, ours-only, theirs-only, converged, or conflict. Exit 0 means no file
+conflicts, 1 means conflicts, and 2 means invalid input. Each tree rejects unsafe
+paths and inconsistent metadata. Deployment is always disabled; a clean plan
+does not prove source authenticity, runtime loading, behavioral correctness, or
+release eligibility. Revalidate actual source with the capture tool separately.
+
+No automatic content integration, writes to source, installer, or rollback engine
+is implemented. Actual ZCode resolver evidence and platform-isolated destination
+verification remain prerequisites for downstream skill-source changes under
+[SCOPE.md](SCOPE.md). Work item acceptance remains with the registered owner.
