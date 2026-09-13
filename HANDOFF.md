@@ -1,0 +1,118 @@
+# Maintenance handoff
+
+## Ownership and stop boundary
+
+Sole maintenance task: `01a09ac1-5286-77e0-bf98-6e802392de19`.
+Predecessor: `01a0530a-57c7-7782-b0f9-ed12254b2b78`.
+The user explicitly transferred maintenance authority to this task. The predecessor
+must not write tickets in parallel. Other agents may implement and review; they
+must not create, edit, close, or claim maintenance tickets without a new explicit
+user authorization. This is governance under a shared account, not an AI identity ACL.
+
+This handoff completes repository initialization only. Stop here: no skill repair,
+candidate implementation, installation, patrol registration, migration, or live
+activation is authorized by this initialization task. Further maintenance proceeds
+in this task when the user continues it, on short `codex/*` branches.
+
+## Repository and entry points
+
+- Private repository: <http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance>
+- Local checkout: `C:\Github\mb-dispatch-maintenance`, branch `main`.
+- [Source acquisition and reconstruction](sources/README.md): real legacy source,
+  with skill descriptors renamed to `SKILL.template.md` to prevent discovery.
+  The archive contains ZIP members, the installed global router, and the native
+  frozen source-only tree. Installed payload overrides and a manifest reconstruction
+  recipe permit exact reconstruction of the captured installed tree without
+  duplicating every unchanged package file. None of these is a skill release.
+- [Baseline evidence](docs/BASELINE.md), [approved plan](docs/PLAN.md),
+  [transferred review summary](docs/reviews/PLAN-REVIEW.md).
+- [Remote ID and URL mapping](governance/remote-index.json): links only.
+- [Release policy](docs/RELEASE.md): no stable skill release currently exists.
+- Immutable reference tag: `v0.1.0-dev.0`, matching `VERSION.txt`. This annotated
+  development tag marks governance and legacy evidence only; no Gitea release
+  entry or stable skill package is created by this initialization.
+
+Codex saved-project enumeration did not contain this checkout. The available
+supported tools have no add-project operation; no internal database or configuration
+was edited. This is still a projectless Codex task operating explicitly in the
+independent checkout, not a claimed saved sidebar project.
+
+## Tracker state at initialization
+
+Gitea 1.27.2 was checked against its own `/swagger.v1.json` before API writes.
+The target did not exist, and a private repository was created under the verified
+owner. Nine issues (#1–#9) and five milestones (M0–M4, IDs 14–18) were created
+and read back. All remain open; no dates were invented. Current state must always
+be read from Gitea rather than inferred from this historical handoff.
+
+001 has source-freeze evidence, but its difference disposition work remains open.
+002–008 are unimplemented. 009 is solely a future controlled-activation proposal.
+The dependency order is `001 -> (002,004) -> 005 -> (003,006) -> 007 -> 008 -> 009`.
+Do not attach legacy product-dispatch labels or allow an existing patrol to claim
+these tickets. No dispatch runtime or scheduled task is enabled in this checkout.
+
+## Baselines and restrictions
+
+- Local-only byte-preserving capture:
+  `.local-only/baseline/20260913T123720Z-69ca546a`.
+- Native HEAD: `65c5134ef2b9e9abe606f70e484a8e650eee417f`;
+  five modified skill files, no untracked skill files at the capture timestamp.
+- Exact ZIP SHA256:
+  `04149da70d587986ab0bd7ce5e204f3362d0e2c82dc66c520a6ee7316ee5257b`.
+  The ZIP is canonical for generic; its Git source commit remains `unknown`.
+- ZIP contains version and onboarding files. Its 32 regular entries, CRC and
+  embedded bidirectional manifest were checked. The unpacked directory differs
+  in `hud.py` and `huddata.py`; it must not replace the ZIP canonical baseline.
+- Installed package also differs from canonical ZIP in those two files. The
+  initial audit incorrectly compared against unpacked; independent review caught
+  this and the regenerated maps now use ZIP hashes. Issue #1 event seq=3 explicitly
+  corrects the inaccurate part of seq=2 without rewriting history.
+- **Post-capture live drift:** later read-only checks detected changes in the
+  native, installed and unpacked live inputs, including an additional native
+  `quota_state.py` modification. The frozen snapshot copies remain intact, but
+  the original live ZIP path was subsequently replaced too: the 13:01 UTC
+  observation records SHA256 `ca8e64c6b5e9581f05d5dd4112535b2ead3f604929ccf3b513aee842a5888278`.
+  Only the ZIP inside the capture retains the canonical `04149da7...` identity.
+  `capture_baseline.py --verify-snapshot` now correctly returns non-zero against
+  those live inputs. See [timestamped drift evidence](sources/live-drift-observation.json).
+  Earlier successful checks describe their own time only. This task did not edit
+  those live sources, and did not overwrite or recapture the frozen baseline.
+  Issue 001 must reassess drift before any later candidate work; it remains open.
+- Existing non-secret machine paths, internal addresses and provider identifiers
+  may be preserved in this private legacy source archive after classified audit.
+  They are not evidence of generic portability. Real credentials, configuration,
+  logs, state, caches and raw local backups must not be pushed.
+- Legacy fork/omission claims are provenance statements, not repairs:
+  fork `bfc200ee` plus four generic rounds; known omissions #620/#713/#720/t718.
+
+## Safe next-session checks
+
+Run commands with this checkout as working directory. Read this handoff, AGENTS,
+the plan, source audit and the current remote issues before changing anything.
+
+```powershell
+git status --short --branch
+git log -1 --format=fuller
+python tools/gitea_governance.py selftest
+python tools/gitea_governance.py verify
+```
+
+`verify` only reads the remote. `initialize` and `note` require the current
+`CODEX_THREAD_ID` to equal the owner record. Do not set or impersonate that variable
+to acquire authority. A future owner transfer requires explicit user authorization,
+an append-only transfer record by the authorized owner, updated provenance, and a
+read-back check; no automatic transfer is implemented. The local ticket definitions
+are the initial plan, not an editable second status ledger. Event comments contain
+`seq`, `prevhash`, `eventhash`, `actor`, and `thread_id`; validation checks sequence,
+hashes, authenticated authors and note text. These checks detect inconsistency,
+not malicious rewriting by an account that controls the entire repository.
+
+Do not run legacy `anyinit ensure`, `patrol`, `spawn`, `bootstrap` or deploy
+commands. Do not read real ZCode config/log/session DB, modify product Git metadata,
+or disable its guard. Future issue 009 still requires the user's现场审核.
+
+## Completion evidence
+
+The final task report records the pushed commit and fresh verification results.
+[Initialization review](docs/reviews/INITIALIZATION-REVIEW.md) records independent
+review of this initialization, distinct from plan or future skill approval.

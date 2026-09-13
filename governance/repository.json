@@ -1,0 +1,9 @@
+{
+  "base_url": "http://192.168.3.2:8418",
+  "owner": "tianshuai",
+  "repo": "mb-dispatch-maintenance",
+  "private": true,
+  "default_branch": "main",
+  "api_document": "/swagger.v1.json",
+  "verified_api_version": "1.27.2"
+}

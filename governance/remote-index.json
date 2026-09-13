@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "authority": "Remote issues and their append-only events; this file maps identifiers only, not current state.",
+  "repository_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance",
+  "milestones": {
+    "M0": {
+      "id": 14,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/14"
+    },
+    "M1": {
+      "id": 15,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/15"
+    },
+    "M2": {
+      "id": 16,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/16"
+    },
+    "M3": {
+      "id": 17,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/17"
+    },
+    "M4": {
+      "id": 18,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/18"
+    }
+  },
+  "issues": {
+    "001": {
+      "number": 1,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/1",
+      "milestone": "M0",
+      "depends_on": []
+    },
+    "002": {
+      "number": 2,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/2",
+      "milestone": "M1",
+      "depends_on": [
+        "001"
+      ]
+    },
+    "003": {
+      "number": 3,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/3",
+      "milestone": "M2",
+      "depends_on": [
+        "005"
+      ]
+    },
+    "004": {
+      "number": 4,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/4",
+      "milestone": "M1",
+      "depends_on": [
+        "001"
+      ]
+    },
+    "005": {
+      "number": 5,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/5",
+      "milestone": "M2",
+      "depends_on": [
+        "002",
+        "004"
+      ]
+    },
+    "006": {
+      "number": 6,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/6",
+      "milestone": "M2",
+      "depends_on": [
+        "005"
+      ]
+    },
+    "007": {
+      "number": 7,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/7",
+      "milestone": "M3",
+      "depends_on": [
+        "003",
+        "006"
+      ]
+    },
+    "008": {
+      "number": 8,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/8",
+      "milestone": "M3",
+      "depends_on": [
+        "007"
+      ]
+    },
+    "009": {
+      "number": 9,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/9",
+      "milestone": "M4",
+      "depends_on": [
+        "008"
+      ]
+    }
+  }
+}

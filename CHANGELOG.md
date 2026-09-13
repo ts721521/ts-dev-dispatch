@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes follow this file. Versions follow Semantic Versioning; pre-1.0 versions may change incompatible maintenance internals, but every release must still pass the documented gates.
+
+## [Unreleased]
+
+No changes yet.
+
+## [0.1.0-dev.0] - 2026-09-13
+
+### Added
+
+- Independent repository governance, contribution, catalog, release, plan, and review documentation.
+- Gitea issue and pull request templates.
+- Maintenance roadmap covering baseline capture, packaging, identity, state, activation, model routing, candidate trees, UAT, and controlled migration.
+- Private Gitea repository with nine open maintenance issues and five open milestones mapped by `governance/remote-index.json`.
+- Audited source-only freezes of legacy generic ZIP members including its payload, two installed router files, installed-payload `hud.py`/`huddata.py` overrides, and native skill under a non-discoverable layout. A hash-verified recipe reconstructs the captured installed tree without duplicating it file-for-file.
+- Capture-time provenance records that the frozen snapshot is internally consistent while later live-source drift makes current-live verification exit non-zero for issue 001 follow-up.
+- Read-only source capture, audit, and Gitea governance verification tools.
+- Frozen source-relative hash, three-way comparison, installed delta, and baseline audit evidence.
+
+### Security
+
+- Legacy inputs are classified as evidence and blocked from stable release until secrets and machine constants are audited.
+- Exact original source bytes and the canonical legacy ZIP remain local-only.
+
+[Unreleased]: http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/compare/v0.1.0-dev.0...main
+[0.1.0-dev.0]: http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/src/tag/v0.1.0-dev.0

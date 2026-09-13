@@ -1,0 +1,38 @@
+# Release and rollback policy
+
+The immutable annotated tag `v0.1.0-dev.0` is a governance and legacy-baseline development reference whose version matches `VERSION.txt`. It has no Gitea release entry, is not stable, and does not represent completion of issues 002 through 008. Never move, overwrite, or reuse the tag; later skill releases must still pass every gate below.
+
+## Promotion states
+
+`development -> alpha -> beta -> release candidate -> stable`
+
+Promotion is an explicit owner action. A passing build does not promote itself. Stable release requires issues 001 through 008 to meet acceptance, two-agent review, user-visible release evidence, and no unresolved required capability. Issue 009 remains a separate, user-approved live activation proposal.
+
+## Required release evidence
+
+Each release binds one repository tag to an exact repository commit, native candidate tree SHA, generic candidate tree SHA, shared-module version, source hashes, test results, final review record, manifest, and archive SHA-256. The package must be rebuilt in a fresh temporary directory from exact inputs and be reproducible.
+
+The safety gate rejects absolute or parent-traversal paths, links and reparse points, case collisions, Windows reserved names, alternate data streams, archive bombs, manifest asymmetry, source drift, fuzzy patches, and three-way patch application. It also scans for secrets, private paths, usernames, internal hostnames, and vendor identifiers. An internal manifest does not authenticate the archive; publish a separately trusted digest.
+
+Gate order is mandatory:
+
+1. manifest and source identity
+2. schema and writer compatibility
+3. required-anchor adaptation
+4. compile
+5. unit tests
+6. self-test
+7. package safety and reproducibility
+8. discovery behavior
+9. fault UAT
+10. final review bound to exact hashes
+
+A crash, timeout, non-zero exit, missing result, synthetic `PASS` text, or unavailable required capability is a failure. Required gates cannot be downgraded to warnings.
+
+## Rollback
+
+Before stable promotion, rollback means selecting the previous immutable tag and verified archive. Never overwrite an existing tag or release asset.
+
+Live rollback is governed only by issue 009. It must first block new work and wait for writers to stop, then restore a schema-compatible snapshot, the previous pointer, and the previous tasks. If a trusted down-migration or matching snapshot is unavailable, online rollback is blocked. Credentials are never captured in backup material.
+
+The first business write after `COMMITTED` is the irreversible boundary. RPO 0 applies only while business work has not been opened. RTO must be measured in rehearsal and must not be promised before evidence exists.

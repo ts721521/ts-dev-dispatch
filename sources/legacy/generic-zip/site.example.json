@@ -1,0 +1,21 @@
+{
+  "agent_cli": "zcode",
+  "skill_name": "dispatch",
+  "project_label": "",
+  "gitea_base": "http://192.168.1.10:3000",
+  "gitea_host": "",
+  "gitea_user": "alice",
+  "repo_name": "my-project",
+  "repo_local_path": "C:\\Github\\my-project",
+  "workers_root": "C:\\Github\\mb-workers-myproject",
+  "zcode_cjs": "C:\\Users\\YOURNAME\\AppData\\Local\\Programs\\ZCode\\resources\\glm\\zcode.cjs",
+  "zcode_v2_config": "C:\\Users\\YOURNAME\\.zcode\\v2\\config.json",
+  "pools": ["bigmodel-coding-plan"],
+  "pools_flash": [],
+  "product_labels": [],
+  "model_flash": "",
+  "model_strong": "",
+  "corpus_repo": "",
+  "corpus_clone": "",
+  "stage_dir": ""
+}

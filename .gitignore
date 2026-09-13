@@ -1,0 +1,10 @@
+.local-only/
+work/
+__pycache__/
+*.pyc
+.venv/
+.omx/
+_dispatch/
+*.log
+.env
+.env.*

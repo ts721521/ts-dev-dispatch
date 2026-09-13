@@ -1,0 +1,4921 @@
+{
+  "schema": 1,
+  "baseline": {
+    "native_head": "65c5134ef2b9e9abe606f70e484a8e650eee417f",
+    "native_source_commit": "65c5134ef2b9e9abe606f70e484a8e650eee417f",
+    "generic_source_commit": "unknown",
+    "installed_source_commit": "unknown",
+    "unpacked_source_commit": "unknown",
+    "canonical_generic": "exact ZIP bytes"
+  },
+  "capture_integrity": {
+    "native": {
+      "ok": true,
+      "missing": [],
+      "extra": [],
+      "mismatch": []
+    },
+    "installed": {
+      "ok": true,
+      "missing": [],
+      "extra": [],
+      "mismatch": []
+    },
+    "unpacked": {
+      "ok": true,
+      "missing": [],
+      "extra": [],
+      "mismatch": []
+    },
+    "zip": {
+      "ok": true,
+      "sha256": "04149da70d587986ab0bd7ce5e204f3362d0e2c82dc66c520a6ee7316ee5257b"
+    }
+  },
+  "zip": {
+    "sha256": "04149da70d587986ab0bd7ce5e204f3362d0e2c82dc66c520a6ee7316ee5257b",
+    "expected_sha256": "04149da70d587986ab0bd7ce5e204f3362d0e2c82dc66c520a6ee7316ee5257b",
+    "sha256_matches_expected": true,
+    "entry_count": 32,
+    "crc_ok": true,
+    "path_safety_ok": true,
+    "path_errors": [],
+    "total_compressed_bytes": 537500,
+    "total_uncompressed_bytes": 1624827,
+    "common_root": "mb-dispatch-generic",
+    "manifest_entries": 31,
+    "manifest_bidirectional_ok": true,
+    "manifest_missing": [],
+    "manifest_extra": [],
+    "manifest_mismatch": []
+  },
+  "zip_vs_unpacked": {
+    "exact_after_excluding_runtime_cache": false,
+    "missing": [],
+    "extra": [],
+    "mismatch": [
+      "mb-dispatch/scripts/hud.py",
+      "mb-dispatch/scripts/huddata.py"
+    ]
+  },
+  "installed_vs_generic_payload": {
+    "missing": [
+      "AI-START-HERE.md",
+      "DEPLOY-GENERIC.md",
+      "VERSION.txt",
+      "site.example.json"
+    ],
+    "extra": [],
+    "mismatch": [
+      "mb-dispatch/scripts/hud.py",
+      "mb-dispatch/scripts/huddata.py"
+    ],
+    "installed_only": [
+      "SKILL.md",
+      "anyinit.py"
+    ],
+    "classification": "pending: each difference requires port/supersede/packaging-only/reject review"
+  },
+  "installed_rebuild": {
+    "base": "all generic ZIP members under pkg/",
+    "remove_paths": [
+      "AI-START-HERE.md",
+      "DEPLOY-GENERIC.md",
+      "VERSION.txt",
+      "site.example.json"
+    ],
+    "overlay_paths": [
+      "mb-dispatch/scripts/hud.py",
+      "mb-dispatch/scripts/huddata.py"
+    ],
+    "router_paths": [
+      "SKILL.md",
+      "anyinit.py"
+    ],
+    "order": [
+      "copy ZIP members to pkg/",
+      "remove remove_paths",
+      "apply overlay_paths",
+      "add router_paths"
+    ],
+    "expected_file_count": 30,
+    "verified_exact": true,
+    "missing": [],
+    "extra": [],
+    "mismatch": []
+  },
+  "sensitive_constant_scan": {
+    "status": "review-required",
+    "counts_by_rule": {
+      "absolute-windows-path": 538,
+      "credential-assignment": 3,
+      "private-network-address": 79,
+      "uri-userinfo": 2,
+      "user-profile-reference": 54
+    },
+    "findings": [
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 45,
+        "rule": "absolute-windows-path",
+        "line_sha256": "682cdb90e5f4d9389c9afddf7bd645ab86f23744d91d78d5c7fc942aeeab179a"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 45,
+        "rule": "private-network-address",
+        "line_sha256": "682cdb90e5f4d9389c9afddf7bd645ab86f23744d91d78d5c7fc942aeeab179a"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 46,
+        "rule": "private-network-address",
+        "line_sha256": "ff39c65cd50de1813e2a19d8e188565cbee65d30443a27c77aaa9754db5b08df"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 49,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1e7fcfa889a60aa7f2bd231a052faddc32f932b163189decfc93e5a5fa1ddb78"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 50,
+        "rule": "absolute-windows-path",
+        "line_sha256": "853d8fbb306e9d76ef406a4bea950c41730a461774379f338fef5a715291fbab"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 51,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b637223771ce49c771c23f1845dd0ef5f8fd068909ba03ccff7f2a4b56b56dd3"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 51,
+        "rule": "user-profile-reference",
+        "line_sha256": "b637223771ce49c771c23f1845dd0ef5f8fd068909ba03ccff7f2a4b56b56dd3"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 52,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5e4a7ce20f06507e99b3c053cd0d8bfc7979e2e02ca17311e639fb4952c27118"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 52,
+        "rule": "user-profile-reference",
+        "line_sha256": "5e4a7ce20f06507e99b3c053cd0d8bfc7979e2e02ca17311e639fb4952c27118"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 54,
+        "rule": "absolute-windows-path",
+        "line_sha256": "58a898be715ee42d95cc130486c1ec2e7962e9854e30c48ad95fe1a0b9d537c4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 55,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ad550282381bc169db7eeb70b95848e6c41af180c26493adaab2d648a324cc49"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 62,
+        "rule": "private-network-address",
+        "line_sha256": "ed6c0a36a76762f795e731ea574a6f3e703c763cbd6509ea5d42d43e1691ee65"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 132,
+        "rule": "absolute-windows-path",
+        "line_sha256": "df32a84acffe7422c19dcbd883af334d7de759fc8b4c6c7a5aa66a7c3fd7b1ae"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 144,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2fca82b8015a32fefea9ce871fe644371f525f302b27630ddf4a560f5d6a104f"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 171,
+        "rule": "absolute-windows-path",
+        "line_sha256": "8d30ce4a4979d096d94e3057fe251042eca0c083450f66bbcd99baa98fa2fce9"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 172,
+        "rule": "absolute-windows-path",
+        "line_sha256": "da2e8e71cbc8a93d4aab75bfd2c28ee61a1a88b932d3adc99abb1a1bf0cf9c26"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 198,
+        "rule": "absolute-windows-path",
+        "line_sha256": "91a320db5638296c4642e35efb5c8440d31afa44a2804af9335bdf5f139aeef3"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 221,
+        "rule": "absolute-windows-path",
+        "line_sha256": "477e3f960137a862ed8cce3e7cb790002624ff472ac51ee26b62efbed9fbc5f4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 229,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ee3dce3317d1e742a2e3dbf404e5f4a99dd618aa63b0300c16a0de4f734f4681"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 501,
+        "rule": "absolute-windows-path",
+        "line_sha256": "984404581c665a675408e6b4e379de24ba4e4c74e8838a020b116d1badc9111e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 504,
+        "rule": "absolute-windows-path",
+        "line_sha256": "bac057d4e4a561784c72413864b7b8e9e869aab78ad351890b8fd40d418a51c4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 505,
+        "rule": "absolute-windows-path",
+        "line_sha256": "37a404f2704bb37f1354b248b31e6847aae21ad13530369ce462e79a74a63f38"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 506,
+        "rule": "absolute-windows-path",
+        "line_sha256": "e2078f764089c96f8a0277272607706eb61a9a6e1d26ebc272c20e70b68b2a89"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 506,
+        "rule": "user-profile-reference",
+        "line_sha256": "e2078f764089c96f8a0277272607706eb61a9a6e1d26ebc272c20e70b68b2a89"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 507,
+        "rule": "absolute-windows-path",
+        "line_sha256": "3be33cfd8ef6bc620dd170a98908fdf92c4a2de7e33ae793a7455236f86e319c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 507,
+        "rule": "user-profile-reference",
+        "line_sha256": "3be33cfd8ef6bc620dd170a98908fdf92c4a2de7e33ae793a7455236f86e319c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 524,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2329cd3f68003cf7c4250960ba254e42c0f33a51321cd144a260e1df28598092"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 524,
+        "rule": "private-network-address",
+        "line_sha256": "2329cd3f68003cf7c4250960ba254e42c0f33a51321cd144a260e1df28598092"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 526,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7ed1128be2259368992464ca3e3653699ddefa17439ab2e8482adb939421b69a"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 526,
+        "rule": "private-network-address",
+        "line_sha256": "7ed1128be2259368992464ca3e3653699ddefa17439ab2e8482adb939421b69a"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 527,
+        "rule": "absolute-windows-path",
+        "line_sha256": "98b6332132cb3bcafb7a8cf72e591ae988d1be03d40545dc16b2b70f993c3fd3"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 528,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0427166e2e4ea381f0ce0c9da2fe4c1b71a85cbce0cc853f348bcf37d8c31589"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 529,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a21bf027d924bf894e51f9e897d56ab0e13dd728a3bcccd4654175a2f30aee35"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 530,
+        "rule": "absolute-windows-path",
+        "line_sha256": "46b63da77463855c3234aded2c04247d191045ea7a4e46e5909e70d5c2a0de27"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 531,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c8afca1acaa09d2b93b8bb4d425d657e8bb79e938ccc059f5549e96dbdb36136"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 532,
+        "rule": "private-network-address",
+        "line_sha256": "ed3b2babab05f1d8d4db96359c0a14a6d8809e51a847b8e881015df6a72e88b4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 538,
+        "rule": "absolute-windows-path",
+        "line_sha256": "34779974caa7327ba5a254f027ed16e1667261c11e1093d9297a6942a9c8658a"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 540,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fed82fd332985d71472b3a23887aca5673dba93abd8c04169a5190696e04e658"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 541,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f023a2c04015e9b5f3d5b089c491cbe9d13af231ab67e1bb2d9f833bd8d0d11c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 542,
+        "rule": "absolute-windows-path",
+        "line_sha256": "cd7497f332d7b7062645d1f0bbd226e5d10ba88bc3b88afc722cf80223a79e10"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 543,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b4ffd4272c1026b74da339e85b0202b1ee139456d6e1b5002e6d8566a1661e6e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 544,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ef445d7a13f31e3c47e106e0a485a340662a0767e22eaf5323d5b2ca50e314a8"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 544,
+        "rule": "user-profile-reference",
+        "line_sha256": "ef445d7a13f31e3c47e106e0a485a340662a0767e22eaf5323d5b2ca50e314a8"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 548,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1479a7994e91ab0db6f4a4778a5a35e176db3150ae13ec8cf6eecbea63241794"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 611,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c839a3bb2594d723edc6dacd100310102d6f50c211aee5c9f98cba41be7f2712"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 611,
+        "rule": "private-network-address",
+        "line_sha256": "c839a3bb2594d723edc6dacd100310102d6f50c211aee5c9f98cba41be7f2712"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 621,
+        "rule": "private-network-address",
+        "line_sha256": "ab974739b40d65ec245b4d3f144ea35a738fc2bf0dcc500761547742341d3d5c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 628,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b74b9f0cb36795ba6c688d7a4a3f54a38a52185ea348b4eaceecff917865306c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 629,
+        "rule": "absolute-windows-path",
+        "line_sha256": "bac47eb745d647fe749a971b80ba973ab1cb54c081c93f1f99e5fe393e8ef606"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 629,
+        "rule": "private-network-address",
+        "line_sha256": "bac47eb745d647fe749a971b80ba973ab1cb54c081c93f1f99e5fe393e8ef606"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 632,
+        "rule": "absolute-windows-path",
+        "line_sha256": "10cf089f4227774b6829187da92016ccf56239fb62eda7f56d5eb123d2d1d4cd"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 647,
+        "rule": "absolute-windows-path",
+        "line_sha256": "df07beb214ae9c6e9063420f3dce56e7a4c86b1a4492caebd9ef7f418bd19f33"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 655,
+        "rule": "absolute-windows-path",
+        "line_sha256": "36b4cbad93f5543a8d7db478b28ea4e3d66477d0da133c983d1174b12a5062eb"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 656,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5507c78f0613a2295cde502b0ffa7d1f3723f3e259e9aeba6d6ab5ff722617dc"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 658,
+        "rule": "absolute-windows-path",
+        "line_sha256": "28bd0245b090cf56285ea37288ca5e5c7035002c12d059a0e54f2984bbafca29"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 659,
+        "rule": "absolute-windows-path",
+        "line_sha256": "08eff3c93368e24b164a9e6d8e70fb889ecd126059664896ad773f13923fcc9c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 664,
+        "rule": "absolute-windows-path",
+        "line_sha256": "eb6ae19b9130dd94ac741321676a49688443b836a4907b5e83875bb919816843"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 679,
+        "rule": "absolute-windows-path",
+        "line_sha256": "78978abae77915c73a816680a42735f340aca2d7a14e6c337be4009ca8aedcb2"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 681,
+        "rule": "absolute-windows-path",
+        "line_sha256": "16430c7bf43fb688be22f13d3fc69d9d8dc5776a0f3940bed26a0ec5dd0f4000"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "adapt.py",
+        "line": 715,
+        "rule": "absolute-windows-path",
+        "line_sha256": "753550a849815c35f4eb7f4b761198b2ae18d2533531a884e59857b6e80ed986"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "AI-START-HERE.md",
+        "line": 38,
+        "rule": "absolute-windows-path",
+        "line_sha256": "803707c85c46e34a182c028753ed301449766e562d61bd23a6e32f0cfb6cfe5e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "AI-START-HERE.md",
+        "line": 92,
+        "rule": "user-profile-reference",
+        "line_sha256": "34170d435c66be3a870e7c8b6b45f27b552b0a5154c3be9bf07d5ed6f9c55566"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 46,
+        "rule": "absolute-windows-path",
+        "line_sha256": "338ed5509e0e5c4fec4b468d0fc0db3b9daf4ff690425c43a0e8968f26a162aa"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 84,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d3a830f336ef7f36fab777f48dae28f88b45dc588ff43aa3b14ba393f2097bf9"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 129,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ab1ac50a30913d3e6c3e1859d137002025900877401b214628e16e2c2a13ff59"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 142,
+        "rule": "user-profile-reference",
+        "line_sha256": "4ca77dfe83a4b15f7319e3c1f8d0d7836791f9a9cd7b47bc2dd7a1c85df89e75"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 308,
+        "rule": "absolute-windows-path",
+        "line_sha256": "06b82a4ad7789507e953af7ea676c0ebda8a11b9e62a7174a7dce3fb41fac5ef"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 309,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1ddff8d65b36bacc41f400242234f427fc2e8a1e8e446f8d181f8e30a414f3a6"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 382,
+        "rule": "absolute-windows-path",
+        "line_sha256": "06b82a4ad7789507e953af7ea676c0ebda8a11b9e62a7174a7dce3fb41fac5ef"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 417,
+        "rule": "absolute-windows-path",
+        "line_sha256": "06b82a4ad7789507e953af7ea676c0ebda8a11b9e62a7174a7dce3fb41fac5ef"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 465,
+        "rule": "absolute-windows-path",
+        "line_sha256": "06b82a4ad7789507e953af7ea676c0ebda8a11b9e62a7174a7dce3fb41fac5ef"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 638,
+        "rule": "absolute-windows-path",
+        "line_sha256": "db79bf678eb65fb58f9fb3d79571967868f7ff44f7bd6c759e6cf638cb8db4c9"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 638,
+        "rule": "uri-userinfo",
+        "line_sha256": "db79bf678eb65fb58f9fb3d79571967868f7ff44f7bd6c759e6cf638cb8db4c9"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 639,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5226a6939d175e77c87316c35b85f8695e4558ef3d34a5c11dec511feee121d6"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 646,
+        "rule": "absolute-windows-path",
+        "line_sha256": "47d86121d5dd1f99b1ed736910584da478b40e61bea093bd6049f6cbf307a6f5"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 648,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d7d90541c8079e6306f3aaaa92d53f4f801b004d417650ce016cbc6d378e41e8"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 651,
+        "rule": "absolute-windows-path",
+        "line_sha256": "446702a115e4a43a714c77ec288bab7b981ca531ef6ea1deadae6dc631021d18"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 653,
+        "rule": "absolute-windows-path",
+        "line_sha256": "852a7688f4847a9fc1f9cb40c1ed143c9f0c16d0df28dbd3776b4be60e7ee65f"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 656,
+        "rule": "absolute-windows-path",
+        "line_sha256": "322cc5180708bdd515be1126f5ca9ab2b7118c952c6b6f1dc658f9dc16b40885"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 659,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a8af704461017600fb2a11795ee666de88799cc70cb5b0a45beee68c60b6fb23"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 660,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b95646d8571ef88a014db482bccd3bd41bb6393b570576391691ea753dd6be62"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 661,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1a1b35d44cd723a0baf78cdca82d220e28dc2ad89ba55d0169793f7602d984b0"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 690,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fb38e65ef0d6455170df7cd6a17fc2e7d15ac1aa4465acafd880fd4e443559ef"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 713,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fdf1fcc0c2bef0c3944f6d0abcf60c13983ed6c7f0bbca65892578de831ab627"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 724,
+        "rule": "absolute-windows-path",
+        "line_sha256": "cb408a5528c9916e96e9634444650ff1f120a8c0808432d3fd4dfa68a1999738"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 728,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2bbfd289422e3ccdb2002f44c3c43e23ff493fd1a1208efd46ae2bd959941294"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 35,
+        "rule": "user-profile-reference",
+        "line_sha256": "60594122e9f49473c15754d0d354cacd46e839b731d53ce43d0ffbb441ea27dc"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 53,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0ff1ad3d3940dc6bcfadd3303be4fff88aa01fbe71533d3213928fb081de5ae0"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 60,
+        "rule": "absolute-windows-path",
+        "line_sha256": "9abcaa8f5943082e52959b040ccda9a004b6ce04dd613d1f9033b4b735e78fe6"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 60,
+        "rule": "private-network-address",
+        "line_sha256": "9abcaa8f5943082e52959b040ccda9a004b6ce04dd613d1f9033b4b735e78fe6"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 64,
+        "rule": "absolute-windows-path",
+        "line_sha256": "decea993218caa55f4889b6db61807fce4ceb6c5ab7c6aafe39267833153f354"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 65,
+        "rule": "absolute-windows-path",
+        "line_sha256": "036c71b94fd47079e00076a5b305ab83f01191884da23ef0e062696c810d0414"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 67,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6e062adecc23765491930ca62031b0dbff13ffdd2ffaf1c9046922c21bd6c4cb"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 67,
+        "rule": "user-profile-reference",
+        "line_sha256": "6e062adecc23765491930ca62031b0dbff13ffdd2ffaf1c9046922c21bd6c4cb"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 92,
+        "rule": "user-profile-reference",
+        "line_sha256": "f7e3861734477bee3908ae401b39bcf4b007e97f021c78483abd1e9d625839e2"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 144,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0a7682c99fa132073fcd4a4c86e726bca6f8b9d49333c59a744b82314a40d272"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 249,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f12e58ada4e6107696e5374136c9b814570903e43cbff6a63befc9a0fb1cbcff"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 250,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a25277d921314be67a08a8e285a0e15322a3f0688baff893aad83bb23a96382b"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "DEPLOY-GENERIC.md",
+        "line": 257,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fbcba28725beb2501a134859b830f7e5cfdf9b2a4c5e6bbbbf1d16cef0e377e2"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "machine-ops/patrol-gate.cmd",
+        "line": 5,
+        "rule": "absolute-windows-path",
+        "line_sha256": "491117612a04e4055b074beae59b7d0b64a724faf7f41d9e93b325cba1f6ee2e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "machine-ops/patrol-gate.cmd",
+        "line": 6,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f650ec51a2776578fb3ff47fb3f06df236d9db49524986b4482e84b69b753723"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "machine-ops/patrol-gate.cmd",
+        "line": 7,
+        "rule": "absolute-windows-path",
+        "line_sha256": "753d6f708d6521de1ed5206ef317adcf92df6082d1346849fe8ee78c0b357d5d"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "machine-ops/patrol-gate.vbs",
+        "line": 2,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4161550a0e7456b0098eee844e94cde62da81e9f6d7f5bac8949e6c4556c0b30"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/meta_review_template.md",
+        "line": 27,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f1f3a585c085ceecffa5ffb2223a706c01d58e8b40c6aa7376be8255c006f736"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/meta_review_template.md",
+        "line": 29,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c6bb3ef203ac4dc9ab465283c60985b6002b63e8ef59f4eab713ef293812ef23"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/meta_review_template.md",
+        "line": 30,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7b7e0181e9d8ebe3bd65ca9d81e8b7fa188d46ff45e37dc2f3386d057a8f9ce3"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/meta_review_template.md",
+        "line": 37,
+        "rule": "absolute-windows-path",
+        "line_sha256": "73ddeb1225f74acb329211b1b32e25f65067c6a53527e9f3dd580adba4070248"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/meta_review_template.md",
+        "line": 51,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5e712bfc929fa32befa79471d6d518cd33a1b0572fff110e57d324dd6a744313"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/meta_review_template.md",
+        "line": 54,
+        "rule": "absolute-windows-path",
+        "line_sha256": "14cffcf8625cae775331d29f4aca92363b59a7cff19f9c5b8511724291abcda6"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/meta_review_template.md",
+        "line": 107,
+        "rule": "absolute-windows-path",
+        "line_sha256": "813ba854a81684c5b3c5095d1acaf7022b199be2178ee81deed0284dba58cf91"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/ops/patrol-sentinel.cmd",
+        "line": 10,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6ac96353891bec45f1cc98f7636ff12f27908694a59889e6c82b08d9cd378bc5"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/ops/patrol-sentinel.cmd",
+        "line": 11,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b7c242f49bfabc144111bad26516cbd8f73a583d0950090ad1c62b84a74117f3"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/ops/patrol-sentinel.vbs",
+        "line": 2,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f874c845c078db387ad31f0e8483af6d77bb5d8d61d81ca0870f30fabe193d2d"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/ops/register-patrol-sentinel-task.ps1",
+        "line": 8,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5290428e5355f8452c88d02820355f10bb47ecdcf54e578a9e6a4425d9f2af1b"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/api.py",
+        "line": 86,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/api.py",
+        "line": 86,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/api.py",
+        "line": 88,
+        "rule": "private-network-address",
+        "line_sha256": "fdefb181ae8cd68e2519254584d4dd1b775d04ec4a54d7fdde4b320bce86a57e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/api.py",
+        "line": 90,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fac9d80205996bf7a561a587a92b9a177acbb8662ef8ef96db715ff203abcc82"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/api.py",
+        "line": 92,
+        "rule": "absolute-windows-path",
+        "line_sha256": "9f4d191e637220dc3b87ef616b32e714261796ff07c6eeff2f009b891ab227d4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/api.py",
+        "line": 94,
+        "rule": "absolute-windows-path",
+        "line_sha256": "3344d57a5a4931c0d596db980e0ead6f5cc6f412551bf18d3e4f0047cf765cb7"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/api.py",
+        "line": 98,
+        "rule": "absolute-windows-path",
+        "line_sha256": "eb0609544ae18e588029868a1a094bead70162f41df5fea826367470edabfe51"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/api.py",
+        "line": 220,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c4fbca08a56dac021d460ab4d0dc93c8fb64a8466cf387ddea14dc20725b2a2e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/api.py",
+        "line": 276,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7075600b94315fcc318b806cc9c208b20d634282853d53ef1ff397d90a31f372"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/api.py",
+        "line": 364,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a53efffd1bb9f59ffcea86c3bdaf0aefe1ce7b207edda51d583c339f4881d564"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/api.py",
+        "line": 374,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b5babd19d000cfd221052e4c4ac0897fa021fc9593f66c9a893373af3628514f"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/api.py",
+        "line": 1307,
+        "rule": "absolute-windows-path",
+        "line_sha256": "035b1a87b17fa37e321bdfa760d7fe7b54a8f6776b73022e5c92d2e9cde82aaf"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/appserver.py",
+        "line": 21,
+        "rule": "user-profile-reference",
+        "line_sha256": "6895cf5f53a18393aacf1d876d3dc90e99bfc4a89a8182e1afaaf150631982a4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/appserver.py",
+        "line": 49,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c6086073c1cdf32dcb4d50a863568434cccbb602c4efe5c5e1f264cdca4942eb"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/appserver.py",
+        "line": 49,
+        "rule": "user-profile-reference",
+        "line_sha256": "c6086073c1cdf32dcb4d50a863568434cccbb602c4efe5c5e1f264cdca4942eb"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/appserver.py",
+        "line": 50,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ff356d59e0809fc42ec09d034cdde27141172566a77779c8b7f3ec687144b226"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/appserver.py",
+        "line": 50,
+        "rule": "user-profile-reference",
+        "line_sha256": "ff356d59e0809fc42ec09d034cdde27141172566a77779c8b7f3ec687144b226"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/appserver.py",
+        "line": 78,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0d49f21723e7e2f7763757f8cc2fb585920bf453e25bae198bb65a69747170d4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 40,
+        "rule": "absolute-windows-path",
+        "line_sha256": "99847a021ededc06347de59f54a86331c15a2ce150e2150339443e52aeb6b8c4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 184,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 184,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 186,
+        "rule": "private-network-address",
+        "line_sha256": "fdefb181ae8cd68e2519254584d4dd1b775d04ec4a54d7fdde4b320bce86a57e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 187,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c8d953bceb3896217c686fca6241454d6f47efe9ef4366e5ee26152eb7ced91e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 188,
+        "rule": "absolute-windows-path",
+        "line_sha256": "13e4b5dd82e4fba6c9d7c3e633b80e8c7c224f83a62ce888daa1dd79b69b0f1d"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 189,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4c10891854036a6ea97d3fe6e5121c6e0c46296b32ba3ba13564dc25b6ebe20e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 203,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b84c02ad60ef75fcac2975473cd8e4cb0765a26cbd834743714abf727ce30e15"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1410,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a82b523b3248e15f82574250d3b129671a7ecb2fb1e28898085fe27ff8426556"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1426,
+        "rule": "absolute-windows-path",
+        "line_sha256": "01098f36607622fa3dd860f2c0434bedcb60e59697b5f4dabfe56fb768f9fcc6"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1444,
+        "rule": "absolute-windows-path",
+        "line_sha256": "43679caf5d92a6a606c17e36449c7ca697cdd9f319135f2951602ca3990b8cfb"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1462,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c48a13d5f2d61da87bd7011ccbc87c8bb7e899ca447149b49648c206fcf95cb4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1711,
+        "rule": "absolute-windows-path",
+        "line_sha256": "18c2e1a2447539ba5a4c8dcf4fe0a7732a3a952e27e5e8b96614ed7d7bc247a6"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1725,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6b153e5fdaba5779f9a8ebb33476cffa6ed9ccccb69d20524e6270ba155061d4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1755,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b05efe3e08f8e5694c9f53ce2bd4b78af669576ccd74cec2d9c37cf541946b02"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1774,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d3f06a17ac4eb4bbb7fc83d23d1da458ba31fd03ba07e56f9cd101d271e86076"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1784,
+        "rule": "absolute-windows-path",
+        "line_sha256": "da51ca26c9acff41215e62e90c6081bb63abbf012a4ed390251da72f998d2e92"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1912,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4579cdbd6d1a3ae70f62f12c740275504bd08a4f5b7a58d0ca4e14f87f9211af"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1925,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d97b254a008604219980e7e91fe7e9fbedaeb5482ee56c04c38ad3c92e08ec5e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1932,
+        "rule": "absolute-windows-path",
+        "line_sha256": "065e69440990b369df701a08b16258c9303410570e6a39e61a7dd8d559c6ab0b"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1935,
+        "rule": "absolute-windows-path",
+        "line_sha256": "646b50af6faea03162518d12d14191b6013ded65b9fe5e2d2df5d39a6d77a72a"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/dispatch_mode.py",
+        "line": 21,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a70d4361c63184aa153af0b122fdedbdc25121df2307c935c3bc98ca4111a4e7"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/gc.py",
+        "line": 35,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/gc.py",
+        "line": 35,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/gc.py",
+        "line": 37,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a70d4361c63184aa153af0b122fdedbdc25121df2307c935c3bc98ca4111a4e7"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/gc.py",
+        "line": 46,
+        "rule": "private-network-address",
+        "line_sha256": "e4d3dcdeb72bf45bb05e834f506ba0311b6c89c9b3d6c630102770ac7ab245b5"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/hud.py",
+        "line": 101,
+        "rule": "absolute-windows-path",
+        "line_sha256": "abb082d49495dbce4593a79b01f103a65ec0c3bcf97ce0093ab6aa413fba6f61"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/hud.py",
+        "line": 102,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6a6d07d9bf42936595043e5a1f29d14adc2f6d2ee3ec1ecad52fdc20aeef0ba7"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/hud.py",
+        "line": 103,
+        "rule": "absolute-windows-path",
+        "line_sha256": "dead74e5c2bb443e766e4b408a033b09ab8be8c6111e4373ee2966f7e45d443c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/hud.py",
+        "line": 104,
+        "rule": "absolute-windows-path",
+        "line_sha256": "508d3eb9405caec86c017278519daf27c7db917f41f828870fb7cf6eff60122f"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 43,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2f93fb2c38a27e7cf0c6a676e63c05306cf399a7be6b0f84bcb11607880fe156"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 44,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5d9bb07ad49b1b42c071a5727827f81f7c57d22a75b1390bb73f9e1f917c9e1c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 45,
+        "rule": "absolute-windows-path",
+        "line_sha256": "42434c361caf323ac2d3e44812ed065f1c908d67faa659c50526e7ea0fe1fff5"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 46,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2845c205186ca951f1f6629720ec71c5e4711bfa0aaeb135687088f8f94a31eb"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 47,
+        "rule": "absolute-windows-path",
+        "line_sha256": "187bb9f42342215c16cbdfd65b2ac52f2688cda21ca2549182f62eb2de917dc3"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 47,
+        "rule": "private-network-address",
+        "line_sha256": "187bb9f42342215c16cbdfd65b2ac52f2688cda21ca2549182f62eb2de917dc3"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 48,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fddb8f439667306d3706affde3f528b84fd4d9bfa8fa099ca74a3931d8f4e4ba"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 48,
+        "rule": "private-network-address",
+        "line_sha256": "fddb8f439667306d3706affde3f528b84fd4d9bfa8fa099ca74a3931d8f4e4ba"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 49,
+        "rule": "absolute-windows-path",
+        "line_sha256": "87c7b8ca63e133c0afbfadfbb578fc21c837ac955182898e014aefa6d9e7d3f4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 88,
+        "rule": "absolute-windows-path",
+        "line_sha256": "468c26611ab04a08f6818e0240613c63b52e8d32e6d1cee4a0da9215588f4471"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 89,
+        "rule": "absolute-windows-path",
+        "line_sha256": "860a44354eae0374f2fb53c68a8ee1058fb362f2637c83d1a714730854b7c06c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 90,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a88425048a657cbe78389b7837930252d062cb75983e368bd1f9b161bcb2f74b"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 91,
+        "rule": "absolute-windows-path",
+        "line_sha256": "67592c50a86517e10c3c8ab6b596d1f38a43d1060d796cf6aedd5e2daea1370c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 299,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6573b3ff92cfef3d6f6d326673dd63f11c0064b1692b90d9cc67e635b11c80d4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 327,
+        "rule": "private-network-address",
+        "line_sha256": "362a6291570123cab67c27ecb80fdc296b46e61b976b9fd0d8bcff439b21ee12"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 579,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b871251cf413e544b64de41fd553f050a3e7cacdf0c8ade7d87603cd373de834"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/huddata.py",
+        "line": 579,
+        "rule": "user-profile-reference",
+        "line_sha256": "b871251cf413e544b64de41fd553f050a3e7cacdf0c8ade7d87603cd373de834"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 354,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7e26b7348fc717beba09486f429e098a9057ad9672c9456a56a7ce3337256337"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 903,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 903,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 912,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c4fbca08a56dac021d460ab4d0dc93c8fb64a8466cf387ddea14dc20725b2a2e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 913,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2f93fb2c38a27e7cf0c6a676e63c05306cf399a7be6b0f84bcb11607880fe156"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 914,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5891c5179058bfda01b17c33dfe1e80cdbc3a03f4c74fa96c14ef0bcaa9eb6fd"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 915,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a6094b8c9aabbb9e82692c83c8e0a93d8bc05a0710f2e50f48ab4f8d58f22efc"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 922,
+        "rule": "absolute-windows-path",
+        "line_sha256": "8d0ac954413fc8e22f0f0f50a199548c85c476710c16d2f985f0a76c96298c7c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 923,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fc2a7d47b79fa507ffaf37b69b8bff2160f97719a60056e7bc86e289a03d12d1"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 926,
+        "rule": "absolute-windows-path",
+        "line_sha256": "bd446339988a36512cef386f7fa7a365b18ada89ee336b3c893898fb6211098c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 931,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f4dd2deaa049ba076210aec04d2dacb6c5613ff56b885e2b67b9f4c0084865d7"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 1161,
+        "rule": "private-network-address",
+        "line_sha256": "f826666ea37e1d622a5638bafe5f6da0fce4461cdddf626b54ebcdcc727874bc"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 1165,
+        "rule": "credential-assignment",
+        "line_sha256": "cdfeae172fde5014d81ff7dd8af8234e881cd7be9c9733aa475f898ecca5277b"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 8280,
+        "rule": "absolute-windows-path",
+        "line_sha256": "33aaf42045732f7881e32ca1ff4ac9e83f74c7132709ee88bacec05c46803658"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/precheck.py",
+        "line": 117,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/precheck.py",
+        "line": 117,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/precheck.py",
+        "line": 119,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c4fbca08a56dac021d460ab4d0dc93c8fb64a8466cf387ddea14dc20725b2a2e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/precheck.py",
+        "line": 120,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2f93fb2c38a27e7cf0c6a676e63c05306cf399a7be6b0f84bcb11607880fe156"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/precheck.py",
+        "line": 123,
+        "rule": "absolute-windows-path",
+        "line_sha256": "bd446339988a36512cef386f7fa7a365b18ada89ee336b3c893898fb6211098c"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/precheck.py",
+        "line": 257,
+        "rule": "private-network-address",
+        "line_sha256": "e4d3dcdeb72bf45bb05e834f506ba0311b6c89c9b3d6c630102770ac7ab245b5"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/precheck.py",
+        "line": 690,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d5b35ccc9ba1b50d8be9c8c6e5a7f5c45180481c40b35cf9482959bd8f077295"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/precheck.py",
+        "line": 1269,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f092603c06d92879b7b78b3eb1c19c4378ca7431341e570cdc4d1f0d684abf80"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_state.py",
+        "line": 67,
+        "rule": "absolute-windows-path",
+        "line_sha256": "e8eb9bbc982d65c50f7958cd28e957fd6ecab61ed29bcab98010f8a6875b02fc"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_state.py",
+        "line": 143,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4b2ac2ba2a220ccbf285409a84ac0dfd5934fba016a6fe1ed87386f1fd010ff1"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_state.py",
+        "line": 143,
+        "rule": "user-profile-reference",
+        "line_sha256": "4b2ac2ba2a220ccbf285409a84ac0dfd5934fba016a6fe1ed87386f1fd010ff1"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_state.py",
+        "line": 409,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ebd99cc6e6cfceb6f73693d2ac8c5b142f0bbaace7aae920cdd972721cdd4e44"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_state.py",
+        "line": 485,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d8bb923dae2b4b88dc5a19b1c3cdacb2dd1840cdc50a439d7e250a653f8d4de8"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_state.py",
+        "line": 488,
+        "rule": "absolute-windows-path",
+        "line_sha256": "9c4f13faccdab2f4e56a10947569567a0fe44ecab7282ebf22a9ce91a4d1395f"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_state.py",
+        "line": 493,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f282e2c7379d78092f98dd77da7e0a5628b2464e18fbd5feb41dce1f60cd66cd"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_state.py",
+        "line": 494,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7173113ce4c6598a55428c08dba7ff9831187dd288835792ced418eb306e1ad1"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_usage.py",
+        "line": 5,
+        "rule": "user-profile-reference",
+        "line_sha256": "42d1de9fe10a4f5d2c6e741534f673762bdd769ce5c9cf8ec5b3ea6f8eb1193f"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_usage.py",
+        "line": 11,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0a72ad03439f865268b4153372f45cbde5d673f04d974d6d706dec66b3993ac5"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_usage.py",
+        "line": 49,
+        "rule": "absolute-windows-path",
+        "line_sha256": "36be9772017b8de8f6e5f1d879a3efc61dccc10b602145915976fdd8382dc235"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_usage.py",
+        "line": 51,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d65ed4d52ea428cae1d5cf5fff5dd5205a1b32694d11a51b41eaf22f58ceae20"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_usage.py",
+        "line": 53,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ad4dcde1d00ec9b4423f214f448554516a01bca5caa71c6b96069c1bdf86d9e5"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_usage.py",
+        "line": 469,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4b95b99592ff278668e519a656061043b12906518959df7666c6d527f5bcc73a"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_usage.py",
+        "line": 470,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ed0c29182515b08ceb21dc887ff0fc37737253391ce62cbc7bd2f6cad5a97c71"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_usage.py",
+        "line": 471,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1b8de5c90024abe3beee4cac61cca9aa455ab4f6631dbbcb38cba874c749edb8"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/quota_usage.py",
+        "line": 544,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7f760d207e3f4760282570ec841467be62e21f516e941120ea255001a4d47287"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/rebuild_runs.py",
+        "line": 8,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0fdabd62d2c6ee5b38552ef63ebbc2d03c6fad03b7ec09beace0059e14289783"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/rebuild_runs.py",
+        "line": 32,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/rebuild_runs.py",
+        "line": 32,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/rebuild_runs.py",
+        "line": 34,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c4fbca08a56dac021d460ab4d0dc93c8fb64a8466cf387ddea14dc20725b2a2e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/rebuild_runs.py",
+        "line": 35,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a70d4361c63184aa153af0b122fdedbdc25121df2307c935c3bc98ca4111a4e7"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/rebuild_runs.py",
+        "line": 44,
+        "rule": "private-network-address",
+        "line_sha256": "e4d3dcdeb72bf45bb05e834f506ba0311b6c89c9b3d6c630102770ac7ab245b5"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 106,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 106,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 108,
+        "rule": "absolute-windows-path",
+        "line_sha256": "060e2b0e614771703c55863dc6acd0364c34c7944a8596be082d6e23836f9518"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 108,
+        "rule": "private-network-address",
+        "line_sha256": "060e2b0e614771703c55863dc6acd0364c34c7944a8596be082d6e23836f9518"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 109,
+        "rule": "absolute-windows-path",
+        "line_sha256": "783688a7e43f58007f13ec66e8d3c6d89a87d99b02143047e81b49eef435ceb5"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 110,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c6086073c1cdf32dcb4d50a863568434cccbb602c4efe5c5e1f264cdca4942eb"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 110,
+        "rule": "user-profile-reference",
+        "line_sha256": "c6086073c1cdf32dcb4d50a863568434cccbb602c4efe5c5e1f264cdca4942eb"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 111,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ff356d59e0809fc42ec09d034cdde27141172566a77779c8b7f3ec687144b226"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 111,
+        "rule": "user-profile-reference",
+        "line_sha256": "ff356d59e0809fc42ec09d034cdde27141172566a77779c8b7f3ec687144b226"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 114,
+        "rule": "user-profile-reference",
+        "line_sha256": "47212599c3e25d9e913ab6b843f2861b53482afde421a2f278b47b1651e2d607"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 117,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a70d4361c63184aa153af0b122fdedbdc25121df2307c935c3bc98ca4111a4e7"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 341,
+        "rule": "private-network-address",
+        "line_sha256": "e4d3dcdeb72bf45bb05e834f506ba0311b6c89c9b3d6c630102770ac7ab245b5"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 407,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1be8c134403ec7358a44e93aa28d3d0b7b8778aad81544ba84e2ee7d848cb900"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 410,
+        "rule": "absolute-windows-path",
+        "line_sha256": "64aec7b02e6c5449b8b48eae045a7bfd27918892344abd31d9c7f1abb89fff4a"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 411,
+        "rule": "absolute-windows-path",
+        "line_sha256": "98ef6326bcce5882ac4fb4455c24f3eae65169322c8ffb1137ed519bb74ea52d"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 411,
+        "rule": "private-network-address",
+        "line_sha256": "98ef6326bcce5882ac4fb4455c24f3eae65169322c8ffb1137ed519bb74ea52d"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 421,
+        "rule": "absolute-windows-path",
+        "line_sha256": "26a5d664737669a02e5e205df80da3cd8c5ad73be02df66cf88ba0bc2b4c0e1a"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 422,
+        "rule": "absolute-windows-path",
+        "line_sha256": "99b932bab4c889716175d94c5aa18680e2b118d5e2d7640493dad5666eabb0e4"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 436,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0139f7e18c1a9e875255be8fde6df09073b63322123ef132419158fcee23970f"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 1209,
+        "rule": "absolute-windows-path",
+        "line_sha256": "609b9ed2dd069e456d33069791edb44f94ce963e0a2c0e60cab3d90f2d465165"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 1499,
+        "rule": "absolute-windows-path",
+        "line_sha256": "cb90b893767c8a0af5754dd58c585c18a35589ecb311e48e7179b7b23eac169e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 1862,
+        "rule": "absolute-windows-path",
+        "line_sha256": "43c78b9919fe7936a25e1948ca76dd3473ab4dc30a20ade71e241a10c4020067"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 1968,
+        "rule": "absolute-windows-path",
+        "line_sha256": "481ac868cb9c0ce59200c5638441280bb41ba070d2e4316cd481753299c6a40f"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/spawn.py",
+        "line": 2097,
+        "rule": "absolute-windows-path",
+        "line_sha256": "e8a057536bee80036b02b4026af703d97c8f5b79b86ec664f2beab94adff31ed"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "site.example.json",
+        "line": 5,
+        "rule": "absolute-windows-path",
+        "line_sha256": "e2569b1dcc3c00e816a02bd1f28fb052603e23eb70bc3c40684433607e361486"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "site.example.json",
+        "line": 5,
+        "rule": "private-network-address",
+        "line_sha256": "e2569b1dcc3c00e816a02bd1f28fb052603e23eb70bc3c40684433607e361486"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "site.example.json",
+        "line": 9,
+        "rule": "absolute-windows-path",
+        "line_sha256": "77cf96867a5dff0c97f1458f3924d38dcc4fd13889a0f68b7ffef4f0ca681e15"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "site.example.json",
+        "line": 10,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6dae510e2df5c26a6f6071a5d2593da3f878f4af3fea48d040970dc7e4eabde5"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "site.example.json",
+        "line": 11,
+        "rule": "absolute-windows-path",
+        "line_sha256": "86a0e0c8dc4fc41cb14757ec17d2939f5b322adf5165017ed469a5648418d72e"
+      },
+      {
+        "source": "zip-unpacked",
+        "path": "site.example.json",
+        "line": 12,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d7ddfdc819876c2e8d5c740c551379f547f6142eeefb9e3b7fcdb8119142915d"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 4,
+        "rule": "user-profile-reference",
+        "line_sha256": "67c31a7f3588b66ff069727a0059c678c0a9e4282080f25bb56add722264cf4e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 9,
+        "rule": "absolute-windows-path",
+        "line_sha256": "410130ee7db12ce5a1328ad8e1fa46e7cda3dd095b4ad80a54aa1cb36e30606c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 10,
+        "rule": "user-profile-reference",
+        "line_sha256": "3c2f332b7e15438269de00b0a98549060df5538a84d8ea3266b7132eea0da3b5"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 12,
+        "rule": "user-profile-reference",
+        "line_sha256": "35e8fd20c345df465b5e58b658ccdb833316e9f9bed6e0a3d14b68e8aa6f84a4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 24,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4e4f0c539d73c0b6073c32cb5663725431791bbf96cf023161ef2d2d103c8e6d"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 24,
+        "rule": "user-profile-reference",
+        "line_sha256": "4e4f0c539d73c0b6073c32cb5663725431791bbf96cf023161ef2d2d103c8e6d"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 76,
+        "rule": "absolute-windows-path",
+        "line_sha256": "3bd87fc4cee518c3e3185102bc049b062049f48139af49f478d0ec36871b9948"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 93,
+        "rule": "absolute-windows-path",
+        "line_sha256": "9786be013d1307a36211322b88280af4241fe747cfd670e2872f876b5347a86d"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 104,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d3a830f336ef7f36fab777f48dae28f88b45dc588ff43aa3b14ba393f2097bf9"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 128,
+        "rule": "absolute-windows-path",
+        "line_sha256": "bcc40636f094a2e282006268cae273b8182f61d743c51b6c96364cc94f0b857b"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 133,
+        "rule": "absolute-windows-path",
+        "line_sha256": "22a97813ee33cda12298311559930afa1654fc120aca1ba9429f8fc27bfc2478"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 137,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a1881ba74744f568926c43592cfee438155f8774d77d18cc9cee819a66fa5ef1"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 141,
+        "rule": "user-profile-reference",
+        "line_sha256": "97cdbe2565b8a6b2442e5a135e6262ac433cea92d5aef93086144a2d7d8a796e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 371,
+        "rule": "absolute-windows-path",
+        "line_sha256": "65f3367c278516ffe31a0c1d9a5082fb1a21dee74a0dc1e11f16347b713c0a53"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 371,
+        "rule": "private-network-address",
+        "line_sha256": "65f3367c278516ffe31a0c1d9a5082fb1a21dee74a0dc1e11f16347b713c0a53"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 372,
+        "rule": "absolute-windows-path",
+        "line_sha256": "cd9968c7c765332868b8534f263c6b1222daa24e40a712c50e2acc4d610c082e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 372,
+        "rule": "private-network-address",
+        "line_sha256": "cd9968c7c765332868b8534f263c6b1222daa24e40a712c50e2acc4d610c082e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 375,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c7e0129871b3d52cf90632a3346542004f58de031160b8cb4cc8392ba1138dcc"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 376,
+        "rule": "absolute-windows-path",
+        "line_sha256": "22e6ab5258b7a1e43f2063b4f378fd5fef2c96f811c3ca4a8aa97c738d090d43"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 377,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f6e34dd162199f1d9d12cbdc5c24291f1ac57cd30f235a9bd681b0e6b39947fe"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 378,
+        "rule": "absolute-windows-path",
+        "line_sha256": "19c33a7bd3850c76d7bb324ac200f700492ca86c58208a01311c6656121f9ff8"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 379,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d01a3a647f98e7656c51af05baca75fd0582a3e645a87c693776ba196a5aeeee"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 380,
+        "rule": "absolute-windows-path",
+        "line_sha256": "635d40bc5130f5fb1715ecf4e7f712a317da3252e34372ee37525e972fe05695"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 388,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ec88db68d3ec2d2e9bed725da1deb11153715f326d40ffd1efe9afb42bf72fef"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 405,
+        "rule": "absolute-windows-path",
+        "line_sha256": "3328a9074153c06f29696b7572c6ae15baa1d5fa244f22d67a76d26f4c76e3b5"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 407,
+        "rule": "absolute-windows-path",
+        "line_sha256": "213acdaa4345c3f9082c3b709a888bfb70747986002dcdf002755b8bc8a6c81a"
+      },
+      {
+        "source": "installed-tree",
+        "path": "anyinit.py",
+        "line": 426,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fb337184413ee596e92c8cad6b3a46136a8ca42279d4717954b3ea01c71c2bb1"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 45,
+        "rule": "absolute-windows-path",
+        "line_sha256": "682cdb90e5f4d9389c9afddf7bd645ab86f23744d91d78d5c7fc942aeeab179a"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 45,
+        "rule": "private-network-address",
+        "line_sha256": "682cdb90e5f4d9389c9afddf7bd645ab86f23744d91d78d5c7fc942aeeab179a"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 46,
+        "rule": "private-network-address",
+        "line_sha256": "ff39c65cd50de1813e2a19d8e188565cbee65d30443a27c77aaa9754db5b08df"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 49,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1e7fcfa889a60aa7f2bd231a052faddc32f932b163189decfc93e5a5fa1ddb78"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 50,
+        "rule": "absolute-windows-path",
+        "line_sha256": "853d8fbb306e9d76ef406a4bea950c41730a461774379f338fef5a715291fbab"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 51,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b637223771ce49c771c23f1845dd0ef5f8fd068909ba03ccff7f2a4b56b56dd3"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 51,
+        "rule": "user-profile-reference",
+        "line_sha256": "b637223771ce49c771c23f1845dd0ef5f8fd068909ba03ccff7f2a4b56b56dd3"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 52,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5e4a7ce20f06507e99b3c053cd0d8bfc7979e2e02ca17311e639fb4952c27118"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 52,
+        "rule": "user-profile-reference",
+        "line_sha256": "5e4a7ce20f06507e99b3c053cd0d8bfc7979e2e02ca17311e639fb4952c27118"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 54,
+        "rule": "absolute-windows-path",
+        "line_sha256": "58a898be715ee42d95cc130486c1ec2e7962e9854e30c48ad95fe1a0b9d537c4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 55,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ad550282381bc169db7eeb70b95848e6c41af180c26493adaab2d648a324cc49"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 62,
+        "rule": "private-network-address",
+        "line_sha256": "ed6c0a36a76762f795e731ea574a6f3e703c763cbd6509ea5d42d43e1691ee65"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 132,
+        "rule": "absolute-windows-path",
+        "line_sha256": "df32a84acffe7422c19dcbd883af334d7de759fc8b4c6c7a5aa66a7c3fd7b1ae"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 144,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2fca82b8015a32fefea9ce871fe644371f525f302b27630ddf4a560f5d6a104f"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 171,
+        "rule": "absolute-windows-path",
+        "line_sha256": "8d30ce4a4979d096d94e3057fe251042eca0c083450f66bbcd99baa98fa2fce9"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 172,
+        "rule": "absolute-windows-path",
+        "line_sha256": "da2e8e71cbc8a93d4aab75bfd2c28ee61a1a88b932d3adc99abb1a1bf0cf9c26"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 198,
+        "rule": "absolute-windows-path",
+        "line_sha256": "91a320db5638296c4642e35efb5c8440d31afa44a2804af9335bdf5f139aeef3"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 221,
+        "rule": "absolute-windows-path",
+        "line_sha256": "477e3f960137a862ed8cce3e7cb790002624ff472ac51ee26b62efbed9fbc5f4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 229,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ee3dce3317d1e742a2e3dbf404e5f4a99dd618aa63b0300c16a0de4f734f4681"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 501,
+        "rule": "absolute-windows-path",
+        "line_sha256": "984404581c665a675408e6b4e379de24ba4e4c74e8838a020b116d1badc9111e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 504,
+        "rule": "absolute-windows-path",
+        "line_sha256": "bac057d4e4a561784c72413864b7b8e9e869aab78ad351890b8fd40d418a51c4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 505,
+        "rule": "absolute-windows-path",
+        "line_sha256": "37a404f2704bb37f1354b248b31e6847aae21ad13530369ce462e79a74a63f38"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 506,
+        "rule": "absolute-windows-path",
+        "line_sha256": "e2078f764089c96f8a0277272607706eb61a9a6e1d26ebc272c20e70b68b2a89"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 506,
+        "rule": "user-profile-reference",
+        "line_sha256": "e2078f764089c96f8a0277272607706eb61a9a6e1d26ebc272c20e70b68b2a89"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 507,
+        "rule": "absolute-windows-path",
+        "line_sha256": "3be33cfd8ef6bc620dd170a98908fdf92c4a2de7e33ae793a7455236f86e319c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 507,
+        "rule": "user-profile-reference",
+        "line_sha256": "3be33cfd8ef6bc620dd170a98908fdf92c4a2de7e33ae793a7455236f86e319c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 524,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2329cd3f68003cf7c4250960ba254e42c0f33a51321cd144a260e1df28598092"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 524,
+        "rule": "private-network-address",
+        "line_sha256": "2329cd3f68003cf7c4250960ba254e42c0f33a51321cd144a260e1df28598092"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 526,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7ed1128be2259368992464ca3e3653699ddefa17439ab2e8482adb939421b69a"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 526,
+        "rule": "private-network-address",
+        "line_sha256": "7ed1128be2259368992464ca3e3653699ddefa17439ab2e8482adb939421b69a"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 527,
+        "rule": "absolute-windows-path",
+        "line_sha256": "98b6332132cb3bcafb7a8cf72e591ae988d1be03d40545dc16b2b70f993c3fd3"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 528,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0427166e2e4ea381f0ce0c9da2fe4c1b71a85cbce0cc853f348bcf37d8c31589"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 529,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a21bf027d924bf894e51f9e897d56ab0e13dd728a3bcccd4654175a2f30aee35"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 530,
+        "rule": "absolute-windows-path",
+        "line_sha256": "46b63da77463855c3234aded2c04247d191045ea7a4e46e5909e70d5c2a0de27"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 531,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c8afca1acaa09d2b93b8bb4d425d657e8bb79e938ccc059f5549e96dbdb36136"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 532,
+        "rule": "private-network-address",
+        "line_sha256": "ed3b2babab05f1d8d4db96359c0a14a6d8809e51a847b8e881015df6a72e88b4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 538,
+        "rule": "absolute-windows-path",
+        "line_sha256": "34779974caa7327ba5a254f027ed16e1667261c11e1093d9297a6942a9c8658a"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 540,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fed82fd332985d71472b3a23887aca5673dba93abd8c04169a5190696e04e658"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 541,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f023a2c04015e9b5f3d5b089c491cbe9d13af231ab67e1bb2d9f833bd8d0d11c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 542,
+        "rule": "absolute-windows-path",
+        "line_sha256": "cd7497f332d7b7062645d1f0bbd226e5d10ba88bc3b88afc722cf80223a79e10"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 543,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b4ffd4272c1026b74da339e85b0202b1ee139456d6e1b5002e6d8566a1661e6e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 544,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ef445d7a13f31e3c47e106e0a485a340662a0767e22eaf5323d5b2ca50e314a8"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 544,
+        "rule": "user-profile-reference",
+        "line_sha256": "ef445d7a13f31e3c47e106e0a485a340662a0767e22eaf5323d5b2ca50e314a8"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 548,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1479a7994e91ab0db6f4a4778a5a35e176db3150ae13ec8cf6eecbea63241794"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 611,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c839a3bb2594d723edc6dacd100310102d6f50c211aee5c9f98cba41be7f2712"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 611,
+        "rule": "private-network-address",
+        "line_sha256": "c839a3bb2594d723edc6dacd100310102d6f50c211aee5c9f98cba41be7f2712"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 621,
+        "rule": "private-network-address",
+        "line_sha256": "ab974739b40d65ec245b4d3f144ea35a738fc2bf0dcc500761547742341d3d5c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 628,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b74b9f0cb36795ba6c688d7a4a3f54a38a52185ea348b4eaceecff917865306c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 629,
+        "rule": "absolute-windows-path",
+        "line_sha256": "bac47eb745d647fe749a971b80ba973ab1cb54c081c93f1f99e5fe393e8ef606"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 629,
+        "rule": "private-network-address",
+        "line_sha256": "bac47eb745d647fe749a971b80ba973ab1cb54c081c93f1f99e5fe393e8ef606"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 632,
+        "rule": "absolute-windows-path",
+        "line_sha256": "10cf089f4227774b6829187da92016ccf56239fb62eda7f56d5eb123d2d1d4cd"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 647,
+        "rule": "absolute-windows-path",
+        "line_sha256": "df07beb214ae9c6e9063420f3dce56e7a4c86b1a4492caebd9ef7f418bd19f33"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 655,
+        "rule": "absolute-windows-path",
+        "line_sha256": "36b4cbad93f5543a8d7db478b28ea4e3d66477d0da133c983d1174b12a5062eb"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 656,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5507c78f0613a2295cde502b0ffa7d1f3723f3e259e9aeba6d6ab5ff722617dc"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 658,
+        "rule": "absolute-windows-path",
+        "line_sha256": "28bd0245b090cf56285ea37288ca5e5c7035002c12d059a0e54f2984bbafca29"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 659,
+        "rule": "absolute-windows-path",
+        "line_sha256": "08eff3c93368e24b164a9e6d8e70fb889ecd126059664896ad773f13923fcc9c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 664,
+        "rule": "absolute-windows-path",
+        "line_sha256": "eb6ae19b9130dd94ac741321676a49688443b836a4907b5e83875bb919816843"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 679,
+        "rule": "absolute-windows-path",
+        "line_sha256": "78978abae77915c73a816680a42735f340aca2d7a14e6c337be4009ca8aedcb2"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 681,
+        "rule": "absolute-windows-path",
+        "line_sha256": "16430c7bf43fb688be22f13d3fc69d9d8dc5776a0f3940bed26a0ec5dd0f4000"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/adapt.py",
+        "line": 715,
+        "rule": "absolute-windows-path",
+        "line_sha256": "753550a849815c35f4eb7f4b761198b2ae18d2533531a884e59857b6e80ed986"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 46,
+        "rule": "absolute-windows-path",
+        "line_sha256": "338ed5509e0e5c4fec4b468d0fc0db3b9daf4ff690425c43a0e8968f26a162aa"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 84,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d3a830f336ef7f36fab777f48dae28f88b45dc588ff43aa3b14ba393f2097bf9"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 129,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ab1ac50a30913d3e6c3e1859d137002025900877401b214628e16e2c2a13ff59"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 142,
+        "rule": "user-profile-reference",
+        "line_sha256": "4ca77dfe83a4b15f7319e3c1f8d0d7836791f9a9cd7b47bc2dd7a1c85df89e75"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 308,
+        "rule": "absolute-windows-path",
+        "line_sha256": "06b82a4ad7789507e953af7ea676c0ebda8a11b9e62a7174a7dce3fb41fac5ef"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 309,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1ddff8d65b36bacc41f400242234f427fc2e8a1e8e446f8d181f8e30a414f3a6"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 382,
+        "rule": "absolute-windows-path",
+        "line_sha256": "06b82a4ad7789507e953af7ea676c0ebda8a11b9e62a7174a7dce3fb41fac5ef"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 417,
+        "rule": "absolute-windows-path",
+        "line_sha256": "06b82a4ad7789507e953af7ea676c0ebda8a11b9e62a7174a7dce3fb41fac5ef"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 465,
+        "rule": "absolute-windows-path",
+        "line_sha256": "06b82a4ad7789507e953af7ea676c0ebda8a11b9e62a7174a7dce3fb41fac5ef"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 638,
+        "rule": "absolute-windows-path",
+        "line_sha256": "db79bf678eb65fb58f9fb3d79571967868f7ff44f7bd6c759e6cf638cb8db4c9"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 638,
+        "rule": "uri-userinfo",
+        "line_sha256": "db79bf678eb65fb58f9fb3d79571967868f7ff44f7bd6c759e6cf638cb8db4c9"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 639,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5226a6939d175e77c87316c35b85f8695e4558ef3d34a5c11dec511feee121d6"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 646,
+        "rule": "absolute-windows-path",
+        "line_sha256": "47d86121d5dd1f99b1ed736910584da478b40e61bea093bd6049f6cbf307a6f5"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 648,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d7d90541c8079e6306f3aaaa92d53f4f801b004d417650ce016cbc6d378e41e8"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 651,
+        "rule": "absolute-windows-path",
+        "line_sha256": "446702a115e4a43a714c77ec288bab7b981ca531ef6ea1deadae6dc631021d18"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 653,
+        "rule": "absolute-windows-path",
+        "line_sha256": "852a7688f4847a9fc1f9cb40c1ed143c9f0c16d0df28dbd3776b4be60e7ee65f"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 656,
+        "rule": "absolute-windows-path",
+        "line_sha256": "322cc5180708bdd515be1126f5ca9ab2b7118c952c6b6f1dc658f9dc16b40885"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 659,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a8af704461017600fb2a11795ee666de88799cc70cb5b0a45beee68c60b6fb23"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 660,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b95646d8571ef88a014db482bccd3bd41bb6393b570576391691ea753dd6be62"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 661,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1a1b35d44cd723a0baf78cdca82d220e28dc2ad89ba55d0169793f7602d984b0"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 690,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fb38e65ef0d6455170df7cd6a17fc2e7d15ac1aa4465acafd880fd4e443559ef"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 713,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fdf1fcc0c2bef0c3944f6d0abcf60c13983ed6c7f0bbca65892578de831ab627"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 724,
+        "rule": "absolute-windows-path",
+        "line_sha256": "cb408a5528c9916e96e9634444650ff1f120a8c0808432d3fd4dfa68a1999738"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 728,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2bbfd289422e3ccdb2002f44c3c43e23ff493fd1a1208efd46ae2bd959941294"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/machine-ops/patrol-gate.cmd",
+        "line": 5,
+        "rule": "absolute-windows-path",
+        "line_sha256": "491117612a04e4055b074beae59b7d0b64a724faf7f41d9e93b325cba1f6ee2e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/machine-ops/patrol-gate.cmd",
+        "line": 6,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f650ec51a2776578fb3ff47fb3f06df236d9db49524986b4482e84b69b753723"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/machine-ops/patrol-gate.cmd",
+        "line": 7,
+        "rule": "absolute-windows-path",
+        "line_sha256": "753d6f708d6521de1ed5206ef317adcf92df6082d1346849fe8ee78c0b357d5d"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/machine-ops/patrol-gate.vbs",
+        "line": 2,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4161550a0e7456b0098eee844e94cde62da81e9f6d7f5bac8949e6c4556c0b30"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/meta_review_template.md",
+        "line": 27,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f1f3a585c085ceecffa5ffb2223a706c01d58e8b40c6aa7376be8255c006f736"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/meta_review_template.md",
+        "line": 29,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c6bb3ef203ac4dc9ab465283c60985b6002b63e8ef59f4eab713ef293812ef23"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/meta_review_template.md",
+        "line": 30,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7b7e0181e9d8ebe3bd65ca9d81e8b7fa188d46ff45e37dc2f3386d057a8f9ce3"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/meta_review_template.md",
+        "line": 37,
+        "rule": "absolute-windows-path",
+        "line_sha256": "73ddeb1225f74acb329211b1b32e25f65067c6a53527e9f3dd580adba4070248"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/meta_review_template.md",
+        "line": 51,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5e712bfc929fa32befa79471d6d518cd33a1b0572fff110e57d324dd6a744313"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/meta_review_template.md",
+        "line": 54,
+        "rule": "absolute-windows-path",
+        "line_sha256": "14cffcf8625cae775331d29f4aca92363b59a7cff19f9c5b8511724291abcda6"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/meta_review_template.md",
+        "line": 107,
+        "rule": "absolute-windows-path",
+        "line_sha256": "813ba854a81684c5b3c5095d1acaf7022b199be2178ee81deed0284dba58cf91"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/ops/patrol-sentinel.cmd",
+        "line": 10,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6ac96353891bec45f1cc98f7636ff12f27908694a59889e6c82b08d9cd378bc5"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/ops/patrol-sentinel.cmd",
+        "line": 11,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b7c242f49bfabc144111bad26516cbd8f73a583d0950090ad1c62b84a74117f3"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/ops/patrol-sentinel.vbs",
+        "line": 2,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f874c845c078db387ad31f0e8483af6d77bb5d8d61d81ca0870f30fabe193d2d"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/ops/register-patrol-sentinel-task.ps1",
+        "line": 8,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5290428e5355f8452c88d02820355f10bb47ecdcf54e578a9e6a4425d9f2af1b"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/api.py",
+        "line": 86,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/api.py",
+        "line": 86,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/api.py",
+        "line": 88,
+        "rule": "private-network-address",
+        "line_sha256": "fdefb181ae8cd68e2519254584d4dd1b775d04ec4a54d7fdde4b320bce86a57e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/api.py",
+        "line": 90,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fac9d80205996bf7a561a587a92b9a177acbb8662ef8ef96db715ff203abcc82"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/api.py",
+        "line": 92,
+        "rule": "absolute-windows-path",
+        "line_sha256": "9f4d191e637220dc3b87ef616b32e714261796ff07c6eeff2f009b891ab227d4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/api.py",
+        "line": 94,
+        "rule": "absolute-windows-path",
+        "line_sha256": "3344d57a5a4931c0d596db980e0ead6f5cc6f412551bf18d3e4f0047cf765cb7"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/api.py",
+        "line": 98,
+        "rule": "absolute-windows-path",
+        "line_sha256": "eb0609544ae18e588029868a1a094bead70162f41df5fea826367470edabfe51"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/api.py",
+        "line": 220,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c4fbca08a56dac021d460ab4d0dc93c8fb64a8466cf387ddea14dc20725b2a2e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/api.py",
+        "line": 276,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7075600b94315fcc318b806cc9c208b20d634282853d53ef1ff397d90a31f372"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/api.py",
+        "line": 364,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a53efffd1bb9f59ffcea86c3bdaf0aefe1ce7b207edda51d583c339f4881d564"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/api.py",
+        "line": 374,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b5babd19d000cfd221052e4c4ac0897fa021fc9593f66c9a893373af3628514f"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/api.py",
+        "line": 1307,
+        "rule": "absolute-windows-path",
+        "line_sha256": "035b1a87b17fa37e321bdfa760d7fe7b54a8f6776b73022e5c92d2e9cde82aaf"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/appserver.py",
+        "line": 21,
+        "rule": "user-profile-reference",
+        "line_sha256": "6895cf5f53a18393aacf1d876d3dc90e99bfc4a89a8182e1afaaf150631982a4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/appserver.py",
+        "line": 49,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c6086073c1cdf32dcb4d50a863568434cccbb602c4efe5c5e1f264cdca4942eb"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/appserver.py",
+        "line": 49,
+        "rule": "user-profile-reference",
+        "line_sha256": "c6086073c1cdf32dcb4d50a863568434cccbb602c4efe5c5e1f264cdca4942eb"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/appserver.py",
+        "line": 50,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ff356d59e0809fc42ec09d034cdde27141172566a77779c8b7f3ec687144b226"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/appserver.py",
+        "line": 50,
+        "rule": "user-profile-reference",
+        "line_sha256": "ff356d59e0809fc42ec09d034cdde27141172566a77779c8b7f3ec687144b226"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/appserver.py",
+        "line": 78,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0d49f21723e7e2f7763757f8cc2fb585920bf453e25bae198bb65a69747170d4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 40,
+        "rule": "absolute-windows-path",
+        "line_sha256": "99847a021ededc06347de59f54a86331c15a2ce150e2150339443e52aeb6b8c4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 184,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 184,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 186,
+        "rule": "private-network-address",
+        "line_sha256": "fdefb181ae8cd68e2519254584d4dd1b775d04ec4a54d7fdde4b320bce86a57e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 187,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c8d953bceb3896217c686fca6241454d6f47efe9ef4366e5ee26152eb7ced91e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 188,
+        "rule": "absolute-windows-path",
+        "line_sha256": "13e4b5dd82e4fba6c9d7c3e633b80e8c7c224f83a62ce888daa1dd79b69b0f1d"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 189,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4c10891854036a6ea97d3fe6e5121c6e0c46296b32ba3ba13564dc25b6ebe20e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 203,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b84c02ad60ef75fcac2975473cd8e4cb0765a26cbd834743714abf727ce30e15"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1410,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a82b523b3248e15f82574250d3b129671a7ecb2fb1e28898085fe27ff8426556"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1426,
+        "rule": "absolute-windows-path",
+        "line_sha256": "01098f36607622fa3dd860f2c0434bedcb60e59697b5f4dabfe56fb768f9fcc6"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1444,
+        "rule": "absolute-windows-path",
+        "line_sha256": "43679caf5d92a6a606c17e36449c7ca697cdd9f319135f2951602ca3990b8cfb"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1462,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c48a13d5f2d61da87bd7011ccbc87c8bb7e899ca447149b49648c206fcf95cb4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1711,
+        "rule": "absolute-windows-path",
+        "line_sha256": "18c2e1a2447539ba5a4c8dcf4fe0a7732a3a952e27e5e8b96614ed7d7bc247a6"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1725,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6b153e5fdaba5779f9a8ebb33476cffa6ed9ccccb69d20524e6270ba155061d4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1755,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b05efe3e08f8e5694c9f53ce2bd4b78af669576ccd74cec2d9c37cf541946b02"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1774,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d3f06a17ac4eb4bbb7fc83d23d1da458ba31fd03ba07e56f9cd101d271e86076"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1784,
+        "rule": "absolute-windows-path",
+        "line_sha256": "da51ca26c9acff41215e62e90c6081bb63abbf012a4ed390251da72f998d2e92"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1912,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4579cdbd6d1a3ae70f62f12c740275504bd08a4f5b7a58d0ca4e14f87f9211af"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1925,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d97b254a008604219980e7e91fe7e9fbedaeb5482ee56c04c38ad3c92e08ec5e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1932,
+        "rule": "absolute-windows-path",
+        "line_sha256": "065e69440990b369df701a08b16258c9303410570e6a39e61a7dd8d559c6ab0b"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/corpus_auto_merge.py",
+        "line": 1935,
+        "rule": "absolute-windows-path",
+        "line_sha256": "646b50af6faea03162518d12d14191b6013ded65b9fe5e2d2df5d39a6d77a72a"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/dispatch_mode.py",
+        "line": 21,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a70d4361c63184aa153af0b122fdedbdc25121df2307c935c3bc98ca4111a4e7"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/gc.py",
+        "line": 35,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/gc.py",
+        "line": 35,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/gc.py",
+        "line": 37,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a70d4361c63184aa153af0b122fdedbdc25121df2307c935c3bc98ca4111a4e7"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/gc.py",
+        "line": 46,
+        "rule": "private-network-address",
+        "line_sha256": "e4d3dcdeb72bf45bb05e834f506ba0311b6c89c9b3d6c630102770ac7ab245b5"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/hud.py",
+        "line": 101,
+        "rule": "absolute-windows-path",
+        "line_sha256": "abb082d49495dbce4593a79b01f103a65ec0c3bcf97ce0093ab6aa413fba6f61"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/hud.py",
+        "line": 102,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6a6d07d9bf42936595043e5a1f29d14adc2f6d2ee3ec1ecad52fdc20aeef0ba7"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/hud.py",
+        "line": 103,
+        "rule": "absolute-windows-path",
+        "line_sha256": "dead74e5c2bb443e766e4b408a033b09ab8be8c6111e4373ee2966f7e45d443c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/hud.py",
+        "line": 104,
+        "rule": "absolute-windows-path",
+        "line_sha256": "508d3eb9405caec86c017278519daf27c7db917f41f828870fb7cf6eff60122f"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 43,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2f93fb2c38a27e7cf0c6a676e63c05306cf399a7be6b0f84bcb11607880fe156"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 44,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5d9bb07ad49b1b42c071a5727827f81f7c57d22a75b1390bb73f9e1f917c9e1c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 45,
+        "rule": "absolute-windows-path",
+        "line_sha256": "42434c361caf323ac2d3e44812ed065f1c908d67faa659c50526e7ea0fe1fff5"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 46,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2845c205186ca951f1f6629720ec71c5e4711bfa0aaeb135687088f8f94a31eb"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 47,
+        "rule": "absolute-windows-path",
+        "line_sha256": "187bb9f42342215c16cbdfd65b2ac52f2688cda21ca2549182f62eb2de917dc3"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 47,
+        "rule": "private-network-address",
+        "line_sha256": "187bb9f42342215c16cbdfd65b2ac52f2688cda21ca2549182f62eb2de917dc3"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 48,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fddb8f439667306d3706affde3f528b84fd4d9bfa8fa099ca74a3931d8f4e4ba"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 48,
+        "rule": "private-network-address",
+        "line_sha256": "fddb8f439667306d3706affde3f528b84fd4d9bfa8fa099ca74a3931d8f4e4ba"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 49,
+        "rule": "absolute-windows-path",
+        "line_sha256": "87c7b8ca63e133c0afbfadfbb578fc21c837ac955182898e014aefa6d9e7d3f4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 88,
+        "rule": "absolute-windows-path",
+        "line_sha256": "468c26611ab04a08f6818e0240613c63b52e8d32e6d1cee4a0da9215588f4471"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 89,
+        "rule": "absolute-windows-path",
+        "line_sha256": "860a44354eae0374f2fb53c68a8ee1058fb362f2637c83d1a714730854b7c06c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 90,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a88425048a657cbe78389b7837930252d062cb75983e368bd1f9b161bcb2f74b"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 91,
+        "rule": "absolute-windows-path",
+        "line_sha256": "67592c50a86517e10c3c8ab6b596d1f38a43d1060d796cf6aedd5e2daea1370c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 299,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6573b3ff92cfef3d6f6d326673dd63f11c0064b1692b90d9cc67e635b11c80d4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 327,
+        "rule": "private-network-address",
+        "line_sha256": "362a6291570123cab67c27ecb80fdc296b46e61b976b9fd0d8bcff439b21ee12"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 579,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b871251cf413e544b64de41fd553f050a3e7cacdf0c8ade7d87603cd373de834"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/huddata.py",
+        "line": 579,
+        "rule": "user-profile-reference",
+        "line_sha256": "b871251cf413e544b64de41fd553f050a3e7cacdf0c8ade7d87603cd373de834"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 354,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7e26b7348fc717beba09486f429e098a9057ad9672c9456a56a7ce3337256337"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 903,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 903,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 912,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c4fbca08a56dac021d460ab4d0dc93c8fb64a8466cf387ddea14dc20725b2a2e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 913,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2f93fb2c38a27e7cf0c6a676e63c05306cf399a7be6b0f84bcb11607880fe156"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 914,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5891c5179058bfda01b17c33dfe1e80cdbc3a03f4c74fa96c14ef0bcaa9eb6fd"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 915,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a6094b8c9aabbb9e82692c83c8e0a93d8bc05a0710f2e50f48ab4f8d58f22efc"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 922,
+        "rule": "absolute-windows-path",
+        "line_sha256": "8d0ac954413fc8e22f0f0f50a199548c85c476710c16d2f985f0a76c96298c7c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 923,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fc2a7d47b79fa507ffaf37b69b8bff2160f97719a60056e7bc86e289a03d12d1"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 926,
+        "rule": "absolute-windows-path",
+        "line_sha256": "bd446339988a36512cef386f7fa7a365b18ada89ee336b3c893898fb6211098c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 931,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f4dd2deaa049ba076210aec04d2dacb6c5613ff56b885e2b67b9f4c0084865d7"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 1161,
+        "rule": "private-network-address",
+        "line_sha256": "f826666ea37e1d622a5638bafe5f6da0fce4461cdddf626b54ebcdcc727874bc"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 1165,
+        "rule": "credential-assignment",
+        "line_sha256": "cdfeae172fde5014d81ff7dd8af8234e881cd7be9c9733aa475f898ecca5277b"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 8280,
+        "rule": "absolute-windows-path",
+        "line_sha256": "33aaf42045732f7881e32ca1ff4ac9e83f74c7132709ee88bacec05c46803658"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/precheck.py",
+        "line": 117,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/precheck.py",
+        "line": 117,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/precheck.py",
+        "line": 119,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c4fbca08a56dac021d460ab4d0dc93c8fb64a8466cf387ddea14dc20725b2a2e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/precheck.py",
+        "line": 120,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2f93fb2c38a27e7cf0c6a676e63c05306cf399a7be6b0f84bcb11607880fe156"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/precheck.py",
+        "line": 123,
+        "rule": "absolute-windows-path",
+        "line_sha256": "bd446339988a36512cef386f7fa7a365b18ada89ee336b3c893898fb6211098c"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/precheck.py",
+        "line": 257,
+        "rule": "private-network-address",
+        "line_sha256": "e4d3dcdeb72bf45bb05e834f506ba0311b6c89c9b3d6c630102770ac7ab245b5"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/precheck.py",
+        "line": 690,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d5b35ccc9ba1b50d8be9c8c6e5a7f5c45180481c40b35cf9482959bd8f077295"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/precheck.py",
+        "line": 1269,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f092603c06d92879b7b78b3eb1c19c4378ca7431341e570cdc4d1f0d684abf80"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_state.py",
+        "line": 67,
+        "rule": "absolute-windows-path",
+        "line_sha256": "e8eb9bbc982d65c50f7958cd28e957fd6ecab61ed29bcab98010f8a6875b02fc"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_state.py",
+        "line": 143,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4b2ac2ba2a220ccbf285409a84ac0dfd5934fba016a6fe1ed87386f1fd010ff1"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_state.py",
+        "line": 143,
+        "rule": "user-profile-reference",
+        "line_sha256": "4b2ac2ba2a220ccbf285409a84ac0dfd5934fba016a6fe1ed87386f1fd010ff1"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_state.py",
+        "line": 409,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ebd99cc6e6cfceb6f73693d2ac8c5b142f0bbaace7aae920cdd972721cdd4e44"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_state.py",
+        "line": 485,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d8bb923dae2b4b88dc5a19b1c3cdacb2dd1840cdc50a439d7e250a653f8d4de8"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_state.py",
+        "line": 488,
+        "rule": "absolute-windows-path",
+        "line_sha256": "9c4f13faccdab2f4e56a10947569567a0fe44ecab7282ebf22a9ce91a4d1395f"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_state.py",
+        "line": 493,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f282e2c7379d78092f98dd77da7e0a5628b2464e18fbd5feb41dce1f60cd66cd"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_state.py",
+        "line": 494,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7173113ce4c6598a55428c08dba7ff9831187dd288835792ced418eb306e1ad1"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_usage.py",
+        "line": 5,
+        "rule": "user-profile-reference",
+        "line_sha256": "42d1de9fe10a4f5d2c6e741534f673762bdd769ce5c9cf8ec5b3ea6f8eb1193f"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_usage.py",
+        "line": 11,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0a72ad03439f865268b4153372f45cbde5d673f04d974d6d706dec66b3993ac5"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_usage.py",
+        "line": 49,
+        "rule": "absolute-windows-path",
+        "line_sha256": "36be9772017b8de8f6e5f1d879a3efc61dccc10b602145915976fdd8382dc235"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_usage.py",
+        "line": 51,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d65ed4d52ea428cae1d5cf5fff5dd5205a1b32694d11a51b41eaf22f58ceae20"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_usage.py",
+        "line": 53,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ad4dcde1d00ec9b4423f214f448554516a01bca5caa71c6b96069c1bdf86d9e5"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_usage.py",
+        "line": 469,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4b95b99592ff278668e519a656061043b12906518959df7666c6d527f5bcc73a"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_usage.py",
+        "line": 470,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ed0c29182515b08ceb21dc887ff0fc37737253391ce62cbc7bd2f6cad5a97c71"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_usage.py",
+        "line": 471,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1b8de5c90024abe3beee4cac61cca9aa455ab4f6631dbbcb38cba874c749edb8"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/quota_usage.py",
+        "line": 544,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7f760d207e3f4760282570ec841467be62e21f516e941120ea255001a4d47287"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/rebuild_runs.py",
+        "line": 8,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0fdabd62d2c6ee5b38552ef63ebbc2d03c6fad03b7ec09beace0059e14289783"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/rebuild_runs.py",
+        "line": 32,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/rebuild_runs.py",
+        "line": 32,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/rebuild_runs.py",
+        "line": 34,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c4fbca08a56dac021d460ab4d0dc93c8fb64a8466cf387ddea14dc20725b2a2e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/rebuild_runs.py",
+        "line": 35,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a70d4361c63184aa153af0b122fdedbdc25121df2307c935c3bc98ca4111a4e7"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/rebuild_runs.py",
+        "line": 44,
+        "rule": "private-network-address",
+        "line_sha256": "e4d3dcdeb72bf45bb05e834f506ba0311b6c89c9b3d6c630102770ac7ab245b5"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 106,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 106,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 108,
+        "rule": "absolute-windows-path",
+        "line_sha256": "060e2b0e614771703c55863dc6acd0364c34c7944a8596be082d6e23836f9518"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 108,
+        "rule": "private-network-address",
+        "line_sha256": "060e2b0e614771703c55863dc6acd0364c34c7944a8596be082d6e23836f9518"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 109,
+        "rule": "absolute-windows-path",
+        "line_sha256": "783688a7e43f58007f13ec66e8d3c6d89a87d99b02143047e81b49eef435ceb5"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 110,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c6086073c1cdf32dcb4d50a863568434cccbb602c4efe5c5e1f264cdca4942eb"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 110,
+        "rule": "user-profile-reference",
+        "line_sha256": "c6086073c1cdf32dcb4d50a863568434cccbb602c4efe5c5e1f264cdca4942eb"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 111,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ff356d59e0809fc42ec09d034cdde27141172566a77779c8b7f3ec687144b226"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 111,
+        "rule": "user-profile-reference",
+        "line_sha256": "ff356d59e0809fc42ec09d034cdde27141172566a77779c8b7f3ec687144b226"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 114,
+        "rule": "user-profile-reference",
+        "line_sha256": "47212599c3e25d9e913ab6b843f2861b53482afde421a2f278b47b1651e2d607"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 117,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a70d4361c63184aa153af0b122fdedbdc25121df2307c935c3bc98ca4111a4e7"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 341,
+        "rule": "private-network-address",
+        "line_sha256": "e4d3dcdeb72bf45bb05e834f506ba0311b6c89c9b3d6c630102770ac7ab245b5"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 407,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1be8c134403ec7358a44e93aa28d3d0b7b8778aad81544ba84e2ee7d848cb900"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 410,
+        "rule": "absolute-windows-path",
+        "line_sha256": "64aec7b02e6c5449b8b48eae045a7bfd27918892344abd31d9c7f1abb89fff4a"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 411,
+        "rule": "absolute-windows-path",
+        "line_sha256": "98ef6326bcce5882ac4fb4455c24f3eae65169322c8ffb1137ed519bb74ea52d"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 411,
+        "rule": "private-network-address",
+        "line_sha256": "98ef6326bcce5882ac4fb4455c24f3eae65169322c8ffb1137ed519bb74ea52d"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 421,
+        "rule": "absolute-windows-path",
+        "line_sha256": "26a5d664737669a02e5e205df80da3cd8c5ad73be02df66cf88ba0bc2b4c0e1a"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 422,
+        "rule": "absolute-windows-path",
+        "line_sha256": "99b932bab4c889716175d94c5aa18680e2b118d5e2d7640493dad5666eabb0e4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 436,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0139f7e18c1a9e875255be8fde6df09073b63322123ef132419158fcee23970f"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 1209,
+        "rule": "absolute-windows-path",
+        "line_sha256": "609b9ed2dd069e456d33069791edb44f94ce963e0a2c0e60cab3d90f2d465165"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 1499,
+        "rule": "absolute-windows-path",
+        "line_sha256": "cb90b893767c8a0af5754dd58c585c18a35589ecb311e48e7179b7b23eac169e"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 1862,
+        "rule": "absolute-windows-path",
+        "line_sha256": "43c78b9919fe7936a25e1948ca76dd3473ab4dc30a20ade71e241a10c4020067"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 1968,
+        "rule": "absolute-windows-path",
+        "line_sha256": "481ac868cb9c0ce59200c5638441280bb41ba070d2e4316cd481753299c6a40f"
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/spawn.py",
+        "line": 2097,
+        "rule": "absolute-windows-path",
+        "line_sha256": "e8a057536bee80036b02b4026af703d97c8f5b79b86ec664f2beab94adff31ed"
+      },
+      {
+        "source": "installed-tree",
+        "path": "SKILL.md",
+        "line": 18,
+        "rule": "user-profile-reference",
+        "line_sha256": "eebd727e63715ece86ea29c1adac00089ed72e57e4b33081ca804a11ee372ba4"
+      },
+      {
+        "source": "installed-tree",
+        "path": "SKILL.md",
+        "line": 19,
+        "rule": "user-profile-reference",
+        "line_sha256": "6955c27679f15a56112cb75ea1aa3576eedd98ee7f0d284d5d4ad266a171ac60"
+      },
+      {
+        "source": "installed-tree",
+        "path": "SKILL.md",
+        "line": 20,
+        "rule": "absolute-windows-path",
+        "line_sha256": "214064ffc886e24c2474518d629bf941b78948de00a6926ad0a316e40ba3ee42"
+      },
+      {
+        "source": "installed-tree",
+        "path": "SKILL.md",
+        "line": 21,
+        "rule": "user-profile-reference",
+        "line_sha256": "0f94f2314d55dac7a747a1d73384d1bb99aa2f3f20ffe65b2676dc245f773b55"
+      },
+      {
+        "source": "installed-tree",
+        "path": "SKILL.md",
+        "line": 38,
+        "rule": "user-profile-reference",
+        "line_sha256": "723782fd0579dbda03663fad9c603342467cad3379669306e45ae51dbbeab945"
+      },
+      {
+        "source": "installed-tree",
+        "path": "SKILL.md",
+        "line": 56,
+        "rule": "user-profile-reference",
+        "line_sha256": "e3ce7472f2fc190de377528ce2a49bc4bebcfdddf6100d438e1a781a4173b921"
+      },
+      {
+        "source": "native",
+        "path": "meta_review_template.md",
+        "line": 27,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f1f3a585c085ceecffa5ffb2223a706c01d58e8b40c6aa7376be8255c006f736"
+      },
+      {
+        "source": "native",
+        "path": "meta_review_template.md",
+        "line": 29,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c6bb3ef203ac4dc9ab465283c60985b6002b63e8ef59f4eab713ef293812ef23"
+      },
+      {
+        "source": "native",
+        "path": "meta_review_template.md",
+        "line": 30,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7b7e0181e9d8ebe3bd65ca9d81e8b7fa188d46ff45e37dc2f3386d057a8f9ce3"
+      },
+      {
+        "source": "native",
+        "path": "meta_review_template.md",
+        "line": 37,
+        "rule": "absolute-windows-path",
+        "line_sha256": "73ddeb1225f74acb329211b1b32e25f65067c6a53527e9f3dd580adba4070248"
+      },
+      {
+        "source": "native",
+        "path": "meta_review_template.md",
+        "line": 54,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4d8174c421577d901122d7c965b4c01eb968d920516d854d3891e33868cfe8bb"
+      },
+      {
+        "source": "native",
+        "path": "meta_review_template.md",
+        "line": 63,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5e712bfc929fa32befa79471d6d518cd33a1b0572fff110e57d324dd6a744313"
+      },
+      {
+        "source": "native",
+        "path": "meta_review_template.md",
+        "line": 66,
+        "rule": "absolute-windows-path",
+        "line_sha256": "14cffcf8625cae775331d29f4aca92363b59a7cff19f9c5b8511724291abcda6"
+      },
+      {
+        "source": "native",
+        "path": "meta_review_template.md",
+        "line": 121,
+        "rule": "absolute-windows-path",
+        "line_sha256": "813ba854a81684c5b3c5095d1acaf7022b199be2178ee81deed0284dba58cf91"
+      },
+      {
+        "source": "native",
+        "path": "ops/patrol-sentinel.cmd",
+        "line": 10,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6ac96353891bec45f1cc98f7636ff12f27908694a59889e6c82b08d9cd378bc5"
+      },
+      {
+        "source": "native",
+        "path": "ops/patrol-sentinel.cmd",
+        "line": 11,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b7c242f49bfabc144111bad26516cbd8f73a583d0950090ad1c62b84a74117f3"
+      },
+      {
+        "source": "native",
+        "path": "ops/patrol-sentinel.vbs",
+        "line": 2,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f874c845c078db387ad31f0e8483af6d77bb5d8d61d81ca0870f30fabe193d2d"
+      },
+      {
+        "source": "native",
+        "path": "ops/register-patrol-sentinel-task.ps1",
+        "line": 8,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5290428e5355f8452c88d02820355f10bb47ecdcf54e578a9e6a4425d9f2af1b"
+      },
+      {
+        "source": "native",
+        "path": "scripts/api.py",
+        "line": 86,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/api.py",
+        "line": 86,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/api.py",
+        "line": 88,
+        "rule": "private-network-address",
+        "line_sha256": "fdefb181ae8cd68e2519254584d4dd1b775d04ec4a54d7fdde4b320bce86a57e"
+      },
+      {
+        "source": "native",
+        "path": "scripts/api.py",
+        "line": 90,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fac9d80205996bf7a561a587a92b9a177acbb8662ef8ef96db715ff203abcc82"
+      },
+      {
+        "source": "native",
+        "path": "scripts/api.py",
+        "line": 92,
+        "rule": "absolute-windows-path",
+        "line_sha256": "9f4d191e637220dc3b87ef616b32e714261796ff07c6eeff2f009b891ab227d4"
+      },
+      {
+        "source": "native",
+        "path": "scripts/api.py",
+        "line": 94,
+        "rule": "absolute-windows-path",
+        "line_sha256": "3344d57a5a4931c0d596db980e0ead6f5cc6f412551bf18d3e4f0047cf765cb7"
+      },
+      {
+        "source": "native",
+        "path": "scripts/api.py",
+        "line": 98,
+        "rule": "absolute-windows-path",
+        "line_sha256": "eb0609544ae18e588029868a1a094bead70162f41df5fea826367470edabfe51"
+      },
+      {
+        "source": "native",
+        "path": "scripts/api.py",
+        "line": 220,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c4fbca08a56dac021d460ab4d0dc93c8fb64a8466cf387ddea14dc20725b2a2e"
+      },
+      {
+        "source": "native",
+        "path": "scripts/api.py",
+        "line": 276,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7075600b94315fcc318b806cc9c208b20d634282853d53ef1ff397d90a31f372"
+      },
+      {
+        "source": "native",
+        "path": "scripts/api.py",
+        "line": 364,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a53efffd1bb9f59ffcea86c3bdaf0aefe1ce7b207edda51d583c339f4881d564"
+      },
+      {
+        "source": "native",
+        "path": "scripts/api.py",
+        "line": 374,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b5babd19d000cfd221052e4c4ac0897fa021fc9593f66c9a893373af3628514f"
+      },
+      {
+        "source": "native",
+        "path": "scripts/api.py",
+        "line": 1306,
+        "rule": "absolute-windows-path",
+        "line_sha256": "035b1a87b17fa37e321bdfa760d7fe7b54a8f6776b73022e5c92d2e9cde82aaf"
+      },
+      {
+        "source": "native",
+        "path": "scripts/appserver.py",
+        "line": 21,
+        "rule": "user-profile-reference",
+        "line_sha256": "6895cf5f53a18393aacf1d876d3dc90e99bfc4a89a8182e1afaaf150631982a4"
+      },
+      {
+        "source": "native",
+        "path": "scripts/appserver.py",
+        "line": 49,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c6086073c1cdf32dcb4d50a863568434cccbb602c4efe5c5e1f264cdca4942eb"
+      },
+      {
+        "source": "native",
+        "path": "scripts/appserver.py",
+        "line": 49,
+        "rule": "user-profile-reference",
+        "line_sha256": "c6086073c1cdf32dcb4d50a863568434cccbb602c4efe5c5e1f264cdca4942eb"
+      },
+      {
+        "source": "native",
+        "path": "scripts/appserver.py",
+        "line": 50,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ff356d59e0809fc42ec09d034cdde27141172566a77779c8b7f3ec687144b226"
+      },
+      {
+        "source": "native",
+        "path": "scripts/appserver.py",
+        "line": 50,
+        "rule": "user-profile-reference",
+        "line_sha256": "ff356d59e0809fc42ec09d034cdde27141172566a77779c8b7f3ec687144b226"
+      },
+      {
+        "source": "native",
+        "path": "scripts/appserver.py",
+        "line": 78,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0d49f21723e7e2f7763757f8cc2fb585920bf453e25bae198bb65a69747170d4"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 40,
+        "rule": "absolute-windows-path",
+        "line_sha256": "99847a021ededc06347de59f54a86331c15a2ce150e2150339443e52aeb6b8c4"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 184,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 184,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 186,
+        "rule": "private-network-address",
+        "line_sha256": "fdefb181ae8cd68e2519254584d4dd1b775d04ec4a54d7fdde4b320bce86a57e"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 187,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c8d953bceb3896217c686fca6241454d6f47efe9ef4366e5ee26152eb7ced91e"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 188,
+        "rule": "absolute-windows-path",
+        "line_sha256": "13e4b5dd82e4fba6c9d7c3e633b80e8c7c224f83a62ce888daa1dd79b69b0f1d"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 189,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4c10891854036a6ea97d3fe6e5121c6e0c46296b32ba3ba13564dc25b6ebe20e"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 203,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b84c02ad60ef75fcac2975473cd8e4cb0765a26cbd834743714abf727ce30e15"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1411,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a82b523b3248e15f82574250d3b129671a7ecb2fb1e28898085fe27ff8426556"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1427,
+        "rule": "absolute-windows-path",
+        "line_sha256": "01098f36607622fa3dd860f2c0434bedcb60e59697b5f4dabfe56fb768f9fcc6"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1445,
+        "rule": "absolute-windows-path",
+        "line_sha256": "43679caf5d92a6a606c17e36449c7ca697cdd9f319135f2951602ca3990b8cfb"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1463,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c48a13d5f2d61da87bd7011ccbc87c8bb7e899ca447149b49648c206fcf95cb4"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1712,
+        "rule": "absolute-windows-path",
+        "line_sha256": "18c2e1a2447539ba5a4c8dcf4fe0a7732a3a952e27e5e8b96614ed7d7bc247a6"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1726,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6b153e5fdaba5779f9a8ebb33476cffa6ed9ccccb69d20524e6270ba155061d4"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1756,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b05efe3e08f8e5694c9f53ce2bd4b78af669576ccd74cec2d9c37cf541946b02"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1775,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d3f06a17ac4eb4bbb7fc83d23d1da458ba31fd03ba07e56f9cd101d271e86076"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1785,
+        "rule": "absolute-windows-path",
+        "line_sha256": "da51ca26c9acff41215e62e90c6081bb63abbf012a4ed390251da72f998d2e92"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1913,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4579cdbd6d1a3ae70f62f12c740275504bd08a4f5b7a58d0ca4e14f87f9211af"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1926,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d97b254a008604219980e7e91fe7e9fbedaeb5482ee56c04c38ad3c92e08ec5e"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1933,
+        "rule": "absolute-windows-path",
+        "line_sha256": "065e69440990b369df701a08b16258c9303410570e6a39e61a7dd8d559c6ab0b"
+      },
+      {
+        "source": "native",
+        "path": "scripts/corpus_auto_merge.py",
+        "line": 1936,
+        "rule": "absolute-windows-path",
+        "line_sha256": "646b50af6faea03162518d12d14191b6013ded65b9fe5e2d2df5d39a6d77a72a"
+      },
+      {
+        "source": "native",
+        "path": "scripts/dispatch_mode.py",
+        "line": 21,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a70d4361c63184aa153af0b122fdedbdc25121df2307c935c3bc98ca4111a4e7"
+      },
+      {
+        "source": "native",
+        "path": "scripts/gc.py",
+        "line": 35,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/gc.py",
+        "line": 35,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/gc.py",
+        "line": 37,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a70d4361c63184aa153af0b122fdedbdc25121df2307c935c3bc98ca4111a4e7"
+      },
+      {
+        "source": "native",
+        "path": "scripts/gc.py",
+        "line": 46,
+        "rule": "private-network-address",
+        "line_sha256": "e4d3dcdeb72bf45bb05e834f506ba0311b6c89c9b3d6c630102770ac7ab245b5"
+      },
+      {
+        "source": "native",
+        "path": "scripts/hud.py",
+        "line": 115,
+        "rule": "absolute-windows-path",
+        "line_sha256": "abb082d49495dbce4593a79b01f103a65ec0c3bcf97ce0093ab6aa413fba6f61"
+      },
+      {
+        "source": "native",
+        "path": "scripts/hud.py",
+        "line": 116,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6a6d07d9bf42936595043e5a1f29d14adc2f6d2ee3ec1ecad52fdc20aeef0ba7"
+      },
+      {
+        "source": "native",
+        "path": "scripts/hud.py",
+        "line": 117,
+        "rule": "absolute-windows-path",
+        "line_sha256": "dead74e5c2bb443e766e4b408a033b09ab8be8c6111e4373ee2966f7e45d443c"
+      },
+      {
+        "source": "native",
+        "path": "scripts/hud.py",
+        "line": 118,
+        "rule": "absolute-windows-path",
+        "line_sha256": "508d3eb9405caec86c017278519daf27c7db917f41f828870fb7cf6eff60122f"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 43,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2f93fb2c38a27e7cf0c6a676e63c05306cf399a7be6b0f84bcb11607880fe156"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 44,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5d9bb07ad49b1b42c071a5727827f81f7c57d22a75b1390bb73f9e1f917c9e1c"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 45,
+        "rule": "absolute-windows-path",
+        "line_sha256": "42434c361caf323ac2d3e44812ed065f1c908d67faa659c50526e7ea0fe1fff5"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 46,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2845c205186ca951f1f6629720ec71c5e4711bfa0aaeb135687088f8f94a31eb"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 47,
+        "rule": "absolute-windows-path",
+        "line_sha256": "187bb9f42342215c16cbdfd65b2ac52f2688cda21ca2549182f62eb2de917dc3"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 47,
+        "rule": "private-network-address",
+        "line_sha256": "187bb9f42342215c16cbdfd65b2ac52f2688cda21ca2549182f62eb2de917dc3"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 48,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fddb8f439667306d3706affde3f528b84fd4d9bfa8fa099ca74a3931d8f4e4ba"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 48,
+        "rule": "private-network-address",
+        "line_sha256": "fddb8f439667306d3706affde3f528b84fd4d9bfa8fa099ca74a3931d8f4e4ba"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 49,
+        "rule": "absolute-windows-path",
+        "line_sha256": "87c7b8ca63e133c0afbfadfbb578fc21c837ac955182898e014aefa6d9e7d3f4"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 88,
+        "rule": "absolute-windows-path",
+        "line_sha256": "468c26611ab04a08f6818e0240613c63b52e8d32e6d1cee4a0da9215588f4471"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 89,
+        "rule": "absolute-windows-path",
+        "line_sha256": "860a44354eae0374f2fb53c68a8ee1058fb362f2637c83d1a714730854b7c06c"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 90,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a88425048a657cbe78389b7837930252d062cb75983e368bd1f9b161bcb2f74b"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 91,
+        "rule": "absolute-windows-path",
+        "line_sha256": "67592c50a86517e10c3c8ab6b596d1f38a43d1060d796cf6aedd5e2daea1370c"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 299,
+        "rule": "absolute-windows-path",
+        "line_sha256": "6573b3ff92cfef3d6f6d326673dd63f11c0064b1692b90d9cc67e635b11c80d4"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 327,
+        "rule": "private-network-address",
+        "line_sha256": "362a6291570123cab67c27ecb80fdc296b46e61b976b9fd0d8bcff439b21ee12"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 579,
+        "rule": "absolute-windows-path",
+        "line_sha256": "b871251cf413e544b64de41fd553f050a3e7cacdf0c8ade7d87603cd373de834"
+      },
+      {
+        "source": "native",
+        "path": "scripts/huddata.py",
+        "line": 579,
+        "rule": "user-profile-reference",
+        "line_sha256": "b871251cf413e544b64de41fd553f050a3e7cacdf0c8ade7d87603cd373de834"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 432,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7e26b7348fc717beba09486f429e098a9057ad9672c9456a56a7ce3337256337"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 983,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 983,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 992,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c4fbca08a56dac021d460ab4d0dc93c8fb64a8466cf387ddea14dc20725b2a2e"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 993,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2f93fb2c38a27e7cf0c6a676e63c05306cf399a7be6b0f84bcb11607880fe156"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 994,
+        "rule": "absolute-windows-path",
+        "line_sha256": "5891c5179058bfda01b17c33dfe1e80cdbc3a03f4c74fa96c14ef0bcaa9eb6fd"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 995,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a6094b8c9aabbb9e82692c83c8e0a93d8bc05a0710f2e50f48ab4f8d58f22efc"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 1002,
+        "rule": "absolute-windows-path",
+        "line_sha256": "8d0ac954413fc8e22f0f0f50a199548c85c476710c16d2f985f0a76c96298c7c"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 1003,
+        "rule": "absolute-windows-path",
+        "line_sha256": "fc2a7d47b79fa507ffaf37b69b8bff2160f97719a60056e7bc86e289a03d12d1"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 1006,
+        "rule": "absolute-windows-path",
+        "line_sha256": "bd446339988a36512cef386f7fa7a365b18ada89ee336b3c893898fb6211098c"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 1011,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f4dd2deaa049ba076210aec04d2dacb6c5613ff56b885e2b67b9f4c0084865d7"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 1241,
+        "rule": "private-network-address",
+        "line_sha256": "f826666ea37e1d622a5638bafe5f6da0fce4461cdddf626b54ebcdcc727874bc"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 1245,
+        "rule": "credential-assignment",
+        "line_sha256": "cdfeae172fde5014d81ff7dd8af8234e881cd7be9c9733aa475f898ecca5277b"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 4454,
+        "rule": "absolute-windows-path",
+        "line_sha256": "e3ecb80213d7b933413815a3855e188ae8d4b68a8b27969581da3f32d12d19a9"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 4454,
+        "rule": "user-profile-reference",
+        "line_sha256": "e3ecb80213d7b933413815a3855e188ae8d4b68a8b27969581da3f32d12d19a9"
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 9086,
+        "rule": "absolute-windows-path",
+        "line_sha256": "33aaf42045732f7881e32ca1ff4ac9e83f74c7132709ee88bacec05c46803658"
+      },
+      {
+        "source": "native",
+        "path": "scripts/precheck.py",
+        "line": 133,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/precheck.py",
+        "line": 133,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/precheck.py",
+        "line": 135,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c4fbca08a56dac021d460ab4d0dc93c8fb64a8466cf387ddea14dc20725b2a2e"
+      },
+      {
+        "source": "native",
+        "path": "scripts/precheck.py",
+        "line": 136,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2f93fb2c38a27e7cf0c6a676e63c05306cf399a7be6b0f84bcb11607880fe156"
+      },
+      {
+        "source": "native",
+        "path": "scripts/precheck.py",
+        "line": 139,
+        "rule": "absolute-windows-path",
+        "line_sha256": "bd446339988a36512cef386f7fa7a365b18ada89ee336b3c893898fb6211098c"
+      },
+      {
+        "source": "native",
+        "path": "scripts/precheck.py",
+        "line": 346,
+        "rule": "private-network-address",
+        "line_sha256": "e4d3dcdeb72bf45bb05e834f506ba0311b6c89c9b3d6c630102770ac7ab245b5"
+      },
+      {
+        "source": "native",
+        "path": "scripts/precheck.py",
+        "line": 824,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d5b35ccc9ba1b50d8be9c8c6e5a7f5c45180481c40b35cf9482959bd8f077295"
+      },
+      {
+        "source": "native",
+        "path": "scripts/precheck.py",
+        "line": 1441,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f092603c06d92879b7b78b3eb1c19c4378ca7431341e570cdc4d1f0d684abf80"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_state.py",
+        "line": 67,
+        "rule": "absolute-windows-path",
+        "line_sha256": "e8eb9bbc982d65c50f7958cd28e957fd6ecab61ed29bcab98010f8a6875b02fc"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_state.py",
+        "line": 143,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4b2ac2ba2a220ccbf285409a84ac0dfd5934fba016a6fe1ed87386f1fd010ff1"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_state.py",
+        "line": 143,
+        "rule": "user-profile-reference",
+        "line_sha256": "4b2ac2ba2a220ccbf285409a84ac0dfd5934fba016a6fe1ed87386f1fd010ff1"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_state.py",
+        "line": 409,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ebd99cc6e6cfceb6f73693d2ac8c5b142f0bbaace7aae920cdd972721cdd4e44"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_state.py",
+        "line": 485,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d8bb923dae2b4b88dc5a19b1c3cdacb2dd1840cdc50a439d7e250a653f8d4de8"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_state.py",
+        "line": 488,
+        "rule": "absolute-windows-path",
+        "line_sha256": "9c4f13faccdab2f4e56a10947569567a0fe44ecab7282ebf22a9ce91a4d1395f"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_state.py",
+        "line": 493,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f282e2c7379d78092f98dd77da7e0a5628b2464e18fbd5feb41dce1f60cd66cd"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_state.py",
+        "line": 494,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7173113ce4c6598a55428c08dba7ff9831187dd288835792ced418eb306e1ad1"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_usage.py",
+        "line": 5,
+        "rule": "user-profile-reference",
+        "line_sha256": "42d1de9fe10a4f5d2c6e741534f673762bdd769ce5c9cf8ec5b3ea6f8eb1193f"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_usage.py",
+        "line": 11,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0a72ad03439f865268b4153372f45cbde5d673f04d974d6d706dec66b3993ac5"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_usage.py",
+        "line": 50,
+        "rule": "absolute-windows-path",
+        "line_sha256": "36be9772017b8de8f6e5f1d879a3efc61dccc10b602145915976fdd8382dc235"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_usage.py",
+        "line": 52,
+        "rule": "absolute-windows-path",
+        "line_sha256": "d65ed4d52ea428cae1d5cf5fff5dd5205a1b32694d11a51b41eaf22f58ceae20"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_usage.py",
+        "line": 54,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ad4dcde1d00ec9b4423f214f448554516a01bca5caa71c6b96069c1bdf86d9e5"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_usage.py",
+        "line": 472,
+        "rule": "absolute-windows-path",
+        "line_sha256": "4b95b99592ff278668e519a656061043b12906518959df7666c6d527f5bcc73a"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_usage.py",
+        "line": 473,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ed0c29182515b08ceb21dc887ff0fc37737253391ce62cbc7bd2f6cad5a97c71"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_usage.py",
+        "line": 474,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1b8de5c90024abe3beee4cac61cca9aa455ab4f6631dbbcb38cba874c749edb8"
+      },
+      {
+        "source": "native",
+        "path": "scripts/quota_usage.py",
+        "line": 559,
+        "rule": "absolute-windows-path",
+        "line_sha256": "7f760d207e3f4760282570ec841467be62e21f516e941120ea255001a4d47287"
+      },
+      {
+        "source": "native",
+        "path": "scripts/rebuild_runs.py",
+        "line": 9,
+        "rule": "absolute-windows-path",
+        "line_sha256": "82bf16081636d0458df377bbe437c017f709c535b98c33ab4eb55ce71123dcad"
+      },
+      {
+        "source": "native",
+        "path": "scripts/rebuild_runs.py",
+        "line": 37,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/rebuild_runs.py",
+        "line": 37,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/rebuild_runs.py",
+        "line": 39,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c4fbca08a56dac021d460ab4d0dc93c8fb64a8466cf387ddea14dc20725b2a2e"
+      },
+      {
+        "source": "native",
+        "path": "scripts/rebuild_runs.py",
+        "line": 40,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a70d4361c63184aa153af0b122fdedbdc25121df2307c935c3bc98ca4111a4e7"
+      },
+      {
+        "source": "native",
+        "path": "scripts/rebuild_runs.py",
+        "line": 50,
+        "rule": "private-network-address",
+        "line_sha256": "e4d3dcdeb72bf45bb05e834f506ba0311b6c89c9b3d6c630102770ac7ab245b5"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 106,
+        "rule": "absolute-windows-path",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 106,
+        "rule": "private-network-address",
+        "line_sha256": "164b50bae357065d196bd6c2a062ebb4e860150333d5a32c98ecee0039b72e40"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 108,
+        "rule": "absolute-windows-path",
+        "line_sha256": "060e2b0e614771703c55863dc6acd0364c34c7944a8596be082d6e23836f9518"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 108,
+        "rule": "private-network-address",
+        "line_sha256": "060e2b0e614771703c55863dc6acd0364c34c7944a8596be082d6e23836f9518"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 109,
+        "rule": "absolute-windows-path",
+        "line_sha256": "783688a7e43f58007f13ec66e8d3c6d89a87d99b02143047e81b49eef435ceb5"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 110,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c6086073c1cdf32dcb4d50a863568434cccbb602c4efe5c5e1f264cdca4942eb"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 110,
+        "rule": "user-profile-reference",
+        "line_sha256": "c6086073c1cdf32dcb4d50a863568434cccbb602c4efe5c5e1f264cdca4942eb"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 111,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ff356d59e0809fc42ec09d034cdde27141172566a77779c8b7f3ec687144b226"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 111,
+        "rule": "user-profile-reference",
+        "line_sha256": "ff356d59e0809fc42ec09d034cdde27141172566a77779c8b7f3ec687144b226"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 112,
+        "rule": "absolute-windows-path",
+        "line_sha256": "a70d4361c63184aa153af0b122fdedbdc25121df2307c935c3bc98ca4111a4e7"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 333,
+        "rule": "private-network-address",
+        "line_sha256": "e4d3dcdeb72bf45bb05e834f506ba0311b6c89c9b3d6c630102770ac7ab245b5"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 403,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1be8c134403ec7358a44e93aa28d3d0b7b8778aad81544ba84e2ee7d848cb900"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 406,
+        "rule": "absolute-windows-path",
+        "line_sha256": "64aec7b02e6c5449b8b48eae045a7bfd27918892344abd31d9c7f1abb89fff4a"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 407,
+        "rule": "absolute-windows-path",
+        "line_sha256": "98ef6326bcce5882ac4fb4455c24f3eae65169322c8ffb1137ed519bb74ea52d"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 407,
+        "rule": "private-network-address",
+        "line_sha256": "98ef6326bcce5882ac4fb4455c24f3eae65169322c8ffb1137ed519bb74ea52d"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 417,
+        "rule": "absolute-windows-path",
+        "line_sha256": "26a5d664737669a02e5e205df80da3cd8c5ad73be02df66cf88ba0bc2b4c0e1a"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 418,
+        "rule": "absolute-windows-path",
+        "line_sha256": "99b932bab4c889716175d94c5aa18680e2b118d5e2d7640493dad5666eabb0e4"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 432,
+        "rule": "absolute-windows-path",
+        "line_sha256": "0139f7e18c1a9e875255be8fde6df09073b63322123ef132419158fcee23970f"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 1248,
+        "rule": "absolute-windows-path",
+        "line_sha256": "609b9ed2dd069e456d33069791edb44f94ce963e0a2c0e60cab3d90f2d465165"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 1516,
+        "rule": "absolute-windows-path",
+        "line_sha256": "cb90b893767c8a0af5754dd58c585c18a35589ecb311e48e7179b7b23eac169e"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 1880,
+        "rule": "absolute-windows-path",
+        "line_sha256": "43c78b9919fe7936a25e1948ca76dd3473ab4dc30a20ade71e241a10c4020067"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 1915,
+        "rule": "absolute-windows-path",
+        "line_sha256": "1ab02776606d31e47724d86b81c737cadc9a54e984bfadea5291ddbac516304d"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 2030,
+        "rule": "absolute-windows-path",
+        "line_sha256": "481ac868cb9c0ce59200c5638441280bb41ba070d2e4316cd481753299c6a40f"
+      },
+      {
+        "source": "native",
+        "path": "scripts/spawn.py",
+        "line": 2159,
+        "rule": "absolute-windows-path",
+        "line_sha256": "e8a057536bee80036b02b4026af703d97c8f5b79b86ec664f2beab94adff31ed"
+      },
+      {
+        "source": "native",
+        "path": "SKILL.md",
+        "line": 33,
+        "rule": "absolute-windows-path",
+        "line_sha256": "abe310af9067ac447cc6d803c284a53213066faf5f47e8ee72ef9e8b5602cb2a"
+      },
+      {
+        "source": "native",
+        "path": "SKILL.md",
+        "line": 42,
+        "rule": "absolute-windows-path",
+        "line_sha256": "ebee8957d51e8f47a39c14920e36958ce62aa4a270b323b9dcf5418a7940bcc5"
+      },
+      {
+        "source": "native",
+        "path": "SKILL.md",
+        "line": 68,
+        "rule": "absolute-windows-path",
+        "line_sha256": "2ad45e1f5d6437e59a75c618801b19fdab661e4b55bb39af5a6198f7c56e6daf"
+      },
+      {
+        "source": "native",
+        "path": "SKILL.md",
+        "line": 83,
+        "rule": "absolute-windows-path",
+        "line_sha256": "f7372689469a5a0f40d4728502c56ffc2c8033e2e6d8ad21c1253621ef5d7c57"
+      },
+      {
+        "source": "native",
+        "path": "SKILL.md",
+        "line": 98,
+        "rule": "absolute-windows-path",
+        "line_sha256": "3305a3523908dc120acb77537a8c67341036de5b9287c26cf7f72851e21efb0e"
+      },
+      {
+        "source": "native",
+        "path": "SKILL.md",
+        "line": 174,
+        "rule": "absolute-windows-path",
+        "line_sha256": "41b78d7e8a5a85c8ef1af6493ce2aab3eaf2ee66d6ec9358d499cae69f98f090"
+      },
+      {
+        "source": "native",
+        "path": "SKILL.md",
+        "line": 207,
+        "rule": "user-profile-reference",
+        "line_sha256": "9d2fc285d876903ca2f4f4bd36c83bba4f9bf8f340e47fda969d958e2e20db3b"
+      },
+      {
+        "source": "native",
+        "path": "SKILL.md",
+        "line": 216,
+        "rule": "absolute-windows-path",
+        "line_sha256": "c74d527320c9339899f22170b89cb074ee8eaf7e08d239dc97612c2937a76a8a"
+      }
+    ],
+    "note": "Locations only; matched values and snippets are intentionally omitted."
+  },
+  "high_confidence_secret_scan": {
+    "status": "pass",
+    "finding_count": 1,
+    "approved_fixture_count": 1,
+    "unresolved_count": 0,
+    "findings": [
+      {
+        "path": "generic-zip/bootstrap.py",
+        "line": 638,
+        "rule": "uri-userinfo-secret",
+        "line_sha256": "db79bf678eb65fb58f9fb3d79571967868f7ff44f7bd6c759e6cf638cb8db4c9"
+      }
+    ],
+    "unresolved_findings": [],
+    "note": "Locations and line hashes only; only exact path/line/rule/hash fixtures may be approved."
+  },
+  "manual_secret_review": {
+    "credential_assignment": [
+      {
+        "source": "zip-unpacked",
+        "path": "mb-dispatch/scripts/patrol.py",
+        "line": 1165,
+        "rule": "credential-assignment",
+        "line_sha256": "cdfeae172fde5014d81ff7dd8af8234e881cd7be9c9733aa475f898ecca5277b",
+        "classification": "safe-parser-literal",
+        "reason": "The line checks whether command output starts with a password field name; it contains no assigned credential value."
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/mb-dispatch/scripts/patrol.py",
+        "line": 1165,
+        "rule": "credential-assignment",
+        "line_sha256": "cdfeae172fde5014d81ff7dd8af8234e881cd7be9c9733aa475f898ecca5277b",
+        "classification": "safe-parser-literal",
+        "reason": "The line checks whether command output starts with a password field name; it contains no assigned credential value."
+      },
+      {
+        "source": "native",
+        "path": "scripts/patrol.py",
+        "line": 1245,
+        "rule": "credential-assignment",
+        "line_sha256": "cdfeae172fde5014d81ff7dd8af8234e881cd7be9c9733aa475f898ecca5277b",
+        "classification": "safe-parser-literal",
+        "reason": "The line checks whether command output starts with a password field name; it contains no assigned credential value."
+      }
+    ],
+    "uri_userinfo": [
+      {
+        "source": "zip-unpacked",
+        "path": "bootstrap.py",
+        "line": 638,
+        "rule": "uri-userinfo",
+        "line_sha256": "db79bf678eb65fb58f9fb3d79571967868f7ff44f7bd6c759e6cf638cb8db4c9",
+        "classification": "safe-negative-test-fixture",
+        "reason": "Synthetic one-character userinfo is an input-rejection test fixture, not a usable credential."
+      },
+      {
+        "source": "installed-tree",
+        "path": "pkg/bootstrap.py",
+        "line": 638,
+        "rule": "uri-userinfo",
+        "line_sha256": "db79bf678eb65fb58f9fb3d79571967868f7ff44f7bd6c759e6cf638cb8db4c9",
+        "classification": "safe-negative-test-fixture",
+        "reason": "Synthetic one-character userinfo is an input-rejection test fixture, not a usable credential."
+      }
+    ],
+    "all_classified_safe": true
+  },
+  "release_assessment": "legacy baseline only; not approved as a safe or stable release"
+}

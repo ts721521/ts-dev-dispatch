@@ -1,0 +1,38 @@
+# Repository operating contract
+
+This repository maintains the `mb-dispatch` skill independently from any product repository.
+
+## Authority
+
+- The sole maintenance owner is Codex thread `01a09ac1-5286-77e0-bf98-6e802392de19`.
+- Authority was transferred from thread `01a0530a-57c7-7782-b0f9-ed12254b2b78` by explicit user instruction.
+- Only the maintenance owner may create, edit, close, reopen, relabel, reprioritize, or otherwise change maintenance issues, milestones, releases, and promotion state.
+- Other agents may implement bounded work, review changes, run tests, and submit findings. They must not claim or mutate work items unless the user explicitly transfers authority.
+- The private Gitea issue tracker is the source of truth. [governance/remote-index.json](governance/remote-index.json) maps the nine open issues and five open milestones but must not become a second writable tracker.
+- Shared account credentials cannot enforce AI identity. These rules are governance controls, not an identity ACL.
+
+## Scope and safety
+
+- Do not read real ZCode configuration, logs, session databases, or credentials.
+- Do not stop, start, install, upgrade, repair, bootstrap, or enable any live ZCode or patrol task unless a later, explicitly authorized activation plan requires it.
+- Do not call the legacy `anyinit ensure`, patrol, spawn, bootstrap, or deploy commands while maintaining this baseline.
+- Do not modify the ModelBridge product repository, its Git metadata, worktrees, issues, or OMX state.
+- The exact canonical ZIP and byte-preserving originals stay in `.local-only/`. The private repository contains audited source-only freezes of the generic ZIP members including its payload, two installed router files, the installed-payload overrides `hud.py` and `huddata.py`, and the native skill. The manifest reconstructs the captured installed tree from the ZIP by deleting its four absent documents, applying the two overrides, adding the two router files, and verifying every result hash. The installed package is not duplicated file-for-file. These freezes may include non-secret machine paths or vendor constants needed for faithful evidence. Treat every freeze as legacy source, not a candidate, fix, or safe stable release.
+- A freeze binds only the recorded capture time. Live sources drifted after the current capture; the historical snapshot remains internally consistent, while current-live verification exits non-zero. Issue 001 must reconcile the drift before later baseline work claims current equivalence.
+- Never promote legacy evidence as a generic release without a fresh secret, machine-constant, package-safety, and provenance audit.
+- Never stage credentials. Use the Git credential helper only in memory and never print its output.
+- Do not add a license or claim open-source rights without confirmed authority.
+
+## Development flow
+
+- `main` contains reviewed governance and releasable baselines. Use short-lived `codex/*` branches for later changes.
+- Keep source, tests, review evidence, package manifests, and release metadata tied to exact commits and tree hashes.
+- A non-empty implementation must contain real code changes and tests; documentation-only shells do not qualify.
+- Preserve original evidence byte-for-byte in local-only storage. Put discoverable skills only in intentional source or release paths; tracked raw payload members use names such as `SKILL.template.md` to prevent accidental discovery.
+- Follow [CONTRIBUTING.md](CONTRIBUTING.md), [docs/PLAN.md](docs/PLAN.md), and [docs/RELEASE.md](docs/RELEASE.md).
+
+## Issue event integrity
+
+Maintenance issue updates use append-only events with `seq`, `prevhash`, `eventhash`, authenticated Gitea `actor`, and real owner `thread_id` provenance. The initial `prevhash` is 64 zeroes and each later value links to the preceding `eventhash`. Never rewrite prior events. The owner validates ordering and hashes before accepting an update.
+
+[`tools/gitea_governance.py`](tools/gitea_governance.py) provides read-only `inspect` and `verify` commands. Its `initialize` and `note` writes additionally require the owner `CODEX_THREAD_ID`; this environment check is a governance guard, not an identity ACL on a shared account.

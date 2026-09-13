@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "purpose": "Immutable initial work definitions; remote issues are authoritative for current state. Changes require owner append-only remote events.",
+  "milestones": [
+    {"key":"M0","title":"M0 建仓与基线","description":"独立治理、来源冻结与证据；不代表技能修复完成。"},
+    {"key":"M1","title":"M1 隔离与发布门","description":"发布来源、完整site身份及能力矩阵；不进行现场启用。"},
+    {"key":"M2","title":"M2 状态与模型修复","description":"统一SQLite writer、只读激活和原子切换、模型元数据与failover。"},
+    {"key":"M3","title":"M3 候选与UAT","description":"native/generic双候选、可复现发布及独立双审；真实能力未知标pending。"},
+    {"key":"M4","title":"M4 用户审核后现场迁移","description":"仅受控激活提案；未来现场审核通过前禁止执行。"}
+  ],
+  "tickets": [
+    {"id":"001","milestone":"M0","title":"冻结来源、原始备份与三向差异","depends_on":[],"acceptance":["重采native actual HEAD、dirty patch、untracked/hash；installed router/payload、ZIP exact、unpacked三向map。source-only备份排除state/log/credential/cache/reparse，复制前后hash拒漂移，不改现用源码。","generic canonical=ZIP exact；验证外部已知SHA、CRC、32普通文件以及版本文件和双向manifest。无Git的source_commit=unknown。","installed-only差异逐项port/supersede/packaging-only/reject；未完成评定保留open。受限原始快照仅本地，远端仅审核可共享材料与安全导入入口。"]},
+    {"id":"002","milestone":"M1","title":"发布来源、安全解包与唯一全局入口","depends_on":["001"],"acceptance":["only mb-dispatch-any全球可发现，raw payload不扫描，native repo-local。","外置SHA、source/tree/tag、受信发布证据、双向manifest和可复现包；自含manifest非来源认证。","拒ZIP absolute/..、links/reparse、case collision、Windows保留名/ADS/bomb；恶意包测试硬失败。"]},
+    {"id":"003","milestone":"M2","title":"只读激活与原子版本切换","depends_on":["005"],"acceptance":["activation只读；install/upgrade/repair/remote bootstrap必须显式。Windows site内核锁+锁内revision/hash CAS。","pointer同卷同目录unique temp+flush/fsync+close+os.replace，绝不先删；reader读一次关闭句柄固定immutable release。旧句柄/杀软block replace有界retry后硬拒并保旧。","journal记录expected revision/crash point，恢复凭证据未知拒；只证明process-crash一致性，不承诺断电durability。"]},
+    {"id":"004","milestone":"M1","title":"完整site identity及能力矩阵","depends_on":["001"],"acceptance":["规范scheme/host/port/owner/repo整体hash作为各root/task/lock/HUD同键。owner与credential helper用户名分开；redact userinfo；SSH必须显式API。","ZCode/app-server/config schema/resume/provider-model-tier/Windows pointer能力矩阵；未知必需能力拒绝，不能猜字段或宣称真实能力已验证。"]},
+    {"id":"005","milestone":"M2","title":"所有状态writer统一SQLite","depends_on":["002","004"],"acceptance":["仅标准库SQLite，每site/schema独立namespace，WAL transaction、busy timeout/bounded retry、user_version、writer compat、integrity与backup API。","runs/quota/cursor/mode/metrics/breaker/heartbeat/plan全量入口接线。旧JSON importer仅读，排空后consistent snapshot，禁止新旧writer共账本。","真实多进程/crash/lock-owner-death/stale-read测试通过；状态与凭据不入远端。"]},
+    {"id":"006","milestone":"M2","title":"模型override、resume元数据及有界failover","depends_on":["005"],"acceptance":["strong/flash overrides有效；显式provider×model/API能力；requested/resolved/actual provider/model和可验证reasoning/service tier元数据链，API未知字段不捏造。","resume前核验权威metadata、后核验actual；换池模型创建新session linked predecessor，不改交互主会话模型。","429有界failover/cooldown reentry/all-bad清晰拒绝及针对测试。"]},
+    {"id":"007","milestone":"M3","title":"native/generic双候选与严格重建","depends_on":["003","006"],"acceptance":["真实candidate/native和candidate/generic两树，router归generic；各轨baseline/implementation/release commits、treeSHA/tests/review；tag绑定整仓commit和各树SHA，共享模块固定发布版本。","必须非空代码diff，禁止仅README壳交付。fresh-temp patch严格重建；source hash漂移拒绝；fuzzy或3way不算PASS。","保留native业务labels/evidence/review/HUD/worktree/flash-everything等；消除docs并发/merge/cron/cadence/selftest count/WARN fixture矛盾。"]},
+    {"id":"008","milestone":"M3","title":"离线集成、独立双审及UAT发布门","depends_on":["007"],"acceptance":["gate按manifest→schema/compat→adapt required anchors→compile→unit→selftest→package safety/reproducibility→discovery→fault UAT执行。crash/timeout/nonzero/缺结果/伪PASS文本均硬失败，禁WARN豁免。","synthetic roots隔离，不碰现用；真实ZCode isolation/discovery/local fake-provider canary未知时在009前标pending，不以离线测试证明真实能力。","独立双Agent review/UAT；final review绑定commit/tree/archive SHA，改后重审新hash。"]},
+    {"id":"009","milestone":"M4","title":"受控激活与回滚提案（不执行）","depends_on":["008"],"acceptance":["默认drain-first，旧会话历史保留，在途自然结束不杀；未来窗口冻结派单禁旧巡检，PID枚举仅旁证。legacy writer/direct resume无法证明停用硬BLOCK；旧worker仅linked successor，不迁用户主对话。","PREPARED>DRAINING>SNAPSHOTTED>SWITCHED>CANARY>COMMITTED或ROLLED_BACK；unique migration lease+phase journal；snapshot/import新namespace；canary禁业务仅read-only/隔离probe，COMMITTED后才放业务。","未来备份source/router/payload/pointer/site、非秘密state/schema、tasks definitions/actions/triggers、workers map及native dirty证据，凭据不备份；本阶段不访问live state。","rollback先禁newtask并等待writer止→匹配schema snapshot→旧pointer→旧tasks；无可信downmigration/snapshot拒在线rollback。不可逆点为commit后首笔业务写；RPO目标0仅业务未开放阶段；RTO须演练、未测不承诺。当前仅提案不执行，须用户现场审核。"]}
+  ]
+}

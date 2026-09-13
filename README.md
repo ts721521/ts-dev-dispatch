@@ -1,0 +1,33 @@
+# mb-dispatch maintenance
+
+This private repository is the independent maintenance home for the `mb-dispatch` skill. It separates skill lifecycle work from ModelBridge product development and provides a place to obtain reviewed source, follow maintenance decisions, and report defects.
+
+The private Gitea repository and its governance baseline now exist. All nine maintenance issues (`#1` through `#9`) and milestones M0 through M4 (IDs `14` through `18`) are open and mapped in [governance/remote-index.json](governance/remote-index.json). Existing native, installed, ZIP, and unpacked inputs remain legacy evidence with known omissions and unresolved safety work. No current artifact is advertised as a safe, stable, latest release. Do not install or activate a skill directly from an evidence snapshot.
+
+`v0.1.0-dev.0` is an immutable annotated development tag for this governance and legacy baseline, matching `VERSION.txt`. It has no Gitea release entry, does not satisfy issues 002 through 008, and must never be moved or overwritten. It is not a stable skill release.
+
+## Start here
+
+- [Skill catalog and acquisition rules](docs/CATALOG.md)
+- [Captured source evidence](sources/README.md)
+- [Frozen baseline and trust boundary](docs/BASELINE.md)
+- [Approved maintenance plan](docs/PLAN.md)
+- [Transferred plan review summary](docs/reviews/PLAN-REVIEW.md)
+- [Release, promotion, and rollback policy](docs/RELEASE.md)
+- [Remote issue and milestone map](governance/remote-index.json)
+- [Maintenance handoff](HANDOFF.md)
+- [Gitea governance verifier](tools/gitea_governance.py)
+- [Contribution and feedback workflow](CONTRIBUTING.md)
+- [Change history](CHANGELOG.md)
+
+Authorized consumers may clone the private repository and obtain audited source-only freezes of the generic ZIP members including its payload, the two installed router files, installed-payload overrides `hud.py` and `huddata.py`, and the native skill described in [sources/README.md](sources/README.md). The manifest reconstructs the captured installed tree without duplicating it file-for-file: start from the generic ZIP members, delete the four documents absent from the installed payload, apply the two overrides, add the two router files, then verify the complete hash set. This supports both future native and generic maintenance tracks on another authorized machine. Raw skill entry files use `SKILL.template.md` so the evidence is not discovered as an installed skill. The exact canonical ZIP and byte-preserving originals remain under `.local-only/`. The tracked source may retain non-secret machine paths or vendor constants for faithful maintenance evidence, so every freeze is explicitly legacy, non-candidate, and unremediated; each must pass a fresh audit before release. The globally discoverable entry point is intended to remain `mb-dispatch-any`, while the native skill remains project-local.
+
+The frozen evidence is bound to its capture time. Live sources changed after capture, so the historical snapshot is internally consistent but does not claim equality with the current live trees; the current-live verification exits non-zero. Issue 001 remains open to reconcile that drift.
+
+## Governance
+
+The sole maintenance owner is thread `01a09ac1-5286-77e0-bf98-6e802392de19`, transferred from `01a0530a-57c7-7782-b0f9-ed12254b2b78` by the user. Other agents may implement and review assigned slices, but only the owner may mutate issues, milestones, release state, or promotion decisions. This is a process boundary; a shared account cannot provide identity-level ACL enforcement between AI sessions.
+
+Run `python tools/gitea_governance.py verify` for a read-only remote consistency check. Write commands require the owner thread ID in the environment, which prevents accidental use but cannot authenticate AI identity behind shared credentials.
+
+The repository is private by default. It intentionally has no license until rights are confirmed; absence of a license does not grant reuse or redistribution rights.
