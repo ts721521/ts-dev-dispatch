@@ -2,15 +2,19 @@
 
 The immutable annotated tag `v0.1.0-dev.0` is a governance and legacy-baseline development reference whose version matches `VERSION.txt`. It has no Gitea release entry, is not stable, and does not represent completion of issues 002 through 008. Never move, overwrite, or reuse the tag; later skill releases must still pass every gate below.
 
+This policy currently governs ZCode-hosted variants only. Codex-hosted `mb-dispatch` and `mb-dispatch-any` variants are excluded from issues 001–009 and require separate future release governance. Native/generic style does not identify the host. Every candidate tree, package, tag, manifest, install target, pointer, state namespace, and discovery result must state `zcode` explicitly; reject an ambiguous or Codex-targeted artifact in this workflow.
+
 ## Promotion states
 
 `development -> alpha -> beta -> release candidate -> stable`
 
-Promotion is an explicit owner action. A passing build does not promote itself. Stable release requires issues 001 through 008 to meet acceptance, two-agent review, user-visible release evidence, and no unresolved required capability. Issue 009 remains a separate, user-approved live activation proposal.
+Promotion is an explicit owner action. A passing build does not promote itself. Stable ZCode release requires issues 001 through 008 to meet acceptance, two-agent review, user-visible release evidence, and no unresolved required capability. Issue 001 must first prove actual ZCode loading paths and file identity and establish platform isolation for any shared source. Issue 009 remains a separate, user-approved ZCode live activation proposal.
 
 ## Required release evidence
 
 Each release binds one repository tag to an exact repository commit, native candidate tree SHA, generic candidate tree SHA, shared-module version, source hashes, test results, final review record, manifest, and archive SHA-256. The package must be rebuilt in a fresh temporary directory from exact inputs and be reproducible.
+
+No release or installation may write a file shared with Codex. If issue 001 finds shared paths, platform-specific candidate and deployment isolation is a prerequisite. Unknown loading or sharing facts remain `pending` and block promotion.
 
 The safety gate rejects absolute or parent-traversal paths, links and reparse points, case collisions, Windows reserved names, alternate data streams, archive bombs, manifest asymmetry, source drift, fuzzy patches, and three-way patch application. It also scans for secrets, private paths, usernames, internal hostnames, and vendor identifiers. An internal manifest does not authenticate the archive; publish a separately trusted digest.
 

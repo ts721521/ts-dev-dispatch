@@ -4,7 +4,11 @@ All notable changes follow this file. Versions follow Semantic Versioning; pre-1
 
 ## [Unreleased]
 
-No changes yet.
+### Changed
+
+- Scope clarified: existing issues 001–009 target ZCode-hosted native and generic/router variants only; Codex-hosted variants are excluded.
+- Issue 001 now gates all downstream skill modification on proof of actual ZCode load paths, invocation entry points, shared-path topology, resolved hashes, and separate Codex inventory.
+- Release and installation identities must name the host platform and isolate any source shared by ZCode and Codex.
 
 ## [0.1.0-dev.0] - 2026-09-13
 

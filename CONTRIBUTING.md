@@ -4,10 +4,12 @@ This repository accepts evidence, implementation proposals, tests, reviews, and 
 
 ## Before working
 
-1. Read [AGENTS.md](AGENTS.md), [docs/PLAN.md](docs/PLAN.md), and the linked remote issue.
+1. Read [AGENTS.md](AGENTS.md), [docs/SCOPE.md](docs/SCOPE.md), [docs/PLAN.md](docs/PLAN.md), and the linked remote issue.
 2. Confirm the issue is open and that its prerequisites are satisfied.
 3. Work on a short-lived `codex/*` branch and keep the change within the assigned acceptance criteria.
 4. Do not install or activate the skill, modify a live ZCode environment, or write to ModelBridge product state.
+
+The nine existing work items are ZCode-hosted skill work only. A Codex-hosted `mb-dispatch` or `mb-dispatch-any` change is out of scope even when names or source files appear identical. Native/generic style does not imply host platform. Until issue 001 proves the real ZCode loading paths, entry points, indirection and file hashes and inventories Codex separately, do not modify skill source.
 
 Only owner thread `01a09ac1-5286-77e0-bf98-6e802392de19` maintains issue and milestone state. Other agents must return evidence or feedback through their assigned task to the owner rather than creating, editing, commenting on, closing, claiming, or reprioritizing tickets. Users may provide feedback directly, but feedback does not transfer maintenance authority. The remote tracker is authoritative; [governance/remote-index.json](governance/remote-index.json) is an identifier map only.
 
@@ -18,6 +20,8 @@ A pull request should identify the issue, exact base and head commits, affected 
 Do not include credentials, real ZCode configuration, logs, session databases, runtime state, caches, locks, or reparse targets. Exact originals and the canonical ZIP belong in `.local-only/`. Audited source-only freezes may track the generic ZIP members including its payload, two installed router files, installed-payload overrides `hud.py` and `huddata.py`, and the native skill. The installed tree is reconstructed by the manifest from the ZIP, four documented deletions, two overrides, and two router additions, with complete hash verification; it is not duplicated file-for-file. This lets authorized collaborators reconstruct both maintenance tracks, including non-secret machine paths or vendor constants needed for faithful evidence. All tracked freezes must remain labeled legacy, non-candidate, and unremediated until separately audited and promoted through the release gates.
 
 Never describe a capture as the current live source without a fresh drift check. The present frozen snapshot is internally consistent at its recorded capture time, but live sources later drifted and current-live verification exits non-zero; return that evidence to issue 001.
+
+In a future authorized issue 001 turn, safe read-only access may inspect non-secret paths, entry points, link metadata, and source bytes for hashing. It must not modify shared files, active skill files, configurations, tasks, sessions, or processes or read secrets. If issue 001 finds shared source, first establish isolated candidate and deployment paths. Mark facts that cannot be safely proven as `pending` rather than inferring them from `.agents` paths or names.
 
 ## Issue event record
 

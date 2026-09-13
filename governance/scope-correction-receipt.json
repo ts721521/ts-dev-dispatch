@@ -1,0 +1,70 @@
+{
+  "correction_id": "2026-09-13-zcode-host-scope",
+  "scope_sha256": "e5b9129f2c546751dea61926eba724d4d86482d049cfed5493ef2a0639eaed00",
+  "observation": "read-back evidence for this correction; remote remains authoritative",
+  "issues": {
+    "001": {
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/1",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/1#issuecomment-25269",
+      "event_seq": 7,
+      "eventhash": "da587a10e1e7936541cf818e957746c2349651c5ceb077a3fbf3446438f8a7eb",
+      "corrected_body_sha256": "5860fb78170dd813f03c38090802ec303ffd6ae7bdce6560caf55f87d97d03ab"
+    },
+    "002": {
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/2",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/2#issuecomment-25270",
+      "event_seq": 2,
+      "eventhash": "d61a20b80b80dfe80cd1e54c3d8621e0003df989418293658955cae22f8dec82",
+      "corrected_body_sha256": "099229ba8df32e4cd2a4995a17f3ada6b8c6e828513360e748e6b566325e8bd7"
+    },
+    "003": {
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/3",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/3#issuecomment-25271",
+      "event_seq": 2,
+      "eventhash": "b81bef854df16c3897b5e73df311a26008381dc9d2de4877601f99cd01674edb",
+      "corrected_body_sha256": "60194a8af80e88c54ee01c8e5c9c1f1fada4b6ad244b263382df97ac1ccc660b"
+    },
+    "004": {
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/4",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/4#issuecomment-25272",
+      "event_seq": 2,
+      "eventhash": "5c3757efbb3109957023ece023f8ce92a4fc9c115fb26c4183298c79521608e8",
+      "corrected_body_sha256": "598c2ef9b1a5cee95d49a9cf743309796b5cad8f782025e58ba6850c127e9e79"
+    },
+    "005": {
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/5",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/5#issuecomment-25273",
+      "event_seq": 2,
+      "eventhash": "9422a2ec9f8428a9f4c2fc01122a35218105e852fae5bcb802674a667458813f",
+      "corrected_body_sha256": "4002df322a0f668ea8a2abb952117a08ea02555e9b634a8cf2c95638c6df7ed8"
+    },
+    "006": {
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/6",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/6#issuecomment-25274",
+      "event_seq": 2,
+      "eventhash": "9b95aef3dae4391509c2a8eb4e5da63782e4ab65174ebf1cc289166923dd6e82",
+      "corrected_body_sha256": "2cf3184c0fc0ec8f56e22f7f26d17e6a6581629084424ce8a1470a5f8f678ea1"
+    },
+    "007": {
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/7",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/7#issuecomment-25275",
+      "event_seq": 2,
+      "eventhash": "d0ed9b4df55b5e9181aeaee12748eba1847a6d6ea9ef091d37e7f38980bc00a9",
+      "corrected_body_sha256": "c2fb673f64ca037bbaf7c8870f628d71c08641be671fcb9058b0522790dfb375"
+    },
+    "008": {
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/8",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/8#issuecomment-25276",
+      "event_seq": 2,
+      "eventhash": "39cbf5be36e5e6c9583e1d3fff2096cfd62d298ac1f3165d2c542237e7d4af1f",
+      "corrected_body_sha256": "83cdb6552988c5c5f2141cdb3de3a85db992b8d3cc9d80786c83184e5589bf79"
+    },
+    "009": {
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/9",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/9#issuecomment-25277",
+      "event_seq": 2,
+      "eventhash": "a8a216cc253391db705fb4d55e6e9891560c1777dbe3bc0d4c4274c16c5acefd",
+      "corrected_body_sha256": "682ce987eeae88e4c44751cf2baf925b0437519ce3b1225e70945a7ea41a03d5"
+    }
+  }
+}

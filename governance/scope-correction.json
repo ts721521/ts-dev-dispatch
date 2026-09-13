@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "correction_id": "2026-09-13-zcode-host-scope",
+  "owner_thread_id": "01a09ac1-5286-77e0-bf98-6e802392de19",
+  "relayed_by_thread_id": "01a0530a-57c7-7782-b0f9-ed12254b2b78",
+  "user_correction": "正在使用的 mb-dispatch、mb-dispatch-any 在 ZCode 和 Codex 有两个版本，要区别分开；现在建立工单的是 ZCode 里面的。",
+  "authority": "User scope correction supersedes ambiguous host attribution in the original ticket definitions; remote issue bodies and append-only events remain authoritative. tickets.json preserves the original creation definitions and hashes.",
+  "applies_to_issue_keys": ["001", "002", "003", "004", "005", "006", "007", "008", "009"],
+  "target_host_platform": "ZCode",
+  "excluded_host_platform": "Codex",
+  "skill_names": ["mb-dispatch", "mb-dispatch-any"],
+  "variant_dimension": ["native", "generic"],
+  "maintainer_execution_surface": "Codex; this is not evidence of target skill host",
+  "historical_source_attribution": "unverified; paths, matching skill names, and source packaging variants do not establish actual loader or host ownership",
+  "scope_paragraphs": [
+    "本工单仅维护 ZCode 宿主中的 mb-dispatch / mb-dispatch-any 版本；Codex 宿主技能版本明确排除。现有001–009均适用，不创建Codex工单。",
+    "宿主平台（ZCode / Codex）与技能变体（native / generic，即原生版 / 通用版）是两个独立维度。维护主任务在Codex执行，不代表维护目标是Codex技能。",
+    "已有冻结来源仍是历史/待宿主归属证据；不得凭.agents路径或相同技能名判断宿主。真实ZCode加载路径、调用入口、符号链接/共享目录和文件哈希尚待核实，Codex版本须单独标识。归属未证实前阻断后续技能修改、候选晋级和部署。",
+    "若ZCode与Codex共享文件，后续必须先隔离候选和部署边界；不得通过修改共享文件影响Codex。发布与安装命名空间必须明确宿主平台，ZCode/native与ZCode/generic分别标注；Codex版本不属于当前计划。",
+    "本次仅纠正独立仓治理、方案、工单和交接；不实施技能修复，不读取或修改在用技能、配置、任务、会话、进程。旧票面与既有事件作为历史保留，以本范围段及追加的用户纠正事件为准。"
+  ],
+  "issue_001_additional_acceptance": [
+    "提供可审计的真实ZCode技能加载路径与调用入口证据，分别覆盖mb-dispatch与mb-dispatch-any，并记录验证时点；不凭.agents目录或同名技能推断宿主。",
+    "核对链接、junction/reparse或共享目录关系及文件哈希；单独标识Codex版本及路径归属。禁止访问秘密；无法安全证实的项明确pending并阻断后续修改。",
+    "将既有冻结native/generic/router/payload来源逐项归属为已证ZCode、已证Codex或未证历史证据；本轮现有来源保持未证，不将历史hash等同实际宿主证明。",
+    "如两端共享文件，先提交并验证独立候选与部署隔离边界，证明后续ZCode工作不会修改Codex共享文件；发布和安装命名空间显式平台，隔离未完成不得进入修复或部署。"
+  ],
+  "preserved_baseline_tag": "v0.1.0-dev.0",
+  "preserved_tag_object": "580a1ce827f3d063708d314e9dc7be5269927b1c",
+  "preserved_tag_commit": "2cd8608f26acf4baa5bc2997b081cad1802289be"
+}

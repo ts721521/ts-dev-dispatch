@@ -13,12 +13,17 @@ This repository maintains the `mb-dispatch` skill independently from any product
 
 ## Scope and safety
 
+- Existing issues 001–009 apply only to the ZCode-hosted native and generic/router variants. Codex-hosted variants are excluded and require separate future governance. Read [docs/SCOPE.md](docs/SCOPE.md) before source or release work.
+- Host platform (`ZCode` or `Codex`) and distribution style (`native` or `generic/router`) are independent. Running maintenance from Codex does not classify the target source as a Codex skill.
 - Do not read real ZCode configuration, logs, session databases, or credentials.
 - Do not stop, start, install, upgrade, repair, bootstrap, or enable any live ZCode or patrol task unless a later, explicitly authorized activation plan requires it.
 - Do not call the legacy `anyinit ensure`, patrol, spawn, bootstrap, or deploy commands while maintaining this baseline.
 - Do not modify the ModelBridge product repository, its Git metadata, worktrees, issues, or OMX state.
 - The exact canonical ZIP and byte-preserving originals stay in `.local-only/`. The private repository contains audited source-only freezes of the generic ZIP members including its payload, two installed router files, the installed-payload overrides `hud.py` and `huddata.py`, and the native skill. The manifest reconstructs the captured installed tree from the ZIP by deleting its four absent documents, applying the two overrides, adding the two router files, and verifying every result hash. The installed package is not duplicated file-for-file. These freezes may include non-secret machine paths or vendor constants needed for faithful evidence. Treat every freeze as legacy source, not a candidate, fix, or safe stable release.
 - A freeze binds only the recorded capture time. Live sources drifted after the current capture; the historical snapshot remains internally consistent, while current-live verification exits non-zero. Issue 001 must reconcile the drift before later baseline work claims current equivalence.
+- The historical 56-source set has unproven host attribution. Do not infer ZCode ownership from `.agents` paths, descriptors, or matching names. Issue 001 must prove actual ZCode load paths, invocation entry points, indirection/shared directories, and resolved hashes, and must label Codex paths separately. Until then, all downstream skill modification is blocked.
+- If ZCode and Codex share a file or directory, create platform-specific candidate and deployment isolation before editing. Never modify a shared live file in place or allow ZCode maintenance to affect Codex.
+- Repository initialization does not authorize live scope checks. In a future authorized issue 001 turn, safe read-only access to non-secret paths, entry points, link metadata, and source bytes for hashing is allowed; never modify an active skill file, configuration, task, session, process, or shared path, and never read secrets. Record every fact that cannot be safely proven as `pending`.
 - Never promote legacy evidence as a generic release without a fresh secret, machine-constant, package-safety, and provenance audit.
 - Never stage credentials. Use the Git credential helper only in memory and never print its output.
 - Do not add a license or claim open-source rights without confirmed authority.
@@ -27,6 +32,7 @@ This repository maintains the `mb-dispatch` skill independently from any product
 
 - `main` contains reviewed governance and releasable baselines. Use short-lived `codex/*` branches for later changes.
 - Keep source, tests, review evidence, package manifests, and release metadata tied to exact commits and tree hashes.
+- Name the host platform explicitly in candidate trees, packages, tags, manifests, installation targets, pointers, state namespaces, and discovery tests.
 - A non-empty implementation must contain real code changes and tests; documentation-only shells do not qualify.
 - Preserve original evidence byte-for-byte in local-only storage. Put discoverable skills only in intentional source or release paths; tracked raw payload members use names such as `SKILL.template.md` to prevent accidental discovery.
 - Follow [CONTRIBUTING.md](CONTRIBUTING.md), [docs/PLAN.md](docs/PLAN.md), and [docs/RELEASE.md](docs/RELEASE.md).

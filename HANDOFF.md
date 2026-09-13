@@ -14,17 +14,44 @@ candidate implementation, installation, patrol registration, migration, or live
 activation is authorized by this initialization task. Further maintenance proceeds
 in this task when the user continues it, on short `codex/*` branches.
 
+## Platform and style scope
+
+The user clarified on 2026-09-13:
+
+> 正在使用的 mb-dispatch、mb-dispatch-any 在 ZCode 和 Codex 有两个版本，要区别分开；现在建立工单的是 ZCode 里面的。
+
+All nine current issues cover only ZCode-hosted `mb-dispatch` and
+`mb-dispatch-any`. Codex-hosted variants are excluded. Host platform
+(`ZCode`/`Codex`) and distribution style (`native`/`generic`) are independent
+dimensions; the current owner operating through Codex is execution provenance,
+not evidence that the target is a Codex skill. See [the normative scope matrix](docs/SCOPE.md).
+
+The historical 56-source set has host attribution `pending`. `.agents` paths,
+matching names, and descriptors do not prove what ZCode loads. In a future
+authorized maintenance turn, issue 001 may use safe read-only, non-secret evidence
+to identify actual ZCode load paths, invocation entry points, links or shared
+directories, and resolved file hashes, and must inventory Codex paths separately.
+It must not modify live skill files, configuration, tasks, sessions, processes, or
+shared paths or read secrets. Facts that cannot be established safely remain
+`pending`; repository initialization does not authorize these live checks.
+Until that succeeds, all downstream skill modification is
+blocked. If any source is shared, platform-specific candidate and deployment
+isolation must exist before editing; never modify a shared file in place or let
+ZCode work affect Codex.
+
 ## Repository and entry points
 
 - Private repository: <http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance>
 - Local checkout: `C:\Github\mb-dispatch-maintenance`, branch `main`.
 - [Source acquisition and reconstruction](sources/README.md): real legacy source,
   with skill descriptors renamed to `SKILL.template.md` to prevent discovery.
-  The archive contains ZIP members, the installed global router, and the native
-  frozen source-only tree. Installed payload overrides and a manifest reconstruction
+  The archive contains ZIP members, the captured installed router, and the native
+  frozen source-only tree, all with host attribution pending issue 001 proof.
+  Installed payload overrides and a manifest reconstruction
   recipe permit exact reconstruction of the captured installed tree without
   duplicating every unchanged package file. None of these is a skill release.
 - [Baseline evidence](docs/BASELINE.md), [approved plan](docs/PLAN.md),
+  [platform/style scope](docs/SCOPE.md), and
   [transferred review summary](docs/reviews/PLAN-REVIEW.md).
 - [Remote ID and URL mapping](governance/remote-index.json): links only.
 - [Release policy](docs/RELEASE.md): no stable skill release currently exists.
@@ -46,10 +73,20 @@ and read back. All remain open; no dates were invented. Current state must alway
 be read from Gitea rather than inferred from this historical handoff.
 
 001 has source-freeze evidence, but its difference disposition work remains open.
+It must also prove actual ZCode loading and invocation paths, links/shared paths,
+resolved hashes, and separate Codex attribution before issues 002–009 modify skill
+source. The remote source archive is historical evidence and must not be treated
+as proven ZCode-loaded code until that gate passes.
 002–008 are unimplemented. 009 is solely a future controlled-activation proposal.
 The dependency order is `001 -> (002,004) -> 005 -> (003,006) -> 007 -> 008 -> 009`.
 Do not attach legacy product-dispatch labels or allow an existing patrol to claim
 these tickets. No dispatch runtime or scheduled task is enabled in this checkout.
+
+The original [ticket definitions](governance/tickets.json) and their definition
+hashes are unchanged. [scope-correction.json](governance/scope-correction.json) is
+the user-authorized narrowing overlay, while
+[scope-correction-receipt.json](governance/scope-correction-receipt.json) records
+the append-only remote event read-back. The overlay does not rewrite ticket history.
 
 ## Baselines and restrictions
 
@@ -82,6 +119,9 @@ these tickets. No dispatch runtime or scheduled task is enabled in this checkout
   may be preserved in this private legacy source archive after classified audit.
   They are not evidence of generic portability. Real credentials, configuration,
   logs, state, caches and raw local backups must not be pushed.
+- Host attribution for the 56 historical source entries remains pending. No current
+  document claims that the frozen paths equal ZCode's real loading paths or that
+  current Codex and ZCode variants are separate or shared; issue 001 must prove it.
 - Legacy fork/omission claims are provenance statements, not repairs:
   fork `bfc200ee` plus four generic rounds; known omissions #620/#713/#720/t718.
 
@@ -109,7 +149,10 @@ not malicious rewriting by an account that controls the entire repository.
 
 Do not run legacy `anyinit ensure`, `patrol`, `spawn`, `bootstrap` or deploy
 commands. Do not read real ZCode config/log/session DB, modify product Git metadata,
-or disable its guard. Future issue 009 still requires the user's现场审核.
+or disable its guard. Repository initialization must not access live ZCode or Codex
+skill files, configuration, tasks, sessions, or processes. Future issue 001 has only
+the bounded read-only evidence allowance described above. Future issue 009 still
+requires the user's现场审核.
 
 ## Completion evidence
 
