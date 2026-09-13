@@ -1,7 +1,8 @@
-# Proposed separation of development and live acceptance
+# Authorized separation of development and live acceptance
 
-State: proposed; requires the user's answer to the current explicit scope question.
-This document does not change issue status, promotion state, or the current gate.
+State: authorized by the user's instruction to continue all work items on 2026-09-13.
+Authorization task: Codex task `01a09aea-64b5-7fc2-96bd-6951784a5a95`.
+This authorization changes only the offline-development gate. It does not change issue, milestone, release, or promotion state.
 
 ## Prepared isolation evidence
 
@@ -28,16 +29,17 @@ ZCode skill-source development with this narrower requirement:
 > isolated maintenance candidate directories from immutable, hash-pinned observed
 > inputs. Every unverified host association remains pending. Actual ZCode loading
 > evidence and independently verified ZCode-only installation destinations are
-> mandatory before release acceptance, promotion, or live deployment. Offline
-> tests never establish live or macOS acceptance by implication.
+> mandatory before release acceptance, promotion, or live deployment. Required
+> macOS real-machine behavior must also pass before those stages. Offline tests
+> never establish live or macOS acceptance by implication.
 
-The user is being asked to authorize this adjustment only. The existing owner
-retains issue/milestone/release mutation authority. No live source, configuration,
+The user authorized this adjustment only. The existing owner retains
+issue/milestone/release mutation authority. No live source, configuration,
 task, process, user conversation, or ModelBridge repository may be changed.
 Issue 009 remains a proposal and synthetic rehearsal; it does not authorize live
 migration. Codex implementation is outside this adjustment.
 
-## Concrete implementation sequence after authorization
+## Authorized offline implementation sequence
 
 1. Pin native and generic observations; verify distinct maintenance candidate
    paths and proposed deployment paths. Keep original evidence immutable.

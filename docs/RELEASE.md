@@ -10,6 +10,8 @@ This repository governs both ZCode-hosted and Codex-hosted variants, but each pl
 
 Promotion is an explicit owner action. A passing build does not promote itself. Stable ZCode release requires issues 001 through 008 to meet acceptance, two-agent review, user-visible release evidence, and no unresolved required capability. Issue 001 must first prove actual ZCode loading paths and file identity and establish platform isolation for any shared source. Issue 009 remains a separate, user-approved ZCode live activation proposal.
 
+The authorization to implement and test issues 002–009 in isolated repository candidates permits development evidence only. It does not satisfy actual ZCode loading or discovery, independently verified ZCode-only deployment destinations, or required macOS real-machine acceptance. Those facts remain hard gates for release acceptance and every promotion state.
+
 ## Required release evidence
 
 Each release binds one repository tag to an exact repository commit, native candidate tree SHA, generic candidate tree SHA, shared-module version, source hashes, test results, final review record, manifest, and archive SHA-256. The package must be rebuilt in a fresh temporary directory from exact inputs and be reproducible.
