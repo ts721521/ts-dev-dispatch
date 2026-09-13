@@ -9,7 +9,7 @@ must not write tickets in parallel. Other agents may implement and review; they
 must not create, edit, close, or claim maintenance tickets without a new explicit
 user authorization. This is governance under a shared account, not an AI identity ACL.
 
-This handoff completes repository initialization only. Stop here: no skill repair,
+This handoff completes repository initialization and dual-platform governance. Stop here: no skill repair,
 candidate implementation, installation, patrol registration, migration, or live
 activation is authorized by this initialization task. Further maintenance proceeds
 in this task when the user continues it, on short `codex/*` branches.
@@ -20,11 +20,13 @@ The user clarified on 2026-09-13:
 
 > 正在使用的 mb-dispatch、mb-dispatch-any 在 ZCode 和 Codex 有两个版本，要区别分开；现在建立工单的是 ZCode 里面的。
 
-All nine current issues cover only ZCode-hosted `mb-dispatch` and
-`mb-dispatch-any`. Codex-hosted variants are excluded. Host platform
-(`ZCode`/`Codex`) and distribution style (`native`/`generic`) are independent
-dimensions; the current owner operating through Codex is execution provenance,
-not evidence that the target is a Codex skill. See [the normative scope matrix](docs/SCOPE.md).
+All nine original issues cover only ZCode-hosted `mb-dispatch` and
+`mb-dispatch-any`. The latest user authorization expands this repository to govern
+Codex through a separate C001–C003 chain without changing the ZCode tickets.
+Host platform (`ZCode`/`Codex`) and distribution style (`native`/`generic`) are
+independent dimensions; the current owner operating through Codex is execution
+provenance, not evidence of source ownership. See
+[the normative scope matrix](docs/SCOPE.md) and [platform registry](platforms/README.md).
 
 The historical 56-source set has host attribution `pending`. `.agents` paths,
 matching names, and descriptors do not prove what ZCode loads. In a future
@@ -38,6 +40,14 @@ Until that succeeds, all downstream skill modification is
 blocked. If any source is shared, platform-specific candidate and deployment
 isolation must exist before editing; never modify a shared file in place or let
 ZCode work affect Codex.
+
+Codex plan: C001 performs current-state and real loading/source-attribution
+inventory; C002 independently reviews C001; C003 produces an evidence-based
+improvement plan. C001 → C002 → C003. Milestone C0 covers inventory and review;
+C1 covers planning. These items do not authorize Codex source modification,
+installation, activation, or release, and must not inherit ZCode findings by name.
+Every ZCode issue has only `platform:zcode`; every Codex issue has only
+`platform:codex`. No work item may carry both.
 
 ## Repository and entry points
 
@@ -69,8 +79,11 @@ independent checkout, not a claimed saved sidebar project.
 Gitea 1.27.2 was checked against its own `/swagger.v1.json` before API writes.
 The target did not exist, and a private repository was created under the verified
 owner. Nine issues (#1–#9) and five milestones (M0–M4, IDs 14–18) were created
-and read back. All remain open; no dates were invented. Current state must always
-be read from Gitea rather than inferred from this historical handoff.
+and read back. All remain open; no dates were invented. These counts describe the
+original ZCode initialization. The successor dual-platform authorization adds the
+separately governed Codex C001–C003 plan and C0–C1 milestones. Current remote
+identifiers and state must be read from Gitea and the owner-maintained governance
+mapping rather than inferred from this historical handoff.
 
 001 has source-freeze evidence, but its difference disposition work remains open.
 It must also prove actual ZCode loading and invocation paths, links/shared paths,
@@ -86,7 +99,9 @@ The original [ticket definitions](governance/tickets.json) and their definition
 hashes are unchanged. [scope-correction.json](governance/scope-correction.json) is
 the user-authorized narrowing overlay, while
 [scope-correction-receipt.json](governance/scope-correction-receipt.json) records
-the append-only remote event read-back. The overlay does not rewrite ticket history.
+the append-only remote event read-back. Those records and commit `464d6e3` remain
+historical. The latest dual-platform authorization is a successor governance
+overlay: it expands repository scope but leaves all nine ZCode issues unchanged.
 
 ## Baselines and restrictions
 
@@ -122,6 +137,10 @@ the append-only remote event read-back. The overlay does not rewrite ticket hist
 - Host attribution for the 56 historical source entries remains pending. No current
   document claims that the frozen paths equal ZCode's real loading paths or that
   current Codex and ZCode variants are separate or shared; issue 001 must prove it.
+- Platform versions, packages, install targets, acceptance, and releases are
+  independent. A shared component may be reused only after compatibility is
+  verified and its version pinned; it must not auto-update or overwrite either
+  platform.
 - Legacy fork/omission claims are provenance statements, not repairs:
   fork `bfc200ee` plus four generic rounds; known omissions #620/#713/#720/t718.
 

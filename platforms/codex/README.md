@@ -1,0 +1,14 @@
+# Codex platform
+
+This is the governance root for Codex-hosted variants. It does not inherit ZCode findings. Codex work items use label `platform:codex`.
+
+- [Native `mb-dispatch`](mb-dispatch/README.md)
+- [Generic/router `mb-dispatch-any`](mb-dispatch-any/README.md)
+
+Initial plan:
+
+- C001 — read-only current-state and real loading/source-attribution inventory. Milestone C0.
+- C002 — independent read-only review of C001. Depends on C001. Milestone C0.
+- C003 — evidence-based Codex improvement planning. Depends on C002. Milestone C1.
+
+No implementation, installer, activation, source import, or release is authorized. This directory currently contains governance skeletons only.

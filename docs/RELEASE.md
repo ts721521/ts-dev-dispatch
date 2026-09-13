@@ -2,7 +2,7 @@
 
 The immutable annotated tag `v0.1.0-dev.0` is a governance and legacy-baseline development reference whose version matches `VERSION.txt`. It has no Gitea release entry, is not stable, and does not represent completion of issues 002 through 008. Never move, overwrite, or reuse the tag; later skill releases must still pass every gate below.
 
-This policy currently governs ZCode-hosted variants only. Codex-hosted `mb-dispatch` and `mb-dispatch-any` variants are excluded from issues 001–009 and require separate future release governance. Native/generic style does not identify the host. Every candidate tree, package, tag, manifest, install target, pointer, state namespace, and discovery result must state `zcode` explicitly; reject an ambiguous or Codex-targeted artifact in this workflow.
+This repository governs both ZCode-hosted and Codex-hosted variants, but each platform has an independent release lifecycle. Existing issues 001–009 and their gates apply only to ZCode. C001–C003 authorize Codex inventory, review, and planning only; they do not authorize a Codex package or release. Native/generic style does not identify the host. Every candidate tree, package, tag, manifest, install target, pointer, state namespace, and discovery result must state `zcode` or `codex` explicitly; reject an ambiguous artifact.
 
 ## Promotion states
 
@@ -14,7 +14,9 @@ Promotion is an explicit owner action. A passing build does not promote itself. 
 
 Each release binds one repository tag to an exact repository commit, native candidate tree SHA, generic candidate tree SHA, shared-module version, source hashes, test results, final review record, manifest, and archive SHA-256. The package must be rebuilt in a fresh temporary directory from exact inputs and be reproducible.
 
-No release or installation may write a file shared with Codex. If issue 001 finds shared paths, platform-specific candidate and deployment isolation is a prerequisite. Unknown loading or sharing facts remain `pending` and block promotion.
+No release or installation may write a file shared with the other platform. If inventory finds shared paths, platform-specific candidate and deployment isolation is a prerequisite. Unknown loading or sharing facts remain `pending` and block promotion.
+
+Version numbers, packages, installation targets, acceptance results, promotion, and rollback are independent per platform. Cross-platform shared components require compatibility verification and independent acceptance for each platform, with a fixed version and SHA-256 recorded by both platform manifests. They must never auto-update, auto-promote, or overwrite the other platform.
 
 The safety gate rejects absolute or parent-traversal paths, links and reparse points, case collisions, Windows reserved names, alternate data streams, archive bombs, manifest asymmetry, source drift, fuzzy patches, and three-way patch application. It also scans for secrets, private paths, usernames, internal hostnames, and vendor identifiers. An internal manifest does not authenticate the archive; publish a separately trusted digest.
 

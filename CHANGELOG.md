@@ -6,9 +6,11 @@ All notable changes follow this file. Versions follow Semantic Versioning; pre-1
 
 ### Changed
 
-- Scope clarified: existing issues 001–009 target ZCode-hosted native and generic/router variants only; Codex-hosted variants are excluded.
+- Repository governance expanded to cover both ZCode and Codex while keeping existing issues 001–009 exclusively ZCode-scoped.
+- Added an independent Codex governance chain: C001 current-state inventory, C002 read-only independent review, and C003 evidence-based improvement planning, with milestones C0–C1.
+- Added platform and variant governance skeletons without `SKILL.md`, source, installer, or activation content.
 - Issue 001 now gates all downstream skill modification on proof of actual ZCode load paths, invocation entry points, shared-path topology, resolved hashes, and separate Codex inventory.
-- Release and installation identities must name the host platform and isolate any source shared by ZCode and Codex.
+- Release versions, packages, installation targets, and acceptance are platform-specific and independently governed; compatibility-verified shared components use pinned versions and never auto-overwrite another platform.
 
 ## [0.1.0-dev.0] - 2026-09-13
 

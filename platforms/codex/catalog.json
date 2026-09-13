@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "platform": "codex",
+  "version": null,
+  "published_release": null,
+  "status": "documentation skeleton only; host attribution and real paths pending",
+  "package_namespace": "codex/<skill>/<variant>/<version>",
+  "installation_target": null,
+  "acceptance_namespace": "codex",
+  "automatic_cross_platform_update": false,
+  "skills": [
+    {"name":"mb-dispatch","variant":"native or generic payload; not a host identity","source":"not imported","loader_path":null,"source_sha256":null},
+    {"name":"mb-dispatch-any","variant":"generic router","source":"not imported","loader_path":null,"source_sha256":null}
+  ],
+  "gate_issue": "C001"
+}

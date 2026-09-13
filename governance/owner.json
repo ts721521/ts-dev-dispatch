@@ -3,7 +3,8 @@
   "owner_thread_id": "01a09ac1-5286-77e0-bf98-6e802392de19",
   "predecessor_thread_id": "01a0530a-57c7-7782-b0f9-ed12254b2b78",
   "authorization": "用户授权新主任务承接唯一工单维护权，建立独立仓、远端、九张工单与里程碑并交接。其他 AI 未经用户特别授权不得接管；子 Agent 可实现和审查，不得创建、修改、关闭工单。",
-  "scope": "zcode-skill-governance-scope-correction-only; Codex skill versions excluded",
+  "scope": "dual-platform governance only; ZCode 001-009 remain ZCode; Codex inventory/review/planning separate; no live changes",
+  "active_platform_plan": "governance/platform-plan.json",
   "scope_correction": "governance/scope-correction.json",
   "patrol_enabled": false,
   "identity_assurance": "CODEX_THREAD_ID environment provenance plus authenticated Gitea actor; governance check, not cryptographic AI identity or shared-account ACL"

@@ -1,10 +1,10 @@
 # mb-dispatch maintenance
 
-This private repository is the independent maintenance home for the `mb-dispatch` skill. It separates skill lifecycle work from ModelBridge product development and provides a place to obtain reviewed source, follow maintenance decisions, and report defects.
+This private repository is the independent maintenance home for the ZCode and Codex platform families of `mb-dispatch` and `mb-dispatch-any`. It separates skill lifecycle work from ModelBridge product development and provides a place to obtain reviewed source, follow maintenance decisions, and report defects.
 
-The existing issues `#1` through `#9` cover only the ZCode-hosted `mb-dispatch` and `mb-dispatch-any` variants. Codex-hosted variants are a separate scope. Native versus generic/router is a second, independent dimension; see [platform and style scope](docs/SCOPE.md). This maintenance task runs in Codex, but that operator environment does not make the target a Codex skill.
+The existing issues `#1` through `#9` cover only the ZCode-hosted variants. Codex is governed in the same repository through the separate C001–C003 chain. Native versus generic/router is a second, independent dimension; see [platform and style scope](docs/SCOPE.md) and the [platform registry](platforms/README.md). This maintenance task runs in Codex, but that operator environment alone does not establish source ownership.
 
-The private Gitea repository and its governance baseline now exist. All nine maintenance issues (`#1` through `#9`) and milestones M0 through M4 (IDs `14` through `18`) are open and mapped in [governance/remote-index.json](governance/remote-index.json). Existing native, installed, ZIP, and unpacked inputs remain legacy evidence with known omissions and unresolved safety work. No current artifact is advertised as a safe, stable, latest release. Do not install or activate a skill directly from an evidence snapshot.
+The private Gitea repository and its governance baseline now exist. The original nine ZCode maintenance issues (`#1` through `#9`) and milestones M0 through M4 (IDs `14` through `18`) are open and mapped in [governance/remote-index.json](governance/remote-index.json). Existing native, installed, ZIP, and unpacked inputs remain legacy evidence with known omissions and unresolved safety work. No current artifact is advertised as a safe, stable, latest release. Do not install or activate a skill directly from an evidence snapshot.
 
 `v0.1.0-dev.0` is an immutable annotated development tag for this governance and legacy baseline, matching `VERSION.txt`. It has no Gitea release entry, does not satisfy issues 002 through 008, and must never be moved or overwritten. It is not a stable skill release.
 
@@ -12,6 +12,7 @@ The private Gitea repository and its governance baseline now exist. All nine mai
 
 - [Skill catalog and acquisition rules](docs/CATALOG.md)
 - [Platform and style scope](docs/SCOPE.md)
+- [Platform registry and variant skeletons](platforms/README.md)
 - [Captured source evidence](sources/README.md)
 - [Frozen baseline and trust boundary](docs/BASELINE.md)
 - [Approved maintenance plan](docs/PLAN.md)

@@ -32,6 +32,12 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+def scope_body_digest(body):
+    """Hash visible scope/body text; embedded creation events are checked separately."""
+    visible = re.sub(r"<!-- maintenance-event\n.*?\n-->", "", body, flags=re.DOTALL).rstrip()
+    return hashlib.sha256(visible.encode()).hexdigest()
+
+
 def validate_events(events, owner, actor, predecessor):
     previous = "0" * 64
     for seq, original in enumerate(events, 1):
@@ -145,6 +151,7 @@ def inspect(api):
 
 def initialize(api):
     owner = require_owner()
+    assert not (ROOT / "governance/platform-plan.json").exists(), "legacy initialization is frozen; platform governance requires its explicit authorized plan"
     assert api.actor == api.config["owner"], "account is not repository owner; creation scope requires review"
     repo = checked_repo(api)
     if not repo:
@@ -186,16 +193,50 @@ def initialize(api):
     verify(api)
 
 
+def effective_definitions():
+    definitions = read("governance/tickets.json")
+    plan_path = ROOT / "governance/platform-plan.json"
+    platform_plan = read("governance/platform-plan.json") if plan_path.exists() else None
+    if platform_plan:
+        definitions["tickets"] += platform_plan["additional_tickets"]
+        definitions["milestones"] += platform_plan["additional_milestones"]
+        assert len(definitions["tickets"]) == 12 and len(definitions["milestones"]) == 7
+        keys = {item["id"] for item in definitions["tickets"]}
+        assert keys == set(platform_plan["issue_bindings"]), "platform bindings incomplete"
+        grouped_keys = [key for registry in platform_plan["platforms"].values() for key in registry["issue_keys"]]
+        assert len(grouped_keys) == len(set(grouped_keys)) and set(grouped_keys) == keys, "platform issue groups overlap or omit tickets"
+        for platform, registry in platform_plan["platforms"].items():
+            for key in registry["issue_keys"]:
+                binding = platform_plan["issue_bindings"][key]
+                assert binding["host_platform"] == platform
+                assert binding["variant_scope"] == ["native", "generic"]
+        for item in definitions["tickets"]:
+            binding = platform_plan["issue_bindings"][item["id"]]
+            assert all(platform_plan["issue_bindings"][dep]["host_platform"] == binding["host_platform"] for dep in item["depends_on"]), "unapproved cross-platform dependency"
+            assert item["milestone"] in platform_plan["platforms"][binding["host_platform"]]["milestone_keys"]
+    return definitions, platform_plan
+
+
+def validate_platform_binding(value, platform, expected_label, expected_label_id):
+    labels = [label for label in value["labels"] if label["name"].startswith("platform:")]
+    assert [(label["name"], label["id"]) for label in labels] == [(expected_label, expected_label_id)], "one exact platform label is required"
+    assert f"host_platform: `{platform}`" in value["body"], "platform field missing"
+    assert "variant_scope: `native`, `generic`" in value["body"], "variant dimension missing"
+
+
 def verify(api):
     repo = checked_repo(api)
     assert repo, "repository missing"
     owner = read("governance/owner.json")
     index = read("governance/remote-index.json")
-    definitions = read("governance/tickets.json")
+    definitions, platform_plan = effective_definitions()
     issues = api.pages(api.repo_path + "/issues?state=all&type=issues")
     milestones = api.pages(api.repo_path + "/milestones?state=all")
-    assert len(issues) == len(definitions["tickets"]) == 9
-    assert len(milestones) == len(definitions["milestones"]) == 5
+    assert len(issues) == len(definitions["tickets"])
+    assert len(milestones) == len(definitions["milestones"])
+    assert {i["number"] for i in issues} == {v["number"] for v in index["issues"].values()}
+    assert set(index["issues"]) == {i["id"] for i in definitions["tickets"]}
+    assert set(index["milestones"]) == {m["key"] for m in definitions["milestones"]}
     for definition in definitions["milestones"]:
         matches = [m for m in milestones if m["id"] == index["milestones"][definition["key"]]["id"]]
         assert len(matches) == 1, "milestone mapping mismatch"
@@ -207,6 +248,12 @@ def verify(api):
         assert value["html_url"] == mapped["url"] and value["state"] == "open"
         assert value["title"] == "[" + definition["id"] + "] " + definition["title"]
         assert value["milestone"]["id"] == index["milestones"][definition["milestone"]]["id"]
+        if platform_plan:
+            platform = platform_plan["issue_bindings"][definition["id"]]["host_platform"]
+            expected_label = platform_plan["platforms"][platform]["label"]
+            validate_platform_binding(value, platform, expected_label, index["platform_labels"][expected_label])
+            assert index["issues"][definition["id"]]["platform"] == platform
+            assert index["milestones"][definition["milestone"]]["platform"] == platform
         for required in (owner["owner_thread_id"], owner["predecessor_thread_id"], owner["authorization"], "禁止现有巡检自动认领", "## 状态与变更日志", "后续变更以owner追加事件评论为准，不改写历史"):
             assert required in value["body"], "fixed issue governance text missing"
         dependency_text = ", ".join("[" + key + "]" for key in definition["depends_on"]) or "无"
@@ -227,8 +274,16 @@ def verify(api):
         assert value["user"]["login"] == api.actor, "issue creator mismatch"
         assert events[0]["payload"]["definition_sha256"] == digest(definition)
         assert all(item in value["body"] for item in definition["acceptance"])
+        if platform_plan:
+            approvals = [e for e in events if e["payload"].get("authorization_id") == platform_plan["authorization_id"]]
+            assert len(approvals) == 1, "missing or duplicate dual-platform authorization event"
+            approval = approvals[0]
+            assert approval["payload"]["platform_plan_sha256"] == digest(platform_plan)
+            assert approval["payload"]["host_platform"] == platform
+            assert approval["payload"]["scope_body_sha256"] == scope_body_digest(value["body"]), "authorized scope body drift"
+            assert approval["action"] == ("user-dual-platform-approved" if definition["id"].isdigit() else "issue-created")
     assert all(m["state"] == "open" for m in milestones)
-    print(json.dumps({"verified": True, "issues": len(issues), "milestones": len(milestones), "all_open": True, "private": repo["private"], "default_branch": repo["default_branch"], "event_chains": 9}))
+    print(json.dumps({"verified": True, "issues": len(issues), "milestones": len(milestones), "all_open": True, "private": repo["private"], "default_branch": repo["default_branch"], "event_chains": len(issues), "platform_isolation": bool(platform_plan)}))
 
 
 def append_note(api, key, note_path):
@@ -263,7 +318,27 @@ def selftest():
         except (AssertionError, KeyError):
             continue
         raise AssertionError("tamper accepted: " + field)
+    body = "host_platform: `zcode`\nvariant_scope: `native`, `generic`"
+    valid = {"body": body, "labels": [{"name": "platform:zcode", "id": 1}]}
+    validate_platform_binding(valid, "zcode", "platform:zcode", 1)
+    invalid = [
+        {**valid, "labels": []},
+        {**valid, "labels": [{"name": "platform:codex", "id": 2}]},
+        {**valid, "labels": valid["labels"] + [{"name": "platform:codex", "id": 2}]},
+        {**valid, "labels": [{"name": "platform:zcode", "id": 99}]},
+        {**valid, "body": body.replace("zcode", "codex")},
+        {**valid, "body": "host_platform: `zcode`"},
+    ]
+    for changed in invalid:
+        try:
+            validate_platform_binding(changed, "zcode", "platform:zcode", 1)
+        except AssertionError:
+            continue
+        raise AssertionError("platform isolation violation accepted")
+    assert scope_body_digest(body) == scope_body_digest(body + '\n\n<!-- maintenance-event\n{}\n-->')
+    assert scope_body_digest(body) != scope_body_digest(body.replace("zcode", "codex"))
     print("PASS: valid event accepted; sequence/hash/provenance/actor tampering rejected")
+    print("PASS: six platform-label/scope violations rejected; visible scope hash is bound independently of creation events")
 
 
 def main():

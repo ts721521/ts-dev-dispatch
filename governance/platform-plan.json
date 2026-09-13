@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "authorization_id": "2026-09-13-dual-platform-governance",
+  "authorization_summary": "用户批准同一个独立技能维护仓库同时管理ZCode与Codex版本，按平台隔离；原9张工单仍仅ZCode，新增Codex独立现状盘点、只读审查和改进规划。暂不实施技能修复、安装、升级或运行态变更。",
+  "owner_thread_id": "01a09ac1-5286-77e0-bf98-6e802392de19",
+  "relayed_by_thread_id": "01a0530a-57c7-7782-b0f9-ed12254b2b78",
+  "supersedes_repository_exclusion": "2026-09-13-zcode-host-scope",
+  "preserves_existing_issue_scope": "001 through 009 remain exclusively ZCode; earlier authorization records remain historical",
+  "shared_content_policy": "Only after compatibility evidence for each consumer, immutable shared version plus SHA256 pinning and independent per-platform acceptance; no automatic cross-platform upgrade or overwrite",
+  "historical_source_host_attribution": "pending; do not copy unverified legacy source into either platform skeleton",
+  "platforms": {
+    "zcode": {"label": "platform:zcode", "issue_keys": ["001","002","003","004","005","006","007","008","009"], "milestone_keys": ["M0","M1","M2","M3","M4"], "catalog": "platforms/zcode/catalog.json"},
+    "codex": {"label": "platform:codex", "issue_keys": ["C001","C002","C003"], "milestone_keys": ["C0","C1"], "catalog": "platforms/codex/catalog.json"}
+  },
+  "issue_bindings": {
+    "001":{"host_platform":"zcode","variant_scope":["native","generic"]},
+    "002":{"host_platform":"zcode","variant_scope":["native","generic"]},
+    "003":{"host_platform":"zcode","variant_scope":["native","generic"]},
+    "004":{"host_platform":"zcode","variant_scope":["native","generic"]},
+    "005":{"host_platform":"zcode","variant_scope":["native","generic"]},
+    "006":{"host_platform":"zcode","variant_scope":["native","generic"]},
+    "007":{"host_platform":"zcode","variant_scope":["native","generic"]},
+    "008":{"host_platform":"zcode","variant_scope":["native","generic"]},
+    "009":{"host_platform":"zcode","variant_scope":["native","generic"]},
+    "C001":{"host_platform":"codex","variant_scope":["native","generic"]},
+    "C002":{"host_platform":"codex","variant_scope":["native","generic"]},
+    "C003":{"host_platform":"codex","variant_scope":["native","generic"]}
+  },
+  "labels": [
+    {"name":"platform:zcode","color":"1d76db","description":"ZCode-hosted skill scope only; not a maintenance-agent identity"},
+    {"name":"platform:codex","color":"7057ff","description":"Codex-hosted skill scope only; independent evidence and acceptance"}
+  ],
+  "additional_milestones": [
+    {"key":"C0","title":"Codex C0 现状盘点与只读审查","description":"Codex独立宿主归属盘点与只读审查，不继承ZCode缺陷结论，不修改现用环境。"},
+    {"key":"C1","title":"Codex C1 改进规划","description":"仅依据Codex证据制定改进方案；不实施修复、安装、升级或运行态变更。"}
+  ],
+  "additional_tickets": [
+    {"id":"C001","platform":"codex","milestone":"C0","title":"Codex技能现状与真实加载归属只读盘点","depends_on":[],"acceptance":[
+      "仅针对Codex宿主的mb-dispatch与mb-dispatch-any，分别登记真实加载路径、调用入口、链接/junction/共享目录关系、文件hash与观测时点；native/generic为另一维度。不得凭.agents路径或名称推断宿主。",
+      "只读非秘密证据，不访问秘密或修改在用技能、配置、任务、会话、进程；无法安全确认的事实标pending，归属未明阻断修改。",
+      "分别确认Codex与ZCode文件是否共享，输出平台归属清单与隔离前置条件；不得把历史56来源直接复制为Codex版本。允许得出无共享或证据不足结论，不推断已有缺陷。"
+    ]},
+    {"id":"C002","platform":"codex","milestone":"C0","title":"Codex技能独立只读审查","depends_on":["C001"],"acceptance":[
+      "由独立Agent以前置Codex已归属清单及精确hash作为审查范围，绑定C001 evidence digest、commit和观察时间；逐项引用Codex实际证据，不能把ZCode问题清单当Codex事实，也不能补写未证实事实。归属不足保持blocked/pending。",
+      "独立只读审查技能发现、路由、权限、共享边界及版本行为；不执行安装、修复、升级或修改运行态，动态必要证据缺失如实标注。",
+      "输出可复核发现、严重性、证据位置和未证实项；允许零发现，禁止为对齐ZCode而制造缺陷；审查绑定source hash及平台。"
+    ]},
+    {"id":"C003","platform":"codex","milestone":"C1","title":"Codex技能改进与独立发布规划","depends_on":["C002"],"acceptance":[
+      "仅依据已接受的Codex盘点和独立审查证据编制改进规划、优先级、验收及风险；未证实缺陷不得列为确定性修复项。不实施修复、不自行新增执行工单，工单仍由唯一owner维护。",
+      "明确Codex独立版本、发布包、安装目标、验收与回滚边界，native/generic分列；不得通过Codex更新自动覆盖ZCode，反向亦同。",
+      "共享内容必须两平台兼容性证据、固定共享版本及各自验收，不能自动继承另一平台晋级。共享目录未隔离、真实加载路径/hash未证实时阻断实施；后续实施需用户另行授权。"
+    ]}
+  ],
+  "preserved_tag": "v0.1.0-dev.0",
+  "preserved_tag_object": "580a1ce827f3d063708d314e9dc7be5269927b1c",
+  "preserved_tag_commit": "2cd8608f26acf4baa5bc2997b081cad1802289be"
+}

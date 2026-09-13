@@ -2,21 +2,38 @@
 
 Status: plan approved by transferred architecture and code review summaries; implementation and activation are not approved. See [reviews/PLAN-REVIEW.md](reviews/PLAN-REVIEW.md).
 
-The user-authorized 2026-09-13 [scope correction](SCOPE.md) narrows ambiguous platform language in the reviewed plan. It does not claim the earlier reviewers assessed newly discovered host-path evidence, and it leaves the original ticket definition hashes unchanged.
+The user-authorized 2026-09-13 [scope correction](SCOPE.md) first narrowed ambiguous platform language to ZCode for the original issues. A later user authorization expanded repository governance to both ZCode and Codex while preserving issues 001–009 as ZCode-only. Neither change claims the earlier reviewers assessed newly discovered host-path evidence, and the original ticket definition hashes remain unchanged.
 
 Owner: Codex thread `01a09ac1-5286-77e0-bf98-6e802392de19`, transferred from `01a0530a-57c7-7782-b0f9-ed12254b2b78` by explicit user authorization.
 
 ## Boundaries
 
-This plan maintains the ZCode-hosted `mb-dispatch` and `mb-dispatch-any` variants outside the ModelBridge product repository. All nine issues are ZCode scope only. Codex-hosted variants are excluded even though this maintenance task executes in Codex. Host platform and native/generic style are independent dimensions; [SCOPE.md](SCOPE.md) is normative. This plan does not authorize a new installer product, live installation, patrol activation, large-scale skill repair, or changes to current ZCode state. Real ZCode configuration, logs, session databases, credentials, live patrol processes, product Git metadata, and product issues are out of scope.
+This reviewed nine-issue plan maintains the ZCode-hosted `mb-dispatch` and `mb-dispatch-any` variants outside the ModelBridge product repository. Issues 001–009 remain ZCode-only. The repository now also governs Codex through the separate C001–C003 plan below. Host platform and native/generic style are independent dimensions; [SCOPE.md](SCOPE.md) is normative. This plan does not authorize a new installer product, live installation, patrol activation, large-scale skill repair, or changes to current ZCode or Codex state. Real host configuration, logs, session databases, credentials, live processes, product Git metadata, and product issues are out of scope.
 
 Original inputs are read-only evidence. Exact byte-preserving snapshots and the canonical ZIP stay in local-only storage, excluding runtime state, logs, credentials, caches, and reparse points. After equivalent sensitive-data audit and discovery-safe `SKILL.template.md` renaming, source-only freezes of generic ZIP members including its payload, two installed router files, installed-payload overrides `hud.py` and `huddata.py`, and native skill may be tracked in the private repository so both maintenance tracks can be reconstructed elsewhere. The installed package is not duplicated file-for-file: a hash-verified manifest recipe starts from the ZIP, removes the four documents absent from the captured installation, applies the two overrides, and adds the two router files. Copy operations hash the source before and after capture and fail on drift. These freezes remain legacy, non-candidate, and unremediated. The ZIP and native inputs may contain non-secret machine paths, usernames, or vendor identifiers that still require release-time review.
 
 Freeze identity is capture-time identity. The historical snapshot produced during initialization is internally consistent, but the live sources changed afterward and current-live verification exits non-zero. This does not invalidate the historical hashes; it means issue 001 remains open and must record and reconcile the new drift before downstream work uses a current-live equivalence claim.
 
-The historical 56-source set has host attribution `pending`. Issue 001 must prove the real ZCode loading path, invocation entry point, link/shared-directory topology, and resolved file hashes, and must inventory Codex paths separately. `.agents` placement or matching skill names are not proof. This gate blocks issues 002–009 from modifying skill source. If any file is shared across ZCode and Codex, platform-specific candidate and deployment isolation must exist before modification; no shared live file may be changed.
+The historical 56-source set has host attribution `pending`. Issue 001 must prove the real ZCode loading path, invocation entry point, link/shared-directory topology, and resolved file hashes and record the Codex separation boundary. C001 independently owns detailed Codex attribution; neither platform may borrow the other's result. `.agents` placement or matching skill names are not proof. The ZCode gate blocks issues 002–009 from modifying ZCode source. If any file is shared across ZCode and Codex, platform-specific candidate and deployment isolation must exist before modification; no shared live file may be changed.
 
 The private Gitea issue tracker is the maintenance source of truth. [../governance/remote-index.json](../governance/remote-index.json) maps issues `#1` through `#9` and milestones IDs `14` through `18`; all are open at initialization. Local documents do not maintain an independent mutable status ledger. Only the owner may change issue, milestone, and release state. Other agents may implement or review assigned work and report evidence. A shared repository account makes this a governance rule rather than an AI identity ACL.
+
+## Codex governance plan
+
+This successor plan governs Codex separately and authorizes no source change, installer, activation, or release:
+
+```text
+C001 Codex current-state and loading/source-attribution inventory (C0)
+  └─> C002 Independent read-only review of C001 evidence (C0)
+        └─> C003 Evidence-based Codex improvement planning (C1)
+```
+
+- C0 — Codex current state and read-only review.
+- C1 — Codex improvement plan.
+
+C001 records current Codex variants, real loading paths and entry points, links/shared directories, and resolved hashes using separately authorized safe read-only evidence. C002 independently reviews that evidence. C003 may plan improvements only from evidence accepted by C002. Codex must not inherit ZCode defects or assumptions. All three work items remain governance/read-only/planning work and have exactly one `platform:codex` label.
+
+The original ZCode issues retain exactly one `platform:zcode` label and their M0–M4 milestones. No status, milestone, acceptance, or event history is shared between the two tracks.
 
 ## Dependency graph and milestones
 
@@ -150,7 +167,7 @@ Acceptance criteria:
 
 Prerequisites: 003 and 006. Milestone: M3.
 
-Create non-empty platform-qualified ZCode native and generic candidate trees. The ZCode router belongs to the generic candidate. Both tracks keep distinct baseline, implementation, and release commits and evidence. Codex candidates are excluded.
+Create non-empty platform-qualified ZCode native and generic candidate trees. The ZCode router belongs to the generic candidate. Both tracks keep distinct baseline, implementation, and release commits and evidence. Codex candidates are excluded from issue 007 and require a future Codex plan after C003.
 
 Acceptance criteria:
 

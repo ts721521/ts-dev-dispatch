@@ -1,36 +1,46 @@
 # Platform and style scope
 
-Recorded 2026-09-13 under the maintenance handoff from thread `01a0530a-57c7-7782-b0f9-ed12254b2b78` to sole owner thread `01a09ac1-5286-77e0-bf98-6e802392de19`.
+Repository owner: Codex thread `01a09ac1-5286-77e0-bf98-6e802392de19`, transferred from thread `01a0530a-57c7-7782-b0f9-ed12254b2b78`.
 
-User scope statement:
+On 2026-09-13 the user first clarified:
 
 > 正在使用的 mb-dispatch、mb-dispatch-any 在 ZCode 和 Codex 有两个版本，要区别分开；现在建立工单的是 ZCode 里面的。
 
-Host platform and distribution style are independent dimensions. The environment used to perform maintenance does not determine the target platform.
+That correction, committed as `464d6e3`, excluded Codex from the original nine issues. The latest user authorization supersedes only the repository-wide exclusion: this repository now governs both ZCode and Codex platform families. The original issues 001–009 remain ZCode-only, and their definitions, history, milestones M0–M4, and acceptance state must not be mixed with Codex work.
+
+## Two independent dimensions
 
 | Host platform | Native style | Generic/router style |
 | --- | --- | --- |
-| ZCode | In scope for existing issues 001–009, subject to issue 001 host-path proof | In scope for existing issues 001–009, subject to issue 001 host-path proof |
-| Codex | Excluded from existing issues 001–009; inventory separately only | Excluded from existing issues 001–009; inventory separately only |
+| ZCode | Governed by existing issues 001–009, subject to issue 001 host-attribution proof | Governed by existing issues 001–009, subject to issue 001 host-attribution proof |
+| Codex | Governed initially by C001–C003; no implementation is authorized | Governed initially by C001–C003; no implementation is authorized |
 
-The current maintenance owner happens to operate through a Codex task. That is execution provenance only; it does not make the archived source or the nine tickets Codex-targeted skill work.
+Host platform and distribution style are independent. Native/generic naming cannot prove ZCode/Codex ownership. The current owner operating through a Codex task is execution provenance, not source attribution.
 
-## Source attribution gate
+Every work item must have exactly one platform label: `platform:zcode` or `platform:codex`. A work item cannot cover both platforms. Evidence, candidate trees, versions, packages, tags, manifests, install targets, acceptance results, pointers, state namespaces, and discovery checks must name the platform explicitly.
 
-The host ownership of the historical 56-source set has not been proven. Its `.agents` paths, names, descriptors, and similarity to `mb-dispatch` or `mb-dispatch-any` are insufficient evidence that ZCode loads it. Preserve it as historical, capture-time evidence with host attribution `pending`.
+## ZCode track
 
-Issue 001 must, in a future authorized maintenance turn, use safe read-only evidence without modifying any live file, configuration, task, session, or process and without reading secrets. This statement does not authorize live access during repository initialization. The future checks must:
+Issues 001–009 and milestones M0–M4 remain unchanged in scope and status. Issue 001 must prove the real ZCode loading paths, invocation entry points, link/shared-directory topology, and hashes of resolved files and record the Codex separation boundary. C001 independently owns detailed Codex attribution; issue 001 evidence does not complete C001. Until the ZCode gate passes, issues 002–009 cannot modify ZCode skill source.
 
-1. identify the real ZCode skill loading paths and invocation entry points;
-2. identify links, junctions, shared directories, or other indirection used by ZCode;
-3. hash the files ZCode actually resolves and loads;
-4. separately inventory and label the corresponding Codex paths and hashes; and
-5. prove whether any path or file is shared across ZCode and Codex.
+## Codex track
 
-Until this evidence is recorded, source host attribution remains pending and all downstream skill modification is blocked. Unknown facts must remain `pending`; do not infer them from `.agents` paths or matching names.
+The initial Codex plan contains no source change, installer, activation, or release:
 
-Safe future evidence may read non-secret load paths, invocation entry points, links or junction metadata, and source bytes only to compute hashes. If those facts cannot be established safely without secrets or mutation, leave them `pending`.
+- C001 — read-only inventory of current Codex variants and proof of real loading/source attribution. Milestone: C0 Codex current state and read-only review.
+- C002 — independent read-only review of C001 evidence. Depends on C001. Milestone: C0.
+- C003 — Codex improvement planning based only on accepted Codex evidence. Depends on C002. Milestone: C1 Codex improvement plan.
 
-The original [ticket definitions](../governance/tickets.json) and their recorded definition hashes remain unchanged. [scope-correction.json](../governance/scope-correction.json) is the user-authorized scope overlay, and [scope-correction-receipt.json](../governance/scope-correction-receipt.json) is the read-back evidence for the append-only remote event. The overlay narrows interpretation; it does not rewrite historical issue definitions or events.
+Codex work must not inherit ZCode defects, assumptions, acceptance results, or implementation plans merely because names or files look similar.
 
-If any source is shared, first create isolated platform-specific candidate and deployment paths. Do not modify a shared file in place or allow ZCode work to change the Codex skill. Release artifacts, tags, manifests, install targets, pointers, state namespaces, and discovery checks must name the host platform explicitly.
+## Source attribution and isolation gate
+
+The host ownership of the historical 56-source set has not been proven. Its `.agents` paths, names, descriptors, and similarity to `mb-dispatch` or `mb-dispatch-any` are insufficient evidence that either platform loads it. Preserve it as historical, capture-time evidence with host attribution `pending`.
+
+No active source, configuration, task, session, or process is accessed or changed by this governance update. In a separately authorized future inventory turn, safe read-only evidence may inspect non-secret load paths, invocation entry points, link or junction metadata, and source bytes only to compute hashes. It must not modify live files or runtime state or read secrets. Facts that cannot be established safely remain `pending`.
+
+If any source is shared, first create isolated platform-specific candidates and deployment paths. Never modify a shared live file or let work for one platform change the other. Cross-platform reuse requires compatibility evidence and independent acceptance for each platform, with the shared version and SHA-256 pinned by each consumer; it must never auto-update or overwrite the other platform.
+
+## Governance history
+
+The original [ticket definitions](../governance/tickets.json) and their recorded hashes remain unchanged. The earlier scope correction and receipt remain historical records; the latest dual-platform authorization is a successor governance overlay, not a rewrite of past events. `v0.1.0-dev.0` also remains an immutable historical tag and must not move.

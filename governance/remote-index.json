@@ -5,23 +5,38 @@
   "milestones": {
     "M0": {
       "id": 14,
-      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/14"
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/14",
+      "platform": "zcode"
     },
     "M1": {
       "id": 15,
-      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/15"
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/15",
+      "platform": "zcode"
     },
     "M2": {
       "id": 16,
-      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/16"
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/16",
+      "platform": "zcode"
     },
     "M3": {
       "id": 17,
-      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/17"
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/17",
+      "platform": "zcode"
     },
     "M4": {
       "id": 18,
-      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/18"
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/18",
+      "platform": "zcode"
+    },
+    "C0": {
+      "id": 19,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/19",
+      "platform": "codex"
+    },
+    "C1": {
+      "id": 20,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/milestone/20",
+      "platform": "codex"
     }
   },
   "issues": {
@@ -29,7 +44,8 @@
       "number": 1,
       "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/1",
       "milestone": "M0",
-      "depends_on": []
+      "depends_on": [],
+      "platform": "zcode"
     },
     "002": {
       "number": 2,
@@ -37,7 +53,8 @@
       "milestone": "M1",
       "depends_on": [
         "001"
-      ]
+      ],
+      "platform": "zcode"
     },
     "003": {
       "number": 3,
@@ -45,7 +62,8 @@
       "milestone": "M2",
       "depends_on": [
         "005"
-      ]
+      ],
+      "platform": "zcode"
     },
     "004": {
       "number": 4,
@@ -53,7 +71,8 @@
       "milestone": "M1",
       "depends_on": [
         "001"
-      ]
+      ],
+      "platform": "zcode"
     },
     "005": {
       "number": 5,
@@ -62,7 +81,8 @@
       "depends_on": [
         "002",
         "004"
-      ]
+      ],
+      "platform": "zcode"
     },
     "006": {
       "number": 6,
@@ -70,7 +90,8 @@
       "milestone": "M2",
       "depends_on": [
         "005"
-      ]
+      ],
+      "platform": "zcode"
     },
     "007": {
       "number": 7,
@@ -79,7 +100,8 @@
       "depends_on": [
         "003",
         "006"
-      ]
+      ],
+      "platform": "zcode"
     },
     "008": {
       "number": 8,
@@ -87,7 +109,8 @@
       "milestone": "M3",
       "depends_on": [
         "007"
-      ]
+      ],
+      "platform": "zcode"
     },
     "009": {
       "number": 9,
@@ -95,7 +118,37 @@
       "milestone": "M4",
       "depends_on": [
         "008"
-      ]
+      ],
+      "platform": "zcode"
+    },
+    "C001": {
+      "number": 10,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/10",
+      "milestone": "C0",
+      "depends_on": [],
+      "platform": "codex"
+    },
+    "C002": {
+      "number": 11,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/11",
+      "milestone": "C0",
+      "depends_on": [
+        "C001"
+      ],
+      "platform": "codex"
+    },
+    "C003": {
+      "number": 12,
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/12",
+      "milestone": "C1",
+      "depends_on": [
+        "C002"
+      ],
+      "platform": "codex"
     }
+  },
+  "platform_labels": {
+    "platform:zcode": 89,
+    "platform:codex": 90
   }
 }
