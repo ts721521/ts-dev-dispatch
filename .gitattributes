@@ -4,6 +4,7 @@
 sources/legacy/** -text
 sources/observed/**/files/** -text
 platforms/zcode/**/candidates/** -text whitespace=cr-at-eol
+platforms/zcode/overlays/** -text !eol whitespace=cr-at-eol
 
 tools/build_zcode_candidates.py text eol=lf
 tests/test_zcode_candidate_*.py text eol=lf
