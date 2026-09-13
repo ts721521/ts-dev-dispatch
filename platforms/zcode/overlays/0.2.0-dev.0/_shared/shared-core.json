@@ -80,5 +80,15 @@
   "tree_sha256": "8a45e7b970fbfe945648a759f8602d1e5a4f85b1c9abdb8acc858efe28c17e21",
   "limitations": [
     "Metadata binds reviewed shared core source and deterministic import transforms; it contains no vendored source bytes."
-  ]
+  ],
+  "placement_contract": {
+    "native": [
+      "project/.zcode/skills/mb-dispatch/scripts/mb_dispatch_core"
+    ],
+    "generic": [
+      "payload/mb-dispatch/scripts/mb_dispatch_core",
+      "router-source/mb_dispatch_core"
+    ],
+    "resolution": "entry-directory sibling package; no sys.path or PYTHONPATH injection"
+  }
 }

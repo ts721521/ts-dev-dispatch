@@ -443,7 +443,7 @@ def _audit_candidate(audit: Any, candidate: dict[str, bytes]) -> dict[str, Any]:
     machine = []
     codex = []
     for path, data in relative.items():
-        if "/_vendor/mb_dispatch_core/" in f"/{path}":
+        if "/mb_dispatch_core/" in f"/{path}":
             # These bytes are independently pinned by shared-core metadata. Some
             # modules implement path validators and therefore contain regex
             # examples that the broad candidate scanner deliberately matches.
@@ -567,6 +567,16 @@ def _vendor_data(
         or metadata.get("package") != "mb_dispatch_core"
     ):
         raise BuildError
+    expected_placements = {
+        "native": ["project/.zcode/skills/mb-dispatch/scripts/mb_dispatch_core"],
+        "generic": [
+            "payload/mb-dispatch/scripts/mb_dispatch_core",
+            "router-source/mb_dispatch_core",
+        ],
+        "resolution": "entry-directory sibling package; no sys.path or PYTHONPATH injection",
+    }
+    if metadata.get("placement_contract") != expected_placements:
+        raise BuildError
     modules = metadata.get("modules")
     if not isinstance(modules, list) or len(modules) != 8:
         raise BuildError
@@ -574,10 +584,13 @@ def _vendor_data(
     if len(module_paths) != len(modules):
         raise BuildError
     _validate_path_set(module_paths)
-    prefix = (
-        "project/.zcode/skills/mb-dispatch/_vendor/mb_dispatch_core"
+    prefixes = (
+        ("project/.zcode/skills/mb-dispatch/scripts/mb_dispatch_core",)
         if variant == "native"
-        else "payload/mb-dispatch/_vendor/mb_dispatch_core"
+        else (
+            "payload/mb-dispatch/scripts/mb_dispatch_core",
+            "router-source/mb_dispatch_core",
+        )
     )
     result = []
     tree: dict[str, dict[str, Any]] = {}
@@ -601,8 +614,9 @@ def _vendor_data(
         output = _transform_core(item["path"], raw, item["transform_id"])
         if _sha(output) != item["output_sha256"] or len(output) != item["output_size"]:
             raise BuildError
-        destination = f"{prefix}/{item['path']}"
-        result.append((destination, output, item))
+        for prefix in prefixes:
+            destination = f"{prefix}/{item['path']}"
+            result.append((destination, output, item))
         tree[item["path"]] = {"sha256": _sha(output), "size": len(output)}
     if _tree(tree) != metadata.get("tree_sha256"):
         raise BuildError

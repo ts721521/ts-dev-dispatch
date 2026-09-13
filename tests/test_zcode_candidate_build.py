@@ -301,35 +301,56 @@ class CandidateBuildTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             output = Path(temporary)
             builder.build(ROOT, output, CANONICAL_ZIP)
-            native = (
+            native_entry = (
                 output
-                / "mb-dispatch/candidates/0.2.0-dev.0/candidate/project/.zcode/skills/mb-dispatch/_vendor"
+                / "mb-dispatch/candidates/0.2.0-dev.0/candidate/project/.zcode/skills/mb-dispatch/scripts"
             )
-            generic = (
+            payload_entry = (
                 output
-                / "mb-dispatch-any/candidates/0.2.0-dev.0/candidate/payload/mb-dispatch/_vendor"
+                / "mb-dispatch-any/candidates/0.2.0-dev.0/candidate/payload/mb-dispatch/scripts"
             )
-            self.assertEqual(snapshot(native), snapshot(generic))
-            for vendor in (native, generic):
+            router_entry = (
+                output
+                / "mb-dispatch-any/candidates/0.2.0-dev.0/candidate/router-source"
+            )
+            cores = [
+                entry / "mb_dispatch_core"
+                for entry in (native_entry, payload_entry, router_entry)
+            ]
+            self.assertEqual(snapshot(cores[0]), snapshot(cores[1]))
+            self.assertEqual(snapshot(cores[0]), snapshot(cores[2]))
+            outside = output / "outside"
+            outside.mkdir()
+            for entry, core in zip(
+                (native_entry, payload_entry, router_entry), cores, strict=True
+            ):
+                probe = entry / "vendor_import_probe.py"
+                probe.write_text(
+                    "import mb_dispatch_core.activation, mb_dispatch_core.packaging, "
+                    "mb_dispatch_core.provider_routing\n"
+                    "print(mb_dispatch_core.__file__)\n",
+                    encoding="utf-8",
+                )
                 result = subprocess.run(
-                    [
-                        sys.executable,
-                        "-c",
-                        (
-                            "import mb_dispatch_core.activation, "
-                            "mb_dispatch_core.packaging, mb_dispatch_core.provider_routing; "
-                            "print(mb_dispatch_core.__file__)"
-                        ),
-                    ],
-                    cwd=vendor,
+                    [sys.executable, str(probe)],
+                    cwd=outside,
                     env={**os.environ, "PYTHONPATH": ""},
                     check=True,
                     capture_output=True,
                     text=True,
                 )
-                self.assertIn(str(vendor), result.stdout.strip())
-                for path in (vendor / "mb_dispatch_core").glob("*.py"):
+                self.assertIn(str(core), result.stdout.strip())
+                for path in core.glob("*.py"):
                     self.assertNotIn("sys.path", path.read_text("utf-8"))
+            generic_root = payload_entry.parents[1]
+            self.assertNotIn(
+                "mb_dispatch_core",
+                (generic_root / "adapt.py").read_text("utf-8"),
+            )
+            for manifest in output.glob(
+                "*/candidates/0.2.0-dev.0/candidate-manifest.json"
+            ):
+                self.assertNotIn("_vendor", manifest.read_text("utf-8"))
 
     def test_shared_core_source_change_is_rejected(self) -> None:
         with TemporaryDirectory() as temporary:
