@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "platform": "zcode",
+  "candidate_roots": [
+    "C:\\Github\\mb-dispatch-maintenance\\.local-only\\worktrees\\zcode-001-evidence\\platforms\\zcode\\mb-dispatch\\candidate",
+    "C:\\Github\\mb-dispatch-maintenance\\.local-only\\worktrees\\zcode-001-evidence\\platforms\\zcode\\mb-dispatch-any\\candidate"
+  ],
+  "deployment_roots": [
+    "C:\\Github\\mb-dispatch-maintenance\\.local-only\\worktrees\\zcode-001-evidence\\.local-only\\deployment-rehearsal\\zcode\\native",
+    "C:\\Github\\mb-dispatch-maintenance\\.local-only\\worktrees\\zcode-001-evidence\\.local-only\\deployment-rehearsal\\zcode\\generic"
+  ],
+  "codex_roots": [
+    "C:\\Users\\admin\\.agents\\skills",
+    "C:\\Users\\admin\\.codex\\skills",
+    "C:\\Users\\admin\\.codex\\plugins\\cache"
+  ],
+  "live_source_roots": [
+    "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any",
+    "C:\\Github\\s3d-e3d-modelbridge\\.agents\\skills\\mb-dispatch"
+  ],
+  "skill_scan_roots": [
+    "C:\\Users\\admin\\.zcode\\skills",
+    "C:\\Users\\admin\\.agents\\skills",
+    "C:\\Github\\s3d-e3d-modelbridge\\.agents\\skills"
+  ]
+}
