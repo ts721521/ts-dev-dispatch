@@ -16,7 +16,7 @@ This repository maintains the `mb-dispatch` skill independently from any product
 - This repository governs both ZCode-hosted and Codex-hosted native and generic/router variants. Existing issues 001–009 remain ZCode-only. Codex starts with C001–C003 and separate milestones C0–C1. Read [docs/SCOPE.md](docs/SCOPE.md) and [platforms/README.md](platforms/README.md) before source or release work.
 - Host platform (`ZCode` or `Codex`) and distribution style (`native` or `generic/router`) are independent. Running maintenance from Codex does not classify the target source as a Codex skill.
 - Every work item must have exactly one platform label, `platform:zcode` or `platform:codex`. Never mix platform acceptance, status, or evidence in one issue.
-- Do not read real ZCode configuration, logs, session databases, or credentials.
+- The user authorized read-only ZCode skill configuration inspection on 2026-09-13 for baseline alignment and subsequent source checks. Extract only non-secret discovery paths, skill enable/disable state, and relevant plugin skill-root metadata; do not retain full configuration copies or display unrelated values. Do not read logs, session databases, or credential stores. This allowance does not authorize configuration or runtime changes.
 - Do not stop, start, install, upgrade, repair, bootstrap, or enable any live ZCode or patrol task unless a later, explicitly authorized activation plan requires it.
 - Do not call the legacy `anyinit ensure`, patrol, spawn, bootstrap, or deploy commands while maintaining this baseline.
 - Do not modify the ModelBridge product repository, its Git metadata, worktrees, issues, or OMX state.

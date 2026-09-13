@@ -2,3 +2,4 @@
 *.zip binary
 *.png binary
 sources/legacy/** -text
+sources/observed/**/files/** -text
