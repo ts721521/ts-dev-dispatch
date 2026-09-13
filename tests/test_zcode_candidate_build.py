@@ -1,0 +1,329 @@
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+ROOT = Path(__file__).parents[1]
+CANONICAL_ZIP = (
+    ROOT.parents[2]
+    / ".local-only/baseline/20260913T123720Z-69ca546a/mb-dispatch-generic-20260913.zip"
+)
+SPEC = importlib.util.spec_from_file_location(
+    "build_zcode_candidates", ROOT / "tools/build_zcode_candidates.py"
+)
+builder = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(builder)
+
+
+def snapshot(root: Path) -> dict[str, str]:
+    return {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+def copy_inputs(destination: Path) -> Path:
+    repo = destination / "repo"
+    shutil.copytree(ROOT / "sources", repo / "sources")
+    shutil.copytree(ROOT / "tools", repo / "tools")
+    (repo / "platforms/zcode").mkdir(parents=True)
+    shutil.copy2(
+        ROOT / "platforms/zcode/candidate-inputs.json",
+        repo / "platforms/zcode/candidate-inputs.json",
+    )
+    return repo
+
+
+class CandidateBuildTests(unittest.TestCase):
+    def test_staged_candidate_crlf_is_allowed_but_real_trailing_space_is_rejected(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as temporary:
+            repository = Path(temporary) / "repository"
+            (repository / "tools").mkdir(parents=True)
+            (repository / "tests").mkdir()
+            shutil.copy2(ROOT / ".gitattributes", repository / ".gitattributes")
+            shutil.copy2(
+                ROOT / "tools/build_zcode_candidates.py",
+                repository / "tools/build_zcode_candidates.py",
+            )
+            for name in (
+                "test_zcode_candidate_build.py",
+                "test_zcode_candidate_discovery.py",
+            ):
+                shutil.copy2(ROOT / "tests" / name, repository / "tests" / name)
+            shutil.copytree(ROOT / "platforms/zcode", repository / "platforms/zcode")
+            subprocess.run(
+                ["git", "init", "-q"], cwd=repository, check=True, capture_output=True
+            )
+            subprocess.run(
+                ["git", "add", "."], cwd=repository, check=True, capture_output=True
+            )
+            clean = subprocess.run(
+                ["git", "diff", "--cached", "--check"],
+                cwd=repository,
+                check=False,
+                capture_output=True,
+            )
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            relative = Path(
+                "platforms/zcode/mb-dispatch/candidates/0.2.0-dev.0/"
+                "candidate/project/.zcode/skills/mb-dispatch/ops/patrol-sentinel.cmd"
+            )
+            candidate = repository / relative
+            data = candidate.read_bytes()
+            self.assertIn(b"\r\n", data)
+            candidate.write_bytes(data.replace(b"\r\n", b" \r\n", 1))
+            subprocess.run(
+                ["git", "add", "--", relative.as_posix()],
+                cwd=repository,
+                check=True,
+                capture_output=True,
+            )
+            dirty = subprocess.run(
+                ["git", "diff", "--cached", "--check"],
+                cwd=repository,
+                check=False,
+                capture_output=True,
+            )
+            self.assertNotEqual(dirty.returncode, 0)
+
+    def test_git_attributes_preserve_candidate_blobs(self) -> None:
+        relative = (
+            "platforms/zcode/mb-dispatch/candidates/0.2.0-dev.0/"
+            "mechanical-baseline/native/SKILL.template.md"
+        )
+        attr = subprocess.run(
+            ["git", "check-attr", "text", "--", relative],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertTrue(attr.rstrip().endswith("text: unset"))
+        raw = subprocess.run(
+            ["git", "hash-object", "--no-filters", "--", relative],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        indexed = subprocess.run(
+            ["git", "hash-object", f"--path={relative}", "--", relative],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        self.assertEqual(raw, indexed)
+
+    def test_fresh_git_checkout_rebuilds_identical_candidates(self) -> None:
+        with TemporaryDirectory() as temporary:
+            temp = Path(temporary)
+            repository = temp / "repository"
+            checkout = temp / "checkout"
+            (repository / "tools").mkdir(parents=True)
+            shutil.copy2(ROOT / ".gitattributes", repository / ".gitattributes")
+            shutil.copy2(
+                ROOT / "tools/build_zcode_candidates.py",
+                repository / "tools/build_zcode_candidates.py",
+            )
+            shutil.copy2(
+                ROOT / "tools/source_audit.py", repository / "tools/source_audit.py"
+            )
+            shutil.copytree(ROOT / "sources", repository / "sources")
+            shutil.copytree(ROOT / "platforms/zcode", repository / "platforms/zcode")
+            commands = (
+                ["git", "init", "-q"],
+                ["git", "config", "user.name", "candidate-test"],
+                ["git", "config", "user.email", "candidate-test@example.invalid"],
+                ["git", "add", "."],
+                ["git", "commit", "-qm", "fixture"],
+            )
+            for command in commands:
+                subprocess.run(command, cwd=repository, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "clone", "-q", "--no-local", str(repository), str(checkout)],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(checkout / "tools/build_zcode_candidates.py"),
+                    "--repo-root",
+                    str(checkout),
+                    "--output-root",
+                    str(checkout / "rebuilt"),
+                    "--canonical-zip",
+                    str(CANONICAL_ZIP),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            for skill in ("mb-dispatch", "mb-dispatch-any"):
+                original = checkout / f"platforms/zcode/{skill}/candidates/0.2.0-dev.0"
+                rebuilt = checkout / f"rebuilt/{skill}/candidates/0.2.0-dev.0"
+                self.assertEqual(snapshot(original), snapshot(rebuilt))
+
+    def test_two_mechanical_builds_are_byte_identical(self) -> None:
+        with TemporaryDirectory() as temporary:
+            temp = Path(temporary)
+            builder.build(ROOT, temp / "one", CANONICAL_ZIP)
+            builder.build(ROOT, temp / "two", CANONICAL_ZIP)
+            self.assertEqual(snapshot(temp / "one"), snapshot(temp / "two"))
+
+    def test_manifests_bind_baseline_candidate_and_provenance(self) -> None:
+        with TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            builder.build(ROOT, output, CANONICAL_ZIP)
+            for skill, baseline in (
+                ("mb-dispatch", "native"),
+                ("mb-dispatch-any", "installed_recipe"),
+            ):
+                root = output / skill / "candidates/0.2.0-dev.0"
+                manifest = json.loads((root / "candidate-manifest.json").read_text())
+                provenance = (root / "provenance.json").read_bytes()
+                self.assertEqual(
+                    manifest["input_baseline_tree_sha256"], builder.HASHES[baseline]
+                )
+                self.assertEqual(
+                    manifest["provenance_sha256"],
+                    hashlib.sha256(provenance).hexdigest(),
+                )
+                self.assertGreater(manifest["blocking_placeholder_count"], 0)
+                self.assertFalse(manifest["candidate_clean"])
+                builder._verify_output(root)
+                audit = json.loads(provenance)["audit"]
+                if skill == "mb-dispatch-any":
+                    self.assertEqual(
+                        audit["input_approved_secret_fixtures"],
+                        [builder.SECRET_FIXTURE],
+                    )
+
+    def test_missing_wrong_zip_or_legacy_manifest_is_rejected(self) -> None:
+        with TemporaryDirectory() as temporary:
+            temp = Path(temporary)
+            with self.assertRaises((builder.BuildError, OSError)):
+                builder.build(ROOT, temp / "out-a", temp / "missing.zip")
+            wrong = temp / "wrong.zip"
+            wrong.write_bytes(b"wrong")
+            with self.assertRaises(builder.BuildError):
+                builder.build(ROOT, temp / "out-b", wrong)
+            repo = copy_inputs(temp)
+            (repo / "sources/legacy/legacy-manifest.json").unlink()
+            with self.assertRaises((builder.BuildError, OSError)):
+                builder.build(repo, temp / "out-c", CANONICAL_ZIP)
+
+    def test_missing_extra_byte_drift_and_link_are_rejected(self) -> None:
+        for mutation in ("missing", "extra", "byte"):
+            with self.subTest(mutation=mutation), TemporaryDirectory() as temporary:
+                temp = Path(temporary)
+                repo = copy_inputs(temp)
+                selected = repo / "sources/legacy/native/SKILL.template.md"
+                if mutation == "missing":
+                    selected.unlink()
+                elif mutation == "extra":
+                    (repo / "sources/legacy/native/extra.py").write_text("x")
+                else:
+                    selected.write_bytes(selected.read_bytes() + b"drift")
+                with self.assertRaises((builder.BuildError, OSError)):
+                    builder.build(repo, temp / "out", CANONICAL_ZIP)
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "target"
+            target.write_text("x")
+            link = root / "link"
+            try:
+                os.symlink(target, link)
+            except OSError:
+                pass
+            else:
+                with self.assertRaises(builder.BuildError):
+                    builder._scan(root)
+        with (
+            TemporaryDirectory() as temporary,
+            mock.patch.object(builder, "_is_link", return_value=True),
+            self.assertRaises(builder.BuildError),
+        ):
+            builder._scan(Path(temporary))
+
+    def test_strict_paths_reject_aliases_and_structural_collisions(self) -> None:
+        invalid = [
+            "/absolute",
+            "C:/absolute",
+            "a/../b",
+            "a\\b",
+            "file:stream",
+            "COM1.txt",
+            "LPT².log",
+            "trail. ",
+            "bad?.py",
+            "e\u0301.txt",
+        ]
+        for path in invalid:
+            with self.subTest(path=path), self.assertRaises(builder.BuildError):
+                builder._safe_relative(path)
+        for paths in (["A/x", "a/y"], ["a", "a/b"]):
+            with self.assertRaises(builder.BuildError):
+                builder._validate_path_set(paths)
+
+    def test_mapping_destination_and_provenance_tamper_fail_closed(self) -> None:
+        config = builder._load(
+            ROOT, ROOT / "platforms/zcode/candidate-inputs.json", CANONICAL_ZIP
+        )
+        with (
+            TemporaryDirectory() as temporary,
+            mock.patch.object(builder, "_candidate_layout", return_value="CON.txt"),
+            self.assertRaises(builder.BuildError),
+        ):
+            builder._write_variant(
+                ROOT, Path(temporary) / "candidate", config, "native"
+            )
+        with TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            builder.build(ROOT, output, CANONICAL_ZIP)
+            root = output / "mb-dispatch/candidates/0.2.0-dev.0"
+            (root / "provenance.json").write_bytes(b"tampered")
+            with self.assertRaises(builder.BuildError):
+                builder._verify_output(root)
+        with TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            builder.build(ROOT, output, CANONICAL_ZIP)
+            root = output / "mb-dispatch/candidates/0.2.0-dev.0"
+            (root / "extra.txt").write_text("extra")
+            with self.assertRaises(builder.BuildError):
+                builder._verify_output(root)
+
+    def test_secret_machine_and_codex_gates(self) -> None:
+        audit = builder._load_audit(ROOT)
+        with self.assertRaises(builder.BuildError):
+            builder._gate_bytes(
+                audit,
+                "candidate/payload/unknown.py",
+                b'x="sk-abcdefghijklmnopqrstuvwxyz"\n',
+            )
+        for content, gate in (
+            (b'x="C:\\\\Users\\\\alice\\\\state"\n', "machine-constant"),
+            (b'x=".codex/skills"\n', "codex-target"),
+        ):
+            transformed, gates = builder._gate_bytes(
+                audit, "candidate/payload/example.py", content
+            )
+            self.assertIn(gate, gates)
+            self.assertNotEqual(content, transformed)
+
+
+if __name__ == "__main__":
+    unittest.main()

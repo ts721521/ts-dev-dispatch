@@ -1,16 +1,50 @@
 {
   "schema_version": 1,
   "platform": "zcode",
-  "version": null,
+  "version": "0.2.0-dev.0",
   "published_release": null,
-  "status": "documentation skeleton only; host attribution and real paths pending",
+  "status": "mechanical baseline evidence and fail-closed offline candidate skeleton generated; business remediation, host attribution, acceptance, and deployment pending",
   "package_namespace": "zcode/<skill>/<variant>/<version>",
   "installation_target": null,
   "acceptance_namespace": "zcode",
   "automatic_cross_platform_update": false,
   "skills": [
-    {"name":"mb-dispatch","variant":"native or generic payload; not a host identity","source":"not imported","loader_path":null,"source_sha256":null},
-    {"name":"mb-dispatch-any","variant":"generic router","source":"not imported","loader_path":null,"source_sha256":null}
+    {
+      "name": "mb-dispatch",
+      "variant": "native",
+      "candidate": "mb-dispatch/candidates/0.2.0-dev.0",
+      "layout": "project-local",
+      "host_attribution": "pending"
+    },
+    {
+      "name": "mb-dispatch-any",
+      "variant": "generic/router",
+      "candidate": "mb-dispatch-any/candidates/0.2.0-dev.0",
+      "layout": "router-only scan root with non-discoverable payload",
+      "host_attribution": "pending"
+    }
   ],
-  "gate_issue": "001"
+  "gate_issue": "001",
+  "candidate_commit": {
+    "status": "pending",
+    "value": "UNCOMMITTED"
+  },
+  "input_bindings": {
+    "native_tree_sha256": "3dc2d6a7c6707be967d122370124687c820eda9cba1a907b729c7722a39d2b9f",
+    "generic_zip_tree_sha256": "3cddb94b119895d12c384adfb34f6cb792f70f9275f07eac54b8cd40b5fce989",
+    "installed_recipe_tree_sha256": "e7af31a2653aa8cb6fceae0330b83b3abb39c65e263a797061eff2dab0fed99b",
+    "canonical_zip_sha256": "04149DA70D587986AB0BD7CE5E204F3362D0E2C82DC66C520A6EE7316EE5257B"
+  },
+  "candidate_schema": 2,
+  "candidate_boundary": {
+    "mechanical_baseline": "byte-preserving evidence; never discoverable or deployable",
+    "candidate": "deterministic copies or blocking placeholders; candidate_clean=false until stages B/C",
+    "provenance_binding": "candidate-manifest.json binds provenance.json SHA256"
+  },
+  "canonical_inputs": {
+    "zip_storage": "local-only; never copied to candidate",
+    "zip_size": 543008,
+    "legacy_manifest_sha256": "9e70b90a40dcb03e89e33fc95ad9ab453ad9eeb36a0b5a197485979f5e6e2475",
+    "legacy_file_count": 56
+  }
 }
