@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "platform": "zcode",
+  "variant": "native",
+  "version": "0.2.0-dev.1",
+  "covers_blocking_placeholders": 20,
+  "candidate_clean_expected_after_integration": true,
+  "deployment_allowed": false,
+  "business_overlay_files": {
+    "project/.zcode/skills/mb-dispatch/SKILL.md": {
+      "sha256": "2e875f6a87ce65a9f00cc9c57c76d352714ce773f2832267ed6c9b9e52ddf11e",
+      "size": 5338
+    },
+    "project/.zcode/skills/mb-dispatch/meta_review_template.md": {
+      "sha256": "91437bdd2d8c6fcd361ca549623edf80a178b3b663163ce77cfaceca54bcc2ed",
+      "size": 380
+    },
+    "project/.zcode/skills/mb-dispatch/ops/patrol-runner.ps1": {
+      "sha256": "60bb4e5d95f70d571d300e181d0ddb5508d3f68e1e5f0790dea6e3bd7bd83b87",
+      "size": 499
+    },
+    "project/.zcode/skills/mb-dispatch/ops/patrol-sentinel.cmd": {
+      "sha256": "c178253116bbaf8ac241c788a1899d1f923a2c5fb504342e6223b9b8e673c86a",
+      "size": 118
+    },
+    "project/.zcode/skills/mb-dispatch/ops/patrol-sentinel.vbs": {
+      "sha256": "256abb48c68ab6ea7184f545239838fc09df6160e5acf2af3be0c2f7eced7829",
+      "size": 630
+    },
+    "project/.zcode/skills/mb-dispatch/ops/register-patrol-sentinel-task.ps1": {
+      "sha256": "61417a336105c00b008c7adf17e894b92714f9efe38c4a2a1bc5d52b93002647",
+      "size": 5306
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/api.py": {
+      "sha256": "dfeeb123ae03cac119cf405633e4bcd740408fb17b95fc329ebddd991a6035f2",
+      "size": 22159
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/appserver.py": {
+      "sha256": "59e8cba5285feda12cef73262ce8b42f5491001b4d444278b441d6e77449d9da",
+      "size": 5322
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/corpus_auto_merge.py": {
+      "sha256": "c8aaaf48511e4eeb1c3589b2b685e0f3d4fa96d3ce1b23322d3b584af1391ac0",
+      "size": 201
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/dispatch_mode.py": {
+      "sha256": "c3b22681560f5e7cb4b84d02da159fecff0036aa7336f76d7bdcfc5a5fdd51ef",
+      "size": 1085
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/gc.py": {
+      "sha256": "f50623f70673e316222f18258505abc20c81cae1c4d56a1ec75745e580513e48",
+      "size": 488
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/host_adapter.py": {
+      "sha256": "bac20f70276a19a4e3b91835268164883dfaa75e73374ed0ca698f2dad2044db",
+      "size": 32796
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/hud.py": {
+      "sha256": "d56b666d57ad0d8ef32c6fdc81383cb77b88bd418d22d870d756a865ac7ac1ed",
+      "size": 11136
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/hud_smoke.py": {
+      "sha256": "fc7c85df38c41264fef4ac9a955c2f5861d329491ac15791660f055b2507f84f",
+      "size": 30612
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/huddata.py": {
+      "sha256": "6758401c6f1e263800fa06bad18ef0b7f6fc82878bb73a2c2ecb951510f9d45c",
+      "size": 2670
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/new_meta_review.py": {
+      "sha256": "3f26e7f65bc0617d443133038d05bef4a1032e0005d6426cafd912ac516e8181",
+      "size": 13131
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/patrol.py": {
+      "sha256": "f2e02eb2e2a871d2ac18da75421cde79a47f06a676de06c942a386b183f8523c",
+      "size": 17653
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/precheck.py": {
+      "sha256": "2f05d17c918bde53c40f1727199ed41e154581ccd13239f1ea1bdae41b4073b7",
+      "size": 4033
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/quota_state.py": {
+      "sha256": "06c034d7dd33b63e86efd0779b3d48cb048c84f44db758501281b26eb7800e99",
+      "size": 2084
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/quota_usage.py": {
+      "sha256": "85526269a397029d7e0977f409af16b5def3666d27ecb2f9213eace01ccc6d0f",
+      "size": 610
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/rebuild_runs.py": {
+      "sha256": "79be29f6d4ea3b81cd801068415875cb7de434657c6c2d94b69d319e0e7bdc09",
+      "size": 652
+    },
+    "project/.zcode/skills/mb-dispatch/scripts/spawn.py": {
+      "sha256": "d641888d2fee95a137faa1172b18dd83b9e03e7ec5a7aee300ce4212ecdcfc8f",
+      "size": 10836
+    }
+  },
+  "shared_core_copied": false,
+  "limitations": [
+    "This manifest binds an offline candidate overlay only; it is not live deployment authorization.",
+    "Release acceptance and deployment remain blocked pending the declared ZCode gates."
+  ]
+}
