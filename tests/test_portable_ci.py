@@ -22,8 +22,9 @@ class PortableCiTests(unittest.TestCase):
                 "test_zcode_release_artifacts",
             },
         )
-        discovered = set(PORTABLE.portable_test_modules())
+        discovered = set(PORTABLE.portable_test_targets())
         self.assertIn("tests.test_gitea_pr_flow", discovered)
+        self.assertIn(PORTABLE.PORTABLE_RELEASE_TEST, discovered)
         for name in PORTABLE.CLEAN_CLONE_EXCLUDED_TESTS:
             self.assertNotIn(f"tests.{name}", discovered)
 

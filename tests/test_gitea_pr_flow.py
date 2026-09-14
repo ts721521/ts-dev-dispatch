@@ -2,6 +2,8 @@ import importlib.util
 import sys
 import unittest
 from pathlib import Path
+from subprocess import CompletedProcess
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools"
@@ -21,6 +23,8 @@ class PullRequestFlowTests(unittest.TestCase):
         for branch in ("main", "feature/x", "codex/", "codex/../main", "codex/x/"):
             with self.subTest(branch=branch), self.assertRaises(AssertionError):
                 FLOW.validate_branch_name(branch)
+        with self.assertRaises(AssertionError):
+            FLOW.validate_branch_name("codex/x", base="develop")
 
     def test_auto_merge_binds_exact_head_and_deletes_branch(self):
         self.assertEqual(
@@ -34,10 +38,10 @@ class PullRequestFlowTests(unittest.TestCase):
         )
 
     def test_main_protection_requires_both_checks_without_identity_allowlist(self):
-        payload = FLOW.protection_payload(["local/full-suite", "observed/action-context"])
+        payload = FLOW.protection_payload()
         self.assertEqual(
             payload["status_check_contexts"],
-            ["local/full-suite", "observed/action-context"],
+            ["local/full-suite", "PR verify / portable (pull_request)"],
         )
         self.assertFalse(payload["enable_push"])
         self.assertFalse(payload["enable_force_push"])
@@ -67,13 +71,44 @@ class PullRequestFlowTests(unittest.TestCase):
         self.assertIsNone(FLOW.active_main_protection(Api(["local/full-suite"])))
         self.assertIsNone(FLOW.active_main_protection(Api(["actions/context"])))
         self.assertIsNotNone(
-            FLOW.active_main_protection(Api(["local/full-suite", "actions/context"]))
+            FLOW.active_main_protection(
+                Api(["local/full-suite", "PR verify / portable (pull_request)"])
+            )
         )
 
-    def test_protection_payload_rejects_a_single_or_missing_local_context(self):
-        for contexts in (["local/full-suite"], ["actions/context"]):
-            with self.subTest(contexts=contexts), self.assertRaises(AssertionError):
-                FLOW.protection_payload(contexts)
+    def test_latest_statuses_keeps_the_newest_context_entry(self):
+        class Api:
+            repo_path = "/repos/example/repo"
+
+            def call(self, method, path):
+                return [
+                    {"context": "actions", "status": "success"},
+                    {"context": "actions", "status": "pending"},
+                ]
+
+        self.assertEqual(FLOW.latest_statuses(Api(), "a" * 40)["actions"]["status"], "success")
+
+    def test_cleanup_rejects_an_unmerged_merge_commit(self):
+        class Api:
+            repo_path = "/repos/example/repo"
+            spec = {"paths": {"/repos/{owner}/{repo}/branches/{branch}": {"delete": {}}}}
+
+            def pages(self, path):
+                return []
+
+        def fake_git(*args, check=True):
+            values = {
+                ("status",): "",
+                ("rev-parse", "origin/codex/old"): "a" * 40 + "\n",
+                ("rev-list", "--merges", "origin/main..origin/codex/old"): "b" * 40 + "\n",
+            }
+            if args[:3] == ("merge-base", "--is-ancestor", "origin/codex/old"):
+                return CompletedProcess(args, 1, "", "")
+            return CompletedProcess(args, 0, values.get(args, ""), "")
+
+        with mock.patch.object(FLOW, "git", side_effect=fake_git):
+            with self.assertRaisesRegex(AssertionError, "unmerged merge commits"):
+                FLOW.cleanup(Api(), ["codex/old"])
 
 
 if __name__ == "__main__":

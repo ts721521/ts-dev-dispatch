@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ from urllib.parse import quote
 from gitea_governance import API, ROOT
 
 LOCAL_STATUS_CONTEXT = "local/full-suite"
+ACTIONS_STATUS_CONTEXT = "PR verify / portable (pull_request)"
 if not __debug__:
     raise RuntimeError("Optimized Python is unsupported: PR safety checks must remain enabled")
 
@@ -27,6 +29,7 @@ def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
 
 
 def validate_branch_name(branch: str, base: str = "main") -> None:
+    assert base == "main", "pull requests must target protected main"
     assert branch.startswith("codex/") and branch != "codex/", "head must be a codex/* branch"
     assert branch != base, "head and base branches must differ"
     assert ".." not in branch and not branch.endswith("/"), "unsafe branch name"
@@ -59,10 +62,7 @@ def merge_payload(head_sha: str, method: str = "merge") -> dict[str, object]:
     }
 
 
-def protection_payload(contexts: list[str] | tuple[str, ...]) -> dict[str, object]:
-    clean_contexts = list(dict.fromkeys(item.strip() for item in contexts if item.strip()))
-    assert LOCAL_STATUS_CONTEXT in clean_contexts, "local/full-suite must be required"
-    assert len(clean_contexts) >= 2, "an observed Gitea Actions context must also be required"
+def protection_payload() -> dict[str, object]:
     return {
         "block_admin_merge_override": True,
         "block_on_outdated_branch": True,
@@ -77,7 +77,7 @@ def protection_payload(contexts: list[str] | tuple[str, ...]) -> dict[str, objec
         "enable_status_check": True,
         "required_approvals": 0,
         "rule_name": "main",
-        "status_check_contexts": clean_contexts,
+        "status_check_contexts": [LOCAL_STATUS_CONTEXT, ACTIONS_STATUS_CONTEXT],
     }
 
 
@@ -135,8 +135,8 @@ def active_main_protection(api: API) -> dict | None:
             for item in protections
             if item["rule_name"] == "main"
             and item.get("enable_status_check")
-            and LOCAL_STATUS_CONTEXT in item.get("status_check_contexts", [])
-            and len(item.get("status_check_contexts", [])) >= 2
+            and set(item.get("status_check_contexts", []))
+            == {LOCAL_STATUS_CONTEXT, ACTIONS_STATUS_CONTEXT}
         ),
         None,
     )
@@ -194,8 +194,22 @@ def submit(api: API, head: str, base: str, title: str, body_file: Path, method: 
     )
 
 
-def protect(api: API, contexts: list[str]) -> None:
-    payload = protection_payload(contexts)
+def latest_statuses(api: API, sha: str) -> dict[str, dict]:
+    assert re.fullmatch(r"[0-9a-f]{40}", sha), "head SHA must be a full lowercase SHA-1"
+    statuses = api.call("GET", api.repo_path + "/statuses/" + quote(sha, safe="")) or []
+    latest = {}
+    for status in statuses:
+        latest.setdefault(status["context"], status)
+    return latest
+
+
+def protect(api: API, head_sha: str) -> None:
+    statuses = latest_statuses(api, head_sha)
+    action_status = statuses.get(ACTIONS_STATUS_CONTEXT)
+    assert action_status is not None, "the exact head has not produced the observed Actions context"
+    assert action_status["status"] == "success", "the observed Actions context is not successful"
+    assert "/actions/runs/" in action_status.get("target_url", ""), "status is not backed by a Gitea Actions run"
+    payload = protection_payload()
     protections = api.call("GET", api.repo_path + "/branch_protections") or []
     existing = next((item for item in protections if item["rule_name"] == "main"), None)
     if existing:
@@ -219,7 +233,7 @@ def protect(api: API, contexts: list[str]) -> None:
     print(json.dumps({"protection": result}, ensure_ascii=False))
 
 
-def inspect(api: API) -> None:
+def inspect(api: API, head_sha: str | None = None) -> None:
     pulls = api.pages(api.repo_path + "/pulls?state=all")
     protections = api.call("GET", api.repo_path + "/branch_protections") or []
     branches = api.pages(api.repo_path + "/branches")
@@ -228,6 +242,8 @@ def inspect(api: API) -> None:
             {
                 "branches": [item["name"] for item in branches],
                 "protections": protections,
+                "statuses": None if head_sha is None else latest_statuses(api, head_sha),
+                "workflow_runs": (api.call("GET", api.repo_path + "/actions/runs") or {}).get("workflow_runs", [])[:10],
                 "pulls": [
                     {
                         "head": item["head"]["ref"],
@@ -256,8 +272,14 @@ def cleanup(api: API, branches: list[str]) -> None:
         assert branch not in open_heads, f"open PR still uses {branch}"
         remote = f"origin/{branch}"
         assert git("show-ref", "--verify", "--quiet", f"refs/remotes/{remote}", check=False).returncode == 0, f"missing {remote}"
-        cherry = git("cherry", "origin/main", remote).stdout.splitlines()
-        assert not [line for line in cherry if line.startswith("+")], f"unmerged commits remain on {branch}"
+        remote_sha = git("rev-parse", remote).stdout.strip()
+        if git("merge-base", "--is-ancestor", remote, "origin/main", check=False).returncode:
+            merges = git("rev-list", "--merges", f"origin/main..{remote}").stdout.splitlines()
+            assert not merges, f"unmerged merge commits remain on {branch}"
+            cherry = git("cherry", "origin/main", remote).stdout.splitlines()
+            assert not [line for line in cherry if line.startswith("+")], f"unmerged commits remain on {branch}"
+        server_branch = api.call("GET", api.repo_path + "/branches/" + quote(branch, safe=""))
+        assert server_branch["commit"]["id"] == remote_sha, f"remote {branch} changed after verification"
         assert "delete" in api.spec["paths"]["/repos/{owner}/{repo}/branches/{branch}"]
         api.request(
             "DELETE",
@@ -270,9 +292,10 @@ def cleanup(api: API, branches: list[str]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("inspect")
+    inspect_parser = sub.add_parser("inspect")
+    inspect_parser.add_argument("--head-sha")
     protect_parser = sub.add_parser("protect")
-    protect_parser.add_argument("--context", action="append", dest="contexts", required=True)
+    protect_parser.add_argument("--head-sha", required=True)
     submit_parser = sub.add_parser("submit")
     submit_parser.add_argument("--base", default="main")
     submit_parser.add_argument("--body-file", type=Path, required=True)
@@ -284,9 +307,9 @@ def main() -> None:
     args = parser.parse_args()
     api = API()
     if args.command == "inspect":
-        inspect(api)
+        inspect(api, args.head_sha)
     elif args.command == "protect":
-        protect(api, args.contexts)
+        protect(api, args.head_sha)
     elif args.command == "cleanup":
         cleanup(api, args.branches)
     else:
