@@ -10,11 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.zcode_candidate_support import canonical_zip
+
 ROOT = Path(__file__).parents[1]
-CANONICAL_ZIP = (
-    ROOT.parents[2]
-    / ".local-only/baseline/20260913T123720Z-69ca546a/mb-dispatch-generic-20260913.zip"
-)
+CANONICAL_ZIP = canonical_zip(ROOT)
 SPEC = importlib.util.spec_from_file_location(
     "zcode_integration_builder", ROOT / "tools/build_zcode_candidates.py"
 )

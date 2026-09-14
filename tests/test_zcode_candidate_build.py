@@ -13,11 +13,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+from tests.zcode_candidate_support import CANONICAL_ZIP_RELATIVE, canonical_zip
+
 ROOT = Path(__file__).parents[1]
-CANONICAL_ZIP = (
-    ROOT.parents[2]
-    / ".local-only/baseline/20260913T123720Z-69ca546a/mb-dispatch-generic-20260913.zip"
-)
+CANONICAL_ZIP = canonical_zip(ROOT)
 SPEC = importlib.util.spec_from_file_location(
     "build_zcode_candidates", ROOT / "tools/build_zcode_candidates.py"
 )
@@ -51,6 +50,30 @@ def copy_inputs(destination: Path) -> Path:
 
 
 class CandidateBuildTests(unittest.TestCase):
+    def test_canonical_zip_resolution_uses_git_common_root_without_parent_depth(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as temporary:
+            repository = Path(temporary) / "r"
+            repository.mkdir()
+            subprocess.run(
+                ["git", "init", "-q"],
+                cwd=repository,
+                check=True,
+                capture_output=True,
+            )
+            baseline = repository / CANONICAL_ZIP_RELATIVE
+            baseline.parent.mkdir(parents=True)
+            baseline.write_bytes(b"test-only baseline marker")
+            self.assertEqual(canonical_zip(repository), baseline.resolve())
+        for name in (
+            "test_zcode_candidate_build.py",
+            "test_zcode_candidate_discovery.py",
+            "test_zcode_candidate_integration.py",
+        ):
+            fixed_depth_lookup = "ROOT." + "parents[2]"
+            self.assertNotIn(fixed_depth_lookup, (ROOT / "tests" / name).read_text())
+
     def test_staged_candidate_crlf_is_allowed_but_real_trailing_space_is_rejected(
         self,
     ) -> None:
