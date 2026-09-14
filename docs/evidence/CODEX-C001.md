@@ -4,6 +4,8 @@ Observation time: `2026-09-14T01:52:12.062852+00:00`
 
 Machine-readable evidence: [CODEX-C001-OBSERVATION.json](CODEX-C001-OBSERVATION.json)
 
+Reviewed collection input: [CODEX-C001-SPEC.json](CODEX-C001-SPEC.json)
+
 Evidence SHA-256: `944ff3ffb58eb022bfad6535e4afdaedc11dbe1f876d69e351f23df14377a1a9`
 
 ## Scope and method
@@ -18,6 +20,21 @@ sensitive/runtime directory names, and performed two complete source-hash passes
 No configuration, credential store, log, session database, task, process, or
 runtime state was read. No skill, router, bootstrap, installer, or task command
 was executed. The installed skill files and comparison source were not changed.
+
+The spec preserves the exact explicit paths and catalog-membership observation
+needed to re-run the filesystem check. Its `runtime_catalog_advertised` values
+are observations from the named Codex task's runtime-provided catalog; the tool
+does not independently discover or reconstruct that runtime catalog. Reverify
+the saved point-in-time evidence without changing it:
+
+```powershell
+python tools/codex_source_inventory.py `
+  --spec docs/evidence/CODEX-C001-SPEC.json `
+  --verify docs/evidence/CODEX-C001-OBSERVATION.json
+```
+
+Exit 0 proves that the current explicit roots still match the saved evidence.
+Any source or topology drift returns non-zero; it does not update the snapshot.
 
 ## Codex runtime entries
 
