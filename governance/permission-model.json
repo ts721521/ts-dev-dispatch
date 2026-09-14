@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "authorization_id": "2026-09-14-all-authenticated-ai-governance",
+  "authorization_summary": "用户明确取消owner、主AI和对话绑定：所有经Gitea认证并记录真实线程provenance的AI都可领取、实现、审查，并按完整验收与证据更新或完成现有工单。",
+  "event_action": "permission-model-changed",
+  "permission_model": "all_authenticated_ai",
+  "exclusive_owner": false,
+  "allowed_existing_issue_actions": [
+    "claim",
+    "append-evidence",
+    "append-review",
+    "audit-status",
+    "complete",
+    "reopen-with-evidence"
+  ],
+  "write_requirements": [
+    "Gitea API authentication and repository write permission",
+    "non-empty real CODEX_THREAD_ID provenance",
+    "one append-only maintenance event per comment",
+    "comment author equals event actor",
+    "valid seq, prevhash and eventhash chain",
+    "exact ordered coverage of the immutable issue acceptance definition for status changes",
+    "pending acceptance or non-empty blockers cannot close an issue"
+  ],
+  "unchanged_gates": {
+    "release_acceptance": "blocked",
+    "deployment_allowed": false,
+    "execution_allowed": false,
+    "live_skill_changes": false
+  },
+  "historical_events": "Events before permission-model-changed retain their original owner/thread validation and bytes. The transition does not rewrite history.",
+  "new_event_provenance": "After permission-model-changed, any authenticated comment actor and non-empty thread_id are accepted; predecessor_thread_id must equal the immediately preceding event thread_id.",
+  "issue_creation": "This overlay governs existing work items. New scope, issues, milestones, releases, deployment or live actions still require their own evidence and authorization."
+}

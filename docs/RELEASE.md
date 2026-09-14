@@ -8,7 +8,7 @@ This repository governs both ZCode-hosted and Codex-hosted variants, but each pl
 
 `development -> alpha -> beta -> release candidate -> stable`
 
-Promotion is an explicit owner action. A passing build does not promote itself. Stable ZCode release requires issues 001 through 008 to meet acceptance, two-agent review, user-visible release evidence, and no unresolved required capability. Issue 001 must first prove actual ZCode loading paths and file identity and establish platform isolation for any shared source. Issue 009 remains a separate, user-approved ZCode live activation proposal.
+Promotion remains a separately authorized action. Permission to maintain existing issues does not authorize a release, and a passing build does not promote itself. Stable ZCode release requires issues 001 through 008 to meet acceptance, two-agent review, user-visible release evidence, and no unresolved required capability. Issue 001 must first prove actual ZCode loading paths and file identity and establish platform isolation for any shared source. Issue 009 remains a separate, user-approved ZCode live activation proposal.
 
 The authorization to implement and test issues 002–009 in isolated repository candidates permits development evidence only. It does not satisfy actual ZCode loading or discovery, independently verified ZCode-only deployment destinations, or required macOS real-machine acceptance. Those facts remain hard gates for release acceptance and every promotion state.
 

@@ -2,7 +2,7 @@
 
 ## Authority and roles
 
-The maintenance owner remains Codex thread `01a09ac1-5286-77e0-bf98-6e802392de19`. Only that owner may change remote issue, milestone, release, or promotion state. The owner session dispatches bounded work, reviews evidence, accepts results, and merges. Codex native agents implement and test assigned offline slices and report evidence; legacy spawn and patrol paths remain disabled.
+This dated protocol predates the current permission overlay. The user has removed exclusive owner, main-AI, task, and conversation binding. Any authenticated AI with real thread provenance may claim, implement, review, append evidence, and update or complete an existing issue under its full acceptance gates. Historical owner provenance remains immutable. New issues or scope, milestones, release promotion, deployment, and live changes remain separately gated; legacy spawn and patrol paths remain disabled.
 
 ## Gates
 
@@ -18,4 +18,4 @@ The live-acceptance gate remains closed until actual ZCode loading and invocatio
 4. After 005 integrates, dispatch 003 and 006 in parallel.
 5. Dispatch 007, then 008, then the 009 proposal and synthetic rehearsal.
 
-No step authorizes live ZCode or Codex writes, ModelBridge changes, promotion, deployment, or 009 live execution. Remote status changes remain owner-only and are not implied by local completion.
+No step authorizes live ZCode or Codex writes, ModelBridge changes, promotion, deployment, or 009 live execution. A remote status change requires a valid append-only audit event with exact ordered acceptance coverage and evidence; local completion alone is insufficient.

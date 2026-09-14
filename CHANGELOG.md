@@ -4,6 +4,8 @@ All notable changes follow this file. Versions follow Semantic Versioning; pre-1
 
 ## [Unreleased]
 
+- Replaced exclusive owner/task binding with authenticated-AI maintenance of existing issues while preserving immutable acceptance, evidence, event-chain, release, deployment, and live-change gates.
+
 ### Changed
 
 - Repository governance expanded to cover both ZCode and Codex while keeping existing issues 001–009 exclusively ZCode-scoped.
