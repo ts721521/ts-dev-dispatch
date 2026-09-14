@@ -24,12 +24,18 @@ LOCAL_ONLY_TEST_MODULES = frozenset(
         "test_zcode_candidate_generic",
         "test_zcode_candidate_integration",
         "test_zcode_candidate_native",
+        "test_zcode_deploy",
+        "test_zcode_host_adapter",
         "test_zcode_migration_proposal",
         "test_zcode_migration_rehearsal",
         "test_zcode_migration_rehearsal_faults",
         "test_zcode_offline_uat",
         "test_zcode_offline_uat_faults",
+        "test_zcode_production_api_spawn",
+        "test_zcode_production_patrol_hud",
         "test_zcode_release_artifacts",
+        "test_zcode_resolver_observer",
+        "test_zcode_versioned_build",
     }
 )
 PORTABLE_TEST_MODULES = (

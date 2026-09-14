@@ -10,7 +10,9 @@ This repository governs both ZCode-hosted and Codex-hosted variants, but each pl
 
 Promotion remains a separately authorized action. Permission to maintain existing issues does not authorize a release, and a passing build does not promote itself. Stable ZCode release requires issues 001 through 008 to meet acceptance, two-agent review, user-visible release evidence, and no unresolved required capability. Issue 001 must first prove actual ZCode loading paths and file identity and establish platform isolation for any shared source. Issue 009 remains a separate, user-approved ZCode live activation proposal.
 
-The authorization to implement and test issues 002–009 in isolated repository candidates permits development evidence only. It does not satisfy actual ZCode loading or discovery, independently verified ZCode-only deployment destinations, or required macOS real-machine acceptance. Those facts remain hard gates for release acceptance and every promotion state.
+The authorization to implement and test issues 002–009 in isolated repository candidates permits development evidence only. It does not satisfy actual ZCode loading or discovery or independently verified ZCode-only deployment destinations. Operating-system acceptance follows the release target: Windows evidence gates a Windows-only release, while real macOS evidence remains mandatory before any macOS-targeted release or cross-platform qualification. Evidence for an unrelated operating system is not a promotion gate.
+
+A development candidate may be installed only as an explicitly declared `side-by-side-nondiscoverable-canary` while `activation_allowed=false`. That operation may populate a ZCode-only immutable version store, but it must not write a discoverable skill root, switch the live pointer, register or change tasks, or be described as production deployment. Live activation requires the complete public CLI and side-effect compatibility matrix to pass.
 
 ## Required release evidence
 

@@ -39,7 +39,7 @@ WINDOWS_RESERVED = {
 }
 WINDOWS_INVALID = frozenset('<>"|?*')
 MACHINE_PATTERNS = (
-    re.compile(r"(?i)(?:[a-z]:[\\/]|\\\\[^\s\\/]+[\\/])"),
+    re.compile(r"(?i)(?<![a-z])(?:[a-z]:[\\/]|\\\\[^\s\\/]+[\\/])"),
     re.compile(
         r"(?i)(?:/users/[^/\s]+|/home/[^/\s]+|%userprofile%|\$env:userprofile|~[\\/])"
     ),
@@ -114,6 +114,11 @@ def _safe_relative(value: Any) -> str:
         raise BuildError
     parts = value.split("/")
     if any(not part or part in {".", ".."} for part in parts):
+        raise BuildError
+    if any(
+        part.casefold() == "__pycache__" or part.casefold().endswith(".pyc")
+        for part in parts
+    ):
         raise BuildError
     for part in parts:
         if part[-1] in {" ", "."} or any(char in WINDOWS_INVALID for char in part):
@@ -205,6 +210,10 @@ def _scan(root: Path) -> list[str]:
             item = base / name
             if _is_link(item.lstat()):
                 raise BuildError
+        # Python may materialize bytecode beside imported overlay scripts while a
+        # build is running. It is never candidate input and must not make source
+        # inventory depend on test/import timing.
+        dirs[:] = [name for name in dirs if name != "__pycache__"]
         found.extend((base / name).relative_to(root).as_posix() for name in files)
     return sorted(found)
 
@@ -353,9 +362,7 @@ def _load(repo: Path, config_path: Path, canonical_zip: Path) -> dict[str, Any]:
             candidate_commit == {"status": "pending", "value": "UNCOMMITTED"}
             or (
                 candidate_commit.get("status") == "bound"
-                and re.fullmatch(
-                    r"[0-9a-f]{40}", candidate_commit.get("value", "")
-                )
+                and re.fullmatch(r"[0-9a-f]{40}", candidate_commit.get("value", ""))
                 is not None
             )
         )
@@ -905,10 +912,20 @@ def _snapshot(root: Path) -> dict[str, str]:
     }
 
 
-def build(repo: Path, output_root: Path, canonical_zip: Path) -> dict[str, Any]:
+def build(
+    repo: Path,
+    output_root: Path,
+    canonical_zip: Path,
+    *,
+    config_path: Path | None = None,
+) -> dict[str, Any]:
     repo = repo.absolute()
     output_root = output_root.absolute()
-    config_path = repo / "platforms/zcode/candidate-inputs.json"
+    config_path = (
+        repo / "platforms/zcode/candidate-inputs.json"
+        if config_path is None
+        else config_path.absolute()
+    )
     config = _load(repo, config_path, canonical_zip.absolute())
     version = config["version"]
     destinations = {
@@ -955,11 +972,19 @@ def main() -> int:
     parser.add_argument("--repo-root", type=Path, required=True)
     parser.add_argument("--output-root", type=Path)
     parser.add_argument("--canonical-zip", type=Path, required=True)
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="Version-specific candidate input file; defaults to the legacy dev.0 input.",
+    )
     args = parser.parse_args()
     try:
         root = args.repo_root.absolute()
         result = build(
-            root, args.output_root or root / "platforms/zcode", args.canonical_zip
+            root,
+            args.output_root or root / "platforms/zcode",
+            args.canonical_zip,
+            config_path=args.config,
         )
     except (BuildError, OSError, ValueError):
         print("zcode candidate build invalid", file=sys.stderr)
