@@ -33,6 +33,7 @@ This repository maintains the `mb-dispatch` skill independently from any product
 ## Development flow
 
 - `main` contains reviewed governance and releasable baselines. Use short-lived `codex/*` branches, submit every change through `tools/gitea_pr_flow.py`, and let Gitea merge only after the protected checks pass. Any authenticated AI may use this flow; it is not bound to a principal AI, task, thread, or conversation.
+- After a PR merges, run `python tools/gitea_pr_flow.py prune-worktrees` from the clean primary `main` checkout. Completion requires removing every unlocked, clean `codex/*` worktree whose PR is closed and whose exact HEAD is an ancestor of `origin/main`, deleting its unchanged local branch ref, and pruning stale worktree metadata. Dirty, locked, open-PR, unmerged, detached, and non-`codex/*` worktrees must remain untouched and be reported.
 - Use Codex native agents for authorized offline implementation and review work. Do not use the disabled legacy spawn, patrol, bootstrap, deployment, or live ZCode task paths. Preserve any independent-review separation required by an issue's acceptance criteria.
 - Keep source, tests, review evidence, package manifests, and release metadata tied to exact commits and tree hashes.
 - Name the host platform explicitly in candidate trees, packages, tags, manifests, installation targets, pointers, state namespaces, and discovery tests.

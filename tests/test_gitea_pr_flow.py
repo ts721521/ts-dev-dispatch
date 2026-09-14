@@ -15,6 +15,19 @@ SPEC.loader.exec_module(FLOW)
 
 
 class PullRequestFlowTests(unittest.TestCase):
+    def test_parse_worktrees_preserves_branch_and_safety_flags(self):
+        records = FLOW.parse_worktrees(
+            "worktree C:/repo\n"
+            "HEAD " + "a" * 40 + "\n"
+            "branch refs/heads/main\n\n"
+            "worktree C:/repo-worker\n"
+            "HEAD " + "b" * 40 + "\n"
+            "branch refs/heads/codex/done\n"
+            "locked cleanup pending\n\n"
+        )
+        self.assertEqual(records[1]["branch"], "refs/heads/codex/done")
+        self.assertEqual(records[1]["locked"], "cleanup pending")
+
     def test_all_codex_branches_are_accepted_without_task_or_thread_binding(self):
         for branch in ("codex/ai-one", "codex/ai-two", "codex/maintenance-fix"):
             FLOW.validate_branch_name(branch)
@@ -198,6 +211,101 @@ class PullRequestFlowTests(unittest.TestCase):
             ),
             calls,
         )
+
+    def test_prune_worktrees_removes_only_clean_merged_codex_worktree(self):
+        class Api:
+            repo_path = "/repos/example/repo"
+
+            def pages(self, path):
+                return []
+
+        root = str(FLOW.ROOT.resolve())
+        worker = str((FLOW.ROOT.parent / "merged-worker").resolve())
+        head = "a" * 40
+        calls = []
+
+        def fake_git(*args, check=True):
+            calls.append(args)
+            values = {
+                ("status", "--porcelain"): "",
+                ("branch", "--show-current"): "main\n",
+                (
+                    "worktree",
+                    "list",
+                    "--porcelain",
+                ): f"worktree {root}\nHEAD {'b' * 40}\nbranch refs/heads/main\n\n"
+                f"worktree {worker}\nHEAD {head}\nbranch refs/heads/codex/done\n\n",
+            }
+            return CompletedProcess(args, 0, values.get(args, ""), "")
+
+        def fake_git_at(path, *args, check=True):
+            if args == ("rev-parse", "--path-format=absolute", "--git-common-dir"):
+                return CompletedProcess(args, 0, str(FLOW.ROOT / ".git") + "\n", "")
+            if args == ("status", "--porcelain"):
+                return CompletedProcess(args, 0, "", "")
+            if args == ("rev-parse", "HEAD"):
+                return CompletedProcess(args, 0, head + "\n", "")
+            raise AssertionError(args)
+
+        with (
+            mock.patch.object(FLOW, "git", side_effect=fake_git),
+            mock.patch.object(FLOW, "git_at", side_effect=fake_git_at),
+            mock.patch("builtins.print"),
+        ):
+            FLOW.prune_local_worktrees(Api())
+
+        self.assertIn(("worktree", "remove", worker), calls)
+        self.assertIn(("update-ref", "-d", "refs/heads/codex/done", head), calls)
+        self.assertIn(("worktree", "prune", "--verbose"), calls)
+
+    def test_prune_worktrees_keeps_dirty_open_or_unmerged_worktrees(self):
+        class Api:
+            repo_path = "/repos/example/repo"
+
+            def pages(self, path):
+                return [{"head": {"ref": "codex/open"}}]
+
+        root = str(FLOW.ROOT.resolve())
+        records = [
+            ("open", "a" * 40),
+            ("dirty", "b" * 40),
+            ("unmerged", "c" * 40),
+        ]
+        listing = f"worktree {root}\nHEAD {'d' * 40}\nbranch refs/heads/main\n\n" + "".join(
+            f"worktree {FLOW.ROOT.parent / name}\nHEAD {head}\nbranch refs/heads/codex/{name}\n\n"
+            for name, head in records
+        )
+        calls = []
+
+        def fake_git(*args, check=True):
+            calls.append(args)
+            values = {
+                ("status", "--porcelain"): "",
+                ("branch", "--show-current"): "main\n",
+                ("worktree", "list", "--porcelain"): listing,
+            }
+            code = 1 if args[:2] == ("merge-base", "--is-ancestor") else 0
+            return CompletedProcess(args, code, values.get(args, ""), "")
+
+        def fake_git_at(path, *args, check=True):
+            if args == ("rev-parse", "--path-format=absolute", "--git-common-dir"):
+                return CompletedProcess(args, 0, str(FLOW.ROOT / ".git") + "\n", "")
+            if args == ("status", "--porcelain"):
+                output = "M file\n" if Path(path).name == "dirty" else ""
+                return CompletedProcess(args, 0, output, "")
+            if args == ("rev-parse", "HEAD"):
+                head = dict(records)[Path(path).name]
+                return CompletedProcess(args, 0, head + "\n", "")
+            raise AssertionError(args)
+
+        with (
+            mock.patch.object(FLOW, "git", side_effect=fake_git),
+            mock.patch.object(FLOW, "git_at", side_effect=fake_git_at),
+            mock.patch("builtins.print"),
+        ):
+            FLOW.prune_local_worktrees(Api())
+
+        self.assertFalse(any(call[:2] == ("worktree", "remove") for call in calls))
 
 
 if __name__ == "__main__":

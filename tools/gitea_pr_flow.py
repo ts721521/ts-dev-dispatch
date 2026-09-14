@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -26,6 +27,45 @@ def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args], cwd=ROOT, text=True, capture_output=True, check=check
     )
+
+
+def git_at(
+    worktree: Path, *args: str, check: bool = True
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(worktree), *args],
+        text=True,
+        capture_output=True,
+        check=check,
+    )
+
+
+def parse_worktrees(raw: str) -> list[dict[str, str | bool]]:
+    records: list[dict[str, str | bool]] = []
+    current: dict[str, str | bool] = {}
+    for line in [*raw.splitlines(), ""]:
+        if not line:
+            if current:
+                records.append(current)
+                current = {}
+            continue
+        key, separator, value = line.partition(" ")
+        current[key] = value if separator else True
+    return records
+
+
+def same_path(left: Path, right: Path) -> bool:
+    return os.path.normcase(str(left.resolve())) == os.path.normcase(str(right.resolve()))
+
+
+def common_git_dir(worktree: Path) -> Path:
+    result = git_at(
+        worktree,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+    )
+    return Path(result.stdout.strip()).resolve()
 
 
 def validate_branch_name(branch: str, base: str = "main") -> None:
@@ -297,6 +337,69 @@ def cleanup(api: API, branches: list[str]) -> None:
     print(json.dumps({"deleted": deleted}, ensure_ascii=False))
 
 
+def prune_local_worktrees(api: API) -> None:
+    assert git("status", "--porcelain").stdout == "", "primary worktree must be clean"
+    assert (
+        git("branch", "--show-current").stdout.strip() == "main"
+    ), "run worktree cleanup from the primary main checkout"
+    git("fetch", "origin", "main", "--prune")
+    root = ROOT.resolve()
+    root_common = common_git_dir(root)
+    open_heads = {
+        pull["head"]["ref"] for pull in api.pages(api.repo_path + "/pulls?state=open")
+    }
+    removed: list[dict[str, str]] = []
+    skipped: list[dict[str, str]] = []
+    records = parse_worktrees(git("worktree", "list", "--porcelain").stdout)
+    for record in records:
+        raw_path = record.get("worktree")
+        if not isinstance(raw_path, str):
+            continue
+        path = Path(raw_path).resolve()
+        if same_path(path, root):
+            continue
+        branch_ref = record.get("branch")
+        if not isinstance(branch_ref, str) or not branch_ref.startswith(
+            "refs/heads/codex/"
+        ):
+            skipped.append({"path": str(path), "reason": "not a codex/* worktree"})
+            continue
+        branch = branch_ref.removeprefix("refs/heads/")
+        head = record.get("HEAD")
+        assert isinstance(head, str) and re.fullmatch(
+            r"[0-9a-f]{40}", head
+        ), "worktree HEAD must be a full lowercase SHA-1"
+        if record.get("locked"):
+            skipped.append({"branch": branch, "path": str(path), "reason": "locked"})
+            continue
+        if branch in open_heads:
+            skipped.append({"branch": branch, "path": str(path), "reason": "open PR"})
+            continue
+        if not same_path(common_git_dir(path), root_common):
+            skipped.append(
+                {"branch": branch, "path": str(path), "reason": "different repository"}
+            )
+            continue
+        if git_at(path, "status", "--porcelain").stdout:
+            skipped.append({"branch": branch, "path": str(path), "reason": "dirty"})
+            continue
+        if git_at(path, "rev-parse", "HEAD").stdout.strip() != head:
+            skipped.append({"branch": branch, "path": str(path), "reason": "HEAD changed"})
+            continue
+        if git("merge-base", "--is-ancestor", head, "origin/main", check=False).returncode:
+            skipped.append({"branch": branch, "path": str(path), "reason": "not merged"})
+            continue
+        # Re-read immediately before removal so a concurrent edit or checkout fails closed.
+        assert git_at(path, "status", "--porcelain").stdout == "", "worktree became dirty"
+        assert git_at(path, "rev-parse", "HEAD").stdout.strip() == head, "worktree HEAD changed"
+        git("worktree", "remove", str(path))
+        deleted = git("update-ref", "-d", branch_ref, head, check=False)
+        assert deleted.returncode == 0, f"local branch changed while removing {branch}"
+        removed.append({"branch": branch, "head": head, "path": str(path)})
+    git("worktree", "prune", "--verbose")
+    print(json.dumps({"removed": removed, "skipped": skipped}, ensure_ascii=False))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -312,6 +415,7 @@ def main() -> None:
     submit_parser.add_argument("--title", required=True)
     cleanup_parser = sub.add_parser("cleanup")
     cleanup_parser.add_argument("branches", nargs="+")
+    sub.add_parser("prune-worktrees")
     args = parser.parse_args()
     api = API()
     if args.command == "inspect":
@@ -320,6 +424,8 @@ def main() -> None:
         protect(api, args.head_sha)
     elif args.command == "cleanup":
         cleanup(api, args.branches)
+    elif args.command == "prune-worktrees":
+        prune_local_worktrees(api)
     else:
         submit(api, args.head, args.base, args.title, args.body_file, args.merge_method)
 
