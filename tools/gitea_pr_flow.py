@@ -278,12 +278,11 @@ def cleanup(api: API, branches: list[str]) -> None:
             assert not merges, f"unmerged merge commits remain on {branch}"
             cherry = git("cherry", "origin/main", remote).stdout.splitlines()
             assert not [line for line in cherry if line.startswith("+")], f"unmerged commits remain on {branch}"
-        server_branch = api.call("GET", api.repo_path + "/branches/" + quote(branch, safe=""))
-        assert server_branch["commit"]["id"] == remote_sha, f"remote {branch} changed after verification"
-        assert "delete" in api.spec["paths"]["/repos/{owner}/{repo}/branches/{branch}"]
-        api.request(
-            "DELETE",
-            "/api/v1" + api.repo_path + "/branches/" + quote(branch, safe=""),
+        git(
+            "push",
+            f"--force-with-lease=refs/heads/{branch}:{remote_sha}",
+            "origin",
+            f":refs/heads/{branch}",
         )
         deleted.append(branch)
     print(json.dumps({"deleted": deleted}, ensure_ascii=False))

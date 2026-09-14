@@ -92,13 +92,6 @@ class PullRequestFlowTests(unittest.TestCase):
         class Api:
             repo_path = "/repos/example/repo"
 
-            def __init__(self):
-                self.spec = {
-                    "paths": {
-                        "/repos/{owner}/{repo}/branches/{branch}": {"delete": {}}
-                    }
-                }
-
             def pages(self, path):
                 return []
 

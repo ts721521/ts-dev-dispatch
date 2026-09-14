@@ -37,7 +37,7 @@ Inspect PR, branch, and protection state with:
 python tools/gitea_pr_flow.py inspect --head-sha "<optional full PR head SHA>"
 ```
 
-Delete stale remote branches only after Git proves that their tips are ancestors of `origin/main`, or that every non-merge commit is patch-equivalent with no unmerged merge commit, and no open PR uses them. The tool re-reads the server SHA immediately before deletion:
+Delete stale remote branches only after Git proves that their tips are ancestors of `origin/main`, or that every non-merge commit is patch-equivalent with no unmerged merge commit, and no open PR uses them. Deletion uses an atomic Git `force-with-lease` bound to the verified remote SHA, so a concurrent push makes the command fail instead of deleting the changed branch:
 
 ```powershell
 python tools/gitea_pr_flow.py cleanup codex/old-branch
