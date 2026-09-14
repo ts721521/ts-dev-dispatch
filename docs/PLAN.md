@@ -4,7 +4,7 @@ Status: plan approved by transferred architecture and code review summaries; imp
 
 The user-authorized 2026-09-13 [scope correction](SCOPE.md) first narrowed ambiguous platform language to ZCode for the original issues. A later user authorization expanded repository governance to both ZCode and Codex while preserving issues 001–009 as ZCode-only. Neither change claims the earlier reviewers assessed newly discovered host-path evidence, and the original ticket definition hashes remain unchanged.
 
-Owner: Codex thread `01a09ac1-5286-77e0-bf98-6e802392de19`, transferred from `01a0530a-57c7-7782-b0f9-ed12254b2b78` by explicit user authorization.
+Permission model: all authenticated AIs with real thread provenance may maintain existing issues. Former owner thread `01a09ac1-5286-77e0-bf98-6e802392de19` and predecessor `01a0530a-57c7-7782-b0f9-ed12254b2b78` are historical event provenance only.
 
 ## Boundaries
 
@@ -16,7 +16,7 @@ Freeze identity is capture-time identity. The historical snapshot produced durin
 
 The historical 56-source set has host attribution `pending`. Issue 001 must prove the real ZCode loading path, invocation entry point, link/shared-directory topology, and resolved file hashes and record the Codex separation boundary. C001 independently owns detailed Codex attribution; neither platform may borrow the other's result. `.agents` placement or matching skill names are not proof. The ZCode gate blocks issues 002–009 from modifying ZCode source. If any file is shared across ZCode and Codex, platform-specific candidate and deployment isolation must exist before modification; no shared live file may be changed.
 
-The private Gitea issue tracker is the maintenance source of truth. [../governance/remote-index.json](../governance/remote-index.json) maps issues `#1` through `#9` and milestones IDs `14` through `18`; all are open at initialization. Local documents do not maintain an independent mutable status ledger. Only the owner may change issue, milestone, and release state. Other agents may implement or review assigned work and report evidence. A shared repository account makes this a governance rule rather than an AI identity ACL.
+The private Gitea issue tracker is the maintenance source of truth. [../governance/remote-index.json](../governance/remote-index.json) maps remote identifiers; initialization state is historical and current state must be read back. Local documents do not maintain an independent mutable status ledger. Any authenticated AI with real thread provenance may change an existing issue only through the append-only evidence and exact-acceptance protocol. New scope or issues, milestones, releases, promotion, deployment, and live changes remain separately gated.
 
 ## Codex governance plan
 

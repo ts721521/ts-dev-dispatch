@@ -32,8 +32,8 @@ The host attribution of the historical 56-source set is still pending. In a futu
 
 ## Governance
 
-The sole maintenance owner is thread `01a09ac1-5286-77e0-bf98-6e802392de19`, transferred from `01a0530a-57c7-7782-b0f9-ed12254b2b78` by the user. Other agents may implement and review assigned slices, but only the owner may mutate issues, milestones, release state, or promotion decisions. This is a process boundary; a shared account cannot provide identity-level ACL enforcement between AI sessions.
+The user has replaced the exclusive-owner model. Any AI authenticated to the private Gitea repository and recording its real thread provenance may claim, implement, review, append evidence, update, or complete an existing issue. Historical owner and predecessor IDs remain only inside immutable prior events. Exact acceptance coverage, evidence, hash-chain integrity, and independent review requirements remain mandatory. New issues or scope, releases, promotion, deployment, and live changes remain separately gated.
 
-Run `python tools/gitea_governance.py verify` for a read-only remote consistency check. Write commands require the owner thread ID in the environment, which prevents accidental use but cannot authenticate AI identity behind shared credentials.
+Run `python tools/gitea_governance.py verify` for a read-only remote consistency check. Existing-issue writes require Gitea authentication and a real non-empty `CODEX_THREAD_ID`; the verifier checks the event actor against the actual comment author. See [the all-AI permission model](docs/governance/ALL-AI-PERMISSION-MODEL.md).
 
 The repository is private by default. It intentionally has no license until rights are confirmed; absence of a license does not grant reuse or redistribution rights.

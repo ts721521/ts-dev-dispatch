@@ -4,10 +4,10 @@ This repository maintains the `mb-dispatch` skill independently from any product
 
 ## Authority
 
-- The sole maintenance owner is Codex thread `01a09ac1-5286-77e0-bf98-6e802392de19`.
-- Authority was transferred from thread `01a0530a-57c7-7782-b0f9-ed12254b2b78` by explicit user instruction.
-- Only the maintenance owner may create, edit, close, reopen, relabel, reprioritize, or otherwise change maintenance issues, milestones, releases, and promotion state.
-- Other agents may implement bounded work, review changes, run tests, and submit findings. They must not claim or mutate work items unless the user explicitly transfers authority.
+- The user has superseded the exclusive-owner model. Any AI authenticated to the private Gitea repository and recording its real, non-empty thread provenance may claim, implement, review, append evidence, reopen, or complete an existing maintenance issue.
+- No principal, main AI, task, or conversation has exclusive maintenance authority. Historical events keep the former owner thread `01a09ac1-5286-77e0-bf98-6e802392de19` and predecessor `01a0530a-57c7-7782-b0f9-ed12254b2b78` only as immutable provenance.
+- A status change requires an append-only authenticated event, exact ordered coverage of every immutable acceptance criterion, evidence for each result, and no pending criterion or blocker for closure.
+- New scope, issues, milestones, release promotion, deployment, and live changes remain separately gated; permission to maintain existing issues does not grant those actions.
 - The private Gitea issue tracker is the source of truth. [governance/remote-index.json](governance/remote-index.json) maps remote identifiers but must not become a second writable tracker.
 - Shared account credentials cannot enforce AI identity. These rules are governance controls, not an identity ACL.
 
@@ -33,6 +33,7 @@ This repository maintains the `mb-dispatch` skill independently from any product
 ## Development flow
 
 - `main` contains reviewed governance and releasable baselines. Use short-lived `codex/*` branches for later changes.
+- Use Codex native agents for authorized offline implementation and review work. Do not use the disabled legacy spawn, patrol, bootstrap, deployment, or live ZCode task paths. Preserve any independent-review separation required by an issue's acceptance criteria.
 - Keep source, tests, review evidence, package manifests, and release metadata tied to exact commits and tree hashes.
 - Name the host platform explicitly in candidate trees, packages, tags, manifests, installation targets, pointers, state namespaces, and discovery tests.
 - Versioning, packaging, installation, acceptance, promotion, and rollback are independent per platform.
@@ -42,6 +43,6 @@ This repository maintains the `mb-dispatch` skill independently from any product
 
 ## Issue event integrity
 
-Maintenance issue updates use append-only events with `seq`, `prevhash`, `eventhash`, authenticated Gitea `actor`, and real owner `thread_id` provenance. The initial `prevhash` is 64 zeroes and each later value links to the preceding `eventhash`. Never rewrite prior events. The owner validates ordering and hashes before accepting an update.
+Maintenance issue updates use append-only events with `seq`, `prevhash`, `eventhash`, authenticated Gitea `actor`, and real `thread_id` provenance. The initial `prevhash` is 64 zeroes and each later value links to the preceding `eventhash`; after the permission transition, `predecessor_thread_id` links to the preceding event's thread. Never rewrite prior events.
 
-[`tools/gitea_governance.py`](tools/gitea_governance.py) provides read-only `inspect` and `verify` commands. Its `initialize` and `note` writes additionally require the owner `CODEX_THREAD_ID`; this environment check is a governance guard, not an identity ACL on a shared account.
+[`tools/gitea_governance.py`](tools/gitea_governance.py) provides read-only `inspect` and `verify`, plus guarded existing-issue authorization, evidence, and status-audit commands. Writes require Gitea authentication and a real non-empty `CODEX_THREAD_ID`; the tool matches every event actor to its comment author and validates the complete chain. This is evidence, not a cryptographic AI identity or shared-account ACL. See [the all-AI permission model](docs/governance/ALL-AI-PERMISSION-MODEL.md).

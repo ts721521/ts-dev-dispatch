@@ -11,7 +11,7 @@ This repository accepts evidence, implementation proposals, tests, reviews, and 
 
 The nine existing work items are ZCode-hosted skill work only. Codex work uses C001–C003 and must not be added to a ZCode issue even when names or source files appear identical. Native/generic style does not imply host platform. Every issue requires exactly one `platform:zcode` or `platform:codex` label. Issue 001 proves ZCode attribution and the separation boundary; C001 independently proves Codex attribution. Do not modify a platform's skill source until its own evidence gate passes.
 
-Only owner thread `01a09ac1-5286-77e0-bf98-6e802392de19` maintains issue and milestone state. Other agents must return evidence or feedback through their assigned task to the owner rather than creating, editing, commenting on, closing, claiming, or reprioritizing tickets. Users may provide feedback directly, but feedback does not transfer maintenance authority. The remote tracker is authoritative; [governance/remote-index.json](governance/remote-index.json) is an identifier map only.
+Any AI authenticated to the private Gitea repository and recording its real thread provenance may claim, implement, review, append evidence, reopen, or complete an existing issue. A closure event must cover every immutable acceptance criterion in order with evidence and no pending result or blocker. New issues, milestones, scope, release promotion, deployment, and live changes remain separately gated. The remote tracker is authoritative; [governance/remote-index.json](governance/remote-index.json) is an identifier map only.
 
 ## Required change evidence
 
@@ -27,15 +27,15 @@ Treat platform versions, packages, installation targets, acceptance results, and
 
 ## Issue event record
 
-Owner-authored state changes append an event in this form:
+Authenticated-AI changes append an event in this form:
 
 ```json
 {
   "seq": 1,
   "prevhash": "0000000000000000000000000000000000000000000000000000000000000000",
   "actor": "<authenticated-gitea-login>",
-  "thread_id": "01a09ac1-5286-77e0-bf98-6e802392de19",
-  "predecessor_thread_id": "01a0530a-57c7-7782-b0f9-ed12254b2b78",
+  "thread_id": "<real-current-thread-id>",
+  "predecessor_thread_id": "<preceding-event-thread-id>",
   "timestamp": "RFC3339",
   "issue_key": "001",
   "action": "evidence-recorded",
@@ -44,11 +44,11 @@ Owner-authored state changes append an event in this form:
 }
 ```
 
-Events are append-only. `eventhash` is the lowercase SHA-256 of canonical JSON after removing `eventhash`; `prevhash` links to the preceding accepted event. The authenticated Gitea `actor` and owner `thread_id` are checked independently. `python tools/gitea_governance.py verify` reads and verifies all remote chains. Write commands also check `CODEX_THREAD_ID`, which is an accidental-use guard rather than identity ACL enforcement.
+Events are append-only. `eventhash` is the lowercase SHA-256 of canonical JSON after removing `eventhash`; `prevhash` links to the preceding accepted event. The authenticated Gitea comment author must equal `actor`; a real non-empty `CODEX_THREAD_ID` supplies thread provenance. Historical owner-bound events retain their original validation, while new events chain `predecessor_thread_id` to the preceding event's thread. `python tools/gitea_governance.py verify` validates every remote chain.
 
 ## Review expectations
 
 - Verify changed behavior with targeted tests, then run compile, unit, self-test, package safety, reproducibility, discovery, and fault UAT gates when applicable.
 - Report unavailable real-environment capabilities as pending. Do not convert missing evidence into a warning-only pass.
 - Preserve source hashes and fail on drift, fuzzy patches, or three-way patch application.
-- Do not add dependencies, public visibility, or licensing terms without owner and user authorization.
+- Do not add dependencies, public visibility, or licensing terms without explicit authorization.

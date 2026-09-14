@@ -1,13 +1,16 @@
 # Maintenance handoff
 
-## Ownership and stop boundary
+## Permission model and stop boundary
 
-Sole maintenance task: `01a09ac1-5286-77e0-bf98-6e802392de19`.
-Predecessor: `01a0530a-57c7-7782-b0f9-ed12254b2b78`.
-The user explicitly transferred maintenance authority to this task. The predecessor
-must not write tickets in parallel. Other agents may implement and review; they
-must not create, edit, close, or claim maintenance tickets without a new explicit
-user authorization. This is governance under a shared account, not an AI identity ACL.
+The user explicitly superseded the exclusive-owner, main-AI, task, and conversation
+binding. Any AI authenticated to the private Gitea repository and recording its
+real, non-empty thread provenance may claim, implement, review, append evidence,
+reopen, or complete an existing maintenance issue. Historical owner thread
+`01a09ac1-5286-77e0-bf98-6e802392de19` and predecessor
+`01a0530a-57c7-7782-b0f9-ed12254b2b78` remain only as immutable provenance for
+the earlier event prefix. Exact acceptance coverage, evidence, event hashes, and
+independent-review requirements remain in force. New scope, issues, milestones,
+release promotion, deployment, and live changes remain separately gated.
 
 This handoff completes repository initialization and dual-platform governance. Stop here: no skill repair,
 candidate implementation, installation, patrol registration, migration, or live
@@ -156,11 +159,9 @@ python tools/gitea_governance.py selftest
 python tools/gitea_governance.py verify
 ```
 
-`verify` only reads the remote. `initialize` and `note` require the current
-`CODEX_THREAD_ID` to equal the owner record. Do not set or impersonate that variable
-to acquire authority. A future owner transfer requires explicit user authorization,
-an append-only transfer record by the authorized owner, updated provenance, and a
-read-back check; no automatic transfer is implemented. The local ticket definitions
+`verify` only reads the remote. Existing-issue writes require Gitea authentication,
+a real non-empty `CODEX_THREAD_ID`, and a recorded `permission-model-changed`
+transition for that issue. Do not fabricate provenance. The local ticket definitions
 are the initial plan, not an editable second status ledger. Event comments contain
 `seq`, `prevhash`, `eventhash`, `actor`, and `thread_id`; validation checks sequence,
 hashes, authenticated authors and note text. These checks detect inconsistency,

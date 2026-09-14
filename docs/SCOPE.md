@@ -1,6 +1,6 @@
 # Platform and style scope
 
-Repository owner: Codex thread `01a09ac1-5286-77e0-bf98-6e802392de19`, transferred from thread `01a0530a-57c7-7782-b0f9-ed12254b2b78`.
+Current permission model: all authenticated AIs with real thread provenance may maintain existing issues. The former owner and predecessor IDs remain historical event provenance only.
 
 On 2026-09-13 the user first clarified:
 
@@ -15,7 +15,7 @@ That correction, committed as `464d6e3`, excluded Codex from the original nine i
 | ZCode | Governed by existing issues 001–009, subject to issue 001 host-attribution proof | Governed by existing issues 001–009, subject to issue 001 host-attribution proof |
 | Codex | Governed initially by C001–C003; no implementation is authorized | Governed initially by C001–C003; no implementation is authorized |
 
-Host platform and distribution style are independent. Native/generic naming cannot prove ZCode/Codex ownership. The current owner operating through a Codex task is execution provenance, not source attribution.
+Host platform and distribution style are independent. Native/generic naming cannot prove ZCode/Codex ownership. An AI operating through a Codex task supplies execution provenance, not source attribution.
 
 Every work item must have exactly one platform label: `platform:zcode` or `platform:codex`. A work item cannot cover both platforms. Evidence, candidate trees, versions, packages, tags, manifests, install targets, acceptance results, pointers, state namespaces, and discovery checks must name the platform explicitly.
 
