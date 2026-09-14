@@ -11,6 +11,8 @@ Any AI authenticated to this private repository may use the flow. No principal A
 
 The portable check explicitly excludes only `test_zcode_candidate_build`, `test_zcode_candidate_discovery`, and `test_zcode_candidate_integration`, which require the private canonical ZIP. The local exact-head check covers all three before it publishes success.
 
+The workflow resolves `actions/checkout` from the server's public `actions/checkout` mirror and pins commit `11d5960a326750d5838078e36cf38b85af677262`. CI does not depend on GitHub being reachable.
+
 ## Submit a change
 
 1. Create a `codex/*` branch from current `origin/main`, commit the change, and push that exact head.

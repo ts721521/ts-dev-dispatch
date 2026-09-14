@@ -10,7 +10,7 @@ jobs:
     runs-on: windows
     steps:
       - name: Check out the exact PR head
-        uses: actions/checkout@v4
+        uses: http://192.168.3.2:8418/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
           ref: ${{ gitea.event.pull_request.head.sha }}

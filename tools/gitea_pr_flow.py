@@ -129,17 +129,16 @@ def create_or_reuse_pr(api: API, head: str, base: str, title: str, body: str) ->
 
 def active_main_protection(api: API) -> dict | None:
     protections = api.call("GET", api.repo_path + "/branch_protections") or []
-    return next(
-        (
-            item
-            for item in protections
-            if item["rule_name"] == "main"
-            and item.get("enable_status_check")
-            and set(item.get("status_check_contexts", []))
-            == {LOCAL_STATUS_CONTEXT, ACTIONS_STATUS_CONTEXT}
-        ),
-        None,
-    )
+    expected = protection_payload()
+    for item in protections:
+        if all(
+            set(item.get(key, [])) == set(value)
+            if key == "status_check_contexts"
+            else item.get(key) == value
+            for key, value in expected.items()
+        ):
+            return item
+    return None
 
 
 def submit(api: API, head: str, base: str, title: str, body_file: Path, method: str) -> None:
@@ -196,9 +195,19 @@ def submit(api: API, head: str, base: str, title: str, body_file: Path, method: 
 
 def latest_statuses(api: API, sha: str) -> dict[str, dict]:
     assert re.fullmatch(r"[0-9a-f]{40}", sha), "head SHA must be a full lowercase SHA-1"
-    statuses = api.call("GET", api.repo_path + "/statuses/" + quote(sha, safe="")) or []
+    statuses = api.call(
+        "GET",
+        api.repo_path
+        + "/statuses/"
+        + quote(sha, safe="")
+        + "?sort=recentupdate&limit=50",
+    ) or []
     latest = {}
-    for status in statuses:
+    for status in sorted(
+        statuses,
+        key=lambda item: (item.get("updated_at", ""), item.get("id", 0)),
+        reverse=True,
+    ):
         latest.setdefault(status["context"], status)
     return latest
 

@@ -60,13 +60,7 @@ class PullRequestFlowTests(unittest.TestCase):
 
             def call(self, method, path):
                 self.assertions = (method, path)
-                return [
-                    {
-                        "rule_name": "main",
-                        "enable_status_check": True,
-                        "status_check_contexts": self.contexts,
-                    }
-                ]
+                return [{**FLOW.protection_payload(), "status_check_contexts": self.contexts}]
 
         self.assertIsNone(FLOW.active_main_protection(Api(["local/full-suite"])))
         self.assertIsNone(FLOW.active_main_protection(Api(["actions/context"])))
@@ -82,11 +76,75 @@ class PullRequestFlowTests(unittest.TestCase):
 
             def call(self, method, path):
                 return [
-                    {"context": "actions", "status": "success"},
-                    {"context": "actions", "status": "pending"},
+                    {"context": "actions", "status": "pending", "id": 1},
+                    {"context": "actions", "status": "success", "id": 2},
                 ]
 
         self.assertEqual(FLOW.latest_statuses(Api(), "a" * 40)["actions"]["status"], "success")
+
+    def test_submit_without_complete_protection_never_calls_merge(self):
+        class Api:
+            def documented_write(self, *args, **kwargs):
+                raise AssertionError("merge must not be called")
+
+        with (
+            mock.patch.object(FLOW, "require_ready_head", return_value="a" * 40),
+            mock.patch.object(FLOW, "post_status"),
+            mock.patch.object(FLOW, "run_local_checks"),
+            mock.patch.object(
+                FLOW,
+                "create_or_reuse_pr",
+                return_value={"number": 13, "html_url": "https://example/pr/13"},
+            ),
+            mock.patch.object(FLOW, "active_main_protection", return_value=None),
+            mock.patch("builtins.print"),
+        ):
+            FLOW.submit(Api(), "codex/x", "main", "title", ROOT / "README.md", "merge")
+
+    def test_submit_rejects_a_changed_pr_head_before_merge(self):
+        class Api:
+            repo_path = "/repos/example/repo"
+
+            def call(self, method, path):
+                return {
+                    "state": "open",
+                    "merged": False,
+                    "base": {"ref": "main"},
+                    "head": {"ref": "codex/x", "sha": "b" * 40},
+                }
+
+            def documented_write(self, *args, **kwargs):
+                raise AssertionError("merge must not be called")
+
+        with (
+            mock.patch.object(FLOW, "require_ready_head", return_value="a" * 40),
+            mock.patch.object(FLOW, "post_status"),
+            mock.patch.object(FLOW, "run_local_checks"),
+            mock.patch.object(
+                FLOW,
+                "create_or_reuse_pr",
+                return_value={"number": 13, "html_url": "https://example/pr/13"},
+            ),
+            mock.patch.object(FLOW, "active_main_protection", return_value={}),
+            self.assertRaisesRegex(AssertionError, "PR head changed"),
+        ):
+            FLOW.submit(Api(), "codex/x", "main", "title", ROOT / "README.md", "merge")
+
+    def test_protect_rejects_a_failed_actions_status(self):
+        with (
+            mock.patch.object(
+                FLOW,
+                "latest_statuses",
+                return_value={
+                    FLOW.ACTIONS_STATUS_CONTEXT: {
+                        "status": "failure",
+                        "target_url": "/actions/runs/1/jobs/1",
+                    }
+                },
+            ),
+            self.assertRaisesRegex(AssertionError, "not successful"),
+        ):
+            FLOW.protect(object(), "a" * 40)
 
     def test_cleanup_rejects_an_unmerged_merge_commit(self):
         class Api:
@@ -110,6 +168,36 @@ class PullRequestFlowTests(unittest.TestCase):
             self.assertRaisesRegex(AssertionError, "unmerged merge commits"),
         ):
             FLOW.cleanup(Api(), ["codex/old"])
+
+    def test_cleanup_uses_an_atomic_exact_sha_lease(self):
+        class Api:
+            repo_path = "/repos/example/repo"
+
+            def pages(self, path):
+                return []
+
+        calls = []
+
+        def fake_git(*args, check=True):
+            calls.append(args)
+            if args == ("rev-parse", "origin/codex/old"):
+                return CompletedProcess(args, 0, "a" * 40 + "\n", "")
+            return CompletedProcess(args, 0, "", "")
+
+        with (
+            mock.patch.object(FLOW, "git", side_effect=fake_git),
+            mock.patch("builtins.print"),
+        ):
+            FLOW.cleanup(Api(), ["codex/old"])
+        self.assertIn(
+            (
+                "push",
+                "--force-with-lease=refs/heads/codex/old:" + "a" * 40,
+                "origin",
+                ":refs/heads/codex/old",
+            ),
+            calls,
+        )
 
 
 if __name__ == "__main__":
