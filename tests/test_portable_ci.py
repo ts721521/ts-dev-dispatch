@@ -10,25 +10,19 @@ SPEC.loader.exec_module(PORTABLE)
 
 
 class PortableCiTests(unittest.TestCase):
-    def test_only_exact_artifact_modules_are_excluded(self):
+    def test_every_module_is_explicitly_portable_or_local_only(self):
+        discovered_modules = {
+            path.stem for path in (ROOT / "tests").glob("test_*.py")
+        }
         self.assertEqual(
-            PORTABLE.CLEAN_CLONE_EXCLUDED_TESTS,
-            {
-                "test_zcode_candidate_build",
-                "test_zcode_candidate_discovery",
-                "test_zcode_candidate_integration",
-                "test_zcode_migration_proposal",
-                "test_zcode_migration_rehearsal",
-                "test_zcode_migration_rehearsal_faults",
-                "test_zcode_offline_uat",
-                "test_zcode_offline_uat_faults",
-                "test_zcode_release_artifacts",
-            },
+            discovered_modules,
+            set(PORTABLE.PORTABLE_TEST_MODULES)
+            | set(PORTABLE.LOCAL_ONLY_TEST_MODULES),
         )
         discovered = set(PORTABLE.portable_test_targets())
         self.assertIn("tests.test_gitea_pr_flow", discovered)
         self.assertIn(PORTABLE.PORTABLE_RELEASE_TEST, discovered)
-        for name in PORTABLE.CLEAN_CLONE_EXCLUDED_TESTS:
+        for name in PORTABLE.LOCAL_ONLY_TEST_MODULES:
             self.assertNotIn(f"tests.{name}", discovered)
 
 
