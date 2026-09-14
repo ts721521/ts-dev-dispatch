@@ -91,7 +91,13 @@ class PullRequestFlowTests(unittest.TestCase):
     def test_cleanup_rejects_an_unmerged_merge_commit(self):
         class Api:
             repo_path = "/repos/example/repo"
-            spec = {"paths": {"/repos/{owner}/{repo}/branches/{branch}": {"delete": {}}}}
+
+            def __init__(self):
+                self.spec = {
+                    "paths": {
+                        "/repos/{owner}/{repo}/branches/{branch}": {"delete": {}}
+                    }
+                }
 
             def pages(self, path):
                 return []
@@ -106,9 +112,11 @@ class PullRequestFlowTests(unittest.TestCase):
                 return CompletedProcess(args, 1, "", "")
             return CompletedProcess(args, 0, values.get(args, ""), "")
 
-        with mock.patch.object(FLOW, "git", side_effect=fake_git):
-            with self.assertRaisesRegex(AssertionError, "unmerged merge commits"):
-                FLOW.cleanup(Api(), ["codex/old"])
+        with (
+            mock.patch.object(FLOW, "git", side_effect=fake_git),
+            self.assertRaisesRegex(AssertionError, "unmerged merge commits"),
+        ):
+            FLOW.cleanup(Api(), ["codex/old"])
 
 
 if __name__ == "__main__":
