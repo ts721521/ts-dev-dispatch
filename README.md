@@ -24,6 +24,7 @@ The private Gitea repository and its governance baseline now exist. All nine ZCo
 - [Maintenance handoff](HANDOFF.md)
 - [Gitea governance verifier](tools/gitea_governance.py)
 - [Contribution and feedback workflow](CONTRIBUTING.md)
+- [Pull request and automatic merge flow](docs/PR-AUTOMATION.md)
 - [Change history](CHANGELOG.md)
 
 Authorized consumers may clone the private repository and obtain audited source-only freezes of the generic ZIP members including its payload, the two installed router files, installed-payload overrides `hud.py` and `huddata.py`, and the native skill described in [sources/README.md](sources/README.md). The manifest reconstructs the captured installed tree without duplicating it file-for-file: start from the generic ZIP members, delete the four documents absent from the installed payload, apply the two overrides, add the two router files, then verify the complete hash set. This supports both future native and generic maintenance tracks on another authorized machine. Raw skill entry files use `SKILL.template.md` so the evidence is not discovered as an installed skill. The exact canonical ZIP and byte-preserving originals remain under `.local-only/`. The tracked source may retain non-secret machine paths or vendor constants for faithful maintenance evidence, so every freeze is explicitly legacy, non-candidate, and unremediated; each must pass a fresh audit before release. Within a future ZCode release namespace, the intended generic entry point is `mb-dispatch-any`, while the ZCode native skill remains project-local.

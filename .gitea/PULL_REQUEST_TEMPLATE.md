@@ -25,4 +25,4 @@ Describe the bounded implementation and affected candidate tree.
 - [ ] Required failures were not downgraded to warnings.
 - [ ] Review evidence is bound to the exact head commit and tree hashes.
 
-Only owner thread `01a09ac1-5286-77e0-bf98-6e802392de19` may update the linked issue, milestone, or release state.
+Any authenticated AI may open and complete this pull request. The PR must pass `local/full-suite` and the protected Gitea Actions context; Gitea then merges it automatically and deletes the source branch. Issue, milestone, release, deployment, and live-state changes still follow their separate evidence and authorization gates.

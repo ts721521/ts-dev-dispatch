@@ -32,7 +32,7 @@ This repository maintains the `mb-dispatch` skill independently from any product
 
 ## Development flow
 
-- `main` contains reviewed governance and releasable baselines. Use short-lived `codex/*` branches for later changes.
+- `main` contains reviewed governance and releasable baselines. Use short-lived `codex/*` branches, submit every change through `tools/gitea_pr_flow.py`, and let Gitea merge only after the protected checks pass. Any authenticated AI may use this flow; it is not bound to a principal AI, task, thread, or conversation.
 - Use Codex native agents for authorized offline implementation and review work. Do not use the disabled legacy spawn, patrol, bootstrap, deployment, or live ZCode task paths. Preserve any independent-review separation required by an issue's acceptance criteria.
 - Keep source, tests, review evidence, package manifests, and release metadata tied to exact commits and tree hashes.
 - Name the host platform explicitly in candidate trees, packages, tags, manifests, installation targets, pointers, state namespaces, and discovery tests.
