@@ -3,11 +3,18 @@
   "platform": "codex",
   "version": null,
   "published_release": null,
-  "status": "C001 observed Codex generic router and payload; native remains pending; no release",
+  "status": "C001 inventory and C002 independent review accepted; C003 plan complete; implementation blocked; no release",
   "package_namespace": "codex/<skill>/<variant>/<version>",
   "installation_target": null,
   "acceptance_namespace": "codex",
   "automatic_cross_platform_update": false,
+  "improvement_plan": {
+    "issue": "C003",
+    "path": "platforms/codex/improvement-plan.json",
+    "sha256": "cedc0f31f5e42720decdbe731b9a114b290afa52255b74fc801fda431a22813e",
+    "implementation_authorized": false,
+    "release_authorized": false
+  },
   "observation": {
     "issue": "C001",
     "observed_at_utc": "2026-09-14T01:52:12.062852+00:00",
@@ -40,5 +47,5 @@
       "comparison_tree_sha256": "605dc34320611f0fd84f8b89c98bd77ccc8d122fe46f7b87c4e58d07e7a7d1d9"
     }
   ],
-  "gate_issue": "C002"
+  "gate_issue": "future owner-created implementation work after separate user authorization"
 }

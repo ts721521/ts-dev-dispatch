@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "issue": "C003",
+  "platform": "codex",
+  "status": "planning-complete; implementation-and-live-action-blocked",
+  "accepted_inputs": {
+    "c001": {
+      "commit": "1e8c57f302048f6dd2627c440742a1942326874b",
+      "evidence_sha256": "944ff3ffb58eb022bfad6535e4afdaedc11dbe1f876d69e351f23df14377a1a9",
+      "observed_at_utc": "2026-09-14T01:52:12.062852+00:00"
+    },
+    "c002": {
+      "review_commit": "61261af1d17c717528a8809d23ad1d400465924f",
+      "original_review_commit": "9f5f26beecfa4fb37ca5688fb330eb59bb23052d",
+      "review_sha256": "e8f83eb01a8fca6dec86640a64e9ef6a5c4cb1dd52427de8505771c1f7cf040b",
+      "disposition": "PASS"
+    }
+  },
+  "findings": [
+    {
+      "id": "C002-F1",
+      "priority": "P0",
+      "severity": "high",
+      "fact": "Codex-advertised descriptors carry an explicit ZCode host contract.",
+      "planned_control": "Create Codex-only descriptors and entry contracts in isolated candidates; remove ZCode host claims and reject an ambiguous platform.",
+      "acceptance": [
+        "Every descriptor and manifest declares platform=codex and its native or generic variant.",
+        "Codex entry documentation contains no ZCode activation or ownership claim.",
+        "Independent discovery tests bind the descriptor path and SHA-256 actually returned by Codex."
+      ]
+    },
+    {
+      "id": "C002-F2",
+      "priority": "P0",
+      "severity": "high",
+      "fact": "The unexecuted ensure path performs broad replacement and setup writes without an accepted Codex release pin.",
+      "planned_control": "Remove implicit mutation from discovery and activation; require explicit install, upgrade, and repair operations bound to an immutable Codex package version and external SHA-256.",
+      "acceptance": [
+        "Discovery and ordinary invocation are read-only and never call ensure, bootstrap, task registration, or repository setup.",
+        "Every mutator requires an explicit operation, exact version, package SHA-256, reviewed target, and preflight result.",
+        "Failure before commit preserves the previous immutable release and pointer; rollback is rehearsed before live authorization."
+      ]
+    },
+    {
+      "id": "C002-F3",
+      "priority": "P1",
+      "severity": "medium",
+      "fact": "The advertised router contains the payload, so the two call names share upgrade and rollback fate.",
+      "planned_control": "Package the generic router and contained payload as one atomic generic release while keeping the native variant in a different version, package, target, acceptance, and rollback namespace.",
+      "acceptance": [
+        "The generic manifest records the router-to-payload containment and hashes both entry points.",
+        "A generic upgrade switches one immutable router-plus-payload release and can restore its complete predecessor.",
+        "No generic operation writes the native target and no native operation writes the generic target."
+      ]
+    },
+    {
+      "id": "C002-F4",
+      "priority": "P2",
+      "severity": "low",
+      "fact": "The Windows account could not create a symlink for the collector negative test.",
+      "planned_control": "Run mandatory link and reparse negative tests on environments that can create POSIX symlinks and Windows symlinks and junctions.",
+      "acceptance": [
+        "POSIX symlink, Windows symlink, and Windows junction inputs are rejected without target traversal.",
+        "A skipped platform-capability test is pending and cannot satisfy package, installation, or release acceptance."
+      ]
+    }
+  ],
+  "variants": {
+    "native": {
+      "evidence_state": "Codex loading and installation target pending",
+      "version_namespace": "codex/mb-dispatch/native/<semver>",
+      "version_selection": "independent exact version assigned only after native discovery and implementation authorization",
+      "candidate_root": "platforms/codex/mb-dispatch/candidates/<semver>",
+      "package": "dist/codex/mb-dispatch/native/<semver>/mb-dispatch-native.zip",
+      "package_manifest": "dist/codex/mb-dispatch/native/<semver>/manifest.json",
+      "live_install_target": "pending verified Codex-only native discovery root/releases/<semver>",
+      "current_observed_live_target": null,
+      "install_state": "blocked",
+      "acceptance_namespace": "codex-native/<semver>",
+      "acceptance": [
+        "Codex independently reports the native discovery path and resolved entry hash.",
+        "Candidate source provenance, source tree, package tree, external archive SHA-256, and exact version are bound.",
+        "Read-only discovery, invocation, package safety, install isolation, fault, and rollback tests pass for native.",
+        "An independent reviewer accepts the exact native commit, tree, archive, target, and test evidence."
+      ],
+      "rollback": {
+        "unit": "complete native immutable release",
+        "target": "previous accepted codex-native version",
+        "method": "atomically select the previous verified native release without rewriting either release",
+        "blocked_until": "a Codex-only native target and pointer contract are verified and rehearsed"
+      }
+    },
+    "generic": {
+      "evidence_state": "router and contained payload observed; safe installation target pending",
+      "version_namespace": "codex/mb-dispatch-any/generic/<semver>",
+      "version_selection": "independent exact version assigned at authorized candidate creation",
+      "candidate_root": "platforms/codex/mb-dispatch-any/candidates/<semver>",
+      "package": "dist/codex/mb-dispatch-any/generic/<semver>/mb-dispatch-any-generic.zip",
+      "package_manifest": "dist/codex/mb-dispatch-any/generic/<semver>/manifest.json",
+      "live_install_target": "pending verified Codex-only generic discovery root/releases/<semver>",
+      "current_observed_live_target": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any",
+      "install_state": "blocked; observed tree is evidence and must not be modified in place",
+      "acceptance_namespace": "codex-generic/<semver>",
+      "acceptance": [
+        "The package contains one versioned router-plus-payload tree with both descriptor and complete-tree hashes.",
+        "Discovery remains read-only; install, upgrade, repair, and rollback are explicit separate commands.",
+        "Package safety, reproducibility, target isolation, permissions, failure preservation, and rollback rehearsal pass for generic.",
+        "Codex independently reports both installed entries and hashes from the selected generic release.",
+        "An independent reviewer accepts the exact generic commit, tree, archive, target, and test evidence."
+      ],
+      "rollback": {
+        "unit": "complete generic router-plus-payload immutable release",
+        "target": "previous accepted codex-generic version",
+        "method": "atomically select the complete previous generic release; never mix router and payload versions",
+        "blocked_until": "a Codex-only generic version store and pointer contract are verified and rehearsed"
+      }
+    }
+  },
+  "shared_content": {
+    "allowed": "only after compatibility evidence for each platform consumer",
+    "required_binding": [
+      "immutable shared semantic version",
+      "shared source tree SHA-256",
+      "consumer-specific output tree SHA-256",
+      "independent ZCode acceptance",
+      "independent Codex acceptance"
+    ],
+    "automatic_cross_platform_update": false,
+    "automatic_cross_platform_promotion": false,
+    "cross_platform_overwrite": false,
+    "unknown_compatibility_action": "block"
+  },
+  "implementation_gates": [
+    "separate user authorization for implementation",
+    "fresh C001 source and topology verification",
+    "verified Codex-only discovery and installation targets for the affected variant",
+    "no unresolved shared live directory with another platform",
+    "exact source, candidate tree, package, external archive, and version hashes",
+    "variant-specific tests and independent acceptance",
+    "rollback target and rehearsal evidence"
+  ],
+  "prohibited_actions": [
+    "modify an observed live skill or shared path in place",
+    "execute ensure, bootstrap, install, upgrade, repair, activation, or task registration under C003",
+    "copy the historical 56-source set into a Codex candidate",
+    "infer a Codex defect or fix from ZCode evidence",
+    "create implementation work items outside the sole owner's tracker authority",
+    "auto-update, auto-promote, or overwrite the other platform"
+  ]
+}
