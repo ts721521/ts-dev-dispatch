@@ -17,6 +17,8 @@ CLEAN_CLONE_EXCLUDED_TESTS = frozenset(
         "test_zcode_candidate_build",
         "test_zcode_candidate_discovery",
         "test_zcode_candidate_integration",
+        "test_zcode_offline_uat",
+        "test_zcode_offline_uat_faults",
         "test_zcode_release_artifacts",
     }
 )

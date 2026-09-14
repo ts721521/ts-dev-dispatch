@@ -7,9 +7,9 @@ Any AI authenticated to this private repository may use the flow. No principal A
 ## Required checks
 
 - `local/full-suite` runs the complete repository suite on the exact pushed head, including the three tests that require the private canonical ZIP under `.local-only/`.
-- The Gitea Actions context observed on the first real PR runs with Python 3.12 on an online Linux runner from a clean clone. It compiles source and runs every test that does not require local exact artifacts.
+- The Gitea Actions context observed on the first real PR runs on an online Linux runner from a clean clone. It compiles source and runs every test that does not require local exact artifacts or the Python 3.12 candidate runtime.
 
-The portable check explicitly excludes `test_zcode_candidate_build`, `test_zcode_candidate_discovery`, and `test_zcode_candidate_integration`, which require the private canonical ZIP. It also excludes `test_zcode_release_artifacts`, whose byte-for-byte archive comparison is bound to the release toolchain. The local exact-head check covers all four before it publishes success.
+The portable check explicitly excludes `test_zcode_candidate_build`, `test_zcode_candidate_discovery`, and `test_zcode_candidate_integration`, which require the private canonical ZIP. It excludes `test_zcode_release_artifacts`, whose byte-for-byte archive comparison is bound to the release toolchain, plus `test_zcode_offline_uat` and `test_zcode_offline_uat_faults`, which execute the Python 3.12 candidate on a runner whose bundled interpreter is Python 3.10. The local exact-head check covers all six before it publishes success.
 
 ## Submit a change
 
