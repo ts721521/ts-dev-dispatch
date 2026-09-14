@@ -10,6 +10,12 @@ All notable changes follow this file. Versions follow Semantic Versioning; pre-1
   (Cursor Agent team orchestrator). Explicitly separate from ZCode/Codex
   `mb-dispatch` tracks; conceptual affinity only (lanes, dry_route, evidence).
 
+### Changed
+
+- `cteam` 0.1.1: multi-agent review fixes — exec waves + integrate, mandatory
+  verify/dry_route, authorized_actions, prompt injection hierarchy, evidence
+  redaction, self-test checklist, catalog version/install metadata.
+
 - Replaced exclusive owner/task binding with authenticated-AI maintenance of existing issues while preserving immutable acceptance, evidence, event-chain, release, deployment, and live-change gates.
 
 ### Changed

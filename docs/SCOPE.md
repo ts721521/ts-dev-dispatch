@@ -17,7 +17,12 @@ That correction, committed as `464d6e3`, excluded Codex from the original nine i
 
 Host platform and distribution style are independent. Native/generic naming cannot prove ZCode/Codex ownership. An AI operating through a Codex task supplies execution provenance, not source attribution.
 
-Every work item must have exactly one platform label: `platform:zcode` or `platform:codex`. A work item cannot cover both platforms. Evidence, candidate trees, versions, packages, tags, manifests, install targets, acceptance results, pointers, state namespaces, and discovery checks must name the platform explicitly.
+Every work item must have exactly one platform label: `platform:zcode`,
+`platform:codex`, or `platform:cursor`. A work item cannot cover multiple
+platforms. Evidence, candidate trees, versions, packages, tags, manifests,
+install targets, acceptance results, pointers, state namespaces, and discovery
+checks must name the platform explicitly. Cursor work never closes ZCode or
+Codex acceptance.
 
 ## ZCode track
 

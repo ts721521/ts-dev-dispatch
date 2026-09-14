@@ -5,125 +5,122 @@ description: >-
   workers implement in parallel via Task/best-of-n-runner. Flash/strong lanes,
   evidence gates, handoffs under .cteam/. Use when the user says /cteam, cteam,
   Cursor team, 指挥干活, 高低模型分工, parallel workers, or wants cost-aware
-  swarm execution instead of Claude Code omc-teams/team.
+  swarm execution. In Cursor, never re-route to omc-teams/tmux/Claude Team.
 disable-model-invocation: true
 ---
 
-> **Host: Cursor only.** Maintained under `platforms/cursor/cteam/` in the
-> mb-dispatch-maintenance repo. This is **not** `mb-dispatch`, not ZCode, not
-> Codex. Install only as a Cursor Agent skill.
+> **Host: Cursor only.** Canonical source: `platforms/cursor/cteam/skill/` in
+> mb-dispatch-maintenance. **Not** mb-dispatch / ZCode / Codex. Install copy:
+> `~/.cursor/skills/cteam/` or `.cursor/skills/cteam/`.
 
 # cteam — Cursor Team Orchestrator
 
-Lead（当前会话）用强模型做规划/验收；工人用便宜模型并行落地。运行时只用 Cursor
-自带能力：`Task`、`best-of-n-runner`、`TodoWrite`、可选 worktree。不要调用
-tmux、`omc team`、Claude Code TeamCreate，也不要假装 Auto Router 已经完成编排。
+Lead（当前会话）规划与验收；工人用便宜模型并行落地。只用 Cursor：`Task`、
+`best-of-n-runner`、`TodoWrite`、读写 `.cteam/`。禁止 `tmux`、`omc team`、
+Claude TeamCreate；不要把 Auto Router 当成编排。
 
-灵感来源（概念层，非依赖）：`mb-dispatch` 的 flash/strong 分轨与证据门禁、
-pilotfish/maestro 的「规划贵、执行便宜」、Cursor Agent Swarm 经济学、本机
-`multi-agent-review` 审查门。
+概念亲和（非依赖）：mb-dispatch 分轨/dry_route/证据门、pilotfish/maestro、
+Cursor Agent Swarm、本机 `multi-agent-review`。
 
-## Invocation
+## Invocation grammar
 
 ```
-/cteam <task>
-/cteam N <task>
-/cteam cost|balance|quality <task>
-/cteam N:executor|explore|review <task>
 /cteam resume
 /cteam cancel
+/cteam [<n>][:<workerType>] [<mode>] <task...>
 ```
 
-| 参数 | 含义 | 默认 |
-|------|------|------|
-| `N` | 并行工人数（1–8） | 按任务图自动定，通常 2–4 |
-| `cost` / `balance` / `quality` | 模型档位策略 | `balance` |
-| `executor` / `explore` / `review` | 仅覆盖 **exec** 阶段工人类型 | `executor` |
-| `resume` | 从 `.cteam/state.json` 未完成阶段继续 | — |
-| `cancel` | 标记取消、保留 handoff | — |
+| Token | Values | Default |
+|-------|--------|---------|
+| `n` | 1–8（首 token 为纯数字才算 N；任务若以数字开头须写成 `/cteam -- <task>` 或先给 mode） | 按任务图，通常 2–4 |
+| `workerType` | `executor` \| `explore` \| `review` | `executor`（**仅覆盖 exec 工人**；`review`≠跳过实现） |
+| `mode` | `cost` \| `balance` \| `quality` | `balance` |
 
-## Lanes（模型分轨）
+`resume` / `cancel` 忽略其余 token。组合例：`/cteam 3:executor cost 修类型错误`。
 
-映射 Cursor Task 的 `model` 参数。Lead 会话本身由用户选模型（建议 Auto Intelligence
-或明确前沿模型）；**工人不得默认 inherit**，除非用户强制。
+## Lanes
 
-| Lane | 用途 | 推荐 `model` | 对应 mb-dispatch |
-|------|------|--------------|------------------|
-| **flash** | 探索、机械改码、测跑、文档 | `composer-2.5-fast` | flash |
-| **strong** | 架构裁定、安全/正确性复审、堵死验收 | `inherit` 或 `claude-opus-5-thinking-high` / `gpt-5.6-sol-medium` | strong |
-| **fast-alt** | flash 限流时的备胎 | `cursor-grok-4.6-high-fast` | fallback |
+| Lane | 用途 | Task `model`（显式 slug） |
+|------|------|---------------------------|
+| **flash** | 探索、改码、测跑、文档 | `composer-2.5-fast` |
+| **strong** | 架构/验收复审 | `claude-opus-5-thinking-high` 或 `gpt-5.6-sol-medium` |
+| **fast-alt** | flash 限流/失败备胎 | `cursor-grok-4.6-high-fast` |
+
+规则：Lead 会话模型由用户选；**Task 工人禁止默认 `inherit`**（用户强制除外）。
+slug 以当前 Task 列表为准。调用 `multi-agent-review` 时以其流程为准，但其过期
+slug 应用本表 fast-alt/strong 替换。
 
 ### Cost modes
 
-| Mode | plan | exec workers | verify |
-|------|------|--------------|--------|
-| `cost` | Lead 本地轻量拆分；可选 1× flash explore | 全部 flash | 1× flash 自检 + Lead 抽查 |
-| `balance`（默认） | Lead 规划；可选 1× flash explore | 全部 flash | `multi-agent-review` 或 ≥2 路 flash/fast-alt，Lead 裁决 |
-| `quality` | Lead + 可选 strong architect | flash 执行；复杂子任务可用 strong | 强制 `multi-agent-review`（强模型优先） |
+| Mode | plan | exec | verify（**所有 mode 必做**） |
+|------|------|------|------------------------------|
+| `cost` | Lead 轻量拆分 | 全 flash | 必写 `verify.md`：1× flash 审查 + Lead 抽查；**敏感域仍强制加 Security 路** |
+| `balance` | Lead + 可选 explore | 全 flash | `multi-agent-review`（≥3 路）或 prompts 三路 fallback |
+| `quality` | Lead + 可选 strong | flash；复杂子任务可 strong | 强制 `multi-agent-review`（strong/fast-alt） |
 
-规则：
-
-1. **指挥省不得**：拆任务、定边界、验收裁决永远在 Lead（strong 意图）。
-2. **Token 大头走 flash**：搜索、按计划改文件、跑测试。
-3. **限流换轨**：某 flash worker 失败则改 `fast-alt` 重派，不得静默跳过。
-4. **禁止**用 flash 做最终「可合并」裁决。
-
-可用 slug 以当前 Cursor Task 列表为准；上表是策略，不是硬编码产品承诺。
+触碰 auth/crypto/上传/网络 → verify **必须**含 Security 路（**cost 不豁免**；或直接升 `balance`）。
 
 ## Pipeline
 
 ```
-cteam-plan → cteam-prd? → cteam-exec → cteam-verify → cteam-fix? → done
+cteam-plan → cteam-prd? → cteam-exec (waves) → cteam-integrate? → cteam-verify → cteam-fix? → done
 ```
 
-`cteam-prd` 仅在验收标准含糊时进入。`cteam-fix` 最多 3 轮，超限 → `failed` + 证据。
+- **prd**：plan 后无可测 acceptance（无命令/无 pass-fail 条）→ 必须进入；否则 `plan→exec`。
+- **exec waves**：按 `plan.md` 的 `Parallel groups` / `depends_on` **分轮**并行；同轮无依赖。禁止无视依赖一次开齐。
+- **integrate**：`isolation=worktree` 时 **强制**；把各 worker 分支合入 Lead 工作树（默认需用户授权，见 `authorized_actions`），再 verify。
+- **verify**：任何 mode 都进入；缺 `verify.md` 或 `Gate: PASS` 不得 `complete`。
+- **fix**：最多 `max_fix_loops`（默认 3）；超限 → `status=failed` + evidence。
 
-### Stage duties
+### Dry route（不可省略写入）
 
-| Stage | 谁干 | 产出 |
-|-------|------|------|
-| **plan** | Lead；可选 `explore` flash | `.cteam/plan.md`、任务图、文件所有权 |
-| **prd** | Lead | 验收标准列表（可测、可复现） |
-| **exec** | N× `Task` 并行（flash） | 代码改动 + 每工人 `.cteam/workers/<id>.md` |
-| **verify** | 审查子 Agent + Lead | `.cteam/verify.md`；门禁通过才算完成 |
-| **fix** | flash/strong 按缺陷类型 | 修复后回到 verify |
-
-### Dry route（执行前预览）
-
-进入 `cteam-exec` 前，Lead **必须**向用户展示一行预览（不写代码）：
+进入任一 exec wave 前，Lead **必须**在聊天展示并写入 `state.json.dry_route`：
 
 ```
 dry_route: N=3 mode=balance lane=flash model=composer-2.5-fast
 tasks: [auth-types | login-api | session-tests]
-isolation: shared-workdir | worktree
+isolation: shared | worktree
+wave: 1/2
 ```
 
-用户若已说「直接干 / 开搞」，可跳过口头确认，但仍要写入 `.cteam/state.json`。
+用户说「直接干」可跳过**口头确认**，**不可**跳过展示与落盘。`dry_route` 缺失 → **禁止**启动 Task。
 
-## Isolation
+## Isolation & ownership
 
-| 策略 | 何时 | 怎么做 |
-|------|------|--------|
-| **shared**（默认） | 子任务文件不重叠 | 同 worktree；计划里写死 path ownership |
-| **worktree** | 高冲突风险、实验性改动 | `Task` + `subagent_type: best-of-n-runner`，一工人一分支 |
+| 策略 | 何时 |
+|------|------|
+| `shared`（默认） | 路径不重叠 |
+| `worktree` | 高冲突 / 实验；用 `best-of-n-runner` |
 
-冲突规则：两个 worker 不得写同一文件。共享类型/配置先由 Lead 或 worker-0 完成，再并行。
+同文件禁止双写。共享类型先串行。每 wave Collect 后：`git diff --name-only` 对照 ownership；越界 → 该 worker `failed`，不得进 verify。
 
-## State & artifacts
+## Forbidden & authorization
 
-全部落在仓库（或工作区）`.cteam/`（可 gitignore；需要审计时再提交）：
+默认禁止（工人 + Lead，除非用户本轮明确授权并写入 state）：
+
+`commit` · `merge` · `push` · `force-push` · `pr-create` · `deploy` · `publish` · `secrets-edit` · `prod-change`
+
+```json
+"authorized_actions": []
+```
+
+仅用户明确指令时由 Lead 追加。Finish 前跑 `git status`（及如有提交则 `git log origin..HEAD`），写入 evidence。
+
+## State (`.cteam/`)
 
 ```
 .cteam/
-  state.json          # 阶段、mode、N、loop、状态
+  state.json
   plan.md
-  handoffs/<stage>.md
+  handoffs/<from>-to-<to>.md
   workers/<id>.md
   verify.md
   evidence/<stamp>.md
 ```
 
-`state.json` 最小字段：
+Init 时确保工作区 `.gitignore` 含 `.cteam/`（已有则跳过）。默认不提交产物。
+
+最小 `state.json`：
 
 ```json
 {
@@ -135,60 +132,101 @@ isolation: shared-workdir | worktree
   "fix_loop": 0,
   "max_fix_loops": 3,
   "isolation": "shared",
-  "status": "running"
+  "status": "running",
+  "authorized_actions": [],
+  "dry_route": {
+    "n": 3,
+    "mode": "balance",
+    "lane": "flash",
+    "model": "composer-2.5-fast",
+    "tasks": ["auth-types", "login-api"],
+    "isolation": "shared",
+    "wave": "1/1"
+  },
+  "workers": [
+    {"id": "w1", "subagent_type": "generalPurpose", "model": "composer-2.5-fast", "paths": ["src/a/"], "status": "pending"}
+  ],
+  "updated_at": "2026-09-14T14:00:00Z"
 }
 ```
 
-`status`: `running` | `complete` | `failed` | `cancelled`。
+`phase`：`cteam-plan` \| `cteam-prd` \| `cteam-exec` \| `cteam-integrate` \| `cteam-verify` \| `cteam-fix` \| `done`  
+`status`：`running` \| `complete` \| `failed` \| `cancelled`  
+worker `status`：`pending` \| `running` \| `done` \| `failed` \| `skipped` \| `cancelled`
 
-## Evidence gate（借鉴 mb-dispatch）
+终态：`status=complete|failed|cancelled` 且 `phase=done`（或保留最后阶段但 status 终态；**resume 仅当 `status=running`**）。
 
-完成声明前必须有**可复现证据**，禁止用「看起来 PASS」或口头清单替代：
+## Evidence gate
 
-1. 实际执行的命令 + 退出码/摘要  
-2. 关键文件路径（或 commit hash，若已提交）  
-3. 验收标准逐条对应：`pass` / `fail` / `pending`（有 pending 不得 `complete`）  
-4. verify 阶段独立审查结论（可链到 `multi-agent-review` 报告）
+`complete` 前必须同时有：
 
-合并、推送、发布、改密钥、动生产：**默认禁止**；仅当用户本轮明确授权。
+1. `verify.md` 且 `Gate: PASS`（CRITICAL/HIGH 清零）  
+2. `evidence/<stamp>.md`：命令+退出码、criteria 无 `pending`、审查链接、`authorized_actions` 核对  
+3. 无密钥原文（redact）；默认 evidence **不含** commit hash（除非已授权 `commit`）
 
-## Lead workflow（逐步执行）
+## Lead workflow
 
-1. **Parse** — 抽出 N、mode、worker 类型、task；`resume`/`cancel` 走特殊路径。  
-2. **Init** — 写 `.cteam/state.json`；`TodoWrite` 建阶段级 TODO。  
-3. **Plan** — 拆成文件/模块级子任务；写 `plan.md` + handoff。  
-4. **Dry route** — 记录预览；需要时征求确认。  
-5. **Exec** — **同一条消息里并行**启动 N 个 `Task`（见 [prompts.md](prompts.md)）。每个 prompt 必须自包含：目标、允许路径、禁止路径、验收命令、回报格式。  
-6. **Collect** — 读 worker 回报；更新 TODO；写 `workers/*.md`。  
-7. **Verify** — `balance`/`quality` 触发审查（优先复用技能 `multi-agent-review`）；写 `verify.md`。  
-8. **Fix loop** — 失败则派 flash/strong 修，`fix_loop++`，回到 verify。  
-9. **Finish** — 证据齐全 → `status=complete`；向用户给短摘要 + `.cteam/` 路径。用 `[Name](agent-id)` 链到子 Agent。
+### Fresh run
 
-### Resume / Cancel
+1. **Parse** grammar → n/mode/workerType/task  
+2. **Init** — 写 state；gitignore `.cteam/`；TodoWrite（含未关闭 verify 项）  
+3. **Plan** — 文件级子任务 + ownership + parallel groups；handoff  
+4. **prd?** — 若需要  
+5. **Dry route** — 展示+写入；缺字段 stop  
+6. **Exec waves** — 每波并行 Task（prompts 自包含）；Collect → 更新 workers；失败分类（下表）  
+7. **Integrate?** — worktree 时合流（需授权）  
+8. **Verify** — **所有 mode**；优先 `multi-agent-review`；否则 prompts 三路；写 `verify.md`  
+9. **Fix?** — `phase=cteam-fix`，`fix_loop++`；累计 diff 不得超出 plan paths；回 verify  
+10. **Finish** — evidence + `phase=done`，`status=complete`；链 `[Name](agent-id)`
 
-- **resume**：读 `state.json` + 最新 handoff，从非终态 `phase` 继续；不要重新随机拆任务。  
-- **cancel**：`active=false`，`status=cancelled`；保留 handoffs；尽量不再派新 worker。
+### Resume
+
+若 `state.json` 存在且 `active=true` 且 `status=running`：
+
+- **禁止**重写 Init/Plan/随机拆任务  
+- 读最新 handoff：优先 `handoffs/*-to-<phase>.md` 按 mtime  
+- 从当前 `phase` 续跑；exec 中只重派 `failed`/`pending`，`done` 跳过  
+- 禁止重写 Init/Plan/任务拆分；续跑中可更新 `workers`/`phase`/`dry_route.wave`；每次写盘 bump `updated_at`
+
+`status` 已是 `failed|cancelled|complete` → 不 resume，要求新任务或用户明确重开。
+
+### Cancel
+
+`active=false`，`status=cancelled`，`phase=done`；不再派新 Task；in-flight 回报只写入 handoff，**不推进 phase**；workers 标 `cancelled`；关闭 Todo。
+
+Cancel 后 **不得**把 in-flight 结果当完成物：`shared` 下对 cancel 期间写入做 `git diff` 审计，必要时 `git checkout -- <paths>` / revert 半成品，或整体保持脏树并告知用户手工处理；**禁止** cancel 后直接 verify/complete。worktree 分支保留不删，除非用户授权清理。
+
+### Collect 失败分类
+
+| 类 | 处理 |
+|----|------|
+| 限流 / 空结果可重试 | 同波换 `fast-alt` 重派（≤2） |
+| 超时 / crash | 标 `failed`；重派一次；仍失败则该子任务进 fix 或整体 `failed` |
+| blockers / 越界写 | 标 `failed`；不进 verify |
+| 部分成功 | 只重派未完成；全部 done 才进 integrate/verify |
 
 ## Subagent mapping
 
-| 角色 | `subagent_type` | lane |
-|------|-----------------|------|
+| 用户/角色 | `subagent_type` | lane |
+|-----------|-----------------|------|
+| `executor`（别名） | `generalPurpose`；缺失域专家时同此 | flash |
+| `review`（exec 覆盖） | 仍先实现；额外派 `Code Reviewer` 作 wave 内自检，**不替代** cteam-verify | flash |
+| 域实现 | `Senior Developer` / `Frontend Developer` 等；**不可用则回退 `generalPurpose`** | flash |
 | 探索 | `explore` | flash |
-| 实现 | `generalPurpose` 或 `Senior Developer` / `Frontend Developer` 等按域 | flash |
-| 隔离实验 | `best-of-n-runner` | flash |
-| 正确性/可维护性审查 | `Code Reviewer` | strong 或 fast-alt |
-| 安全审查 | `Security Engineer` | strong 或 fast-alt |
-| Shell/测试 | `shell` | flash |
-
-不要为 cteam 再发明 Claude Code 专属 agent 名（`executor` 只是用户参数别名 → 映射到上表）。
+| 隔离 | `best-of-n-runner` | flash |
+| 正确性/可维护性 | `Code Reviewer` | strong / fast-alt |
+| 安全 | `Security Engineer` | strong / fast-alt |
+| Shell/测试 | `shell`（须用 Shell 模板 Forbidden） | flash |
 
 ## Anti-patterns
 
-- 全程一个强模型又规划又改几千行 → 违背 cteam  
-- Worker prompt 依赖「见主会话上文」→ 子 Agent 看不到，必须内联上下文  
-- 无 path ownership 的并行写 → 必撞车  
+- 无视 parallel groups 一次并行全部  
+- worktree 未 integrate 就 verify/complete  
+- `cost` 跳过 `verify.md`  
+- dry_route 未写入就 Task  
+- worker prompt 依赖「见上文」  
 - 跳过 verify 宣称完成  
-- 把 OMC/`omc-teams` 指令粘进 Cursor 当可执行步骤  
+- 本会话执行 `omc-teams` / tmux  
 
 ## Examples
 
@@ -196,11 +234,12 @@ isolation: shared-workdir | worktree
 /cteam 把登录模块补齐测试并修类型错误
 /cteam 3 cost 批量修 src/components 下的 a11y 警告
 /cteam 4:executor balance 按 plan.md 实现支付回调
-/cteam quality 重构鉴权中间件（要强审查）
+/cteam quality 重构鉴权中间件
 /cteam resume
+/cteam cancel
 ```
 
 ## Additional resources
 
-- 状态字段、handoff 模板、验收表：[reference.md](reference.md)
-- Worker / 审查 prompt 骨架：[prompts.md](prompts.md)
+- Schema、self-test、红线：[reference.md](reference.md)
+- Prompt 骨架（含注入防护）：[prompts.md](prompts.md)

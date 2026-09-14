@@ -1,12 +1,20 @@
 {
+  "schema_version": 1,
   "platform": "cursor",
   "label": "platform:cursor",
   "skills": [
     {
       "name": "cteam",
       "kind": "cursor-agent-skill",
+      "version": "0.1.1",
+      "status": "candidate-docs",
       "path": "cteam/skill",
       "entry": "SKILL.md",
+      "installation_target": [
+        "~/.cursor/skills/cteam/",
+        ".cursor/skills/cteam/"
+      ],
+      "canonical": "platforms/cursor/cteam/skill/",
       "replaces": [],
       "related_concepts": [
         "mb-dispatch flash/strong lanes",

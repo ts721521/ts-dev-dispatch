@@ -11,6 +11,7 @@ This catalog is governed by the [platform and style matrix](SCOPE.md) and [platf
 | Candidate generic tree | ZCode | Future maintained ZCode router and generic payload | Platform-specific release package only after gates pass | Not implemented; blocked by issue 001 |
 | Candidate native tree | ZCode | Future maintained ZCode native variant | ZCode-local release only after gates pass | Not implemented; blocked by issue 001 |
 | Codex native/generic variants | Codex | C001 inventory, C002 independent review, C003 improvement planning | Platform skeletons only; no source or install namespace yet | Governed separately from issues 001–009; no implementation authorized |
+| `cteam` Cursor Agent skill | Cursor | Cost-aware Cursor Task team orchestrator (not mb-dispatch) | Install copy under `~/.cursor/skills/cteam/` or `.cursor/skills/cteam/` from `platforms/cursor/cteam/skill/` | Candidate docs; orthogonal to ZCode/Codex issues |
 
 ## Acquisition
 

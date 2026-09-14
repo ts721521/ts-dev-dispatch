@@ -1,6 +1,11 @@
 # Platform registry
 
-This directory separates host platform from distribution style. It contains governance skeletons only: no `SKILL.md`, executable source, installer, activation hook, configuration, task, session, or process control.
+This directory separates host platform from distribution style. ZCode and Codex
+entries remain governance skeletons only (no live installer, activation hook,
+configuration, task, session, or process control in the registry root). The
+**Cursor** tree may ship Agent `SKILL.md` sources under `cursor/*/skill/` for
+install into Cursor skill directories; that does not authorize ZCode/Codex live
+activation.
 
 | Platform | Governance track | Variants |
 | --- | --- | --- |
