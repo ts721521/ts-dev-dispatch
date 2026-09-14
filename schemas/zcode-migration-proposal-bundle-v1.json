@@ -59,14 +59,14 @@
       "additionalProperties": false,
       "properties": {
         "final_review_path": {
-          "const": "docs/reviews/ISSUE-008-OFFLINE-UAT-FINAL-REVIEW.md"
+        "const": "docs/reviews/ISSUE-008-UAT-INDEPENDENT-B.md"
         },
         "final_review_sha256": {
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
         },
         "result_path": {
-          "const": "docs/evidence/issue-008/result-82c477a.json"
+        "const": "docs/evidence/issue-008/result-a21c493.json"
         },
         "result_sha256": {
           "pattern": "^[0-9a-f]{64}$",

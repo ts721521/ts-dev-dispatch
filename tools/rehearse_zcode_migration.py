@@ -95,7 +95,7 @@ DETAIL_CODES = {
     "first_business_write",
 }
 REPARSE_POINT = 0x400
-EVIDENCE_BASE_COMMIT = "6fadebbb4902fde943a5c68e2cc124f5bc4c4aaf"
+EVIDENCE_BASE_COMMIT = "9a2b022521f487d252cd4b5a48a1a666b872715a"
 OLD_RELEASE = {
     "release_id": "zcode-old-0.1.0",
     "tree_sha256": "1" * 64,
