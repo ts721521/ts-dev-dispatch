@@ -3,14 +3,42 @@
   "platform": "codex",
   "version": null,
   "published_release": null,
-  "status": "documentation skeleton only; host attribution and real paths pending",
+  "status": "C001 observed Codex generic router and payload; native remains pending; no release",
   "package_namespace": "codex/<skill>/<variant>/<version>",
   "installation_target": null,
   "acceptance_namespace": "codex",
   "automatic_cross_platform_update": false,
+  "observation": {
+    "issue": "C001",
+    "observed_at_utc": "2026-09-14T01:52:12.062852+00:00",
+    "evidence": "docs/evidence/CODEX-C001-OBSERVATION.json",
+    "evidence_sha256": "944ff3ffb58eb022bfad6535e4afdaedc11dbe1f876d69e351f23df14377a1a9"
+  },
   "skills": [
-    {"name":"mb-dispatch","variant":"native or generic payload; not a host identity","source":"not imported","loader_path":null,"source_sha256":null},
-    {"name":"mb-dispatch-any","variant":"generic router","source":"not imported","loader_path":null,"source_sha256":null}
+    {
+      "name": "mb-dispatch",
+      "variant": "generic payload",
+      "source": "observed live Codex catalog entry; not imported",
+      "loader_path": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any\\pkg\\mb-dispatch\\SKILL.md",
+      "source_sha256": "cecf94477cde3108f802c36f72b78916ed2716a4fb0eba708eaefada18fb3dfe",
+      "tree_sha256": "f83a7a154c98e8e4dc7eb48556003a305f0a3b2d1dab5331387380ae234d5d87"
+    },
+    {
+      "name": "mb-dispatch-any",
+      "variant": "generic router",
+      "source": "observed live Codex catalog entry; not imported",
+      "loader_path": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any\\SKILL.md",
+      "source_sha256": "b87cfcac6e13dd5bd5111ecd64ce8401d7d9c2abe3d2dd797157247b6480bc7c",
+      "tree_sha256": "38bdfc937c5828878c267971d861e3c61904cac08c3d6805208cdcab42a9ccaa"
+    },
+    {
+      "name": "mb-dispatch",
+      "variant": "native",
+      "source": "not observed in the Codex runtime catalog; attribution pending",
+      "loader_path": null,
+      "source_sha256": null,
+      "comparison_tree_sha256": "605dc34320611f0fd84f8b89c98bd77ccc8d122fe46f7b87c4e58d07e7a7d1d9"
+    }
   ],
-  "gate_issue": "C001"
+  "gate_issue": "C002"
 }
