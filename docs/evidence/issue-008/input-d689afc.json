@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "platform": "zcode",
+  "run_id": "d689afcb-706c-4391-aa7d-53d90aa8f0ba",
+  "timeout_seconds": 120,
+  "candidate_source_commit": "d689afcb706cb391aa7d53d90aa8f0bacbce97d4",
+  "candidates": {
+    "native": {
+      "candidate_tree_sha256": "f4c1e3f9c1e540bffb75e2c4e695129e4cb6d98ca64953919dd314c5f1ee0f03",
+      "manifest_sha256": "1ef52847545386c1817b3db7c7ab674a7ead9483e6148be5f1db26a062f159d6",
+      "provenance_sha256": "16635244e191f83e7d0905efdd27a016e4f28fc5f38962e023091ee83f9bf4fc",
+      "archive_sha256": "c57b1f944269c92bb77c00558bbf135e232362968dc8d650631a27a725be8f4d"
+    },
+    "generic": {
+      "candidate_tree_sha256": "768c173e445622a3d545b9e1d3e03796143a67225088d4a626a1e468d2b77a3f",
+      "manifest_sha256": "4127ec281fba42bb9d0a4476f4a49fefe85e7657c07aed9d082137856fa42412",
+      "provenance_sha256": "486a26d2546b02064d314a67adf2ded40ce73035aa386d77e9baa6741899e0df",
+      "archive_sha256": "2429c6a731ae0c9954dac8007b6a7aff6447b4bd4898462cf14dc4e5df8720e8"
+    }
+  }
+}

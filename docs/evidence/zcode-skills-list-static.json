@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "kind": "static-vendor-code-inspection",
+  "bundle_path": "C:\\Users\\admin\\AppData\\Local\\Programs\\ZCode\\resources\\glm\\zcode.cjs",
+  "bundle_sha256": "e9f1868c0fdb863537ed910ee3828b9be96b8c2fd805473f63b439e1113266b8",
+  "bundle_size": 12615227,
+  "symbol_character_offsets": {
+    "function V9i(": 12556879,
+    "function g3e(": 12147626,
+    "function jmn(": 12148196,
+    "function zd(": 11822311,
+    "function Yae(": 11815036,
+    "function aMi(": 11813534,
+    "function fDo(": 7144165,
+    "function TDo(": 7148627
+  },
+  "command": "skills list",
+  "call_chain": [
+    "runSkillsListCommand",
+    "listZCodeSkills",
+    "createSkillDiscovery",
+    "resolveZCodePlugins",
+    "official plugin roots and seeding"
+  ],
+  "observed_write_operations": [
+    "mkdirSync",
+    "writeFileSync",
+    "chmodSync",
+    "plugin cache replacement",
+    "generated command file writes"
+  ],
+  "command_executed": false,
+  "runtime_side_effects_observed": false,
+  "conclusion": "Not established read-only; no live diagnostic execution authorized by this observation.",
+  "host_attribution": "pending"
+}

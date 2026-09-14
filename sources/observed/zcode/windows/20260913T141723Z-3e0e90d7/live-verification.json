@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "observation": "point-in-time read-only comparison; live sources may change again",
+  "observed_at_utc": "2026-09-13T14:27:36.862652+00:00",
+  "capture": {
+    "run_id": "20260913T141723Z-3e0e90d7",
+    "captured_at_utc": "2026-09-13T14:17:23.593545+00:00",
+    "native_head": "65c5134ef2b9e9abe606f70e484a8e650eee417f"
+  },
+  "current_native": {
+    "head": "65c5134ef2b9e9abe606f70e484a8e650eee417f",
+    "dirty_count": 6
+  },
+  "live_source_deltas": {
+    "native": {
+      "missing": [],
+      "extra": [],
+      "mismatch": []
+    },
+    "installed": {
+      "missing": [],
+      "extra": [],
+      "mismatch": []
+    },
+    "unpacked": {
+      "missing": [],
+      "extra": [],
+      "mismatch": []
+    }
+  },
+  "zip": {
+    "captured_sha256": "08c82eea0feb88fb50e9ebed8b0d976e157cb656486f52b50055f6a31a5bce8d",
+    "current_sha256": "08c82eea0feb88fb50e9ebed8b0d976e157cb656486f52b50055f6a31a5bce8d",
+    "live_equals_capture": true
+  },
+  "snapshot_internal_ok": true,
+  "live_equals_capture": true
+}

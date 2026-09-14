@@ -1,0 +1,7 @@
+scope	path	classification
+installed-only	SKILL.md	pending-review
+installed-only	anyinit.py	pending-review
+payload-missing	AI-START-HERE.md	pending-review
+payload-missing	DEPLOY-GENERIC.md	pending-review
+payload-missing	VERSION.txt	pending-review
+payload-missing	site.example.json	pending-review

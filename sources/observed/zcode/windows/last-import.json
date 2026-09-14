@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "host": "zcode",
+  "operating_system": "windows",
+  "last_import": {
+    "capture_id": "20260913T144625Z-bc4e5973",
+    "manifest": "sources/observed/zcode/windows/20260913T144625Z-bc4e5973/manifest.json",
+    "manifest_sha256": "005c471504a793606bc2a2c2df5651626400a54ac5685d5ebf490acd8d52259c"
+  },
+  "targets": {
+    "native": {
+      "logical_source": "product-project-native",
+      "source_files": 20,
+      "last_managed_deploy": null,
+      "deployment_allowed": false,
+      "reason": "Source is inside product repo; import only under current authority.",
+      "last_import_tree_sha256": "63ac0b2bcd5a15e7786d0fdee1dad4e61d40c9a984c4eed3ce1f212d86759d42"
+    },
+    "generic": {
+      "logical_source": "global-router-and-payload",
+      "source_files": 30,
+      "last_managed_deploy": null,
+      "deployment_allowed": false,
+      "reason": "Current path is also exposed to Codex; require ZCode-isolated deployment target.",
+      "last_import_tree_sha256": "6ad27005bb0c66840cb9cfd8a7a58f2ab01629e6ec4fb5ec36887e978377e0a4"
+    }
+  },
+  "macos": "not observed; this import makes no macOS validation claim"
+}

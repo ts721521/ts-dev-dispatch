@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "platform": "zcode",
+  "version": "0.2.0-dev.0",
+  "candidate_commit": "c71bebb4718b3db23b0b22ae8d89e592876d89a8",
+  "binding_commit": "8da6996840d5bf8f9330da2bb29862c13224b9e7",
+  "release_tag": "zcode-v0.2.0-dev.0",
+  "shared_core": {
+    "version": "0.2.0-dev.0",
+    "tree_sha256": "44108600b22f9584a057bf89ab360097db0778d3f474066dbd013da775723144"
+  },
+  "candidates": {
+    "native": {
+      "candidate_tree_sha256": "9787b4bcc5e2478a7e1b554ae0c1a179ce7cac90bde1440ba6bf66323c09e145",
+      "manifest_sha256": "3704549b8fcca02fa2e627c51fdd10d3c2afc4c238f44b8e5c8caa660a4c7a40",
+      "provenance_sha256": "fa6832cc90015a35a6abbd08f6c808363a37d3e44f2812562f9aaefeb07ab063",
+      "archive_path": "platforms/zcode/releases/0.2.0-dev.0/mb-dispatch-native-0.2.0-dev.0.zip",
+      "archive_sha256": "c5d9b6eba676a1635eb5e47c246e98770f68d293ee7d689f25079b7e24d4e1f1",
+      "archive_size": 74324
+    },
+    "generic": {
+      "candidate_tree_sha256": "1ca4992172d287f527e60486c48fab67369fff6f6134e13f07dde43d2d8f7f06",
+      "manifest_sha256": "4664181aca14763bd72070c4abf9d39445a5eee0eca888a08a47b1a6b2649006",
+      "provenance_sha256": "1dbf05a60b9a58cdcb91902b41423513579e5f6a9ac2aba1ab689b954c42753d",
+      "archive_path": "platforms/zcode/releases/0.2.0-dev.0/mb-dispatch-generic-0.2.0-dev.0.zip",
+      "archive_sha256": "12c0ae06f32e75ccc14c07d643b1c861aa6c76ff0ea6ad58012164915cf12098",
+      "archive_size": 164418
+    }
+  },
+  "deployment_allowed": false,
+  "release_acceptance": "blocked",
+  "pending_live_gates": [
+    "real_zcode_loading_and_discovery",
+    "zcode_only_deployment_roots_and_isolation",
+    "macos_real_machine_validation",
+    "local_fake_provider_canary",
+    "explicit_live_execution_authorization"
+  ]
+}

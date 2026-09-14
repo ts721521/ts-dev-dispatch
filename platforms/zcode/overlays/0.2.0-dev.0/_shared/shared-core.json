@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "platform": "zcode",
+  "version": "0.2.0-dev.0",
+  "package": "mb_dispatch_core",
+  "modules": [
+    {
+      "path": "__init__.py",
+      "source": null,
+      "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source_size": 0,
+      "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_size": 0,
+      "transform_id": "generated-package-marker-v1"
+    },
+    {
+      "path": "packaging.py",
+      "source": "src/mb_dispatch_core/packaging.py",
+      "source_sha256": "3c263c58a19567d5061b29704c06d82ea9f3ae1c92186375ea1cda616ff0682c",
+      "source_size": 36613,
+      "output_sha256": "3c263c58a19567d5061b29704c06d82ea9f3ae1c92186375ea1cda616ff0682c",
+      "output_size": 36613,
+      "transform_id": "byte-copy-v1"
+    },
+    {
+      "path": "activation.py",
+      "source": "src/mb_dispatch_core/activation.py",
+      "source_sha256": "cfb2806590b8129be4525ec0590ee39cc149842d6951824f5e0e33a54d3065a1",
+      "source_size": 27906,
+      "output_sha256": "93235e2af6ba2722fd0a05596beb41f9eed8f32e06ae113764aeb77a0a29afd3",
+      "output_size": 27860,
+      "transform_id": "absolute-to-relative-imports-v1"
+    },
+    {
+      "path": "_activation_windows.py",
+      "source": "src/mb_dispatch_core/_activation_windows.py",
+      "source_sha256": "7051275997c62088012cb61ee0a0bb91e023efdcb7af6f4e0c4958e93326047e",
+      "source_size": 9413,
+      "output_sha256": "7051275997c62088012cb61ee0a0bb91e023efdcb7af6f4e0c4958e93326047e",
+      "output_size": 9413,
+      "transform_id": "byte-copy-v1"
+    },
+    {
+      "path": "_activation_macos.py",
+      "source": "src/mb_dispatch_core/_activation_macos.py",
+      "source_sha256": "e4bde89c0abb85b998f836ccf35bf55c8fea894e4ed4ee30ed8a0f45baff50f7",
+      "source_size": 8436,
+      "output_sha256": "e4bde89c0abb85b998f836ccf35bf55c8fea894e4ed4ee30ed8a0f45baff50f7",
+      "output_size": 8436,
+      "transform_id": "byte-copy-v1"
+    },
+    {
+      "path": "identity.py",
+      "source": "src/mb_dispatch_core/identity.py",
+      "source_sha256": "d127931f9bb86982a74137bb6dcf0963fac28638935d56ba962268dcf84a2e55",
+      "source_size": 21679,
+      "output_sha256": "d127931f9bb86982a74137bb6dcf0963fac28638935d56ba962268dcf84a2e55",
+      "output_size": 21679,
+      "transform_id": "byte-copy-v1"
+    },
+    {
+      "path": "state.py",
+      "source": "src/mb_dispatch_core/state.py",
+      "source_sha256": "637d682d7e725bceabca33bf845807b2bcd987c7de523f824ff8bd2c4e2b66a9",
+      "source_size": 47570,
+      "output_sha256": "547fc4f634111fd8290856ddba1b5b8f8a1f69eaf11f3e0d6ff7409b9a228575",
+      "output_size": 47554,
+      "transform_id": "absolute-to-relative-imports-v1"
+    },
+    {
+      "path": "provider_routing.py",
+      "source": "src/mb_dispatch_core/provider_routing.py",
+      "source_sha256": "05475e49eb53463f0f6d1731c676c138bac7760f6fa47463645da745fa53d3a2",
+      "source_size": 57810,
+      "output_sha256": "8670a3535685c379156bc0db9760ec41b111e5072c6ac391ae463a5db3de6cae",
+      "output_size": 57795,
+      "transform_id": "absolute-to-relative-imports-v1"
+    }
+  ],
+  "tree_sha256": "44108600b22f9584a057bf89ab360097db0778d3f474066dbd013da775723144",
+  "limitations": [
+    "Metadata binds reviewed shared core source and deterministic import transforms; it contains no vendored source bytes."
+  ],
+  "placement_contract": {
+    "native": [
+      "project/.zcode/skills/mb-dispatch/scripts/mb_dispatch_core"
+    ],
+    "generic": [
+      "payload/mb-dispatch/scripts/mb_dispatch_core",
+      "router-source/mb_dispatch_core"
+    ],
+    "resolution": "entry-directory sibling package; no sys.path or PYTHONPATH injection"
+  }
+}

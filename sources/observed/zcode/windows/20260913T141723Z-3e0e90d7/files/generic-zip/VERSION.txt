@@ -1,0 +1,58 @@
+mb-dispatch GENERIC package — universal fork of ModelBridge dispatch skill
+fork base: s3d-e3d-modelbridge @ bfc200ee (2026-09-12); this tree is NOT pristine —
+  it carries 4 review rounds of universalization/hardening on top (prompt scrub,
+  agent_cli zcode/claude/manual, local_pools, staged_skill, multi-project isolation).
+KNOWN UPSTREAM SCISSORS (native HEAD moved past fork base; NOT in this tree, sync later):
+  #620 hud --ensure drift-detect/bounce · #713 spawn codex fail-closed/worktree_dirname
+  · #720 worker_wd/--self-test series · t718 系列（Reviewer S 台账）
+
+self-tests: adapt.py 35/35 · bootstrap.py 20/20 · anyinit.py 14/14 (user-level skill)
+native ModelBridge (uncommitted, commit-ready per Reviewer P): spawn SELF-TEST PASS
+
+mode C (flash-everything): workers+T3 review all-Flash; review_route single source;
+  R8 safety net B/C via receipts-collection condition (mutation-verified anchor).
+packaged: 2026-09-13 (round-4 fixes: staged+claude guard, trailing-sep guard,
+  OSError unlink suppress, lock hint, json fallback, mode width 16)
+
+== SHA256 manifest (pre-adaptation; excludes __pycache__) ==
+958ccf711fe000d4119591b800e46630cf31c087b6ccadaeed8cd8e883f800cc  adapt.py
+b8e981f1d8ed5bedf43a98f31f176e8e14f3326753b2366fd22cea9b6a21c026  AI-START-HERE.md
+aa7f4b25671e09c75049aa8370c3330a81526838dcf8daf4afe81f576aff8bc4  bootstrap.py
+6c824d6d38be9b3b67da201b7090dcc873a9029a4850cb915b9a0069bf9c5981  DEPLOY-GENERIC.md
+b535456a73674bb8bd62d17d87e2dd19811ecc9d69b8f2723c98eae7aa4f6860  machine-ops/patrol-gate.cmd
+7431c0738eb5a453a3f98dc417bfd6a834e46c70d9b828ceecb7e1e140c58a78  machine-ops/patrol-gate.vbs
+771512a9eca2b16578d24ebda11e4b80ce76a9e2cb850490790905a6ec104043  mb-dispatch/meta_review_template.md
+
+== SHA256 manifest (pre-adaptation; excludes __pycache__) ==
+
+b8e981f1d8ed5bedf43a98f31f176e8e14f3326753b2366fd22cea9b6a21c026  AI-START-HERE.md
+6c824d6d38be9b3b67da201b7090dcc873a9029a4850cb915b9a0069bf9c5981  DEPLOY-GENERIC.md
+c1ee156c0afe35acaf9199ab4b9fcdbeabe0b008e0b201621abfb1e44e8d0ade  adapt.py
+aa7f4b25671e09c75049aa8370c3330a81526838dcf8daf4afe81f576aff8bc4  bootstrap.py
+b535456a73674bb8bd62d17d87e2dd19811ecc9d69b8f2723c98eae7aa4f6860  machine-ops/patrol-gate.cmd
+7431c0738eb5a453a3f98dc417bfd6a834e46c70d9b828ceecb7e1e140c58a78  machine-ops/patrol-gate.vbs
+cecf94477cde3108f802c36f72b78916ed2716a4fb0eba708eaefada18fb3dfe  mb-dispatch/SKILL.md
+771512a9eca2b16578d24ebda11e4b80ce76a9e2cb850490790905a6ec104043  mb-dispatch/meta_review_template.md
+9c339c0f4a2d1818a65e09c1d9b1b15476be76668beb24d9ae495d742b905a94  mb-dispatch/ops/patrol-sentinel.cmd
+c8442df7b6d4157c7d4b2c53f8155f4595022b4d7276195cc187fa4cfd596a02  mb-dispatch/ops/patrol-sentinel.vbs
+db74aa39793aa336ee83b8c93f7701f2a9e9949cc8464ad72a55e597fed09e9e  mb-dispatch/ops/register-patrol-sentinel-task.ps1
+4c12c6e88f0896d763674bc369464700d7b61bd0f611cb59ef713a33fea900f2  mb-dispatch/scripts/api.py
+45567ab7184ddd74ffbcfbbcb499b84a3f10a3cc8e993109720d60eeb96fd8fd  mb-dispatch/scripts/appserver.py
+88e915428af024e7d27f3701b44216a3e3e090218ba3bd5f88dd89512832455a  mb-dispatch/scripts/corpus_auto_merge.py
+362fbbfd8f5562d6fee490fc3f2c85e3c936e9bc694295f719eebd89baee29a9  mb-dispatch/scripts/dispatch_mode.py
+0a746c5b8df0ad368bd441551dc86571f1edffde0e0039808c26c4f29be223e9  mb-dispatch/scripts/gc.py
+bfe2765956e3d166c2015966a65f8b2eacccc19a63ef5b58aa787e8698292ab6  mb-dispatch/scripts/hud.py
+95855aaecd76835b752df1be42dfc71d74cf2230af3f2fbd5bdc903d1dafc109  mb-dispatch/scripts/hud_smoke.py
+0b78cc75dfdce03fcfead96137e7454ab6b99c68636e0a88c7133f075cb5e523  mb-dispatch/scripts/huddata.py
+9631c280abc7dddd44e902024f1eefe8f539b362ba05bc5b8c93313e77383854  mb-dispatch/scripts/new_meta_review.py
+82af3a8378aaa5cf1b15cb6c52579dd3e655bf9b577816d202c7c384c140f1e9  mb-dispatch/scripts/patrol.py
+16b4bf543ecc4e6d8efdd15b9fe031845927e5efa554a6285abee9e17c19d82e  mb-dispatch/scripts/precheck.py
+7207b2f4936c6a820f7c8ecd91bf40909df0f89b0c4bcce1f4fd4b98ca8e2b79  mb-dispatch/scripts/quota_state.py
+c3f732e6181913fdf50471575e0c91b2a774331999b13f120897c3b599004daa  mb-dispatch/scripts/quota_usage.py
+9c29d2f7f336a3581ccb59605113de1401e5d1725ffbfff24ba899a2626ac4db  mb-dispatch/scripts/rebuild_runs.py
+42c3acefbaa8d9f13eb92073dd5550a52783117a5a14dcade84b027621e30b8d  mb-dispatch/scripts/spawn.py
+70ebed4071bb23040fd03f3268cfaabba7971f481aab3a5c0db963a578a4f8f5  site.example.json
+50188ae1224efb2e93a84ce66f18ecab07c873fdedf6a42e498b68bed0b88fe6  templates/TRACK-A.md
+7fbbd48440c3bcb8a5605506e8f799dbdeeb9c312f12420fc5c4a0106527b2d8  templates/dispatch-protocol.md
+26934270abc6a2efe172b65d03ad23bb43d432142f1712cff1d5e0324cafc4c4  templates/handoff-README.md
+87d16ec6deca9db98cd6d1a4d963e6046065439b8269096ffb7e6cba5c7be0fe  templates/overall-plan.md

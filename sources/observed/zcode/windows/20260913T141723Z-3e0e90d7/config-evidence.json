@@ -1,0 +1,13 @@
+{
+  "observed_at_utc": "2026-09-13T14:15:57.123348+00:00",
+  "authorization": "User explicitly allowed relevant config read; no raw config retained",
+  "user_skill_overrides_present": false,
+  "user_plugin_overrides_present": false,
+  "user_skill_feature_override": null,
+  "workspace_config_exists": [
+    false,
+    false
+  ],
+  "implication": "No explicit overrides in inspected default configuration locations; documented default discovery applies unless a separate invocation supplies overrides.",
+  "runtime_invocation_override_evidence": "not inspected"
+}

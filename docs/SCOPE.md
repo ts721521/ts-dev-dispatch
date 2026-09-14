@@ -12,7 +12,7 @@ That correction, committed as `464d6e3`, excluded Codex from the original nine i
 
 | Host platform | Native style | Generic/router style |
 | --- | --- | --- |
-| ZCode | Governed by existing issues 001–009, subject to issue 001 host-attribution proof | Governed by existing issues 001–009, subject to issue 001 host-attribution proof |
+| ZCode | Governed by existing issues 001–009; isolated offline candidates are authorized, while live acceptance remains subject to issue 001 host-attribution and ZCode-only deployment proof | Governed by existing issues 001–009; isolated offline candidates are authorized, while live acceptance remains subject to issue 001 host-attribution and ZCode-only deployment proof |
 | Codex | Governed initially by C001–C003; no implementation is authorized | Governed initially by C001–C003; no implementation is authorized |
 
 Host platform and distribution style are independent. Native/generic naming cannot prove ZCode/Codex ownership. An AI operating through a Codex task supplies execution provenance, not source attribution.
@@ -21,7 +21,7 @@ Every work item must have exactly one platform label: `platform:zcode` or `platf
 
 ## ZCode track
 
-Issues 001–009 and milestones M0–M4 remain unchanged in scope and status. Issue 001 must prove the real ZCode loading paths, invocation entry points, link/shared-directory topology, and hashes of resolved files and record the Codex separation boundary. C001 independently owns detailed Codex attribution; issue 001 evidence does not complete C001. Until the ZCode gate passes, issues 002–009 cannot modify ZCode skill source.
+Issues 001–009 and milestones M0–M4 remain unchanged in scope and status. Issue 001 must prove the real ZCode loading paths, invocation entry points, link/shared-directory topology, and hashes of resolved files and record the Codex separation boundary. C001 independently owns detailed Codex attribution; issue 001 evidence does not complete C001. The user authorized issues 002–009 to proceed with offline implementation and testing in explicitly isolated repository candidate and synthetic-rehearsal directories from immutable, hash-pinned observed inputs. This authorization does not permit changes to live ZCode or Codex files, ModelBridge, or remote issue, milestone, release, or promotion state.
 
 ## Codex track
 
@@ -33,11 +33,15 @@ The initial Codex plan contains no source change, installer, activation, or rele
 
 Codex work must not inherit ZCode defects, assumptions, acceptance results, or implementation plans merely because names or files look similar.
 
-## Source attribution and isolation gate
+## Two-stage source and acceptance gate
 
 The host ownership of the historical 56-source set has not been proven. Its `.agents` paths, names, descriptors, and similarity to `mb-dispatch` or `mb-dispatch-any` are insufficient evidence that either platform loads it. Preserve it as historical, capture-time evidence with host attribution `pending`.
 
 No active source, configuration, task, session, or process is accessed or changed by this governance update. In a separately authorized future inventory turn, safe read-only evidence may inspect non-secret load paths, invocation entry points, link or junction metadata, and source bytes only to compute hashes. It must not modify live files or runtime state or read secrets. Facts that cannot be established safely remain `pending`.
+
+The offline-development gate is authorized for ZCode issues 002–009. Work must stay inside declared, non-overlapping maintenance candidate or synthetic-rehearsal roots, use immutable hash-pinned observed inputs, and label every unverified host association `pending`. Offline tests may support implementation evidence but do not establish live ZCode discovery, installation, or macOS behavior.
+
+The live-acceptance gate remains closed. Actual ZCode loading and invocation evidence, independently verified ZCode-only deployment destinations, and required macOS real-machine acceptance are mandatory before release acceptance, promotion, or live deployment. Issue 009 may produce only a proposal and synthetic rehearsal until a separate user authorization permits live execution.
 
 If any source is shared, first create isolated platform-specific candidates and deployment paths. Never modify a shared live file or let work for one platform change the other. Cross-platform reuse requires compatibility evidence and independent acceptance for each platform, with the shared version and SHA-256 pinned by each consumer; it must never auto-update or overwrite the other platform.
 

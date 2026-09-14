@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mb-dispatch:zcode-offline-uat-input:v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "platform", "run_id", "timeout_seconds", "candidate_source_commit", "candidates"],
+  "properties": {
+    "schema_version": {"const": 1}, "platform": {"const": "zcode"},
+    "run_id": {"type": "string", "format": "uuid"},
+    "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300},
+    "candidate_source_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "candidates": {
+      "type": "object", "additionalProperties": false, "required": ["native", "generic"],
+      "properties": {"native": {"$ref": "#/$defs/candidate"}, "generic": {"$ref": "#/$defs/candidate"}}
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "candidate": {
+      "type": "object", "additionalProperties": false,
+      "required": ["candidate_tree_sha256", "manifest_sha256", "provenance_sha256", "archive_sha256"],
+      "properties": {
+        "candidate_tree_sha256": {"$ref": "#/$defs/sha256"}, "manifest_sha256": {"$ref": "#/$defs/sha256"},
+        "provenance_sha256": {"$ref": "#/$defs/sha256"}, "archive_sha256": {"$ref": "#/$defs/sha256"}
+      }
+    }
+  }
+}

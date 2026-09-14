@@ -1,0 +1,603 @@
+{
+  "schema": 1,
+  "capture_id": "20260913T141723Z-3e0e90d7",
+  "captured_at_utc": "2026-09-13T14:17:23.593545+00:00",
+  "state": "observed-live-import; not a candidate or tested release",
+  "requested_host": "zcode",
+  "operating_system": "windows",
+  "source_association": "Documented default discovery plus authorized config projection; not proof of exclusive host ownership or a particular invocation",
+  "historical_parent_manifest_sha256": "9e70b90a40dcb03e89e33fc95ad9ab453ad9eeb36a0b5a197485979f5e6e2475",
+  "observer_thread_id": "01a09aea-64b5-7fc2-96bd-6951784a5a95",
+  "native_identity": {
+    "head": "65c5134ef2b9e9abe606f70e484a8e650eee417f",
+    "working_tree": "dirty",
+    "dirty_count": 6,
+    "dirty_paths": [
+      "SKILL.md",
+      "scripts/dispatch_mode.py",
+      "scripts/hud.py",
+      "scripts/huddata.py",
+      "scripts/quota_state.py",
+      "scripts/spawn.py"
+    ],
+    "status_sha256": "d849fe5e224a0c286a05efb4e3e8a630de73104b5f163594cccaa778344553b7",
+    "unstaged_patch_sha256": "382f16a4affceee33c3fa10485d24ca1d9ac54548fd3e682139bb7a8a119ef9d",
+    "staged_patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "untracked": {}
+  },
+  "generic_source_commit": "unknown",
+  "installed_source_commit": "unknown",
+  "zip": {
+    "sha256": "08c82eea0feb88fb50e9ebed8b0d976e157cb656486f52b50055f6a31a5bce8d",
+    "expected_sha256": "04149da70d587986ab0bd7ce5e204f3362d0e2c82dc66c520a6ee7316ee5257b",
+    "sha256_matches_expected": false,
+    "entry_count": 32,
+    "crc_ok": true,
+    "path_safety_ok": true,
+    "path_errors": [],
+    "total_compressed_bytes": 539339,
+    "total_uncompressed_bytes": 1628258,
+    "common_root": "mb-dispatch-generic",
+    "manifest_entries": 31,
+    "manifest_bidirectional_ok": true,
+    "manifest_missing": [],
+    "manifest_extra": [],
+    "manifest_mismatch": [],
+    "identity_role": "observed live archive; historical canonical remains unchanged"
+  },
+  "installed_rebuild": {
+    "base": "all generic ZIP members under pkg/",
+    "remove_paths": [
+      "AI-START-HERE.md",
+      "DEPLOY-GENERIC.md",
+      "VERSION.txt",
+      "site.example.json"
+    ],
+    "overlay_paths": [],
+    "router_paths": [
+      "SKILL.md",
+      "anyinit.py"
+    ],
+    "order": [
+      "copy ZIP members to pkg/",
+      "remove remove_paths",
+      "apply overlay_paths",
+      "add router_paths"
+    ],
+    "expected_file_count": 30,
+    "verified_exact": true,
+    "missing": [],
+    "extra": [],
+    "mismatch": []
+  },
+  "historical_deltas": {
+    "native": {
+      "added": [],
+      "removed": [],
+      "modified": [
+        "scripts/hud.py",
+        "scripts/quota_state.py"
+      ]
+    },
+    "installed": {
+      "added": [],
+      "removed": [],
+      "modified": [
+        "anyinit.py",
+        "pkg/adapt.py",
+        "pkg/mb-dispatch/scripts/hud.py",
+        "pkg/mb-dispatch/scripts/quota_state.py",
+        "pkg/mb-dispatch/scripts/spawn.py"
+      ]
+    },
+    "unpacked": {
+      "added": [],
+      "removed": [],
+      "modified": [
+        "VERSION.txt",
+        "adapt.py",
+        "mb-dispatch/scripts/hud.py",
+        "mb-dispatch/scripts/quota_state.py",
+        "mb-dispatch/scripts/spawn.py"
+      ]
+    }
+  },
+  "audit": {
+    "capture_integrity": {
+      "native": {
+        "ok": true,
+        "missing": [],
+        "extra": [],
+        "mismatch": []
+      },
+      "installed": {
+        "ok": true,
+        "missing": [],
+        "extra": [],
+        "mismatch": []
+      },
+      "unpacked": {
+        "ok": true,
+        "missing": [],
+        "extra": [],
+        "mismatch": []
+      },
+      "zip": {
+        "ok": true,
+        "sha256": "08c82eea0feb88fb50e9ebed8b0d976e157cb656486f52b50055f6a31a5bce8d"
+      }
+    },
+    "high_confidence_secret_scan": {
+      "status": "pass",
+      "finding_count": 1,
+      "approved_fixture_count": 1,
+      "unresolved_count": 0,
+      "findings": [
+        {
+          "path": "generic-zip/bootstrap.py",
+          "line": 638,
+          "rule": "uri-userinfo-secret",
+          "line_sha256": "db79bf678eb65fb58f9fb3d79571967868f7ff44f7bd6c759e6cf638cb8db4c9"
+        }
+      ],
+      "unresolved_findings": [],
+      "note": "Locations and line hashes only; only exact path/line/rule/hash fixtures may be approved."
+    },
+    "manual_secret_review": {
+      "credential_assignment": [
+        {
+          "source": "zip-unpacked",
+          "path": "mb-dispatch/scripts/patrol.py",
+          "line": 1165,
+          "rule": "credential-assignment",
+          "line_sha256": "cdfeae172fde5014d81ff7dd8af8234e881cd7be9c9733aa475f898ecca5277b",
+          "classification": "safe-parser-literal",
+          "reason": "The line checks whether command output starts with a password field name; it contains no assigned credential value."
+        },
+        {
+          "source": "installed-tree",
+          "path": "pkg/mb-dispatch/scripts/patrol.py",
+          "line": 1165,
+          "rule": "credential-assignment",
+          "line_sha256": "cdfeae172fde5014d81ff7dd8af8234e881cd7be9c9733aa475f898ecca5277b",
+          "classification": "safe-parser-literal",
+          "reason": "The line checks whether command output starts with a password field name; it contains no assigned credential value."
+        },
+        {
+          "source": "native",
+          "path": "scripts/patrol.py",
+          "line": 1245,
+          "rule": "credential-assignment",
+          "line_sha256": "cdfeae172fde5014d81ff7dd8af8234e881cd7be9c9733aa475f898ecca5277b",
+          "classification": "safe-parser-literal",
+          "reason": "The line checks whether command output starts with a password field name; it contains no assigned credential value."
+        }
+      ],
+      "uri_userinfo": [
+        {
+          "source": "zip-unpacked",
+          "path": "bootstrap.py",
+          "line": 638,
+          "rule": "uri-userinfo",
+          "line_sha256": "db79bf678eb65fb58f9fb3d79571967868f7ff44f7bd6c759e6cf638cb8db4c9",
+          "classification": "safe-negative-test-fixture",
+          "reason": "Synthetic one-character userinfo is an input-rejection test fixture, not a usable credential."
+        },
+        {
+          "source": "installed-tree",
+          "path": "pkg/bootstrap.py",
+          "line": 638,
+          "rule": "uri-userinfo",
+          "line_sha256": "db79bf678eb65fb58f9fb3d79571967868f7ff44f7bd6c759e6cf638cb8db4c9",
+          "classification": "safe-negative-test-fixture",
+          "reason": "Synthetic one-character userinfo is an input-rejection test fixture, not a usable credential."
+        }
+      ],
+      "all_classified_safe": true
+    },
+    "sensitive_constant_counts": {
+      "absolute-windows-path": 538,
+      "credential-assignment": 3,
+      "private-network-address": 79,
+      "uri-userinfo": 2,
+      "user-profile-reference": 54
+    },
+    "legacy_audit_exit_code": 2,
+    "legacy_audit_exit_reason": "New observed ZIP intentionally differs from immutable historical expected digest; original expected value was not changed. This is not a release authenticity pass."
+  },
+  "files": [
+    {
+      "original_path": "generic-zip/AI-START-HERE.md",
+      "repository_path": "sources/legacy/generic-zip/AI-START-HERE.md",
+      "sha256": "b8e981f1d8ed5bedf43a98f31f176e8e14f3326753b2366fd22cea9b6a21c026",
+      "size": 9751,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/DEPLOY-GENERIC.md",
+      "repository_path": "sources/legacy/generic-zip/DEPLOY-GENERIC.md",
+      "sha256": "6c824d6d38be9b3b67da201b7090dcc873a9029a4850cb915b9a0069bf9c5981",
+      "size": 21705,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/VERSION.txt",
+      "repository_path": "sources/observed/zcode/windows/20260913T141723Z-3e0e90d7/files/generic-zip/VERSION.txt",
+      "sha256": "fcf4e2172e85493c5389fe0575828057d01dcc6084419a1e91f099b9759f1e7d",
+      "size": 4761,
+      "storage": "new-observation-bytes"
+    },
+    {
+      "original_path": "generic-zip/adapt.py",
+      "repository_path": "sources/observed/zcode/windows/20260913T141723Z-3e0e90d7/files/generic-zip/adapt.py",
+      "sha256": "c1ee156c0afe35acaf9199ab4b9fcdbeabe0b008e0b201621abfb1e44e8d0ade",
+      "size": 43417,
+      "storage": "new-observation-bytes"
+    },
+    {
+      "original_path": "generic-zip/bootstrap.py",
+      "repository_path": "sources/legacy/generic-zip/bootstrap.py",
+      "sha256": "aa7f4b25671e09c75049aa8370c3330a81526838dcf8daf4afe81f576aff8bc4",
+      "size": 41504,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/machine-ops/patrol-gate.cmd",
+      "repository_path": "sources/legacy/generic-zip/machine-ops/patrol-gate.cmd",
+      "sha256": "b535456a73674bb8bd62d17d87e2dd19811ecc9d69b8f2723c98eae7aa4f6860",
+      "size": 744,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/machine-ops/patrol-gate.vbs",
+      "repository_path": "sources/legacy/generic-zip/machine-ops/patrol-gate.vbs",
+      "sha256": "7431c0738eb5a453a3f98dc417bfd6a834e46c70d9b828ceecb7e1e140c58a78",
+      "size": 171,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/SKILL.md",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/SKILL.template.md",
+      "sha256": "cecf94477cde3108f802c36f72b78916ed2716a4fb0eba708eaefada18fb3dfe",
+      "size": 18684,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/meta_review_template.md",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/meta_review_template.md",
+      "sha256": "771512a9eca2b16578d24ebda11e4b80ce76a9e2cb850490790905a6ec104043",
+      "size": 7920,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/ops/patrol-sentinel.cmd",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/ops/patrol-sentinel.cmd",
+      "sha256": "9c339c0f4a2d1818a65e09c1d9b1b15476be76668beb24d9ae495d742b905a94",
+      "size": 927,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/ops/patrol-sentinel.vbs",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/ops/patrol-sentinel.vbs",
+      "sha256": "c8442df7b6d4157c7d4b2c53f8155f4595022b4d7276195cc187fa4cfd596a02",
+      "size": 210,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/ops/register-patrol-sentinel-task.ps1",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/ops/register-patrol-sentinel-task.ps1",
+      "sha256": "db74aa39793aa336ee83b8c93f7701f2a9e9949cc8464ad72a55e597fed09e9e",
+      "size": 1045,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/api.py",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/scripts/api.py",
+      "sha256": "4c12c6e88f0896d763674bc369464700d7b61bd0f611cb59ef713a33fea900f2",
+      "size": 102297,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/appserver.py",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/scripts/appserver.py",
+      "sha256": "45567ab7184ddd74ffbcfbbcb499b84a3f10a3cc8e993109720d60eeb96fd8fd",
+      "size": 19775,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/corpus_auto_merge.py",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/scripts/corpus_auto_merge.py",
+      "sha256": "88e915428af024e7d27f3701b44216a3e3e090218ba3bd5f88dd89512832455a",
+      "size": 117522,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/dispatch_mode.py",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/scripts/dispatch_mode.py",
+      "sha256": "362fbbfd8f5562d6fee490fc3f2c85e3c936e9bc694295f719eebd89baee29a9",
+      "size": 5896,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/gc.py",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/scripts/gc.py",
+      "sha256": "0a746c5b8df0ad368bd441551dc86571f1edffde0e0039808c26c4f29be223e9",
+      "size": 12549,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/hud.py",
+      "repository_path": "sources/observed/zcode/windows/20260913T141723Z-3e0e90d7/files/generic-zip/mb-dispatch/scripts/hud.py",
+      "sha256": "bfe2765956e3d166c2015966a65f8b2eacccc19a63ef5b58aa787e8698292ab6",
+      "size": 111157,
+      "storage": "new-observation-bytes"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/hud_smoke.py",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/scripts/hud_smoke.py",
+      "sha256": "95855aaecd76835b752df1be42dfc71d74cf2230af3f2fbd5bdc903d1dafc109",
+      "size": 29059,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/huddata.py",
+      "repository_path": "sources/observed/zcode/windows/20260913T141723Z-3e0e90d7/files/generic-zip/mb-dispatch/scripts/huddata.py",
+      "sha256": "0b78cc75dfdce03fcfead96137e7454ab6b99c68636e0a88c7133f075cb5e523",
+      "size": 98668,
+      "storage": "new-observation-bytes"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/new_meta_review.py",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/scripts/new_meta_review.py",
+      "sha256": "9631c280abc7dddd44e902024f1eefe8f539b362ba05bc5b8c93313e77383854",
+      "size": 13195,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/patrol.py",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/scripts/patrol.py",
+      "sha256": "82af3a8378aaa5cf1b15cb6c52579dd3e655bf9b577816d202c7c384c140f1e9",
+      "size": 571500,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/precheck.py",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/scripts/precheck.py",
+      "sha256": "16b4bf543ecc4e6d8efdd15b9fe031845927e5efa554a6285abee9e17c19d82e",
+      "size": 119481,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/quota_state.py",
+      "repository_path": "sources/observed/zcode/windows/20260913T141723Z-3e0e90d7/files/generic-zip/mb-dispatch/scripts/quota_state.py",
+      "sha256": "7207b2f4936c6a820f7c8ecd91bf40909df0f89b0c4bcce1f4fd4b98ca8e2b79",
+      "size": 42827,
+      "storage": "new-observation-bytes"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/quota_usage.py",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/scripts/quota_usage.py",
+      "sha256": "c3f732e6181913fdf50471575e0c91b2a774331999b13f120897c3b599004daa",
+      "size": 33635,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/rebuild_runs.py",
+      "repository_path": "sources/legacy/generic-zip/mb-dispatch/scripts/rebuild_runs.py",
+      "sha256": "9c29d2f7f336a3581ccb59605113de1401e5d1725ffbfff24ba899a2626ac4db",
+      "size": 9222,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/mb-dispatch/scripts/spawn.py",
+      "repository_path": "sources/observed/zcode/windows/20260913T141723Z-3e0e90d7/files/generic-zip/mb-dispatch/scripts/spawn.py",
+      "sha256": "42c3acefbaa8d9f13eb92073dd5550a52783117a5a14dcade84b027621e30b8d",
+      "size": 186625,
+      "storage": "new-observation-bytes"
+    },
+    {
+      "original_path": "generic-zip/site.example.json",
+      "repository_path": "sources/legacy/generic-zip/site.example.json",
+      "sha256": "70ebed4071bb23040fd03f3268cfaabba7971f481aab3a5c0db963a578a4f8f5",
+      "size": 651,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/templates/TRACK-A.md",
+      "repository_path": "sources/legacy/generic-zip/templates/TRACK-A.md",
+      "sha256": "50188ae1224efb2e93a84ce66f18ecab07c873fdedf6a42e498b68bed0b88fe6",
+      "size": 941,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/templates/dispatch-protocol.md",
+      "repository_path": "sources/legacy/generic-zip/templates/dispatch-protocol.md",
+      "sha256": "7fbbd48440c3bcb8a5605506e8f799dbdeeb9c312f12420fc5c4a0106527b2d8",
+      "size": 1323,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/templates/handoff-README.md",
+      "repository_path": "sources/legacy/generic-zip/templates/handoff-README.md",
+      "sha256": "26934270abc6a2efe172b65d03ad23bb43d432142f1712cff1d5e0324cafc4c4",
+      "size": 414,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "generic-zip/templates/overall-plan.md",
+      "repository_path": "sources/legacy/generic-zip/templates/overall-plan.md",
+      "sha256": "87d16ec6deca9db98cd6d1a4d963e6046065439b8269096ffb7e6cba5c7be0fe",
+      "size": 682,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "installed-router/SKILL.md",
+      "repository_path": "sources/legacy/installed-router/SKILL.template.md",
+      "sha256": "212541cd5520a742eb8910276bfaccb489bb407c9cfbf62fe8f07e539b94ff42",
+      "size": 4916,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "installed-router/anyinit.py",
+      "repository_path": "sources/observed/zcode/windows/20260913T141723Z-3e0e90d7/files/installed-router/anyinit.py",
+      "sha256": "e78afa68b6a43aa074e2baacf68615d8be1804a971380f4c614bada74f01d527",
+      "size": 27643,
+      "storage": "new-observation-bytes"
+    },
+    {
+      "original_path": "native/SKILL.md",
+      "repository_path": "sources/legacy/native/SKILL.template.md",
+      "sha256": "dd1dbafde42df299c0f2ee37fb91177a5dd4aa967898f12e7fd488f73d00650f",
+      "size": 35728,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/meta_review_template.md",
+      "repository_path": "sources/legacy/native/meta_review_template.md",
+      "sha256": "5eda6666933619cb216563b0c4c729ccc2a071d05538f4451f7173933faa25a0",
+      "size": 8901,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/ops/patrol-sentinel.cmd",
+      "repository_path": "sources/legacy/native/ops/patrol-sentinel.cmd",
+      "sha256": "9c339c0f4a2d1818a65e09c1d9b1b15476be76668beb24d9ae495d742b905a94",
+      "size": 927,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/ops/patrol-sentinel.vbs",
+      "repository_path": "sources/legacy/native/ops/patrol-sentinel.vbs",
+      "sha256": "c8442df7b6d4157c7d4b2c53f8155f4595022b4d7276195cc187fa4cfd596a02",
+      "size": 210,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/ops/register-patrol-sentinel-task.ps1",
+      "repository_path": "sources/legacy/native/ops/register-patrol-sentinel-task.ps1",
+      "sha256": "db74aa39793aa336ee83b8c93f7701f2a9e9949cc8464ad72a55e597fed09e9e",
+      "size": 1045,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/api.py",
+      "repository_path": "sources/legacy/native/scripts/api.py",
+      "sha256": "e168d034788075497628739d748a3fd00220c848ebe3aacb1962779702f86f93",
+      "size": 102145,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/appserver.py",
+      "repository_path": "sources/legacy/native/scripts/appserver.py",
+      "sha256": "e537b97f5a1517681707eaa7a86a7439fc35c2cfe7a98246c911e4e3a2f80217",
+      "size": 21787,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/corpus_auto_merge.py",
+      "repository_path": "sources/legacy/native/scripts/corpus_auto_merge.py",
+      "sha256": "a75685d57e9d18abb3e2ca06fa4618219956e378ad80a2a05712edc659450693",
+      "size": 119645,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/dispatch_mode.py",
+      "repository_path": "sources/legacy/native/scripts/dispatch_mode.py",
+      "sha256": "362fbbfd8f5562d6fee490fc3f2c85e3c936e9bc694295f719eebd89baee29a9",
+      "size": 5896,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/gc.py",
+      "repository_path": "sources/legacy/native/scripts/gc.py",
+      "sha256": "0a746c5b8df0ad368bd441551dc86571f1edffde0e0039808c26c4f29be223e9",
+      "size": 12549,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/hud.py",
+      "repository_path": "sources/observed/zcode/windows/20260913T141723Z-3e0e90d7/files/native/scripts/hud.py",
+      "sha256": "bfe2765956e3d166c2015966a65f8b2eacccc19a63ef5b58aa787e8698292ab6",
+      "size": 111157,
+      "storage": "new-observation-bytes"
+    },
+    {
+      "original_path": "native/scripts/hud_smoke.py",
+      "repository_path": "sources/legacy/native/scripts/hud_smoke.py",
+      "sha256": "7a8ad4414015cdc94751b98031af30c50f018c1acb53c317c6a148fed4cd9ffa",
+      "size": 30355,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/huddata.py",
+      "repository_path": "sources/legacy/native/scripts/huddata.py",
+      "sha256": "0b78cc75dfdce03fcfead96137e7454ab6b99c68636e0a88c7133f075cb5e523",
+      "size": 98668,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/new_meta_review.py",
+      "repository_path": "sources/legacy/native/scripts/new_meta_review.py",
+      "sha256": "7ad83235d0056c2e8da84fc720d05ff2d6c688e907e0a605cd19010f60557a58",
+      "size": 13405,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/patrol.py",
+      "repository_path": "sources/legacy/native/scripts/patrol.py",
+      "sha256": "abff8a2f5277b736e1d9619e081a3730899a352977692628320678c5a205a759",
+      "size": 628822,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/precheck.py",
+      "repository_path": "sources/legacy/native/scripts/precheck.py",
+      "sha256": "4af4f77b06b1c841e9775c54e1adcea0a207a565d47b8b0be066b93a68e79a32",
+      "size": 138828,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/quota_state.py",
+      "repository_path": "sources/observed/zcode/windows/20260913T141723Z-3e0e90d7/files/native/scripts/quota_state.py",
+      "sha256": "7207b2f4936c6a820f7c8ecd91bf40909df0f89b0c4bcce1f4fd4b98ca8e2b79",
+      "size": 42827,
+      "storage": "new-observation-bytes"
+    },
+    {
+      "original_path": "native/scripts/quota_usage.py",
+      "repository_path": "sources/legacy/native/scripts/quota_usage.py",
+      "sha256": "278e07920ef64333224665e77aac05bf76de456051526e824d55e67f129f3471",
+      "size": 35283,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/rebuild_runs.py",
+      "repository_path": "sources/legacy/native/scripts/rebuild_runs.py",
+      "sha256": "e332b65533ac350fdda8ca5e4c95ce0d6e5838dcd4ea71c2afc31b8cec91790c",
+      "size": 10936,
+      "storage": "historical-reference"
+    },
+    {
+      "original_path": "native/scripts/spawn.py",
+      "repository_path": "sources/legacy/native/scripts/spawn.py",
+      "sha256": "e8e822ccd3be82394874fced9266b27a1e5585f71dd2e5168a596ebb53a614a2",
+      "size": 188625,
+      "storage": "historical-reference"
+    }
+  ],
+  "target_trees": {
+    "native": {
+      "logical_source": "native",
+      "files": 20,
+      "tree_sha256": "3dc2d6a7c6707be967d122370124687c820eda9cba1a907b729c7722a39d2b9f",
+      "tree_hash_definition": "SHA256 of canonical JSON mapping source-relative path to sha256 and size"
+    },
+    "generic": {
+      "logical_source": "installed",
+      "files": 30,
+      "tree_sha256": "e7af31a2653aa8cb6fceae0330b83b3abb39c65e263a797061eff2dab0fed99b",
+      "tree_hash_definition": "SHA256 of canonical JSON mapping source-relative path to sha256 and size"
+    }
+  },
+  "behavioral_review": "docs/reviews/LIVE-ALIGNMENT-REVIEW.md; observed regressions are not accepted fixes"
+}
