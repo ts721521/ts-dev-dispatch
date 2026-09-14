@@ -9,7 +9,9 @@ fi
 # Prefer venv python over PATH python3 (often 3.9 on macOS)
 export PATH="$ROOT/.venv/bin:$PATH"
 export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$ROOT/src"
-export TMPDIR="${TMPDIR:-$ROOT/.pytest-tmp}"
+# Always pin TMPDIR inside the repo. macOS defaults to /private/var/folders/...
+# and "private" is rejected by source_identity as a sensitive path segment.
+export TMPDIR="$ROOT/.pytest-tmp"
 mkdir -p "$TMPDIR" "$ROOT/.local-only/baseline"
 "$ROOT/.venv/bin/python" "$ROOT/tools/materialize_canonical_zip.py" >/dev/null
 exec "$@"

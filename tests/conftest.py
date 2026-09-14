@@ -11,7 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def pytest_configure() -> None:
     tmp = ROOT / ".pytest-tmp"
     tmp.mkdir(parents=True, exist_ok=True)
-    os.environ.setdefault("TMPDIR", str(tmp))
+    # Force override: inherited macOS TMPDIR under /private/var/folders fails
+    # source_identity FORBIDDEN_PARTS checks ("private").
+    os.environ["TMPDIR"] = str(tmp)
+    os.environ["TEMP"] = str(tmp)
+    os.environ["TMP"] = str(tmp)
 
     spec = importlib.util.spec_from_file_location(
         "materialize_canonical_zip",
