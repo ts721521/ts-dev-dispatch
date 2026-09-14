@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "catalog_surface": "Codex runtime-provided Available skills catalog for task 01a09ac1-5286-77e0-bf98-6e802392de19",
+  "roots": [
+    {
+      "id": "codex-generic-router",
+      "variant": "generic",
+      "path": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any",
+      "entry": "SKILL.md",
+      "runtime_catalog_advertised": true
+    },
+    {
+      "id": "codex-generic-payload",
+      "variant": "generic",
+      "path": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any\\pkg\\mb-dispatch",
+      "entry": "SKILL.md",
+      "runtime_catalog_advertised": true
+    },
+    {
+      "id": "native-named-comparison-source",
+      "variant": "native",
+      "path": "C:\\Github\\s3d-e3d-modelbridge\\.agents\\skills\\mb-dispatch",
+      "entry": "SKILL.md",
+      "runtime_catalog_advertised": false
+    }
+  ]
+}
