@@ -11,4 +11,7 @@ Initial plan:
 - C002 — independent read-only review of C001. Depends on C001. Milestone C0.
 - C003 — evidence-based Codex improvement planning. Depends on C002. Milestone C1.
 
-No implementation, installer, activation, source import, or release is authorized. This directory currently contains governance skeletons only.
+C001 records two Codex runtime catalog entries in one generic router/payload tree;
+the Codex native variant remains pending. See
+[the C001 observation](../../docs/evidence/CODEX-C001.md). No implementation,
+installer, activation, source import, or release is authorized.
