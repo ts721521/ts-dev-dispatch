@@ -1,0 +1,519 @@
+{
+  "record_kind": "Immutable owner audit observation; remote issue events remain authoritative for current state.",
+  "plan_sha256": "7882e81028ffec6613ff329184b5f832a102cec576359869d0dcae3476e82cb9",
+  "plan": {
+    "audit_id": "2026-09-14-owner-closeout-31976dd",
+    "evidence_commit": "31976dd0dd1b5f11dffa3da06b6a35064745be10",
+    "source_branch": "codex/zcode-001-evidence-review",
+    "authorization": "用户经任务01a09aea-64b5-7fc2-96bd-6951784a5a95明确要求唯一owner逐票验收、追加状态事件并关闭已满足票；不执行live修改。",
+    "offline_authorization_commit": "d29657b",
+    "verification": {
+      "command": "python -B -m pytest -q -p no:cacheprovider tests",
+      "passed": 236,
+      "failed": 1,
+      "skipped": 5,
+      "subtests_passed": 280,
+      "failure": "tests/test_zcode_migration_proposal.py:134 LF checkout hash inequality assumption; targeted repeat failed",
+      "review_blob_bindings": {
+        "issue008": 5,
+        "issue009": 17
+      }
+    },
+    "issues": [
+      {
+        "issue_key": "001",
+        "target_state": "open",
+        "scope": "原始工单逐项验收；offline-development授权与live/release门禁分离",
+        "acceptance": [
+          {
+            "criterion": "重采native actual HEAD、dirty patch、untracked/hash；installed router/payload、ZIP exact、unpacked三向map。source-only备份排除state/log/credential/cache/reparse，复制前后hash拒漂移，不改现用源码。",
+            "status": "pending",
+            "basis": "已冻结native/installed/ZIP三向证据；真实加载入口、host attribution、共享间接路径及resolved hash仍缺，见ISSUE-001-PROGRESS与EXECUTION-GATE。"
+          },
+          {
+            "criterion": "generic canonical=ZIP exact；验证外部已知SHA、CRC、32普通文件以及版本文件和双向manifest。无Git的source_commit=unknown。",
+            "status": "pass",
+            "basis": "历史canonical ZIP保持外部SHA、CRC、32普通成员与双向manifest证据；后续observed ZIP未冒充历史canonical。"
+          },
+          {
+            "criterion": "installed-only差异逐项port/supersede/packaging-only/reject；未完成评定保留open。受限原始快照仅本地，远端仅审核可共享材料与安全导入入口。",
+            "status": "pending",
+            "basis": "sources/installed-delta.tsv的8项差异仍pending-review，未完成owner disposition接受。"
+          }
+        ],
+        "blockers": [
+          "真实ZCode加载/归属/共享关系证据待核实。",
+          "8项installed差异尚未逐项接受；保持001开放。"
+        ],
+        "later_gates": "真实ZCode loading/discovery、ZCode-only安装目标、macOS实机、release/promotion/live执行仍未验收；本次关闭仅确认该票原始离线行为验收，不批准部署。",
+        "evidence_paths": [
+          "docs/evidence/ISSUE-001-PROGRESS.md",
+          "docs/reviews/ISSUE-001-EXECUTION-GATE.md",
+          "sources/installed-delta.tsv"
+        ]
+      },
+      {
+        "issue_key": "002",
+        "target_state": "open",
+        "scope": "原始工单逐项验收；offline-development授权与live/release门禁分离",
+        "acceptance": [
+          {
+            "criterion": "only mb-dispatch-any全球可发现，raw payload不扫描，native repo-local。",
+            "status": "pending",
+            "basis": "隔离包发现测试已实现，但实际ZCode唯一global router/native repo-local发现语义未证明。"
+          },
+          {
+            "criterion": "外置SHA、source/tree/tag、受信发布证据、双向manifest和可复现包；自含manifest非来源认证。",
+            "status": "pending",
+            "basis": "安全包/manifest/重建机制已有独立审查；候选candidate_commit仍UNCOMMITTED/pending，缺可信release commit/tag绑定。"
+          },
+          {
+            "criterion": "拒ZIP absolute/..、links/reparse、case collision、Windows保留名/ADS/bomb；恶意包测试硬失败。",
+            "status": "pass",
+            "basis": "恶意ZIP路径、link/reparse、大小写碰撞、保留名/ADS/bomb的拒绝测试已通过。"
+          }
+        ],
+        "blockers": [
+          "原AC的真实唯一发现及受信source/tree/tag/release证据未齐；依赖001归属仍open。"
+        ],
+        "later_gates": "真实ZCode loading/discovery、ZCode-only安装目标、macOS实机、release/promotion/live执行仍未验收；本次关闭仅确认该票原始离线行为验收，不批准部署。",
+        "evidence_paths": [
+          "docs/reviews/ISSUE-002-OFFLINE-REVIEW.md",
+          "docs/design/ISSUE-002-PACKAGING.md",
+          "platforms/zcode/mb-dispatch-any/candidates/0.2.0-dev.0/candidate-manifest.json"
+        ]
+      },
+      {
+        "issue_key": "003",
+        "target_state": "closed",
+        "scope": "原始工单逐项验收；offline-development授权与live/release门禁分离",
+        "acceptance": [
+          {
+            "criterion": "activation只读；install/upgrade/repair/remote bootstrap必须显式。Windows site内核锁+锁内revision/hash CAS。",
+            "status": "pass",
+            "basis": "只读activation与显式mutator、Windows内核锁及锁内revision/hash CAS已实现并经独立审查。"
+          },
+          {
+            "criterion": "pointer同卷同目录unique temp+flush/fsync+close+os.replace，绝不先删；reader读一次关闭句柄固定immutable release。旧句柄/杀软block replace有界retry后硬拒并保旧。",
+            "status": "pass",
+            "basis": "同目录unique temp、flush/fsync/close/os.replace、稳定immutable reader、有界retry保旧均有测试。"
+          },
+          {
+            "criterion": "journal记录expected revision/crash point，恢复凭证据未知拒；只证明process-crash一致性，不承诺断电durability。",
+            "status": "pass",
+            "basis": "journal绑定expected revision与crash点；5个真实子进程crash checkpoint、未知恢复拒绝；仅声称process-crash一致性。"
+          }
+        ],
+        "blockers": [],
+        "later_gates": "真实ZCode loading/discovery、ZCode-only安装目标、macOS实机、release/promotion/live执行仍未验收；本次关闭仅确认该票原始离线行为验收，不批准部署。",
+        "evidence_paths": [
+          "docs/design/ISSUE-003-ACTIVATION.md",
+          "docs/reviews/ISSUE-003-OFFLINE-REVIEW.md",
+          "src/mb_dispatch_core/activation.py",
+          "tests/test_activation_windows.py"
+        ]
+      },
+      {
+        "issue_key": "004",
+        "target_state": "closed",
+        "scope": "原始工单逐项验收；offline-development授权与live/release门禁分离",
+        "acceptance": [
+          {
+            "criterion": "规范scheme/host/port/owner/repo整体hash作为各root/task/lock/HUD同键。owner与credential helper用户名分开；redact userinfo；SSH必须显式API。",
+            "status": "pass",
+            "basis": "scheme/host/port/owner/repo统一身份hash、owner与凭据用户名分离、userinfo处理及SSH显式API已实现并独立验证。"
+          },
+          {
+            "criterion": "ZCode/app-server/config schema/resume/provider-model-tier/Windows pointer能力矩阵；未知必需能力拒绝，不能猜字段或宣称真实能力已验证。",
+            "status": "pass",
+            "basis": "完整能力矩阵及证据绑定已实现；required unknown/unsupported拒绝。原AC允许真实能力保持unknown，未伪造验证结论。"
+          }
+        ],
+        "blockers": [],
+        "later_gates": "真实ZCode loading/discovery、ZCode-only安装目标、macOS实机、release/promotion/live执行仍未验收；本次关闭仅确认该票原始离线行为验收，不批准部署。",
+        "evidence_paths": [
+          "docs/design/ISSUE-004-IDENTITY.md",
+          "docs/reviews/ISSUE-004-OFFLINE-REVIEW.md",
+          "src/mb_dispatch_core/identity.py",
+          "tests/test_identity.py"
+        ]
+      },
+      {
+        "issue_key": "005",
+        "target_state": "open",
+        "scope": "原始工单逐项验收；offline-development授权与live/release门禁分离",
+        "acceptance": [
+          {
+            "criterion": "仅标准库SQLite，每site/schema独立namespace，WAL transaction、busy timeout/bounded retry、user_version、writer compat、integrity与backup API。",
+            "status": "pass",
+            "basis": "标准库SQLite/site-schema namespace、WAL事务、bounded retry、user_version、writer compat、integrity/backup已有实现与独立测试。"
+          },
+          {
+            "criterion": "runs/quota/cursor/mode/metrics/breaker/heartbeat/plan全量入口接线。旧JSON importer仅读，排空后consistent snapshot，禁止新旧writer共账本。",
+            "status": "pending",
+            "basis": "最终两候选尚未证明8类业务入口全量接线：native直接接runs/mode/metrics/quota，generic直接metrics；core补runs/quota/cursor，未发现breaker/heartbeat/plan业务入口。通用domain枚举不等于全量接线。"
+          },
+          {
+            "criterion": "真实多进程/crash/lock-owner-death/stale-read测试通过；状态与凭据不入远端。",
+            "status": "pass",
+            "basis": "真实多进程、os._exit后锁释放、stale-read与backup测试通过；本轮只用临时测试状态。"
+          }
+        ],
+        "blockers": [
+          "补齐breaker/heartbeat/plan等所有实际业务writer/reader入口，并提供两候选级接线回归。",
+          "实际legacy writer drain仍为未来live门禁，未执行迁移。"
+        ],
+        "later_gates": "真实ZCode loading/discovery、ZCode-only安装目标、macOS实机、release/promotion/live执行仍未验收；本次关闭仅确认该票原始离线行为验收，不批准部署。",
+        "evidence_paths": [
+          "docs/design/ISSUE-005-STATE.md",
+          "docs/reviews/ISSUE-005-OFFLINE-REVIEW.md",
+          "src/mb_dispatch_core/state.py",
+          "tests/test_state.py"
+        ]
+      },
+      {
+        "issue_key": "006",
+        "target_state": "closed",
+        "scope": "原始工单逐项验收；offline-development授权与live/release门禁分离",
+        "acceptance": [
+          {
+            "criterion": "strong/flash overrides有效；显式provider×model/API能力；requested/resolved/actual provider/model和可验证reasoning/service tier元数据链，API未知字段不捏造。",
+            "status": "pass",
+            "basis": "strong/flash overrides、provider/model/API显式能力、requested/resolved/actual五字段及unknown拒绝均实现；23项routing测试通过。"
+          },
+          {
+            "criterion": "resume前核验权威metadata、后核验actual；换池模型创建新session linked predecessor，不改交互主会话模型。",
+            "status": "pass",
+            "basis": "authoritative resume前检验及actual后检验、换池linked successor、主交互会话零写入有候选级测试覆盖。"
+          },
+          {
+            "criterion": "429有界failover/cooldown reentry/all-bad清晰拒绝及针对测试。",
+            "status": "pass",
+            "basis": "结构化429有界failover、cooldown/HALF_OPEN回归、all_pools_bad明确拒绝已有独立审查及测试。"
+          }
+        ],
+        "blockers": [],
+        "later_gates": "真实ZCode loading/discovery、ZCode-only安装目标、macOS实机、release/promotion/live执行仍未验收；本次关闭仅确认该票原始离线行为验收，不批准部署。",
+        "evidence_paths": [
+          "docs/reviews/ISSUE-006-OFFLINE-REVIEW.md",
+          "docs/design/ISSUE-006-PROVIDER-ROUTING.md",
+          "src/mb_dispatch_core/provider_routing.py",
+          "tests/test_provider_routing.py"
+        ]
+      },
+      {
+        "issue_key": "007",
+        "target_state": "open",
+        "scope": "原始工单逐项验收；offline-development授权与live/release门禁分离",
+        "acceptance": [
+          {
+            "criterion": "真实candidate/native和candidate/generic两树，router归generic；各轨baseline/implementation/release commits、treeSHA/tests/review；tag绑定整仓commit和各树SHA，共享模块固定发布版本。",
+            "status": "pending",
+            "basis": "两棵真实非空候选及固定shared core、tree/manifest/provenance SHA具备；candidate_commit仍UNCOMMITTED/pending，无完整release commit/tag绑定，旧tag不得移动。"
+          },
+          {
+            "criterion": "必须非空代码diff，禁止仅README壳交付。fresh-temp patch严格重建；source hash漂移拒绝；fuzzy或3way不算PASS。",
+            "status": "pass",
+            "basis": "非空代码diff与严格fresh-temp重建、source drift/reparse拒绝及candidate tests通过。"
+          },
+          {
+            "criterion": "保留native业务labels/evidence/review/HUD/worktree/flash-everything等；消除docs并发/merge/cron/cadence/selftest count/WARN fixture矛盾。",
+            "status": "pending",
+            "basis": "generic payload SKILL.template.md仍保留CronList/Delete/Create、20分钟与≤1h cadence、merge fallback、self-test上限5、WARN不阻断等旧文本，原AC要求的矛盾清理未完。"
+          }
+        ],
+        "blockers": [
+          "补齐候选commit/release/tag/archive身份链。",
+          "清理指定generic文档矛盾并重审；完成005全入口接线后重新生成候选。"
+        ],
+        "later_gates": "真实ZCode loading/discovery、ZCode-only安装目标、macOS实机、release/promotion/live执行仍未验收；本次关闭仅确认该票原始离线行为验收，不批准部署。",
+        "evidence_paths": [
+          "docs/reviews/ISSUE-007-OFFLINE-REVIEW.md",
+          "platforms/zcode/mb-dispatch-any/candidates/0.2.0-dev.0/candidate-manifest.json",
+          "platforms/zcode/mb-dispatch-any/candidates/0.2.0-dev.0/candidate/payload/mb-dispatch/SKILL.template.md"
+        ]
+      },
+      {
+        "issue_key": "008",
+        "target_state": "open",
+        "scope": "原始工单逐项验收；offline-development授权与live/release门禁分离",
+        "acceptance": [
+          {
+            "criterion": "gate按manifest→schema/compat→adapt required anchors→compile→unit→selftest→package safety/reproducibility→discovery→fault UAT执行。crash/timeout/nonzero/缺结果/伪PASS文本均硬失败，禁WARN豁免。",
+            "status": "pass",
+            "basis": "43e9a42真实离线driver按9 gate执行，拒crash/timeout/nonzero/缺结果/伪PASS；本次suite中008测试通过。"
+          },
+          {
+            "criterion": "synthetic roots隔离，不碰现用；真实ZCode isolation/discovery/local fake-provider canary未知时在009前标pending，不以离线测试证明真实能力。",
+            "status": "pass",
+            "basis": "synthetic roots隔离且结果保留real isolation/discovery、fake-provider canary、macOS pending；release_acceptance=blocked。"
+          },
+          {
+            "criterion": "独立双Agent review/UAT；final review绑定commit/tree/archive SHA，改后重审新hash。",
+            "status": "pending",
+            "basis": "两份独立review及commit/tree/archive绑定均存在，5个subject blob hash复核匹配；但本次005入口与007候选文档/发布绑定缺口尚未纳入完成验收，需要修复后重建重审新hash。"
+          }
+        ],
+        "blockers": [
+          "007候选本体验收未通过（005接线、007文档与绑定缺口），当前仅接受008 runner离线实现，不关闭整票UAT发布门。",
+          "真实ZCode isolation/discovery、local fake-provider canary及macOS仍pending，release/deployment blocked。"
+        ],
+        "later_gates": "真实ZCode loading/discovery、ZCode-only安装目标、macOS实机、release/promotion/live执行仍未验收；本次关闭仅确认该票原始离线行为验收，不批准部署。",
+        "evidence_paths": [
+          "docs/reviews/ISSUE-008-OFFLINE-UAT-REVIEW.md",
+          "docs/reviews/ISSUE-008-OFFLINE-UAT-FINAL-REVIEW.md",
+          "docs/evidence/issue-008/result-82c477a.json"
+        ]
+      },
+      {
+        "issue_key": "009",
+        "target_state": "open",
+        "scope": "原始工单逐项验收；offline-development授权与live/release门禁分离",
+        "acceptance": [
+          {
+            "criterion": "默认drain-first，旧会话历史保留，在途自然结束不杀；未来窗口冻结派单禁旧巡检，PID枚举仅旁证。legacy writer/direct resume无法证明停用硬BLOCK；旧worker仅linked successor，不迁用户主对话。",
+            "status": "pass",
+            "basis": "drain-first、自然结束/不杀worker、legacy writer与direct-resume硬阻断、linked successor规则已形成提案。"
+          },
+          {
+            "criterion": "PREPARED>DRAINING>SNAPSHOTTED>SWITCHED>CANARY>COMMITTED或ROLLED_BACK；unique migration lease+phase journal；snapshot/import新namespace；canary禁业务仅read-only/隔离probe，COMMITTED后才放业务。",
+            "status": "pass",
+            "basis": "lease+journal、PREPARED至COMMITTED/ROLLED_BACK流程、snapshot新namespace及只读canary均有synthetic演练，business open禁用。"
+          },
+          {
+            "criterion": "未来备份source/router/payload/pointer/site、非秘密state/schema、tasks definitions/actions/triggers、workers map及native dirty证据，凭据不备份；本阶段不访问live state。",
+            "status": "pass",
+            "basis": "备份清单涵盖要求对象且排除凭据；本阶段未访问live state。"
+          },
+          {
+            "criterion": "rollback先禁newtask并等待writer止→匹配schema snapshot→旧pointer→旧tasks；无可信downmigration/snapshot拒在线rollback。不可逆点为commit后首笔业务写；RPO目标0仅业务未开放阶段；RTO须演练、未测不承诺。当前仅提案不执行，须用户现场审核。",
+            "status": "pending",
+            "basis": "rollback与不可逆点/RPO/RTO边界已建模，但新鲜LF checkout复验 tests/test_zcode_migration_proposal.py:134失败（误断言working-tree hash必异于Git blob）。单测再次复现；需修复换行假设并重审新hash。"
+          }
+        ],
+        "blockers": [
+          "修复test_git_blob_bindings_are_commit_specific_and_lf_stable对checkout换行的错误假设；重新运行suite及独立hash绑定审查。",
+          "依赖008的候选UAT发布门未关闭；009仍仅提案，现场审核/授权、live drain、rollback材料、macOS等未验收。"
+        ],
+        "later_gates": "真实ZCode loading/discovery、ZCode-only安装目标、macOS实机、release/promotion/live执行仍未验收；本次关闭仅确认该票原始离线行为验收，不批准部署。",
+        "evidence_paths": [
+          "docs/reviews/ISSUE-009-PROPOSAL-FINAL-REVIEW.md",
+          "docs/design/ISSUE-009-MIGRATION-PROPOSAL.md",
+          "tests/test_zcode_migration_proposal.py",
+          "docs/evidence/issue-009/rehearsal-result.json"
+        ]
+      },
+      {
+        "issue_key": "C001",
+        "target_state": "open",
+        "scope": "原始工单逐项验收；offline-development授权与live/release门禁分离",
+        "acceptance": [
+          {
+            "criterion": "仅针对Codex宿主的mb-dispatch与mb-dispatch-any，分别登记真实加载路径、调用入口、链接/junction/共享目录关系、文件hash与观测时点；native/generic为另一维度。不得凭.agents路径或名称推断宿主。",
+            "status": "pending",
+            "basis": "Codex目录仅骨架，未提供真实loader/entry/link/hash/time归属清单。"
+          },
+          {
+            "criterion": "只读非秘密证据，不访问秘密或修改在用技能、配置、任务、会话、进程；无法安全确认的事实标pending，归属未明阻断修改。",
+            "status": "pending",
+            "basis": "尚未开展独立Codex只读盘点；未以ZCode证据替代。"
+          },
+          {
+            "criterion": "分别确认Codex与ZCode文件是否共享，输出平台归属清单与隔离前置条件；不得把历史56来源直接复制为Codex版本。允许得出无共享或证据不足结论，不推断已有缺陷。",
+            "status": "pending",
+            "basis": "共享关系与隔离前置条件仍未证实。"
+          }
+        ],
+        "blockers": [
+          "C001未实施；等待独立Codex来源归属盘点，不能从ZCode推断。"
+        ],
+        "later_gates": "真实ZCode loading/discovery、ZCode-only安装目标、macOS实机、release/promotion/live执行仍未验收；本次关闭仅确认该票原始离线行为验收，不批准部署。",
+        "evidence_paths": [
+          "platforms/codex/catalog.json"
+        ]
+      },
+      {
+        "issue_key": "C002",
+        "target_state": "open",
+        "scope": "原始工单逐项验收；offline-development授权与live/release门禁分离",
+        "acceptance": [
+          {
+            "criterion": "由独立Agent以前置Codex已归属清单及精确hash作为审查范围，绑定C001 evidence digest、commit和观察时间；逐项引用Codex实际证据，不能把ZCode问题清单当Codex事实，也不能补写未证实事实。归属不足保持blocked/pending。",
+            "status": "pending",
+            "basis": "依赖C001已归属清单与digest/commit/time尚不存在。"
+          },
+          {
+            "criterion": "独立只读审查技能发现、路由、权限、共享边界及版本行为；不执行安装、修复、升级或修改运行态，动态必要证据缺失如实标注。",
+            "status": "pending",
+            "basis": "Codex独立只读审查未开展。"
+          },
+          {
+            "criterion": "输出可复核发现、严重性、证据位置和未证实项；允许零发现，禁止为对齐ZCode而制造缺陷；审查绑定source hash及平台。",
+            "status": "pending",
+            "basis": "没有绑定Codex source hash的发现报告，不能继承ZCode发现。"
+          }
+        ],
+        "blockers": [
+          "依赖C001，先有独立归属证据再做C002审查。"
+        ],
+        "later_gates": "真实ZCode loading/discovery、ZCode-only安装目标、macOS实机、release/promotion/live执行仍未验收；本次关闭仅确认该票原始离线行为验收，不批准部署。",
+        "evidence_paths": [
+          "platforms/codex/catalog.json",
+          "governance/platform-plan.json"
+        ]
+      },
+      {
+        "issue_key": "C003",
+        "target_state": "open",
+        "scope": "原始工单逐项验收；offline-development授权与live/release门禁分离",
+        "acceptance": [
+          {
+            "criterion": "仅依据已接受的Codex盘点和独立审查证据编制改进规划、优先级、验收及风险；未证实缺陷不得列为确定性修复项。不实施修复、不自行新增执行工单，工单仍由唯一owner维护。",
+            "status": "pending",
+            "basis": "依赖C002接受证据，当前尚无可据以制定的独立Codex改进方案。"
+          },
+          {
+            "criterion": "明确Codex独立版本、发布包、安装目标、验收与回滚边界，native/generic分列；不得通过Codex更新自动覆盖ZCode，反向亦同。",
+            "status": "pending",
+            "basis": "仅有治理骨架，未完成基于Codex证据的版本/包/安装/验收/回滚规划。"
+          },
+          {
+            "criterion": "共享内容必须两平台兼容性证据、固定共享版本及各自验收，不能自动继承另一平台晋级。共享目录未隔离、真实加载路径/hash未证实时阻断实施；后续实施需用户另行授权。",
+            "status": "pending",
+            "basis": "共享兼容性、固定版本与独立验收仍待证据，不授权实施。"
+          }
+        ],
+        "blockers": [
+          "依赖C002（其依赖C001）；未实施，不自行创建修复或发布。"
+        ],
+        "later_gates": "真实ZCode loading/discovery、ZCode-only安装目标、macOS实机、release/promotion/live执行仍未验收；本次关闭仅确认该票原始离线行为验收，不批准部署。",
+        "evidence_paths": [
+          "platforms/codex/catalog.json",
+          "governance/platform-plan.json"
+        ]
+      }
+    ]
+  },
+  "remote_readback": {
+    "001": {
+      "number": 1,
+      "state": "open",
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/1",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/1#issuecomment-25564",
+      "event_seq": 9,
+      "eventhash": "f337eb6d4758d1b17733c611e56afe9cc77d962a3835b225c6ce8142ccbdf1be",
+      "note_sha256": "02cb7b47976974497dd95de0e2ba6ae7f01d1c89eea79624b7ef8573c6cbca97",
+      "old_body_comments_preserved": true
+    },
+    "002": {
+      "number": 2,
+      "state": "open",
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/2",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/2#issuecomment-25565",
+      "event_seq": 4,
+      "eventhash": "8bb3acc7a26af3b936b81142da4a978c7dc661a80a1cffb9ec4be985a937d11c",
+      "note_sha256": "17cac1106ba280238ff02777bafd0f9ea9184798bcbf26b4a0087354b9d80e67",
+      "old_body_comments_preserved": true
+    },
+    "003": {
+      "number": 3,
+      "state": "closed",
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/3",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/3#issuecomment-25566",
+      "event_seq": 4,
+      "eventhash": "744f5eaf5336220cfeb46d7d8a53b062ca15edc892da0b517c7737a96e251b15",
+      "note_sha256": "a739110ba562bb7af3c8a20accf274616ee263a56888a712366bffd3544a7d7e",
+      "old_body_comments_preserved": true
+    },
+    "004": {
+      "number": 4,
+      "state": "closed",
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/4",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/4#issuecomment-25568",
+      "event_seq": 4,
+      "eventhash": "770a6c28e0c83c9f73cb65ae72e93eb0417b9870bd4caaeaea7698e885ec2627",
+      "note_sha256": "3781f84f410a7a08bad818063e27bf1792d48332419d4571eb23678e58067a30",
+      "old_body_comments_preserved": true
+    },
+    "005": {
+      "number": 5,
+      "state": "open",
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/5",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/5#issuecomment-25570",
+      "event_seq": 4,
+      "eventhash": "7c56d01de764d9741f3874c6cf4d41ad0eeb3d6932d099ad0c8aa0b111d069bb",
+      "note_sha256": "c588ab9eec9625f5ee8fccb70e04d022e7aa4b07f3d6eb830f80e16eb11d2c17",
+      "old_body_comments_preserved": true
+    },
+    "006": {
+      "number": 6,
+      "state": "closed",
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/6",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/6#issuecomment-25571",
+      "event_seq": 4,
+      "eventhash": "d6e1c448f0225e1d54f9b678c2cd5f60c9c1e4bdbe5742002c20fc351f211108",
+      "note_sha256": "d1e2eeb5dfa30c988dd5e1594969c2b1421b5221b12fa05e2b845d6f85c38c5d",
+      "old_body_comments_preserved": true
+    },
+    "007": {
+      "number": 7,
+      "state": "open",
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/7",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/7#issuecomment-25573",
+      "event_seq": 4,
+      "eventhash": "c3f8559a00c2e4ee499123317606dbb5263c9c41322575b4e26159dadf9e60bf",
+      "note_sha256": "0b4fdf9d8fb65ce694fecb882f43b54be51561ec360f4cf21defe52171929d6c",
+      "old_body_comments_preserved": true
+    },
+    "008": {
+      "number": 8,
+      "state": "open",
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/8",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/8#issuecomment-25574",
+      "event_seq": 4,
+      "eventhash": "1bad0c9c472dfd470190ce806067bd938ebd119942fc3be50b9ad5a5a47a2e60",
+      "note_sha256": "7c7c7605ddfa8fd257c6665b89b892a3e466af10decf65c3bee6e55ac57761de",
+      "old_body_comments_preserved": true
+    },
+    "009": {
+      "number": 9,
+      "state": "open",
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/9",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/9#issuecomment-25575",
+      "event_seq": 4,
+      "eventhash": "27fc93e9b483fc5271ec8df99531d4591e4f41eab9098c612bfd62b560a48588",
+      "note_sha256": "35b348f8c6811e0288eb4d50c691698961af463315fdf04ee37b6d129aaf6fb9",
+      "old_body_comments_preserved": true
+    },
+    "C001": {
+      "number": 10,
+      "state": "open",
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/10",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/10#issuecomment-25576",
+      "event_seq": 2,
+      "eventhash": "0f01d673e31d3fb4b56691a78bab43b9f70c907e510e9bce2db15a18f09ffeb5",
+      "note_sha256": "f0f304b73034c558be987f8ca039f6ed7d576581d681a3beabfec13dfd9390fa",
+      "old_body_comments_preserved": true
+    },
+    "C002": {
+      "number": 11,
+      "state": "open",
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/11",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/11#issuecomment-25577",
+      "event_seq": 2,
+      "eventhash": "394df37c0ca9bfd77317a72d277316e0461a7769028fc1ecc8cc4a1592e7a4d9",
+      "note_sha256": "bdf5b82342ad98830c2ba4e4ee927e39ebe497e7075a316493de40d2de2ebc10",
+      "old_body_comments_preserved": true
+    },
+    "C003": {
+      "number": 12,
+      "state": "open",
+      "url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/12",
+      "event_url": "http://192.168.3.2:8418/tianshuai/mb-dispatch-maintenance/issues/12#issuecomment-25578",
+      "event_seq": 2,
+      "eventhash": "5c9184bbbaa1f5859138dd3244785bf8e5e07bbcf81a3df9107f199719d201a9",
+      "note_sha256": "85b2703ed5a20a22de04d470d56d62d675563691506ad6684a2e6f8bf8ae59bd",
+      "old_body_comments_preserved": true
+    }
+  }
+}

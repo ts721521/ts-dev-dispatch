@@ -224,6 +224,35 @@ def validate_platform_binding(value, platform, expected_label, expected_label_id
     assert "variant_scope: `native`, `generic`" in value["body"], "variant dimension missing"
 
 
+def expected_issue_state(events, acceptance):
+    """Remote owner events authorize issue state; initialization is not permanent."""
+    state = "open"
+    for entry in events:
+        if entry.get("action") != "issue-status-audited":
+            continue
+        payload = entry["payload"]
+        assert payload["target_state"] in {"open", "closed"}
+        assert payload["audit_id"] and payload["evidence_commit"] and payload["acceptance"]
+        assert payload["release_acceptance"] == "blocked"
+        assert payload["deployment_allowed"] is False
+        assert payload["execution_allowed"] is False
+        assert [item["criterion"] for item in payload["acceptance"]] == acceptance, "acceptance coverage differs from the immutable definition"
+        assert all(item["status"] in {"pass", "pending"} and item["basis"] for item in payload["acceptance"])
+        if payload["target_state"] == "closed":
+            assert not payload["blockers"], "unresolved blockers cannot close an issue"
+            assert all(item["status"] == "pass" for item in payload["acceptance"]), "incomplete acceptance cannot close an issue"
+        else:
+            assert payload["blockers"], "open audit must explain the remaining work"
+        state = payload["target_state"]
+    return state
+
+
+def creation_events(body):
+    events = parse_events(body)
+    assert len(events) == 1 and events[0]["action"] == "issue-created", "later events must be appended as comments"
+    return events
+
+
 def verify(api):
     repo = checked_repo(api)
     assert repo, "repository missing"
@@ -245,7 +274,7 @@ def verify(api):
     for definition in definitions["tickets"]:
         mapped = index["issues"][definition["id"]]
         value = api.call("GET", api.repo_path + "/issues/" + str(mapped["number"]))
-        assert value["html_url"] == mapped["url"] and value["state"] == "open"
+        assert value["html_url"] == mapped["url"]
         assert value["title"] == "[" + definition["id"] + "] " + definition["title"]
         assert value["milestone"]["id"] == index["milestones"][definition["milestone"]]["id"]
         if platform_plan:
@@ -258,7 +287,7 @@ def verify(api):
             assert required in value["body"], "fixed issue governance text missing"
         dependency_text = ", ".join("[" + key + "]" for key in definition["depends_on"]) or "无"
         assert "## 前置依赖\n\n" + dependency_text in value["body"]
-        events = parse_events(value["body"])
+        events = creation_events(value["body"])
         comments = api.call("GET", api.repo_path + "/issues/" + str(mapped["number"]) + "/comments")
         for comment in comments:
             parsed = parse_events(comment["body"])
@@ -270,6 +299,7 @@ def verify(api):
                 assert hashlib.sha256(prefix[:-2].encode()).hexdigest() == parsed[0]["payload"]["note_sha256"], "note text changed"
             events.extend(parsed)
         validate_events(events, owner["owner_thread_id"], api.actor, owner["predecessor_thread_id"])
+        assert value["state"] == expected_issue_state(events, definition["acceptance"]), "issue state differs from owner acceptance events"
         assert all(e["issue_key"] == definition["id"] for e in events), "cross-issue event"
         assert value["user"]["login"] == api.actor, "issue creator mismatch"
         assert events[0]["payload"]["definition_sha256"] == digest(definition)
@@ -283,7 +313,7 @@ def verify(api):
             assert approval["payload"]["scope_body_sha256"] == scope_body_digest(value["body"]), "authorized scope body drift"
             assert approval["action"] == ("user-dual-platform-approved" if definition["id"].isdigit() else "issue-created")
     assert all(m["state"] == "open" for m in milestones)
-    print(json.dumps({"verified": True, "issues": len(issues), "milestones": len(milestones), "all_open": True, "private": repo["private"], "default_branch": repo["default_branch"], "event_chains": len(issues), "platform_isolation": bool(platform_plan)}))
+    print(json.dumps({"verified": True, "issues": len(issues), "milestones": len(milestones), "all_open": all(i["state"] == "open" for i in issues), "open_issues": sorted(i["number"] for i in issues if i["state"] == "open"), "closed_issues": sorted(i["number"] for i in issues if i["state"] == "closed"), "private": repo["private"], "default_branch": repo["default_branch"], "event_chains": len(issues), "platform_isolation": bool(platform_plan)}))
 
 
 def append_note(api, key, note_path):
@@ -337,8 +367,30 @@ def selftest():
         raise AssertionError("platform isolation violation accepted")
     assert scope_body_digest(body) == scope_body_digest(body + '\n\n<!-- maintenance-event\n{}\n-->')
     assert scope_body_digest(body) != scope_body_digest(body.replace("zcode", "codex"))
+    criteria = ["first criterion", "second criterion"]
+    assert expected_issue_state([], criteria) == "open"
+    payload = {"audit_id": "test", "evidence_commit": "test-commit", "target_state": "closed", "acceptance": [{"criterion": criterion, "status": "pass", "basis": "test evidence"} for criterion in criteria], "release_acceptance": "blocked", "deployment_allowed": False, "execution_allowed": False, "blockers": []}
+    accepted = {"action": "issue-status-audited", "payload": payload}
+    assert expected_issue_state([accepted], criteria) == "closed"
+    reopened = {"action": "issue-status-audited", "payload": {**payload, "target_state": "open", "blockers": ["new evidence gap"]}}
+    assert expected_issue_state([accepted, reopened], criteria) == "open"
+    for replacement in [{"acceptance": [{**item, "status": "pending"} for item in payload["acceptance"]]}, {"acceptance": payload["acceptance"][:1]}, {"acceptance": payload["acceptance"][:1] * 2}, {"acceptance": [{**item, "criterion": "arbitrary"} for item in payload["acceptance"]]}, {"blockers": ["unresolved"]}, {"release_acceptance": "passed"}, {"deployment_allowed": True}, {"execution_allowed": True}, {"target_state": "open", "blockers": []}]:
+        try:
+            expected_issue_state([{**accepted, "payload": {**payload, **replacement}}], criteria)
+        except AssertionError:
+            continue
+        raise AssertionError("invalid status acceptance was accepted")
+    creation = '<!-- maintenance-event\n{"action":"issue-created"}\n-->'
+    assert len(creation_events(creation)) == 1
+    try:
+        creation_events(creation + '\n<!-- maintenance-event\n{"action":"issue-status-audited"}\n-->')
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("body status event was accepted")
     print("PASS: valid event accepted; sequence/hash/provenance/actor tampering rejected")
     print("PASS: six platform-label/scope violations rejected; visible scope hash is bound independently of creation events")
+    print("PASS: owner-audited close/reopen states validated; incomplete closure and live/release promotion rejected")
 
 
 def main():
