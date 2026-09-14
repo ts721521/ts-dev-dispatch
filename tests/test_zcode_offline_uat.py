@@ -19,7 +19,7 @@ uat = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 sys.modules[SPEC.name] = uat
 SPEC.loader.exec_module(uat)
-INPUT = ROOT / "docs/evidence/issue-008/input-82c477a.json"
+INPUT = ROOT / "docs/evidence/issue-008/input-a21c493.json"
 
 
 def request_copy(root: Path, mutate=None) -> Path:
@@ -67,11 +67,11 @@ class OfflineUatTests(unittest.TestCase):
         self.assertFalse(result["deployment_allowed"])
         self.assertEqual(
             result["bindings"]["candidate_source_commit"],
-            "82c477adf5203e8ba595107ac0d29be9ff8adadb",
+            "a21c49317f8cf751efed1ce81b1f1c139b933442",
         )
         self.assertEqual(
             result["bindings"]["shared_core_tree_sha256"],
-            "8a45e7b970fbfe945648a759f8602d1e5a4f85b1c9abdb8acc858efe28c17e21",
+            "44108600b22f9584a057bf89ab360097db0778d3f474066dbd013da775723144",
         )
 
     def test_binding_mismatch_is_prerequisite_blocked_without_passed_gates(
@@ -334,7 +334,7 @@ class OfflineUatTests(unittest.TestCase):
                 mock.patch.object(
                     uat,
                     "_git_head",
-                    return_value="82c477adf5203e8ba595107ac0d29be9ff8adadb",
+                    return_value="a21c49317f8cf751efed1ce81b1f1c139b933442",
                 ),
                 self.assertRaises(uat.UatError),
             ):
