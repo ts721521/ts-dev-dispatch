@@ -17,6 +17,10 @@ EXPECTED_CANDIDATE_COMMIT = {
     "status": "bound",
     "value": "918b05d51bf14c369bf6b23c22312bf6f81c399d",
 }
+EXPECTED_RELEASE_BINDING_COMMIT = {
+    "status": "bound",
+    "value": "c78daad518b1fb0911f95503111d67aa1df1191c",
+}
 CANONICAL_ZIP = canonical_zip(ROOT)
 SPEC = importlib.util.spec_from_file_location(
     "versioned_zcode_builder", ROOT / "tools/build_zcode_candidates.py"
@@ -255,11 +259,17 @@ class VersionedZCodeBuildTests(unittest.TestCase):
         checked = ROOT / "platforms/zcode/releases/0.2.0-dev.1"
         manifest = json.loads((checked / "release-manifest.json").read_text("utf-8"))
         self.assertEqual(manifest["version"], "0.2.0-dev.1")
+        self.assertEqual(
+            manifest["binding_commit"], EXPECTED_RELEASE_BINDING_COMMIT
+        )
         self.assertFalse(manifest["deployment_allowed"])
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary).resolve()
             rebuilt = release_builder.build(
-                ROOT, version="0.2.0-dev.1", output_root=output
+                ROOT,
+                version="0.2.0-dev.1",
+                output_root=output,
+                binding_commit=EXPECTED_RELEASE_BINDING_COMMIT["value"],
             )
             self.assertEqual(manifest, rebuilt)
             for variant in ("native", "generic"):

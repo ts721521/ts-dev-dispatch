@@ -99,6 +99,16 @@ def _package_source_commit(candidate_commit: object) -> str:
     raise ReleaseBuildError("candidate source commit invalid")
 
 
+def _binding_commit(value: str | None) -> dict[str, str]:
+    if value is None:
+        return {"status": "pending", "value": "UNCOMMITTED"}
+    if len(value) != 40 or any(
+        character not in "0123456789abcdef" for character in value
+    ):
+        raise ReleaseBuildError("release binding commit invalid")
+    return {"status": "bound", "value": value}
+
+
 def _archive(
     root: Path,
     target: Path,
@@ -127,7 +137,11 @@ def _archive(
 
 
 def build(
-    repo: Path, *, version: str, output_root: Path | None = None
+    repo: Path,
+    *,
+    version: str,
+    output_root: Path | None = None,
+    binding_commit: str | None = None,
 ) -> dict[str, Any]:
     if not version or any(
         char not in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._+-"
@@ -200,7 +214,7 @@ def build(
             "target_operating_system": "windows",
             "version": version,
             "candidate_commit": candidate_commit,
-            "binding_commit": {"status": "pending", "value": "UNCOMMITTED"},
+            "binding_commit": _binding_commit(binding_commit),
             "release_tag": f"zcode-v{version}",
             "shared_core": {
                 "version": shared["version"],
@@ -232,10 +246,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-root", required=True, type=Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--output-root", type=Path)
+    parser.add_argument("--binding-commit")
     args = parser.parse_args(argv)
     try:
         result = build(
-            args.repo_root, version=args.version, output_root=args.output_root
+            args.repo_root,
+            version=args.version,
+            output_root=args.output_root,
+            binding_commit=args.binding_commit,
         )
     except (OSError, ValueError, ReleaseBuildError):
         print("zcode release build invalid")
