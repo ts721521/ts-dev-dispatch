@@ -345,7 +345,13 @@ def _load(repo: Path, config_path: Path, canonical_zip: Path) -> dict[str, Any]:
         "file_count": 56,
     }:
         raise BuildError
-    if config.get("candidate_commit") != {"status": "pending", "value": "UNCOMMITTED"}:
+    candidate_commit = config.get("candidate_commit")
+    if (
+        not isinstance(candidate_commit, dict)
+        or set(candidate_commit) != {"status", "value"}
+        or candidate_commit.get("status") != "bound"
+        or re.fullmatch(r"[0-9a-f]{40}", candidate_commit.get("value", "")) is None
+    ):
         raise BuildError
     trees = config.get("baseline_trees")
     if not isinstance(trees, dict) or set(trees) != set(HASHES):

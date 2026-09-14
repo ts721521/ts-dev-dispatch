@@ -36,7 +36,7 @@ class CandidateIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary)
             builder.build(ROOT, output, CANONICAL_ZIP)
-            for skill, count in (("mb-dispatch", 18), ("mb-dispatch-any", 23)):
+            for skill, count in (("mb-dispatch", 18), ("mb-dispatch-any", 24)):
                 fresh = output / skill / "candidates/0.2.0-dev.0"
                 checked = ROOT / "platforms/zcode" / skill / "candidates/0.2.0-dev.0"
                 self.assertEqual(snapshot(fresh), snapshot(checked))
@@ -46,7 +46,13 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertEqual(manifest["blocking_placeholder_count"], 0)
                 self.assertTrue(manifest["candidate_clean"])
                 self.assertFalse(manifest["deployment_allowed"])
-                self.assertEqual(manifest["candidate_commit"]["status"], "pending")
+                self.assertEqual(
+                    manifest["candidate_commit"],
+                    {
+                        "status": "bound",
+                        "value": "f28f37ebf78b68ee842630a307987198c263712e",
+                    },
+                )
                 self.assertTrue(provenance["audit"]["status"].startswith("pass"))
                 self.assertFalse(
                     any(
