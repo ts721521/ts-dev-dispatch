@@ -49,16 +49,15 @@ def candidate_bytecode_dirs(repository: Path) -> list[Path]:
 
 class OfflineUatTests(unittest.TestCase):
     def test_exact_candidate_run_passes_nine_gates_but_blocks_release(self) -> None:
-        evidence = ROOT / "docs/evidence/issue-008"
         self.assertEqual(candidate_bytecode_dirs(ROOT), [])
-        snapshots_before = set(Path(tempfile.gettempdir()).glob("zcode-uat-snapshot-*"))
-        with tempfile.TemporaryDirectory(dir=evidence) as temporary:
+        with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            result = uat.run(request_copy(directory), directory / "result.json")
-        self.assertEqual(
-            set(Path(tempfile.gettempdir()).glob("zcode-uat-snapshot-*")),
-            snapshots_before,
-        )
+            output = ROOT / f".zcode-uat-test-{uuid.uuid4()}.json"
+            self.assertFalse(output.exists())
+            with mock.patch.object(uat, "_write_json") as write_json:
+                result = uat.run(request_copy(directory), output)
+            write_json.assert_called_once_with(output, result)
+            self.assertFalse(output.exists())
         self.assertEqual(candidate_bytecode_dirs(ROOT), [])
         self.assertEqual(result["status"], "passed")
         self.assertEqual([item["name"] for item in result["gates"]], list(uat.GATES))
@@ -74,11 +73,38 @@ class OfflineUatTests(unittest.TestCase):
             "44108600b22f9584a057bf89ab360097db0778d3f474066dbd013da775723144",
         )
 
+    def test_snapshot_workspace_is_run_scoped_short_and_concurrency_safe(self) -> None:
+        temp_root = Path(tempfile.gettempdir()).resolve()
+        self.assertEqual(uat.SCRATCH_ROOT, temp_root)
+        with tempfile.TemporaryDirectory(
+            prefix="zcode-uat-snapshot-foreign-", dir=temp_root
+        ) as foreign_temporary:
+            foreign = Path(foreign_temporary).resolve()
+            marker = foreign / "owned-by-other-run"
+            marker.write_text("keep", encoding="utf-8")
+            with uat._snapshot_workspace() as first_snapshot:
+                first = first_snapshot.parent
+                self.assertEqual(first.parent, temp_root)
+                self.assertNotEqual(first, foreign)
+                self.assertFalse(first.is_relative_to(ROOT.resolve()))
+                first_snapshot.mkdir()
+                with uat._snapshot_workspace() as second_snapshot:
+                    second = second_snapshot.parent
+                    self.assertNotEqual(second, first)
+                    second_snapshot.mkdir()
+                    self.assertTrue(first.exists())
+                    self.assertTrue(foreign.exists())
+                self.assertFalse(second.exists())
+                self.assertTrue(first.exists())
+                self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+            self.assertFalse(first.exists())
+            self.assertTrue(foreign.exists())
+            self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+
     def test_binding_mismatch_is_prerequisite_blocked_without_passed_gates(
         self,
     ) -> None:
-        evidence = ROOT / "docs/evidence/issue-008"
-        with tempfile.TemporaryDirectory(dir=evidence) as temporary:
+        with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             request = request_copy(
                 directory,
@@ -86,7 +112,12 @@ class OfflineUatTests(unittest.TestCase):
                     manifest_sha256="0" * 64
                 ),
             )
-            result = uat.run(request, directory / "result.json")
+            output = ROOT / f".zcode-uat-test-{uuid.uuid4()}.json"
+            self.assertFalse(output.exists())
+            with mock.patch.object(uat, "_write_json") as write_json:
+                result = uat.run(request, output)
+            write_json.assert_called_once_with(output, result)
+            self.assertFalse(output.exists())
         self.assertEqual(
             (result["status"], result["gates"], result["bindings"]), ("blocked", [], {})
         )

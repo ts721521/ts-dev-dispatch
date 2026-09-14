@@ -20,6 +20,7 @@ import time
 import unicodedata
 import uuid
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -99,10 +100,16 @@ CORE_MODULES = (
     "provider_routing.py",
     "state.py",
 )
+SCRATCH_ROOT = Path(tempfile.gettempdir()).resolve()
 
 
 class UatError(ValueError):
     """A fixed fail-closed UAT error."""
+
+
+def _temporary_directory(prefix: str):
+    """Create run-scoped scratch space under the short system temp root."""
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=SCRATCH_ROOT)
 
 
 class SafeParser(argparse.ArgumentParser):
@@ -737,7 +744,7 @@ def _driver_unit(repository: Path) -> dict[str, Any]:
         pool.service_tier,
     )
     with (
-        tempfile.TemporaryDirectory(prefix="zcode-uat-state-") as temporary,
+        _temporary_directory("zcode-uat-state-") as temporary,
         state.StateStore.create(Path(temporary), namespace) as store,
     ):
         with store.transaction() as transaction:
@@ -818,7 +825,7 @@ def _driver_selftest(repository: Path) -> dict[str, Any]:
         router = _load_file("anyinit", generic / "router-source/anyinit.py")
         if mode.normalize("flash-everything") != "flash-everything":
             raise UatError("generic selftest failed")
-        with tempfile.TemporaryDirectory(prefix="zcode-uat-router-state-") as temporary:
+        with _temporary_directory("zcode-uat-router-state-") as temporary:
             state_root = Path(temporary)
             state_before = _inventory(state_root)
             with mock.patch.object(router, "install", wraps=router.install) as install:
@@ -913,9 +920,7 @@ def _driver_discovery(repository: Path) -> dict[str, Any]:
     results = {}
     for variant in ("native", "generic"):
         candidate, _ = _paths(repository, variant)
-        with tempfile.TemporaryDirectory(
-            prefix="zcode-uat-discovery-manifest-"
-        ) as temporary:
+        with _temporary_directory("zcode-uat-discovery-manifest-") as temporary:
             source = Path(temporary) / "source"
             source.mkdir()
             (source / "marker.txt").write_text("zcode", encoding="utf-8")
@@ -975,7 +980,7 @@ def _driver_faults(repository: Path) -> dict[str, Any]:
     outcomes: dict[str, str] = {}
     if os.name == "nt":
         windows = importlib.import_module("mb_dispatch_core._activation_windows")
-        with tempfile.TemporaryDirectory(prefix="zcode-uat-pointer-") as temporary:
+        with _temporary_directory("zcode-uat-pointer-") as temporary:
             root = Path(temporary)
             source = root / "new"
             target = root / "current"
@@ -1004,7 +1009,7 @@ def _driver_faults(repository: Path) -> dict[str, Any]:
         "https://example.com/owner/repo", platform="zcode"
     )
     namespace = identity.derive_consumer_namespaces(site, "state-v1")["state"]
-    with tempfile.TemporaryDirectory(prefix="zcode-uat-ledger-") as temporary:
+    with _temporary_directory("zcode-uat-ledger-") as temporary:
         root = Path(temporary)
         with (
             state.StateStore.create(root, namespace, retry_attempts=1) as first,
@@ -1087,7 +1092,7 @@ def _driver_faults(repository: Path) -> dict[str, Any]:
         raise UatError("malicious package path accepted")
 
     generic, _ = _paths(repository, "generic")
-    with tempfile.TemporaryDirectory(prefix="zcode-uat-fault-manifest-") as temporary:
+    with _temporary_directory("zcode-uat-fault-manifest-") as temporary:
         source = Path(temporary) / "source"
         source.mkdir()
         (source / "marker.txt").write_text("zcode", encoding="utf-8")
@@ -1212,7 +1217,7 @@ def _run_driver(
     bindings = _expected_worker_bindings(request_bindings)
     if _observed_candidate_bindings(repository) != bindings:
         raise UatError("parent pre-execution candidate binding mismatch")
-    with tempfile.TemporaryDirectory(prefix="zcode-uat-driver-") as temporary:
+    with _temporary_directory("zcode-uat-driver-") as temporary:
         result = Path(temporary) / "result.json"
         command = [
             sys.executable,
@@ -1283,7 +1288,7 @@ def _run_driver(
 
 def _compile_gate(repository: Path) -> dict[str, Any]:
     count = 0
-    with tempfile.TemporaryDirectory(prefix="zcode-uat-pyc-") as temporary:
+    with _temporary_directory("zcode-uat-pyc-") as temporary:
         for variant in ("native", "generic"):
             candidate, _ = _paths(repository, variant)
             for source in candidate.rglob("*.py"):
@@ -1300,7 +1305,7 @@ def _compile_gate(repository: Path) -> dict[str, Any]:
 
 def _package_gate(repository: Path, request: dict[str, Any]) -> dict[str, Any]:
     results = {}
-    with tempfile.TemporaryDirectory(prefix="zcode-uat-archives-") as temporary:
+    with _temporary_directory("zcode-uat-archives-") as temporary:
         for variant in ("native", "generic"):
             candidate, _ = _paths(repository, variant)
             first = _archive(candidate, Path(temporary) / f"{variant}-1.zip")
@@ -1343,6 +1348,19 @@ def _execute_snapshot_gates(
     return gates
 
 
+@contextmanager
+def _snapshot_workspace():
+    """Yield this run's candidate snapshot under the short system temp root."""
+    directory: Path | None = None
+    with _temporary_directory("zcode-uat-snapshot-") as temporary:
+        directory = Path(temporary).resolve()
+        if directory.parent != SCRATCH_ROOT:
+            raise UatError("candidate snapshot root mismatch")
+        yield directory / "repository"
+    if directory.exists():
+        raise UatError("candidate snapshot cleanup failed")
+
+
 def run(
     input_path: Path, output_path: Path, *, repository: Path | None = None
 ) -> dict[str, Any]:
@@ -1371,12 +1389,9 @@ def run(
         }
         _write_json(output, result)
         return result
-    with tempfile.TemporaryDirectory(prefix="zcode-uat-snapshot-") as temporary:
-        snapshot = Path(temporary) / "repository"
+    with _snapshot_workspace() as snapshot:
         _snapshot_candidates(repository, snapshot, request["candidates"])
         gates = _execute_snapshot_gates(snapshot, request, manifest_details)
-    if snapshot.exists():
-        raise UatError("candidate snapshot cleanup failed")
     result = {
         "schema_version": 1,
         "platform": "zcode",
