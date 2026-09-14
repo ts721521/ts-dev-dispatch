@@ -23,6 +23,16 @@ Every work item must have exactly one platform label: `platform:zcode` or `platf
 
 Issues 001–009 and milestones M0–M4 remain unchanged in scope and status. Issue 001 must prove the real ZCode loading paths, invocation entry points, link/shared-directory topology, and hashes of resolved files and record the Codex separation boundary. C001 independently owns detailed Codex attribution; issue 001 evidence does not complete C001. The user authorized issues 002–009 to proceed with offline implementation and testing in explicitly isolated repository candidate and synthetic-rehearsal directories from immutable, hash-pinned observed inputs. This authorization does not permit changes to live ZCode or Codex files, ModelBridge, or remote issue, milestone, release, or promotion state.
 
+## Cursor track (orthogonal)
+
+User-authorized addition: Cursor IDE Agent skills may live under
+`platforms/cursor/` with label `platform:cursor` when work is tracked. The first
+skill is **`cteam`**. It is **not** an `mb-dispatch` or `mb-dispatch-any`
+variant, does not inherit ZCode 001–009 or Codex C001–C003 acceptance, and must
+not share install/release paths with those platforms. Conceptual reuse of
+dispatch ideas (flash/strong lanes, dry_route preview, evidence gates) is
+documentation affinity only.
+
 ## Codex track
 
 The initial Codex plan contains no source change, installer, activation, or release:

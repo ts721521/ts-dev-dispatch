@@ -15,6 +15,7 @@ The private Gitea repository and its governance baseline now exist. All nine ZCo
 - [Skill catalog and acquisition rules](docs/CATALOG.md)
 - [Platform and style scope](docs/SCOPE.md)
 - [Platform registry and variant skeletons](platforms/README.md)
+- [Cursor platform / `cteam` skill](platforms/cursor/README.md) (Cursor-only; not mb-dispatch)
 - [Captured source evidence](sources/README.md)
 - [Frozen baseline and trust boundary](docs/BASELINE.md)
 - [Approved maintenance plan](docs/PLAN.md)

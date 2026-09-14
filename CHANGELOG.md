@@ -4,6 +4,12 @@ All notable changes follow this file. Versions follow Semantic Versioning; pre-1
 
 ## [Unreleased]
 
+### Added
+
+- Cursor host platform skeleton at `platforms/cursor/` with skill **`cteam`**
+  (Cursor Agent team orchestrator). Explicitly separate from ZCode/Codex
+  `mb-dispatch` tracks; conceptual affinity only (lanes, dry_route, evidence).
+
 - Replaced exclusive owner/task binding with authenticated-AI maintenance of existing issues while preserving immutable acceptance, evidence, event-chain, release, deployment, and live-change gates.
 
 ### Changed
