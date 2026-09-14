@@ -7,7 +7,7 @@ on:
 
 jobs:
   portable:
-    runs-on: windows
+    runs-on: ubuntu-latest
     steps:
       - name: Check out the exact PR head
         uses: http://192.168.3.2:8418/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -15,4 +15,4 @@ jobs:
           fetch-depth: 0
           ref: ${{ gitea.event.pull_request.head.sha }}
       - name: Run clean-clone checks
-        run: python tools/portable_ci.py --base origin/main --quiet
+        run: python3 tools/portable_ci.py --base origin/main --quiet

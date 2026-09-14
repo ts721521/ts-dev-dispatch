@@ -17,22 +17,47 @@ CLEAN_CLONE_EXCLUDED_TESTS = frozenset(
         "test_zcode_candidate_build",
         "test_zcode_candidate_discovery",
         "test_zcode_candidate_integration",
+        "test_zcode_migration_proposal",
+        "test_zcode_migration_rehearsal",
+        "test_zcode_migration_rehearsal_faults",
+        "test_zcode_offline_uat",
+        "test_zcode_offline_uat_faults",
+        "test_zcode_release_artifacts",
     }
 )
+PORTABLE_RELEASE_TEST = (
+    "tests.test_zcode_release_artifacts.ZCodeReleaseArtifactTests."
+    "test_tag_contract_names_an_offline_release_and_keeps_live_gates_pending"
+)
+PY310_UNITTEST_BOOTSTRAP = """
+import sys
+import typing
+import unittest
+if not hasattr(typing, "Self"):
+    typing.Self = typing.TypeVar("Self")
+suite = unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
+result = unittest.TextTestRunner(verbosity=2 if len(sys.argv) > 2 else 1).run(suite)
+raise SystemExit(0 if result.wasSuccessful() else 1)
+"""
 
 
 def portable_test_targets() -> list[str]:
-    return [
+    targets = [
         f"tests.{path.stem}"
         for path in sorted((ROOT / "tests").glob("test_*.py"))
         if path.stem not in CLEAN_CLONE_EXCLUDED_TESTS
     ]
+    targets.append(PORTABLE_RELEASE_TEST)
+    return targets
 
 
 def run_tests(verbosity: int = 2) -> bool:
     successful = True
     for name in portable_test_targets():
-        command = [sys.executable, "-B", "-m", "unittest", name]
+        if sys.version_info < (3, 11):
+            command = [sys.executable, "-B", "-c", PY310_UNITTEST_BOOTSTRAP, name]
+        else:
+            command = [sys.executable, "-B", "-m", "unittest", name]
         if verbosity > 1:
             command.append("-v")
         result = subprocess.run(command, cwd=ROOT, check=False)
