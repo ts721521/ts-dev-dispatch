@@ -22,6 +22,24 @@ def review_pending(board):
     )
 
 
+def record_heartbeat(store, key, value):
+    _write(store, "heartbeat", key, value)
+
+
+def record_plan(store, key, value):
+    _write(store, "plan", key, value)
+
+
+def _write(store, domain, key, value):
+    if not isinstance(key, str) or not key:
+        raise RuntimeError(ERROR)
+    try:
+        with store.transaction() as transaction:
+            transaction.put(domain, key, value)
+    except Exception as exc:
+        raise RuntimeError(ERROR) from exc
+
+
 def operate(_action, adapter=None):
     if adapter is None:
         raise RuntimeError(ERROR)

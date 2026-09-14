@@ -13,3 +13,13 @@ def read_metrics(store, key):
             return snapshot.get("metrics", key)
     except state.StateError as exc:
         raise RuntimeError(ERROR) from exc
+
+
+def record_metric(store, key, value):
+    if not isinstance(store, state.StateStore) or not isinstance(key, str) or not key:
+        raise TypeError(ERROR)
+    try:
+        with store.transaction() as transaction:
+            transaction.put("metrics", key, value)
+    except state.StateError as exc:
+        raise RuntimeError(ERROR) from exc

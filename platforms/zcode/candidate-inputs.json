@@ -681,13 +681,13 @@
         },
         {
           "path": "project/.zcode/skills/mb-dispatch/scripts/huddata.py",
-          "sha256": "5686c235f4b2d085564e90a7c062aac9430654192d85f5a8be1dfba3eaeb93ae",
-          "size": 1332
+          "sha256": "cff625aab4317b4165216103ec2e0a78cc9e6ed592ee14244ff0bee754b216a7",
+          "size": 1782
         },
         {
           "path": "project/.zcode/skills/mb-dispatch/scripts/patrol.py",
-          "sha256": "ce981b830a93aa5ed0d912a20337ab54c45cabb809021745ebddd0068e751e35",
-          "size": 207
+          "sha256": "ecdc5b16dd29efb06d0015d98cf1779de07cae0d9177920e58f58893608221ec",
+          "size": 823
         },
         {
           "path": "project/.zcode/skills/mb-dispatch/scripts/precheck.py",
@@ -696,8 +696,8 @@
         },
         {
           "path": "project/.zcode/skills/mb-dispatch/scripts/quota_state.py",
-          "sha256": "06c034d7dd33b63e86efd0779b3d48cb048c84f44db758501281b26eb7800e99",
-          "size": 2084
+          "sha256": "fd025cc6af5bb872fbc42db127778cd7b0630a572de9b83d47964d48fd4f6b13",
+          "size": 2640
         },
         {
           "path": "project/.zcode/skills/mb-dispatch/scripts/quota_usage.py",
@@ -706,8 +706,8 @@
         },
         {
           "path": "project/.zcode/skills/mb-dispatch/scripts/rebuild_runs.py",
-          "sha256": "f595f1e33217eda0752ebfa787d13b430211ba775ad278f9619e1237524f8e0a",
-          "size": 197
+          "sha256": "79be29f6d4ea3b81cd801068415875cb7de434657c6c2d94b69d319e0e7bdc09",
+          "size": 652
         },
         {
           "path": "project/.zcode/skills/mb-dispatch/scripts/spawn.py",
@@ -733,6 +733,11 @@
           "path": "payload/bootstrap.py",
           "sha256": "93d383c8968d0ae0b789ee68aa440650abd5d79a3e5dfe5f20821ab53f380a69",
           "size": 475
+        },
+        {
+          "path": "payload/mb-dispatch/SKILL.template.md",
+          "sha256": "a894c7144740bfb2bb85c1d66204c305d25e7b646bdc1a5aae82f83d905f74c2",
+          "size": 1053
         },
         {
           "path": "payload/machine-ops/patrol-gate.cmd",
@@ -781,8 +786,8 @@
         },
         {
           "path": "payload/mb-dispatch/scripts/dispatch_mode.py",
-          "sha256": "e85339d399a7fee37fa84b4987b8d6a03b423d164a0315b5aceb4bbd8a0a4def",
-          "size": 697
+          "sha256": "da0efd4228c7bb6ae3876babace62877490e89f3ecd358b7ff3da8a667a83f1f",
+          "size": 1195
         },
         {
           "path": "payload/mb-dispatch/scripts/gc.py",
@@ -796,13 +801,13 @@
         },
         {
           "path": "payload/mb-dispatch/scripts/huddata.py",
-          "sha256": "48a4fb36414bec271dc0db1d408c86e348037a633ea6bf8136691c8e81b98fc5",
-          "size": 421
+          "sha256": "4989f5c6505239f6e2e9a6ebf1ae1a08d066f0cb566eb8be07f924e2af818501",
+          "size": 767
         },
         {
           "path": "payload/mb-dispatch/scripts/patrol.py",
-          "sha256": "563b025e7ad04b85faddf536a59ec0c050463c1242f8d512fb00ee37edded23c",
-          "size": 741
+          "sha256": "8e778668a111098137eadc82527887f6547d641cc039dfa779996c674fe4f980",
+          "size": 1200
         },
         {
           "path": "payload/mb-dispatch/scripts/precheck.py",
@@ -811,8 +816,8 @@
         },
         {
           "path": "payload/mb-dispatch/scripts/quota_state.py",
-          "sha256": "b6a0bb7494740f7ed2e2e2396cc9a3747b3c037c517197345fd84bd44593dfb9",
-          "size": 612
+          "sha256": "d7221c96236ef0d4b3868669b4d663edb06aa6642a9afab7b62e9fdde853ce22",
+          "size": 1072
         },
         {
           "path": "payload/mb-dispatch/scripts/quota_usage.py",
@@ -821,8 +826,8 @@
         },
         {
           "path": "payload/mb-dispatch/scripts/rebuild_runs.py",
-          "sha256": "da4f2292dd256d420ad6d05c1709cd9285110f5da51aed702f96cb17a2d145ea",
-          "size": 1935
+          "sha256": "c94280779e68aea5df8604b543898508b7cf8bf61eaf19342307f1054905ca12",
+          "size": 2236
         },
         {
           "path": "payload/mb-dispatch/scripts/spawn.py",
@@ -842,8 +847,8 @@
       ],
       "manifest": {
         "path": "overlay-manifest.json",
-        "sha256": "fffd7a95166401982b7b2d1a41a67b2d7209b2d0ce823301254566b3c4bd986d",
-        "size": 4082
+        "sha256": "af42248caaa2eddcbf5f6006a781808c313269209501e82ef8c685321a36877b",
+        "size": 4242
       }
     },
     "shared_core_metadata": "platforms/zcode/overlays/0.2.0-dev.0/_shared/shared-core.json"

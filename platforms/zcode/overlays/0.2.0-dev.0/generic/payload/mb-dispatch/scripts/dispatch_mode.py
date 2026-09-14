@@ -2,6 +2,7 @@
 
 MODES = ("tier", "flash-all", "flash-everything")
 DEFAULT_MODE = "tier"
+MODE_KEY = "generic/dispatch-mode"
 
 
 def normalize(value):
@@ -22,3 +23,20 @@ def mode_at(spawned_at, history):
         if since <= spawned_at:
             eligible.append((since, mode))
     return max(eligible, default=("", DEFAULT_MODE))[1]
+
+
+def load(store):
+    try:
+        with store.snapshot() as snapshot:
+            return snapshot.get("mode", MODE_KEY) or DEFAULT_MODE
+    except Exception as exc:
+        raise RuntimeError("mode failed") from exc
+
+
+def save(store, value):
+    value = normalize(value)
+    try:
+        with store.transaction() as transaction:
+            transaction.put("mode", MODE_KEY, value)
+    except Exception as exc:
+        raise RuntimeError("mode failed") from exc

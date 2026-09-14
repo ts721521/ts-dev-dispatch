@@ -34,12 +34,24 @@ identity = _repo_identity
 routing = _repo_routing
 state = _repo_state
 appserver = None
+dispatch_mode = None
 hud = None
 huddata = None
+patrol = None
 quota_state = None
+rebuild_runs = None
 spawn = None
 
-_NATIVE_MODULE_NAMES = ("appserver", "hud", "huddata", "quota_state", "spawn")
+_NATIVE_MODULE_NAMES = (
+    "appserver",
+    "dispatch_mode",
+    "hud",
+    "huddata",
+    "patrol",
+    "quota_state",
+    "rebuild_runs",
+    "spawn",
+)
 
 
 def _candidate_module_name(name: str) -> bool:
@@ -181,7 +193,8 @@ class NativeCandidateTests(unittest.TestCase):
         self.capabilities = capabilities(self.config, self.ns)
 
     def _load_assembled_candidate(self) -> None:
-        global appserver, hud, huddata, identity, quota_state, routing, spawn, state
+        global appserver, dispatch_mode, hud, huddata, identity
+        global patrol, quota_state, rebuild_runs, routing, spawn, state
 
         saved_modules = {
             name: module
@@ -200,9 +213,12 @@ class NativeCandidateTests(unittest.TestCase):
             state = importlib.import_module("mb_dispatch_core.state")
             routing = importlib.import_module("mb_dispatch_core.provider_routing")
             spawn = importlib.import_module("spawn")
+            dispatch_mode = importlib.import_module("dispatch_mode")
             hud = importlib.import_module("hud")
             huddata = importlib.import_module("huddata")
+            patrol = importlib.import_module("patrol")
             quota_state = importlib.import_module("quota_state")
+            rebuild_runs = importlib.import_module("rebuild_runs")
             appserver = importlib.import_module("appserver")
             active = {
                 name: module
@@ -225,7 +241,8 @@ class NativeCandidateTests(unittest.TestCase):
     def _restore_modules(
         saved_modules: dict[str, object], saved_path: list[str]
     ) -> None:
-        global appserver, hud, huddata, identity, quota_state, routing, spawn, state
+        global appserver, dispatch_mode, hud, huddata, identity
+        global patrol, quota_state, rebuild_runs, routing, spawn, state
 
         for name in tuple(sys.modules):
             if _candidate_module_name(name):
@@ -236,9 +253,12 @@ class NativeCandidateTests(unittest.TestCase):
         routing = _repo_routing
         state = _repo_state
         appserver = None
+        dispatch_mode = None
         hud = None
         huddata = None
+        patrol = None
         quota_state = None
+        rebuild_runs = None
         spawn = None
 
     def stamp_fixture(self) -> Path:
@@ -407,6 +427,44 @@ class NativeCandidateTests(unittest.TestCase):
             transaction.put("runs", "native/run/a", {"status": "running"})
         value = huddata.read_snapshot(self.store, {"runs": ("native/run/a",)})
         self.assertEqual(value["runs"]["native/run/a"], {"status": "running"})
+
+    def test_business_entrypoints_share_all_eight_state_domains(self) -> None:
+        rebuild_runs.persist(self.store, {"7": {"status": "rebuilt"}})
+        quota_state.record_quota(self.store, "native/quota", {"remaining": 2})
+        quota_state.record_breaker(self.store, "native/breaker", {"open": False})
+        dispatch_mode.write_mode(self.store, "patrol")
+        patrol.record_heartbeat(self.store, "native/patrol", {"alive": True})
+        patrol.record_plan(self.store, "native/plan", {"next": "review"})
+        huddata.record_metric(self.store, "native/hud", {"value": 7})
+
+        decision = spawn.execute_route(
+            self.store,
+            self.config,
+            self.capabilities,
+            request(self.config),
+            "native-state-wiring",
+            lambda spec: routing.AttemptResult(
+                True,
+                200,
+                "none",
+                actual(self.config.pools[spec.pool_id]),
+                session_id="session-state-wiring",
+            ),
+            now=NOW,
+        )
+        keys = {
+            "runs": ("native/rebuilt/7",),
+            "quota": ("native/quota",),
+            "cursor": (f"provider-routing-v1/cursor/{decision.resolved.lane}",),
+            "mode": (dispatch_mode.MODE_KEY,),
+            "metrics": ("native/hud",),
+            "breaker": ("native/breaker",),
+            "heartbeat": ("native/patrol",),
+            "plan": ("native/plan",),
+        }
+        snapshot = huddata.read_snapshot(self.store, keys)
+        for domain, domain_keys in keys.items():
+            self.assertIsNotNone(snapshot[domain][domain_keys[0]], domain)
 
     def test_route_delegation_preserves_lanes_fallback_and_dry_run(self) -> None:
         preview = spawn.dry_route(

@@ -131,10 +131,11 @@ class MigrationProposalTests(unittest.TestCase):
                 )
             ),
         )
-        self.assertNotEqual(
-            issue["final_review_sha256"],
-            proposal.file_sha(ROOT / issue["final_review_path"]),
+        committed = proposal._git_blob(
+            ROOT, issue["review_commit"], issue["final_review_path"]
         )
+        working = (ROOT / issue["final_review_path"]).read_bytes()
+        self.assertEqual(committed, working.replace(b"\r\n", b"\n"))
 
     def test_validation_uses_exactly_two_fixed_git_shows_and_one_ancestry_check(self):
         issue = proposal.read_json(ROOT / PLAN / "proposal-bundle.json")["issue_008"]

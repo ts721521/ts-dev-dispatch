@@ -657,6 +657,74 @@ class GenericOverlayTests(unittest.TestCase):
                 self.modules["huddata"].read_metrics(store, "hud"), {"value": 7}
             )
 
+    def test_business_entrypoints_share_all_eight_state_domains(self):
+        config = self.modules["spawn"].load_config(
+            self.adapt.adapt(json.dumps(routing_data()).encode())
+        )
+        namespace = self.namespace()
+        capabilities = self.routing_matrix(config, namespace)
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            self.state.StateStore.create(Path(temporary), namespace) as store,
+        ):
+            self.modules["rebuild_runs"].persist(
+                {"7": {"status": "rebuilt"}}, store=store
+            )
+            self.modules["quota_state"].record_quota(
+                store, "generic/quota", {"remaining": 2}
+            )
+            self.modules["quota_state"].record_breaker(
+                store, "generic/breaker", {"open": False}
+            )
+            self.modules["dispatch_mode"].save(store, "flash-all")
+            self.modules["huddata"].record_metric(
+                store, "generic/hud", {"value": 7}
+            )
+            self.modules["patrol"].record_heartbeat(
+                store, "generic/patrol", {"alive": True}
+            )
+            self.modules["patrol"].record_plan(
+                store, "generic/plan", {"next": "review"}
+            )
+
+            request = self.request(config)
+            spec = self.routing.dry_run(
+                store, config, capabilities, request, now=NOW
+            ).resolved
+            callback = self.modules["appserver"].attempt_callback(
+                spec,
+                config,
+                capabilities,
+                capabilities.host_capabilities,
+                lambda candidate: self.runner_response(candidate),
+                site_key=namespace.site_key,
+                now=NOW,
+            )
+            decision = self.modules["spawn"].route(
+                config,
+                capabilities,
+                request,
+                store=store,
+                run_id="generic-state-wiring",
+                attempt=callback,
+                worktree="t7-state",
+                now=NOW,
+            ).decision
+
+            expected = {
+                "runs": "generic/rebuilt/7",
+                "quota": "generic/quota",
+                "cursor": f"provider-routing-v1/cursor/{decision.resolved.lane}",
+                "mode": self.modules["dispatch_mode"].MODE_KEY,
+                "metrics": "generic/hud",
+                "breaker": "generic/breaker",
+                "heartbeat": "generic/patrol",
+                "plan": "generic/plan",
+            }
+            with store.snapshot() as snapshot:
+                for domain, key in expected.items():
+                    self.assertIsNotNone(snapshot.get(domain, key), domain)
+
     def test_precheck_requires_verified_matrix(self):
         self.assertTrue(
             self.modules["precheck"].require_verified(self.host_matrix(), now=NOW)

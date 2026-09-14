@@ -70,3 +70,21 @@ def normalized_pool_options(
         if value is not None:
             result[canonical] = value
     return MappingProxyType(result)
+
+
+def record_quota(store: object, key: str, value: object) -> None:
+    _record(store, "quota", key, value)
+
+
+def record_breaker(store: object, key: str, value: object) -> None:
+    _record(store, "breaker", key, value)
+
+
+def _record(store: object, domain: str, key: str, value: object) -> None:
+    if not isinstance(key, str) or not key:
+        _fail()
+    try:
+        with store.transaction() as transaction:
+            transaction.put(domain, key, value)
+    except Exception:  # noqa: BLE001 - state details stay behind fixed error
+        _fail()

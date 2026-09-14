@@ -49,7 +49,12 @@ def merge_existing(existing, rebuilt):
     return result
 
 
-def persist(_ledger, adapter=None):
-    if adapter is None:
+def persist(ledger, *, store, prefix="generic/rebuilt"):
+    if not isinstance(ledger, dict) or not isinstance(prefix, str) or not prefix:
         raise RuntimeError(ERROR)
-    return adapter.write(_ledger)
+    try:
+        with store.transaction() as transaction:
+            for run_id, value in sorted(ledger.items()):
+                transaction.put("runs", f"{prefix}/{run_id}", value)
+    except Exception as exc:
+        raise RuntimeError(ERROR) from exc
