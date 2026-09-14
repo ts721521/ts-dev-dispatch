@@ -4,8 +4,8 @@
 读取并校验；本模板不定义第二套 cron 或 cadence。
 
 里程碑状态由 `patrol.run_cycle` 写入当前 site/schema 的 SQLite
-`StateStore` `plan` 域。旧 `_dispatch/plan_status.json` 仅可作为一次性
-只读导入源，导入排空后不得继续写入或与 SQLite 双写。
+`StateStore` `plan` 域。任何旧文件状态只能经受控的一次性只读导入，
+导入排空后不得继续写入或与 SQLite 双写。
 
 ## 阶段与里程碑
 

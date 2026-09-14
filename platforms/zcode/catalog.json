@@ -26,8 +26,8 @@
   ],
   "gate_issue": "001",
   "candidate_commit": {
-    "status": "bound",
-    "value": "208ed1b04b12ceeac1d5438452bf017308a12420"
+    "status": "pending",
+    "value": "UNCOMMITTED"
   },
   "input_bindings": {
     "native_tree_sha256": "3dc2d6a7c6707be967d122370124687c820eda9cba1a907b729c7722a39d2b9f",
@@ -265,8 +265,8 @@
       },
       {
         "path": "payload/templates/overall-plan.md",
-        "sha256": "be16ddb0675b619f883eff834702be3569edc6ca3f92ed4ee5873b04e320f129",
-        "size": 760
+        "sha256": "b5027a561ea87a6db4102a946c74b1c25d70aab581b915faa052991855a4c2cd",
+        "size": 751
       },
       {
         "path": "router-source/anyinit.py",
@@ -282,7 +282,7 @@
     "direct_candidate_edits": "forbidden",
     "generic_manifest": {
       "path": "overlay-manifest.json",
-      "sha256": "163eda9ee8fbf9702a873e6038a437a40c6be82409b04b4d1d3041d3dec64771",
+      "sha256": "31bf994d3ba9e885a28123bc752b729020483fe60f0bb4242063e7d9ccc49023",
       "size": 4550
     }
   },

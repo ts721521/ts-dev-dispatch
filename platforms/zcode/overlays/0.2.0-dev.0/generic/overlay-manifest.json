@@ -100,8 +100,8 @@
       "size": 849
     },
     "payload/templates/overall-plan.md": {
-      "sha256": "be16ddb0675b619f883eff834702be3569edc6ca3f92ed4ee5873b04e320f129",
-      "size": 760
+      "sha256": "b5027a561ea87a6db4102a946c74b1c25d70aab581b915faa052991855a4c2cd",
+      "size": 751
     },
     "router-source/anyinit.py": {
       "sha256": "6016bbddc98b5484009f9dfa126f555d5e9b86ed939a4f8531dd4eb948b81714",
