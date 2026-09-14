@@ -13,6 +13,10 @@ from tools import zcode_deploy
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "platforms/zcode/candidate-inputs-0.2.0-dev.1.json"
+EXPECTED_CANDIDATE_COMMIT = {
+    "status": "bound",
+    "value": "918b05d51bf14c369bf6b23c22312bf6f81c399d",
+}
 CANONICAL_ZIP = canonical_zip(ROOT)
 SPEC = importlib.util.spec_from_file_location(
     "versioned_zcode_builder", ROOT / "tools/build_zcode_candidates.py"
@@ -90,9 +94,7 @@ class VersionedZCodeBuildTests(unittest.TestCase):
     def test_version_specific_config_builds_only_dev1(self):
         config = json.loads(CONFIG.read_text("utf-8"))
         self.assertEqual(config["version"], "0.2.0-dev.1")
-        self.assertEqual(
-            config["candidate_commit"], {"status": "pending", "value": "UNCOMMITTED"}
-        )
+        self.assertEqual(config["candidate_commit"], EXPECTED_CANDIDATE_COMMIT)
         short_root = ROOT if os.name == "nt" else None
         with tempfile.TemporaryDirectory(dir=short_root) as temporary:
             output = Path(temporary).resolve()
@@ -136,10 +138,7 @@ class VersionedZCodeBuildTests(unittest.TestCase):
             self.assertNotIn(
                 "macos_real_machine_validation", result["pending_live_gates"]
             )
-            self.assertEqual(
-                result["candidate_commit"],
-                {"status": "pending", "value": "UNCOMMITTED"},
-            )
+            self.assertEqual(result["candidate_commit"], EXPECTED_CANDIDATE_COMMIT)
             for variant in ("native", "generic"):
                 name = f"mb-dispatch-{variant}-0.2.0-dev.1.zip"
                 self.assertEqual(
