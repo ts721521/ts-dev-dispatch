@@ -12,10 +12,11 @@ the earlier event prefix. Exact acceptance coverage, evidence, event hashes, and
 independent-review requirements remain in force. New scope, issues, milestones,
 release promotion, deployment, and live changes remain separately gated.
 
-This handoff completes repository initialization and dual-platform governance. Stop here: no skill repair,
-candidate implementation, installation, patrol registration, migration, or live
-activation is authorized by this initialization task. Further maintenance proceeds
-in this task when the user continues it, on short `codex/*` branches.
+This handoff now records completion of the repository's twelve maintenance issues.
+The reviewed ZCode native/generic offline candidates, reproducible development
+archives, independent UAT reviews, and controlled migration proposal are present on
+`main`. No installation, patrol registration, live migration, release promotion, or
+live activation was performed or authorized by those issue closures.
 
 ## Platform and style scope
 
@@ -31,18 +32,13 @@ independent dimensions; the current owner operating through Codex is execution
 provenance, not evidence of source ownership. See
 [the normative scope matrix](docs/SCOPE.md) and [platform registry](platforms/README.md).
 
-The historical 56-source set has host attribution `pending`. `.agents` paths,
-matching names, and descriptors do not prove what ZCode loads. In a future
-authorized maintenance turn, issue 001 may use safe read-only, non-secret evidence
-to identify actual ZCode load paths, invocation entry points, links or shared
-directories, and resolved file hashes, and must inventory Codex paths separately.
-It must not modify live skill files, configuration, tasks, sessions, processes, or
-shared paths or read secrets. Facts that cannot be established safely remain
-`pending`; repository initialization does not authorize these live checks.
-Until that succeeds, all downstream skill modification is
-blocked. If any source is shared, platform-specific candidate and deployment
-isolation must exist before editing; never modify a shared file in place or let
-ZCode work affect Codex.
+The historical 56-source set remains capture-time evidence. A later real ZCode
+resolver observation identified the selected user-scoped generic router and the
+ModelBridge project-scoped native descriptor, resolved the generic junction to the
+actual source identity, and classified all eight installed deltas. Codex attribution
+was completed separately in C001–C003. The observation did not read real config,
+logs, sessions, credentials, or a running GUI catalog. Custom roots, macOS behavior,
+deployment isolation, and live activation remain separate release/live gates.
 
 Codex plan: C001 performs current-state and real loading/source-attribution
 inventory; C002 independently reviews C001; C003 produces an evidence-based
@@ -71,6 +67,8 @@ Every ZCode issue has only `platform:zcode`; every Codex issue has only
 - Immutable reference tag: `v0.1.0-dev.0`, matching `VERSION.txt`. This annotated
   development tag marks governance and legacy evidence only; no Gitea release
   entry or stable skill package is created by this initialization.
+- Reviewed offline candidate tag: `zcode-v0.2.0-dev.0`, pointing to the bound
+  development archives. It is not a stable release and keeps deployment blocked.
 
 Codex saved-project enumeration did not contain this checkout. The available
 supported tools have no add-project operation; no internal database or configuration
@@ -88,12 +86,11 @@ separately governed Codex C001–C003 plan and C0–C1 milestones. Current remot
 identifiers and state must be read from Gitea and the owner-maintained governance
 mapping rather than inferred from this historical handoff.
 
-001 has source-freeze evidence, but its difference disposition work remains open.
-It must also prove actual ZCode loading and invocation paths, links/shared paths,
-resolved hashes, and separate Codex attribution before issues 002–009 modify skill
-source. The remote source archive is historical evidence and must not be treated
-as proven ZCode-loaded code until that gate passes.
-002–008 are unimplemented. 009 is solely a future controlled-activation proposal.
+At initialization, 001 still needed source attribution and disposition work,
+002–008 were unimplemented, and 009 was solely a future proposal. Those historical
+conditions are now superseded: all twelve remote issues are closed with exact
+acceptance audits. The ZCode implementation remains an offline candidate and 009
+remains a proposal that was rehearsed only with synthetic state.
 The dependency order is `001 -> (002,004) -> 005 -> (003,006) -> 007 -> 008 -> 009`.
 Do not attach legacy product-dispatch labels or allow an existing patrol to claim
 these tickets. No dispatch runtime or scheduled task is enabled in this checkout.
@@ -132,14 +129,15 @@ overlay: it expands repository scope but leaves all nine ZCode issues unchanged.
   those live inputs. See [timestamped drift evidence](sources/live-drift-observation.json).
   Earlier successful checks describe their own time only. This task did not edit
   those live sources, and did not overwrite or recapture the frozen baseline.
-  Issue 001 must reassess drift before any later candidate work; it remains open.
+  The successor resolver observation and accepted disposition table closed issue
+  001 without rewriting this historical capture.
 - Existing non-secret machine paths, internal addresses and provider identifiers
   may be preserved in this private legacy source archive after classified audit.
   They are not evidence of generic portability. Real credentials, configuration,
   logs, state, caches and raw local backups must not be pushed.
-- Host attribution for the 56 historical source entries remains pending. No current
-  document claims that the frozen paths equal ZCode's real loading paths or that
-  current Codex and ZCode variants are separate or shared; issue 001 must prove it.
+- Host attribution is accepted for the controlled resolver profile and remains
+  bounded by the recorded observation. No document claims that unobserved custom
+  configuration or a running GUI catalog has been inspected.
 - Platform versions, packages, install targets, acceptance, and releases are
   independent. A shared component may be reused only after compatibility is
   verified and its version pinned; it must not auto-update or overwrite either
@@ -169,10 +167,9 @@ not malicious rewriting by an account that controls the entire repository.
 
 Do not run legacy `anyinit ensure`, `patrol`, `spawn`, `bootstrap` or deploy
 commands. Do not read real ZCode config/log/session DB, modify product Git metadata,
-or disable its guard. Repository initialization must not access live ZCode or Codex
-skill files, configuration, tasks, sessions, or processes. Future issue 001 has only
-the bounded read-only evidence allowance described above. Future issue 009 still
-requires the user's现场审核.
+or disable its guard. The completed offline work did not access live ZCode or Codex
+skill files, configuration, tasks, sessions, or processes. Executing the issue 009
+proposal still requires the user's现场审核.
 
 ## Completion evidence
 

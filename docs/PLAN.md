@@ -2,6 +2,8 @@
 
 Status: plan approved by transferred architecture and code review summaries. Isolated offline implementation and testing for ZCode issues 002–009 are authorized; release acceptance, promotion, and live activation are not. See [reviews/PLAN-REVIEW.md](reviews/PLAN-REVIEW.md) and the [offline-development authorization](reviews/OFFLINE-DEVELOPMENT-PROPOSAL.md).
 
+Completion update (2026-09-14): all ZCode issues 001–009 and Codex issues C001–C003 are closed with exact append-only acceptance audits. The checklist below preserves the approved work definition; current status comes from Gitea and `python tools/gitea_governance.py verify`. The reviewed `zcode-v0.2.0-dev.0` artifacts remain development candidates with release acceptance, deployment, promotion, and live execution blocked.
+
 The user-authorized 2026-09-13 [scope correction](SCOPE.md) first narrowed ambiguous platform language to ZCode for the original issues. A later user authorization expanded repository governance to both ZCode and Codex while preserving issues 001–009 as ZCode-only. Neither change claims the earlier reviewers assessed newly discovered host-path evidence, and the original ticket definition hashes remain unchanged.
 
 Permission model: all authenticated AIs with real thread provenance may maintain existing issues. Former owner thread `01a09ac1-5286-77e0-bf98-6e802392de19` and predecessor `01a0530a-57c7-7782-b0f9-ed12254b2b78` are historical event provenance only.
@@ -12,9 +14,9 @@ This reviewed nine-issue plan maintains the ZCode-hosted `mb-dispatch` and `mb-d
 
 Original inputs are read-only evidence. Exact byte-preserving snapshots and the canonical ZIP stay in local-only storage, excluding runtime state, logs, credentials, caches, and reparse points. After equivalent sensitive-data audit and discovery-safe `SKILL.template.md` renaming, source-only freezes of generic ZIP members including its payload, two installed router files, installed-payload overrides `hud.py` and `huddata.py`, and native skill may be tracked in the private repository so both maintenance tracks can be reconstructed elsewhere. The installed package is not duplicated file-for-file: a hash-verified manifest recipe starts from the ZIP, removes the four documents absent from the captured installation, applies the two overrides, and adds the two router files. Copy operations hash the source before and after capture and fail on drift. These freezes remain legacy, non-candidate, and unremediated. The ZIP and native inputs may contain non-secret machine paths, usernames, or vendor identifiers that still require release-time review.
 
-Freeze identity is capture-time identity. The historical snapshot produced during initialization is internally consistent, but the live sources changed afterward and current-live verification exits non-zero. This does not invalidate the historical hashes; it means issue 001 remains open and must record and reconcile the new drift before downstream work uses a current-live equivalence claim.
+Freeze identity is capture-time identity. The historical snapshot produced during initialization is internally consistent, while later live sources may differ. Issue 001 closed after a real resolver observation bound the current controlled-profile sources and all installed-delta dispositions without converting the historical snapshot into a current-live equivalence claim.
 
-The historical 56-source set has host attribution `pending`. Issue 001 must prove the real ZCode loading path, invocation entry point, link/shared-directory topology, and resolved file hashes and record the Codex separation boundary. C001 independently owns detailed Codex attribution; neither platform may borrow the other's result. `.agents` placement or matching skill names are not proof. The offline-development gate permits issues 002–009 to modify only isolated repository candidates derived from immutable, hash-pinned observed inputs. The live-acceptance gate requires actual ZCode loading, independently verified ZCode-only deployment destinations, and required macOS real-machine behavior before release acceptance, promotion, or deployment. No shared or live file may be changed.
+The accepted ZCode resolver observation proves the selected loading paths, scope, junction identity, and source hashes for its controlled profile; C001–C003 independently record the Codex boundary. `.agents` placement or matching skill names alone remain insufficient proof. The offline candidates derive from immutable, hash-pinned observed inputs. The live-acceptance gate still requires independently verified deployment destinations, macOS real-machine behavior, a local fake-provider canary, and explicit authorization before release acceptance, promotion, or deployment. No shared or live file may be changed.
 
 The private Gitea issue tracker is the maintenance source of truth. [../governance/remote-index.json](../governance/remote-index.json) maps remote identifiers; initialization state is historical and current state must be read back. Local documents do not maintain an independent mutable status ledger. Any authenticated AI with real thread provenance may change an existing issue only through the append-only evidence and exact-acceptance protocol. New scope or issues, milestones, releases, promotion, deployment, and live changes remain separately gated.
 
@@ -57,9 +59,7 @@ Milestones have no invented due dates:
 - M3 Candidate UAT
 - M4 User-reviewed live migration
 
-Issues 002 through 008 remain open until their implementations and acceptance evidence exist. Issue 009 is a future proposal only and cannot be executed without a separate user-reviewed activation decision.
-
-Issue 001 loading and attribution evidence remains `pending`, while the offline-development gate is authorized. The offline execution order is 002 and 004 in parallel, then 005, then 003 and 006 in parallel, then 007, 008, and the 009 proposal. This sequencing does not close, relabel, or change the remote dependency or milestone state of any issue.
+All listed issues are closed after their implementations, evidence, and required independent reviews were accepted. Issue 009 remains a proposal only and cannot be executed without a separate user-reviewed activation decision. The dependency order below records the completed execution sequence; the seven milestones stay open as release/live-acceptance containers.
 
 ## 001 — Freeze and map all baselines
 
@@ -84,7 +84,7 @@ Acceptance criteria:
 
 ## 002 — Define release source, safe extraction, and single global entry point
 
-Acceptance prerequisite: 001. Offline implementation is authorized while issue 001 evidence remains pending. Milestone: M1.
+Acceptance prerequisite: 001, now accepted. Milestone: M1.
 
 Within the ZCode platform namespace, only the ZCode `mb-dispatch-any` variant may be the generic discoverable entry. Its raw payload must remain outside ZCode skill scanning, while the ZCode native variant stays project-local. No Codex discovery or installation behavior is part of this issue.
 
@@ -102,7 +102,7 @@ Acceptance criteria:
 
 ## 004 — Canonical site identity and required capability matrix
 
-Acceptance prerequisite: 001. Offline implementation is authorized while issue 001 evidence remains pending. Milestone: M1.
+Acceptance prerequisite: 001, now accepted. Milestone: M1.
 
 Site identity is a hash of canonical `scheme`, `host`, `port`, `owner`, and `repo`. Root directories, tasks, locks, pointers, state namespaces, and HUD data must use the same identity key.
 
