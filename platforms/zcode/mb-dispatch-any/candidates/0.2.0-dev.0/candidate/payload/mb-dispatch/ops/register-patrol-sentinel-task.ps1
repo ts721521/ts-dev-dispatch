@@ -1,0 +1,1 @@
+throw "task registration blocked"

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "platform": "zcode",
+  "run_id": "82c477a0-0000-4000-8000-000000000008",
+  "timeout_seconds": 120,
+  "candidate_source_commit": "82c477adf5203e8ba595107ac0d29be9ff8adadb",
+  "candidates": {
+    "native": {
+      "candidate_tree_sha256": "52e32a7a078f2b7d0c7f5e953ac7b1de4563b545754dbaad99b373dbf3cb488e",
+      "manifest_sha256": "6376fe27cc7b33d5d0309efc82d81ca897d48713fefbe22bb84b8545f5b6d6ed",
+      "provenance_sha256": "271230f3c75553d16bf439f124173779ba05ecd94d14a063111f027d8ac9bcbb",
+      "archive_sha256": "de870c84c1b18003cd60fd6e449aa3380a924983f62b077586b1524f06d8ee95"
+    },
+    "generic": {
+      "candidate_tree_sha256": "546056e27b91e5c6658db0c729563015c8a84693b838ab4320a67c733f3cb3dd",
+      "manifest_sha256": "ef06487c82d225559bef2d2102bd121734ba753eec607f0455ad1c82d770307c",
+      "provenance_sha256": "4db7475604cc5a249d4ae501509114300488e8a3d3433bf4ce7851f182168ae4",
+      "archive_sha256": "de871b4964ddc4701873489b31983cf052fc685250db5ae1ce9856f7ab5f1045"
+    }
+  }
+}

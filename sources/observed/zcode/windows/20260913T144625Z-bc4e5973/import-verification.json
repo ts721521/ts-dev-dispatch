@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "files_verified": 54,
+  "new_blobs": 5,
+  "referenced_blobs": 49,
+  "installed_reconstruction_exact": true,
+  "python_syntax_compiled_not_executed": 33,
+  "deployment_allowed": false
+}

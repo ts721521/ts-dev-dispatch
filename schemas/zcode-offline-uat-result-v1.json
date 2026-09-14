@@ -1,0 +1,829 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mb-dispatch:zcode-offline-uat-result:v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "platform",
+    "run_id",
+    "status",
+    "release_acceptance",
+    "deployment_allowed",
+    "gates",
+    "bindings",
+    "pending",
+    "duration_ms"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "platform": {
+      "const": "zcode"
+    },
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "status": {
+      "enum": [
+        "passed",
+        "blocked"
+      ]
+    },
+    "release_acceptance": {
+      "const": "blocked"
+    },
+    "deployment_allowed": {
+      "const": false
+    },
+    "gates": {
+      "type": "array"
+    },
+    "bindings": {
+      "type": "object"
+    },
+    "pending": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "passed"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "gates": {
+            "type": "array",
+            "minItems": 9,
+            "maxItems": 9,
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/gate_manifest"
+              },
+              {
+                "$ref": "#/$defs/gate_schema_compatibility"
+              },
+              {
+                "$ref": "#/$defs/gate_adapt_anchors"
+              },
+              {
+                "$ref": "#/$defs/gate_compile"
+              },
+              {
+                "$ref": "#/$defs/gate_unit"
+              },
+              {
+                "$ref": "#/$defs/gate_selftest"
+              },
+              {
+                "$ref": "#/$defs/gate_package_safety_reproducibility"
+              },
+              {
+                "$ref": "#/$defs/gate_discovery"
+              },
+              {
+                "$ref": "#/$defs/gate_fault_uat"
+              }
+            ],
+            "items": false
+          },
+          "bindings": {
+            "$ref": "#/$defs/bindings"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "gates": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "bindings": {
+            "type": "object",
+            "maxProperties": 0,
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate_tree_sha256",
+        "manifest_sha256",
+        "provenance_sha256",
+        "archive_sha256"
+      ],
+      "properties": {
+        "candidate_tree_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "manifest_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "provenance_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "archive_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "output_sha256",
+        "source_sha256",
+        "transform_id"
+      ],
+      "properties": {
+        "output_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "transform_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "modules": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "__init__.py",
+        "_activation_macos.py",
+        "_activation_windows.py",
+        "activation.py",
+        "identity.py",
+        "packaging.py",
+        "provider_routing.py",
+        "state.py"
+      ],
+      "properties": {
+        "__init__.py": {
+          "$ref": "#/$defs/module"
+        },
+        "_activation_macos.py": {
+          "$ref": "#/$defs/module"
+        },
+        "_activation_windows.py": {
+          "$ref": "#/$defs/module"
+        },
+        "activation.py": {
+          "$ref": "#/$defs/module"
+        },
+        "identity.py": {
+          "$ref": "#/$defs/module"
+        },
+        "packaging.py": {
+          "$ref": "#/$defs/module"
+        },
+        "provider_routing.py": {
+          "$ref": "#/$defs/module"
+        },
+        "state.py": {
+          "$ref": "#/$defs/module"
+        }
+      }
+    },
+    "bindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate_source_commit",
+        "driver_sha256",
+        "candidates",
+        "shared_core_tree_sha256",
+        "shared_core_modules"
+      ],
+      "properties": {
+        "candidate_source_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "driver_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "candidates": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "native",
+            "generic"
+          ],
+          "properties": {
+            "native": {
+              "$ref": "#/$defs/candidate"
+            },
+            "generic": {
+              "$ref": "#/$defs/candidate"
+            }
+          }
+        },
+        "shared_core_tree_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "shared_core_modules": {
+          "$ref": "#/$defs/modules"
+        }
+      }
+    },
+    "manifest_candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tree_sha256",
+        "manifest_sha256",
+        "provenance_sha256",
+        "manifest_commit_semantics"
+      ],
+      "properties": {
+        "tree_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "manifest_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "provenance_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "manifest_commit_semantics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "const": "pending"
+            },
+            "value": {
+              "const": "UNCOMMITTED"
+            }
+          }
+        }
+      }
+    },
+    "details_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate_source_commit",
+        "candidates",
+        "shared_core_tree_sha256",
+        "shared_core_modules"
+      ],
+      "properties": {
+        "candidate_source_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "candidates": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "native",
+            "generic"
+          ],
+          "properties": {
+            "native": {
+              "$ref": "#/$defs/manifest_candidate"
+            },
+            "generic": {
+              "$ref": "#/$defs/manifest_candidate"
+            }
+          }
+        },
+        "shared_core_tree_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "shared_core_modules": {
+          "$ref": "#/$defs/modules"
+        }
+      }
+    },
+    "details_schema_compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state_schema_version",
+        "writer_version",
+        "writer_min_version",
+        "writer_max_version",
+        "routing_schema"
+      ],
+      "properties": {
+        "state_schema_version": {
+          "const": 1
+        },
+        "writer_version": {
+          "const": 1
+        },
+        "writer_min_version": {
+          "const": 1
+        },
+        "writer_max_version": {
+          "const": 1
+        },
+        "routing_schema": {
+          "const": "mb-dispatch-provider-routing-v1"
+        }
+      }
+    },
+    "details_adapt_anchors": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "normalized_pools",
+        "duplicate_rejected"
+      ],
+      "properties": {
+        "normalized_pools": {
+          "const": 3
+        },
+        "duplicate_rejected": {
+          "const": true
+        }
+      }
+    },
+    "details_compile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "compiled_files"
+      ],
+      "properties": {
+        "compiled_files": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "details_unit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "required_callables",
+        "native_candidate",
+        "route_outcome",
+        "appserver_status",
+        "actual_provider"
+      ],
+      "properties": {
+        "required_callables": {
+          "const": 6
+        },
+        "native_candidate": {
+          "const": "platforms/zcode/mb-dispatch/candidates/0.2.0-dev.0/candidate"
+        },
+        "route_outcome": {
+          "const": "selected"
+        },
+        "appserver_status": {
+          "const": "completed"
+        },
+        "actual_provider": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "details_selftest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "native_hud",
+        "generic_mode",
+        "router_mutation"
+      ],
+      "properties": {
+        "native_hud": {
+          "const": "passed"
+        },
+        "generic_mode": {
+          "const": "passed"
+        },
+        "router_mutation": {
+          "const": "blocked"
+        }
+      }
+    },
+    "details_package_safety_reproducibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "native",
+        "generic"
+      ],
+      "properties": {
+        "native": {
+          "$ref": "#/$defs/sha256"
+        },
+        "generic": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "details_discovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "native",
+        "generic"
+      ],
+      "properties": {
+        "native": {
+          "const": "project/.zcode/skills/mb-dispatch/SKILL.md"
+        },
+        "generic": {
+          "const": "scan-root/mb-dispatch-any/SKILL.md"
+        }
+      }
+    },
+    "details_fault_uat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pointer_replacement",
+        "lock_contention",
+        "sqlite_writer_crash",
+        "legacy_import",
+        "provider_failover",
+        "package_rejection",
+        "discovery_collision"
+      ],
+      "properties": {
+        "pointer_replacement": {
+          "const": "passed"
+        },
+        "lock_contention": {
+          "const": "passed"
+        },
+        "sqlite_writer_crash": {
+          "const": "passed"
+        },
+        "legacy_import": {
+          "const": "passed"
+        },
+        "provider_failover": {
+          "const": "passed"
+        },
+        "package_rejection": {
+          "const": "passed"
+        },
+        "discovery_collision": {
+          "const": "passed"
+        }
+      }
+    },
+    "gate_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "name",
+        "status",
+        "warnings",
+        "duration_ms",
+        "details"
+      ],
+      "properties": {
+        "index": {
+          "const": 1
+        },
+        "name": {
+          "const": "manifest"
+        },
+        "status": {
+          "const": "passed"
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "details": {
+          "$ref": "#/$defs/details_manifest"
+        }
+      }
+    },
+    "gate_schema_compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "name",
+        "status",
+        "warnings",
+        "duration_ms",
+        "details"
+      ],
+      "properties": {
+        "index": {
+          "const": 2
+        },
+        "name": {
+          "const": "schema_compatibility"
+        },
+        "status": {
+          "const": "passed"
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "details": {
+          "$ref": "#/$defs/details_schema_compatibility"
+        }
+      }
+    },
+    "gate_adapt_anchors": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "name",
+        "status",
+        "warnings",
+        "duration_ms",
+        "details"
+      ],
+      "properties": {
+        "index": {
+          "const": 3
+        },
+        "name": {
+          "const": "adapt_anchors"
+        },
+        "status": {
+          "const": "passed"
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "details": {
+          "$ref": "#/$defs/details_adapt_anchors"
+        }
+      }
+    },
+    "gate_compile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "name",
+        "status",
+        "warnings",
+        "duration_ms",
+        "details"
+      ],
+      "properties": {
+        "index": {
+          "const": 4
+        },
+        "name": {
+          "const": "compile"
+        },
+        "status": {
+          "const": "passed"
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "details": {
+          "$ref": "#/$defs/details_compile"
+        }
+      }
+    },
+    "gate_unit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "name",
+        "status",
+        "warnings",
+        "duration_ms",
+        "details"
+      ],
+      "properties": {
+        "index": {
+          "const": 5
+        },
+        "name": {
+          "const": "unit"
+        },
+        "status": {
+          "const": "passed"
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "details": {
+          "$ref": "#/$defs/details_unit"
+        }
+      }
+    },
+    "gate_selftest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "name",
+        "status",
+        "warnings",
+        "duration_ms",
+        "details"
+      ],
+      "properties": {
+        "index": {
+          "const": 6
+        },
+        "name": {
+          "const": "selftest"
+        },
+        "status": {
+          "const": "passed"
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "details": {
+          "$ref": "#/$defs/details_selftest"
+        }
+      }
+    },
+    "gate_package_safety_reproducibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "name",
+        "status",
+        "warnings",
+        "duration_ms",
+        "details"
+      ],
+      "properties": {
+        "index": {
+          "const": 7
+        },
+        "name": {
+          "const": "package_safety_reproducibility"
+        },
+        "status": {
+          "const": "passed"
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "details": {
+          "$ref": "#/$defs/details_package_safety_reproducibility"
+        }
+      }
+    },
+    "gate_discovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "name",
+        "status",
+        "warnings",
+        "duration_ms",
+        "details"
+      ],
+      "properties": {
+        "index": {
+          "const": 8
+        },
+        "name": {
+          "const": "discovery"
+        },
+        "status": {
+          "const": "passed"
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "details": {
+          "$ref": "#/$defs/details_discovery"
+        }
+      }
+    },
+    "gate_fault_uat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "index",
+        "name",
+        "status",
+        "warnings",
+        "duration_ms",
+        "details"
+      ],
+      "properties": {
+        "index": {
+          "const": 9
+        },
+        "name": {
+          "const": "fault_uat"
+        },
+        "status": {
+          "const": "passed"
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "details": {
+          "$ref": "#/$defs/details_fault_uat"
+        }
+      }
+    }
+  }
+}

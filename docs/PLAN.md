@@ -1,6 +1,6 @@
 # Approved mb-dispatch maintenance plan
 
-Status: plan approved by transferred architecture and code review summaries; implementation and activation are not approved. See [reviews/PLAN-REVIEW.md](reviews/PLAN-REVIEW.md).
+Status: plan approved by transferred architecture and code review summaries. Isolated offline implementation and testing for ZCode issues 002–009 are authorized; release acceptance, promotion, and live activation are not. See [reviews/PLAN-REVIEW.md](reviews/PLAN-REVIEW.md) and the [offline-development authorization](reviews/OFFLINE-DEVELOPMENT-PROPOSAL.md).
 
 The user-authorized 2026-09-13 [scope correction](SCOPE.md) first narrowed ambiguous platform language to ZCode for the original issues. A later user authorization expanded repository governance to both ZCode and Codex while preserving issues 001–009 as ZCode-only. Neither change claims the earlier reviewers assessed newly discovered host-path evidence, and the original ticket definition hashes remain unchanged.
 
@@ -8,13 +8,13 @@ Owner: Codex thread `01a09ac1-5286-77e0-bf98-6e802392de19`, transferred from `01
 
 ## Boundaries
 
-This reviewed nine-issue plan maintains the ZCode-hosted `mb-dispatch` and `mb-dispatch-any` variants outside the ModelBridge product repository. Issues 001–009 remain ZCode-only. The repository now also governs Codex through the separate C001–C003 plan below. Host platform and native/generic style are independent dimensions; [SCOPE.md](SCOPE.md) is normative. This plan does not authorize a new installer product, live installation, patrol activation, large-scale skill repair, or changes to current ZCode or Codex state. Real host configuration, logs, session databases, credentials, live processes, product Git metadata, and product issues are out of scope.
+This reviewed nine-issue plan maintains the ZCode-hosted `mb-dispatch` and `mb-dispatch-any` variants outside the ModelBridge product repository. Issues 001–009 remain ZCode-only. The repository now also governs Codex through the separate C001–C003 plan below. Host platform and native/generic style are independent dimensions; [SCOPE.md](SCOPE.md) is normative. This plan authorizes isolated offline candidate implementation and synthetic testing for issues 002–009. It does not authorize a new installer product, live installation, patrol activation, live skill repair, or changes to current ZCode or Codex state. Real host configuration, logs, session databases, credentials, live processes, product Git metadata, and product issues are out of scope.
 
 Original inputs are read-only evidence. Exact byte-preserving snapshots and the canonical ZIP stay in local-only storage, excluding runtime state, logs, credentials, caches, and reparse points. After equivalent sensitive-data audit and discovery-safe `SKILL.template.md` renaming, source-only freezes of generic ZIP members including its payload, two installed router files, installed-payload overrides `hud.py` and `huddata.py`, and native skill may be tracked in the private repository so both maintenance tracks can be reconstructed elsewhere. The installed package is not duplicated file-for-file: a hash-verified manifest recipe starts from the ZIP, removes the four documents absent from the captured installation, applies the two overrides, and adds the two router files. Copy operations hash the source before and after capture and fail on drift. These freezes remain legacy, non-candidate, and unremediated. The ZIP and native inputs may contain non-secret machine paths, usernames, or vendor identifiers that still require release-time review.
 
 Freeze identity is capture-time identity. The historical snapshot produced during initialization is internally consistent, but the live sources changed afterward and current-live verification exits non-zero. This does not invalidate the historical hashes; it means issue 001 remains open and must record and reconcile the new drift before downstream work uses a current-live equivalence claim.
 
-The historical 56-source set has host attribution `pending`. Issue 001 must prove the real ZCode loading path, invocation entry point, link/shared-directory topology, and resolved file hashes and record the Codex separation boundary. C001 independently owns detailed Codex attribution; neither platform may borrow the other's result. `.agents` placement or matching skill names are not proof. The ZCode gate blocks issues 002–009 from modifying ZCode source. If any file is shared across ZCode and Codex, platform-specific candidate and deployment isolation must exist before modification; no shared live file may be changed.
+The historical 56-source set has host attribution `pending`. Issue 001 must prove the real ZCode loading path, invocation entry point, link/shared-directory topology, and resolved file hashes and record the Codex separation boundary. C001 independently owns detailed Codex attribution; neither platform may borrow the other's result. `.agents` placement or matching skill names are not proof. The offline-development gate permits issues 002–009 to modify only isolated repository candidates derived from immutable, hash-pinned observed inputs. The live-acceptance gate requires actual ZCode loading, independently verified ZCode-only deployment destinations, and required macOS real-machine behavior before release acceptance, promotion, or deployment. No shared or live file may be changed.
 
 The private Gitea issue tracker is the maintenance source of truth. [../governance/remote-index.json](../governance/remote-index.json) maps issues `#1` through `#9` and milestones IDs `14` through `18`; all are open at initialization. Local documents do not maintain an independent mutable status ledger. Only the owner may change issue, milestone, and release state. Other agents may implement or review assigned work and report evidence. A shared repository account makes this a governance rule rather than an AI identity ACL.
 
@@ -59,6 +59,8 @@ Milestones have no invented due dates:
 
 Issues 002 through 008 remain open until their implementations and acceptance evidence exist. Issue 009 is a future proposal only and cannot be executed without a separate user-reviewed activation decision.
 
+Issue 001 loading and attribution evidence remains `pending`, while the offline-development gate is authorized. The offline execution order is 002 and 004 in parallel, then 005, then 003 and 006 in parallel, then 007, 008, and the 009 proposal. This sequencing does not close, relabel, or change the remote dependency or milestone state of any issue.
+
 ## 001 — Freeze and map all baselines
 
 Prerequisites: none. Milestone: M0.
@@ -77,12 +79,12 @@ Acceptance criteria:
 - [ ] Hash each source before and after capture and reject any drift.
 - [ ] In a future authorized turn, prove the real ZCode loading paths, invocation entry points, link/shared-directory topology, and hashes of files ZCode resolves using safe read-only, non-secret evidence; do not modify active skill files, configuration, tasks, sessions, processes, or shared paths or read secrets. Repository initialization does not authorize these live checks.
 - [ ] Inventory Codex loading paths and hashes separately, mark every unverified host attribution `pending`, and do not infer host ownership from `.agents` paths or matching names.
-- [ ] If any source is shared across ZCode and Codex, define and verify isolated platform-specific candidate and deployment paths before allowing issues 002–009 to modify skill code.
+- [ ] If any source is shared across ZCode and Codex, preserve isolated platform-specific candidates and verify ZCode-only deployment paths before release acceptance, promotion, or deployment; never modify the shared live source.
 - [ ] Record known upstream omissions `#620`, `#713`, `#720`, and `t718` without claiming they are fixed.
 
 ## 002 — Define release source, safe extraction, and single global entry point
 
-Prerequisites: 001. Milestone: M1.
+Acceptance prerequisite: 001. Offline implementation is authorized while issue 001 evidence remains pending. Milestone: M1.
 
 Within the ZCode platform namespace, only the ZCode `mb-dispatch-any` variant may be the generic discoverable entry. Its raw payload must remain outside ZCode skill scanning, while the ZCode native variant stays project-local. No Codex discovery or installation behavior is part of this issue.
 
@@ -100,7 +102,7 @@ Acceptance criteria:
 
 ## 004 — Canonical site identity and required capability matrix
 
-Prerequisites: 001. Milestone: M1.
+Acceptance prerequisite: 001. Offline implementation is authorized while issue 001 evidence remains pending. Milestone: M1.
 
 Site identity is a hash of canonical `scheme`, `host`, `port`, `owner`, and `repo`. Root directories, tasks, locks, pointers, state namespaces, and HUD data must use the same identity key.
 
@@ -200,9 +202,9 @@ Acceptance criteria:
 
 ## 009 — Controlled live activation proposal only
 
-Prerequisites: 008 plus separate user review and authorization. Milestone: M4.
+Proposal prerequisite: 008. Live execution requires separate user review and authorization. Milestone: M4.
 
-This issue may prepare a ZCode-only proposal and rehearsal evidence. It must not execute live migration under the current plan and must not alter Codex skills or shared files.
+This issue may prepare a ZCode-only proposal and synthetic rehearsal evidence. It must not execute live migration under the current plan and must not alter Codex skills, shared files, or any live ZCode target.
 
 Acceptance criteria for a future proposal:
 
@@ -224,4 +226,4 @@ Acceptance criteria for a future proposal:
 
 ## Stop condition
 
-Repository initialization stops when the governance baseline, verified source acquisition path, remote issues and milestones, review of initialization artifacts, and handoff are complete. It must not continue into skill repair, package promotion, installation, or live migration.
+Authorized work stops at verified isolated offline candidates, tests, review evidence, and a 009 proposal. It must not claim live ZCode or macOS acceptance, promote a package, install or deploy it, execute migration, change Codex or ModelBridge, or mutate remote issue, milestone, release, or promotion state without the separately required authority and evidence.

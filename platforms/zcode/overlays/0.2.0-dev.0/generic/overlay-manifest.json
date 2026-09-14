@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "platform": "zcode",
+  "variant": "generic",
+  "version": "0.2.0-dev.0",
+  "covers_blocking_placeholders": 23,
+  "candidate_clean_expected_after_integration": true,
+  "deployment_allowed": false,
+  "business_overlay_files": {
+    "payload/adapt.py": {
+      "sha256": "fc00459d694e50bd5b905088fa42660b08ce2db05faca2c9b10e842cbe4a697b",
+      "size": 1948
+    },
+    "payload/bootstrap.py": {
+      "sha256": "93d383c8968d0ae0b789ee68aa440650abd5d79a3e5dfe5f20821ab53f380a69",
+      "size": 475
+    },
+    "payload/machine-ops/patrol-gate.cmd": {
+      "sha256": "5eec0a58a88b779307e188255f9bcb318ed3920fcf940a58c23388d94ef9e3ce",
+      "size": 59
+    },
+    "payload/machine-ops/patrol-gate.vbs": {
+      "sha256": "7a3ed7d66c7740244e160da3b6c5dae04bd5ba0afc6bad27d02e8b2c45ddfd06",
+      "size": 58
+    },
+    "payload/mb-dispatch/meta_review_template.md": {
+      "sha256": "905316ef3e32d3ae6b78a4bd69458b1e5ef3f68049417fe8a8dc584f389eb4a0",
+      "size": 85
+    },
+    "payload/mb-dispatch/ops/patrol-sentinel.cmd": {
+      "sha256": "5c6e6370ba8bc66f24c48d387521d04a639002cd0e689e83ca216e48cad552dd",
+      "size": 56
+    },
+    "payload/mb-dispatch/ops/patrol-sentinel.vbs": {
+      "sha256": "8a91f84284cbbce9b31985c88f003d711e7dbab9a8faf372f639a1b173b03b80",
+      "size": 55
+    },
+    "payload/mb-dispatch/ops/register-patrol-sentinel-task.ps1": {
+      "sha256": "f4df023b01a95b10cde5326a9a2372771f29d19a2f47fe9b6094bd0ec0f9f741",
+      "size": 34
+    },
+    "payload/mb-dispatch/scripts/api.py": {
+      "sha256": "99a24e4be70e9f868141b2313a0215366dce3e27a555cd4871b08f002217550c",
+      "size": 94
+    },
+    "payload/mb-dispatch/scripts/appserver.py": {
+      "sha256": "a0354d2e23cde6ffb1bddab717743a259f397e3fcf99cceded9f85c69eb9b483",
+      "size": 4603
+    },
+    "payload/mb-dispatch/scripts/corpus_auto_merge.py": {
+      "sha256": "74f0ba2f2c042078d76b72252166c4764efeeb1c934bf56d933947ea41947ae2",
+      "size": 817
+    },
+    "payload/mb-dispatch/scripts/dispatch_mode.py": {
+      "sha256": "e85339d399a7fee37fa84b4987b8d6a03b423d164a0315b5aceb4bbd8a0a4def",
+      "size": 697
+    },
+    "payload/mb-dispatch/scripts/gc.py": {
+      "sha256": "43af0e8e0ff49254d5f996e3ab6f114602cef6a922037aeab1baa8da5c2ad5f2",
+      "size": 1056
+    },
+    "payload/mb-dispatch/scripts/hud.py": {
+      "sha256": "cb83852edd3a74ced8afe9bd288e4a9813cdcdda21017814f8cf6bdaf9b981c2",
+      "size": 1377
+    },
+    "payload/mb-dispatch/scripts/huddata.py": {
+      "sha256": "48a4fb36414bec271dc0db1d408c86e348037a633ea6bf8136691c8e81b98fc5",
+      "size": 421
+    },
+    "payload/mb-dispatch/scripts/patrol.py": {
+      "sha256": "563b025e7ad04b85faddf536a59ec0c050463c1242f8d512fb00ee37edded23c",
+      "size": 741
+    },
+    "payload/mb-dispatch/scripts/precheck.py": {
+      "sha256": "0c7488d2b95227143ee8060db2b1f48e2cb6d6b73c4a3f054ac5724d370d2bf1",
+      "size": 390
+    },
+    "payload/mb-dispatch/scripts/quota_state.py": {
+      "sha256": "b6a0bb7494740f7ed2e2e2396cc9a3747b3c037c517197345fd84bd44593dfb9",
+      "size": 612
+    },
+    "payload/mb-dispatch/scripts/quota_usage.py": {
+      "sha256": "a89367cb7ad7170c42996429936ef1ad9b1b5124ad0be9d2aca2731afc378a3d",
+      "size": 117
+    },
+    "payload/mb-dispatch/scripts/rebuild_runs.py": {
+      "sha256": "da4f2292dd256d420ad6d05c1709cd9285110f5da51aed702f96cb17a2d145ea",
+      "size": 1935
+    },
+    "payload/mb-dispatch/scripts/spawn.py": {
+      "sha256": "9ec22914a2a1a68f446ade6994d625cd21e52486e0ba0a6bb7207da6306882a2",
+      "size": 1459
+    },
+    "router-source/anyinit.py": {
+      "sha256": "6016bbddc98b5484009f9dfa126f555d5e9b86ed939a4f8531dd4eb948b81714",
+      "size": 3435
+    },
+    "scan-root/mb-dispatch-any/SKILL.md": {
+      "sha256": "23d55a4597455069e4bf4939c0f4de2d46379a94f8ab417e1b2529915c72b163",
+      "size": 554
+    }
+  },
+  "shared_core_copied": false,
+  "limitations": [
+    "Integration into candidate-inputs and generated candidates is owned by the maintenance leader.",
+    "Process and task mutation remain blocked until reviewed adapters exist."
+  ]
+}
