@@ -370,9 +370,13 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(decision.attempts[0].session_id, "session-1")
         run = self.store.get("runs", routing._state_key("execution", "execution-1"))
         self.assertEqual(run["attempts"][0]["session_id"], "session-1")
-        breaker = self.store.get("quota", routing._state_key("bucket", "shared-a"))
+        breaker = self.store.get("breaker", routing._state_key("bucket", "shared-a"))
         self.assertEqual(breaker["state"], "CLOSED")
         self.assertIsNone(breaker["lease_id"])
+        quota = self.store.get("quota", routing._state_key("bucket", "shared-a"))
+        self.assertEqual(quota["pool_id"], "primary-a")
+        self.assertEqual(quota["status"], "available")
+        self.assertIsNone(quota["lease_id"])
 
     def test_actual_reasoning_and_api_must_match_capability_contract(self):
         bad_reasoning = routing.ActualReport(
@@ -502,7 +506,7 @@ class ProviderRoutingTests(unittest.TestCase):
                         store.get("cursor", routing._state_key("cursor", "primary"))
                     )
                     self.assertEqual(
-                        store.get("quota", routing._state_key("bucket", "shared-a"))[
+                        store.get("breaker", routing._state_key("bucket", "shared-a"))[
                             "state"
                         ],
                         "CLOSED",
@@ -590,7 +594,7 @@ class ProviderRoutingTests(unittest.TestCase):
                 crash,
                 now=NOW,
             )
-        leased = self.store.get("quota", routing._state_key("bucket", "shared-a"))
+        leased = self.store.get("breaker", routing._state_key("bucket", "shared-a"))
         self.assertIsNotNone(leased["lease_id"])
         run = self.store.get("runs", routing._state_key("execution", "crashed-attempt"))
         self.assertEqual(run["attempts"][-1]["status"], "reserved")
@@ -602,9 +606,9 @@ class ProviderRoutingTests(unittest.TestCase):
             with same.transaction() as transaction:
                 key = routing._state_key("bucket", spec.quota_bucket_id)
                 transaction.put(
-                    "quota",
+                    "breaker",
                     key,
-                    {**transaction.get("quota", key), "lease_id": "f" * 32},
+                    {**transaction.get("breaker", key), "lease_id": "f" * 32},
                 )
             return routing.AttemptResult(True, 200, "none", _not_reported())
 
@@ -631,7 +635,7 @@ class ProviderRoutingTests(unittest.TestCase):
         decision = self.execute(structured)
         self.assertEqual(seen, ["primary-a", "secondary-a"])
         self.assertEqual(decision.resolved.pool_id, "secondary-a")
-        opened = self.store.get("quota", routing._state_key("bucket", "shared-a"))
+        opened = self.store.get("breaker", routing._state_key("bucket", "shared-a"))
         self.assertEqual(opened["state"], "OPEN")
 
         other_root = self.root / "other"
@@ -643,7 +647,7 @@ class ProviderRoutingTests(unittest.TestCase):
                 ),
                 store=other,
             )
-            closed = other.get("quota", routing._state_key("bucket", "shared-a"))
+            closed = other.get("breaker", routing._state_key("bucket", "shared-a"))
             self.assertEqual(closed["state"], "CLOSED")
 
     def test_callback_completion_time_starts_cooldown_and_next_half_open_lease(self):
@@ -671,7 +675,7 @@ class ProviderRoutingTests(unittest.TestCase):
             "runs", routing._state_key("execution", "delayed-result")
         )
         self.assertEqual(delayed_run["attempts"][0]["session_id"], "failed-session")
-        opened = self.store.get("quota", routing._state_key("bucket", "shared-a"))
+        opened = self.store.get("breaker", routing._state_key("bucket", "shared-a"))
         self.assertEqual(
             opened["reopen_at"],
             int((NOW + timedelta(seconds=180)).timestamp()),
@@ -690,7 +694,7 @@ class ProviderRoutingTests(unittest.TestCase):
 
         def after_cooldown(_spec):
             observed_lease.append(
-                self.store.get("quota", routing._state_key("bucket", "shared-a"))
+                self.store.get("breaker", routing._state_key("bucket", "shared-a"))
             )
             return routing.AttemptResult(True, 200, "none", _not_reported())
 
@@ -733,7 +737,7 @@ class ProviderRoutingTests(unittest.TestCase):
                 clock=lambda: next(times),
             )
         self.assertEqual(called, [True])
-        breaker = self.store.get("quota", routing._state_key("bucket", "shared-a"))
+        breaker = self.store.get("breaker", routing._state_key("bucket", "shared-a"))
         self.assertEqual(breaker["state"], "CLOSED")
         self.assertEqual(
             breaker["lease_until"],
@@ -755,10 +759,10 @@ class ProviderRoutingTests(unittest.TestCase):
         }
         with self.store.transaction() as transaction:
             transaction.put(
-                "quota", routing._state_key("bucket", "shared-a"), open_value
+                "breaker", routing._state_key("bucket", "shared-a"), open_value
             )
             transaction.put(
-                "quota", routing._state_key("bucket", "secondary-a"), open_value
+                "breaker", routing._state_key("bucket", "secondary-a"), open_value
             )
         decision = self.execute(
             lambda _spec: self.fail("open pool must not be attempted"),
@@ -770,7 +774,7 @@ class ProviderRoutingTests(unittest.TestCase):
     def test_closed_bucket_with_active_lease_is_not_attempted(self):
         with self.store.transaction() as transaction:
             transaction.put(
-                "quota",
+                "breaker",
                 routing._state_key("bucket", "shared-a"),
                 {
                     "schema": routing.STATE_SCHEMA,
@@ -828,7 +832,7 @@ class ProviderRoutingTests(unittest.TestCase):
                         "cursor", routing._state_key("cursor", "primary"), 0
                     )
                     transaction.put(
-                        "quota",
+                        "breaker",
                         routing._state_key("bucket", "shared-a"),
                         {"schema": routing.STATE_SCHEMA, **value},
                     )
@@ -844,7 +848,7 @@ class ProviderRoutingTests(unittest.TestCase):
     def test_breaker_concurrency_allows_one_shared_bucket_attempt(self):
         with self.store.transaction() as transaction:
             transaction.put(
-                "quota",
+                "breaker",
                 routing._state_key("bucket", "shared-a"),
                 {
                     "schema": routing.STATE_SCHEMA,

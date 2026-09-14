@@ -17,21 +17,3 @@ def normalize_aliases(values, aliases):
             raise ValueError(ERROR)
         out[canonical] = value
     return out
-
-
-def record_quota(store, key, value):
-    _record(store, "quota", key, value)
-
-
-def record_breaker(store, key, value):
-    _record(store, "breaker", key, value)
-
-
-def _record(store, domain, key, value):
-    if not isinstance(key, str) or not key:
-        raise RuntimeError(ERROR)
-    try:
-        with store.transaction() as transaction:
-            transaction.put(domain, key, value)
-    except Exception as exc:
-        raise RuntimeError(ERROR) from exc

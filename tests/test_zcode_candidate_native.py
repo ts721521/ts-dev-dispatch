@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib
 import json
@@ -429,13 +430,19 @@ class NativeCandidateTests(unittest.TestCase):
         self.assertEqual(value["runs"]["native/run/a"], {"status": "running"})
 
     def test_business_entrypoints_share_all_eight_state_domains(self) -> None:
+        legacy_json_before = {path.resolve() for path in self.base.rglob("*.json")}
         rebuild_runs.persist(self.store, {"7": {"status": "rebuilt"}})
-        quota_state.record_quota(self.store, "native/quota", {"remaining": 2})
-        quota_state.record_breaker(self.store, "native/breaker", {"open": False})
         dispatch_mode.write_mode(self.store, "patrol")
-        patrol.record_heartbeat(self.store, "native/patrol", {"alive": True})
-        patrol.record_plan(self.store, "native/plan", {"next": "review"})
-        huddata.record_metric(self.store, "native/hud", {"value": 7})
+        cycle_result = patrol.run_cycle(
+            self.store,
+            "cycle-1",
+            {"next": "review"},
+            lambda plan: {"accepted": plan["next"]},
+        )
+        self.assertEqual(cycle_result, {"accepted": "review"})
+        controller = hud.DragController(self.store, 10, 10, 100, 100, (0, 0))
+        controller.motion(25, 30)
+        controller.release()
 
         decision = spawn.execute_route(
             self.store,
@@ -454,17 +461,65 @@ class NativeCandidateTests(unittest.TestCase):
         )
         keys = {
             "runs": ("native/rebuilt/7",),
-            "quota": ("native/quota",),
+            "quota": ("provider-routing-v1/bucket/flash-shared",),
             "cursor": (f"provider-routing-v1/cursor/{decision.resolved.lane}",),
             "mode": (dispatch_mode.MODE_KEY,),
-            "metrics": ("native/hud",),
-            "breaker": ("native/breaker",),
-            "heartbeat": ("native/patrol",),
-            "plan": ("native/plan",),
+            "metrics": (hud.HUD_POSITION_KEY,),
+            "breaker": ("provider-routing-v1/bucket/flash-shared",),
+            "heartbeat": ("native/patrol/cycle-1",),
+            "plan": ("native/patrol/cycle-1",),
         }
         snapshot = huddata.read_snapshot(self.store, keys)
         for domain, domain_keys in keys.items():
             self.assertIsNotNone(snapshot[domain][domain_keys[0]], domain)
+        self.assertEqual(
+            {path.resolve() for path in self.base.rglob("*.json")},
+            legacy_json_before,
+        )
+
+    def test_legacy_state_writer_functions_are_removed(self) -> None:
+        forbidden = {
+            "spawn.py": {
+                "save_runs",
+                "_metrics_upsert",
+                "_record_death",
+                "_trip_breaker",
+                "_review_quota_consume",
+            },
+            "patrol.py": {
+                "save_runs_atomic",
+                "heartbeat_status",
+                "truncate_heartbeat_log",
+                "desk_post",
+                "plan_stale_check",
+                "plan_drift_check",
+                "plan_drain_check",
+                "decision_pending_check",
+                "_log_history",
+            },
+            "api.py": {"_runs_terminal"},
+            "appserver.py": {"_write_runs"},
+            "dispatch_mode.py": {"set_mode"},
+            "quota_state.py": {
+                "save_state",
+                "record_balance",
+                "record_429",
+                "record_ok",
+                "record_output",
+                "probe",
+                "record_quota",
+                "record_breaker",
+            },
+            "huddata.py": {"record_metric"},
+        }
+        for filename, names in forbidden.items():
+            tree = ast.parse((self.scripts / filename).read_text(encoding="utf-8"))
+            definitions = {
+                node.name
+                for node in ast.walk(tree)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            self.assertFalse(definitions & names, filename)
 
     def test_route_delegation_preserves_lanes_fallback_and_dry_run(self) -> None:
         preview = spawn.dry_route(
@@ -480,7 +535,7 @@ class NativeCandidateTests(unittest.TestCase):
         self.assertIsNone(self.store.get("cursor", "provider-routing-v1/cursor/flash"))
         for bucket in ("flash-shared", "strong-a"):
             self.assertIsNone(
-                self.store.get("quota", f"provider-routing-v1/bucket/{bucket}")
+                self.store.get("breaker", f"provider-routing-v1/bucket/{bucket}")
             )
         with self.assertRaises(routing.RoutingError):
             routing.RoutingConfig(

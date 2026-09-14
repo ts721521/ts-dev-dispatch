@@ -22,25 +22,24 @@ def review_pending(board):
     )
 
 
-def record_heartbeat(store, key, value):
-    _write(store, "heartbeat", key, value)
-
-
-def record_plan(store, key, value):
-    _write(store, "plan", key, value)
-
-
-def _write(store, domain, key, value):
-    if not isinstance(key, str) or not key:
+def run_cycle(store, cycle_id, board, runs, adapter):
+    if not isinstance(cycle_id, str) or not cycle_id or adapter is None:
         raise RuntimeError(ERROR)
+    plan = {
+        "spawn": queued_spawnable(board, runs),
+        "review": review_pending(board),
+    }
     try:
         with store.transaction() as transaction:
-            transaction.put(domain, key, value)
+            transaction.put("plan", f"generic/patrol/{cycle_id}", plan)
+            transaction.put(
+                "heartbeat", f"generic/patrol/{cycle_id}", {"status": "running"}
+            )
+        result = adapter.run(plan)
+        with store.transaction() as transaction:
+            transaction.put(
+                "heartbeat", f"generic/patrol/{cycle_id}", {"status": "completed"}
+            )
+        return result
     except Exception as exc:
         raise RuntimeError(ERROR) from exc
-
-
-def operate(_action, adapter=None):
-    if adapter is None:
-        raise RuntimeError(ERROR)
-    return adapter.run(_action)

@@ -112,6 +112,29 @@ The tracked native and generic `dispatch_mode.py`/`quota_state.py` pairs have th
 same hashes. Their `spawn.py`, `patrol.py`, and `quota_usage.py` variants differ,
 so migration adapters must be separately verified before activation.
 
+## Offline candidate writer disposition
+
+The reviewed candidates replace the frozen writer-bearing modules as complete
+files. They do not copy the legacy writer functions into the candidate. The
+candidate business entry points now use these StateStore paths:
+
+| Domain | Candidate business path |
+| --- | --- |
+| `runs` | `rebuild_runs.persist` and `spawn.execute_route` / `spawn.route` |
+| `mode` | `dispatch_mode.write_mode` / `dispatch_mode.save` |
+| `quota` | `provider_routing.execute` reservation and completion transactions |
+| `metrics` | native `hud.DragController.release` and generic `hud.release` |
+| `breaker` | `provider_routing.execute` lease and circuit-breaker transactions |
+| `cursor` | `provider_routing.execute` successful selection transaction |
+| `heartbeat` | native and generic `patrol.run_cycle` |
+| `plan` | native and generic `patrol.run_cycle` |
+
+Candidate tests invoke those public paths, assert all eight SQLite domains were
+changed, assert no JSON file was created, and parse the installed candidate AST
+to prove the mapped legacy writer definitions are absent. Activation still
+requires a fresh `DrainedWritersProof` from the real host before importing any
+legacy JSON.
+
 ## Import boundary
 
 The only legacy entry point is read-only `import_json`; there is no JSON write

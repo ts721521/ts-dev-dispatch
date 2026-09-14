@@ -26,8 +26,8 @@
   ],
   "gate_issue": "001",
   "candidate_commit": {
-    "status": "bound",
-    "value": "f28f37ebf78b68ee842630a307987198c263712e"
+    "status": "pending",
+    "value": "UNCOMMITTED"
   },
   "input_bindings": {
     "native_tree_sha256": "3dc2d6a7c6707be967d122370124687c820eda9cba1a907b729c7722a39d2b9f",
@@ -108,13 +108,13 @@
       },
       {
         "path": "project/.zcode/skills/mb-dispatch/scripts/huddata.py",
-        "sha256": "cff625aab4317b4165216103ec2e0a78cc9e6ed592ee14244ff0bee754b216a7",
-        "size": 1782
+        "sha256": "5686c235f4b2d085564e90a7c062aac9430654192d85f5a8be1dfba3eaeb93ae",
+        "size": 1332
       },
       {
         "path": "project/.zcode/skills/mb-dispatch/scripts/patrol.py",
-        "sha256": "ecdc5b16dd29efb06d0015d98cf1779de07cae0d9177920e58f58893608221ec",
-        "size": 823
+        "sha256": "cd62d59695a8b36ebee2ea61cd07025c2d8675d6cd3b09b094f8d8a6cfa0f8e7",
+        "size": 1118
       },
       {
         "path": "project/.zcode/skills/mb-dispatch/scripts/precheck.py",
@@ -123,8 +123,8 @@
       },
       {
         "path": "project/.zcode/skills/mb-dispatch/scripts/quota_state.py",
-        "sha256": "fd025cc6af5bb872fbc42db127778cd7b0630a572de9b83d47964d48fd4f6b13",
-        "size": 2640
+        "sha256": "06c034d7dd33b63e86efd0779b3d48cb048c84f44db758501281b26eb7800e99",
+        "size": 2084
       },
       {
         "path": "project/.zcode/skills/mb-dispatch/scripts/quota_usage.py",
@@ -220,18 +220,18 @@
       },
       {
         "path": "payload/mb-dispatch/scripts/hud.py",
-        "sha256": "cb83852edd3a74ced8afe9bd288e4a9813cdcdda21017814f8cf6bdaf9b981c2",
-        "size": 1377
+        "sha256": "795993da651546e1aca24c1f4aa9d9ebe519735413c8e971e3a82fcee6b16992",
+        "size": 1761
       },
       {
         "path": "payload/mb-dispatch/scripts/huddata.py",
-        "sha256": "4989f5c6505239f6e2e9a6ebf1ae1a08d066f0cb566eb8be07f924e2af818501",
-        "size": 767
+        "sha256": "48a4fb36414bec271dc0db1d408c86e348037a633ea6bf8136691c8e81b98fc5",
+        "size": 421
       },
       {
         "path": "payload/mb-dispatch/scripts/patrol.py",
-        "sha256": "8e778668a111098137eadc82527887f6547d641cc039dfa779996c674fe4f980",
-        "size": 1200
+        "sha256": "3d0993b2398965f1775573f2d87fb1d3f1cd93a7ca501c1640c1862a96ccbb03",
+        "size": 1442
       },
       {
         "path": "payload/mb-dispatch/scripts/precheck.py",
@@ -240,8 +240,8 @@
       },
       {
         "path": "payload/mb-dispatch/scripts/quota_state.py",
-        "sha256": "d7221c96236ef0d4b3868669b4d663edb06aa6642a9afab7b62e9fdde853ce22",
-        "size": 1072
+        "sha256": "b6a0bb7494740f7ed2e2e2396cc9a3747b3c037c517197345fd84bd44593dfb9",
+        "size": 612
       },
       {
         "path": "payload/mb-dispatch/scripts/quota_usage.py",
@@ -259,6 +259,16 @@
         "size": 1459
       },
       {
+        "path": "payload/templates/dispatch-protocol.md",
+        "sha256": "cef70bf0d4ba3affd5756618c9d8ea04b293be8f53174a6776e54042e68a9cac",
+        "size": 849
+      },
+      {
+        "path": "payload/templates/overall-plan.md",
+        "sha256": "be16ddb0675b619f883eff834702be3569edc6ca3f92ed4ee5873b04e320f129",
+        "size": 760
+      },
+      {
         "path": "router-source/anyinit.py",
         "sha256": "6016bbddc98b5484009f9dfa126f555d5e9b86ed939a4f8531dd4eb948b81714",
         "size": 3435
@@ -272,8 +282,8 @@
     "direct_candidate_edits": "forbidden",
     "generic_manifest": {
       "path": "overlay-manifest.json",
-      "sha256": "af42248caaa2eddcbf5f6006a781808c313269209501e82ef8c685321a36877b",
-      "size": 4242
+      "sha256": "163eda9ee8fbf9702a873e6038a437a40c6be82409b04b4d1d3041d3dec64771",
+      "size": 4550
     }
   },
   "shared_core": {

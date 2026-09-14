@@ -47,14 +47,3 @@ def read_snapshot(
             raise
         raise HudDataError() from None
     return MappingProxyType(result)
-
-
-def record_metric(store: object, key: str, value: object) -> None:
-    """Persist a HUD metric through the same site-scoped StateStore."""
-    if not isinstance(key, str) or not key:
-        raise HudDataError() from None
-    try:
-        with store.transaction() as transaction:
-            transaction.put("metrics", key, value)
-    except Exception:  # noqa: BLE001 - state details stay behind fixed error
-        raise HudDataError() from None

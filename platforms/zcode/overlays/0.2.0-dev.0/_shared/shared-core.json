@@ -70,14 +70,14 @@
     {
       "path": "provider_routing.py",
       "source": "src/mb_dispatch_core/provider_routing.py",
-      "source_sha256": "95fe0791f6ee6a2d1e3b0ec0d6018c9def0e1991db52cfb7f26d79be0ec1f045",
-      "source_size": 56321,
-      "output_sha256": "c19d6d0aeac51787a177ba0a097278ffa22bfe3dbaf4ee88cb768e68b5a09417",
-      "output_size": 56306,
+      "source_sha256": "05475e49eb53463f0f6d1731c676c138bac7760f6fa47463645da745fa53d3a2",
+      "source_size": 57810,
+      "output_sha256": "8670a3535685c379156bc0db9760ec41b111e5072c6ac391ae463a5db3de6cae",
+      "output_size": 57795,
       "transform_id": "absolute-to-relative-imports-v1"
     }
   ],
-  "tree_sha256": "8a45e7b970fbfe945648a759f8602d1e5a4f85b1c9abdb8acc858efe28c17e21",
+  "tree_sha256": "44108600b22f9584a057bf89ab360097db0778d3f474066dbd013da775723144",
   "limitations": [
     "Metadata binds reviewed shared core source and deterministic import transforms; it contains no vendored source bytes."
   ],

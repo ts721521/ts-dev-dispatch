@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.util
 import json
@@ -640,21 +641,17 @@ class GenericOverlayTests(unittest.TestCase):
         self.assertEqual(
             hud.clamp_position((90, 90), (100, 80), (120, 20)), (0.0, 60.0)
         )
-        writes = []
         moved = hud.motion(hud.DragState((0.0, 0.0)), (200, -10), (100, 100), (10, 10))
-        self.assertEqual(writes, [])
-        released = hud.release(moved, writes.append)
-        hud.release(released, writes.append)
-        self.assertEqual(writes, [(90.0, 0.0)])
         namespace = self.namespace()
         with (
             tempfile.TemporaryDirectory() as temporary,
             self.state.StateStore.create(Path(temporary), namespace) as store,
         ):
-            with store.transaction() as transaction:
-                transaction.put("metrics", "hud", {"value": 7})
+            released = hud.release(moved, store=store)
+            hud.release(released, store=store)
             self.assertEqual(
-                self.modules["huddata"].read_metrics(store, "hud"), {"value": 7}
+                self.modules["huddata"].read_metrics(store, hud.HUD_POSITION_KEY),
+                {"x": "90", "y": "0"},
             )
 
     def test_business_entrypoints_share_all_eight_state_domains(self):
@@ -667,25 +664,35 @@ class GenericOverlayTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as temporary,
             self.state.StateStore.create(Path(temporary), namespace) as store,
         ):
+            legacy_json_before = set(Path(temporary).rglob("*.json"))
             self.modules["rebuild_runs"].persist(
                 {"7": {"status": "rebuilt"}}, store=store
             )
-            self.modules["quota_state"].record_quota(
-                store, "generic/quota", {"remaining": 2}
-            )
-            self.modules["quota_state"].record_breaker(
-                store, "generic/breaker", {"open": False}
-            )
             self.modules["dispatch_mode"].save(store, "flash-all")
-            self.modules["huddata"].record_metric(
-                store, "generic/hud", {"value": 7}
+            moved = self.modules["hud"].motion(
+                self.modules["hud"].DragState((0.0, 0.0)),
+                (25, 30),
+                (100, 100),
+                (10, 10),
             )
-            self.modules["patrol"].record_heartbeat(
-                store, "generic/patrol", {"alive": True}
+            self.modules["hud"].release(moved, store=store)
+
+            class PatrolAdapter:
+                def run(self, plan):
+                    return {"observed": plan}
+
+            cycle = self.modules["patrol"].run_cycle(
+                store,
+                "cycle-1",
+                {
+                    "1": {"status": "done"},
+                    "2": {"status": "queued", "depends_on": ["1"]},
+                    "3": {"status": "review"},
+                },
+                {},
+                PatrolAdapter(),
             )
-            self.modules["patrol"].record_plan(
-                store, "generic/plan", {"next": "review"}
-            )
+            self.assertEqual(cycle["observed"], {"spawn": ["2"], "review": ["3"]})
 
             request = self.request(config)
             spec = self.routing.dry_run(
@@ -713,17 +720,63 @@ class GenericOverlayTests(unittest.TestCase):
 
             expected = {
                 "runs": "generic/rebuilt/7",
-                "quota": "generic/quota",
+                "quota": "provider-routing-v1/bucket/shared",
                 "cursor": f"provider-routing-v1/cursor/{decision.resolved.lane}",
                 "mode": self.modules["dispatch_mode"].MODE_KEY,
-                "metrics": "generic/hud",
-                "breaker": "generic/breaker",
-                "heartbeat": "generic/patrol",
-                "plan": "generic/plan",
+                "metrics": self.modules["hud"].HUD_POSITION_KEY,
+                "breaker": "provider-routing-v1/bucket/shared",
+                "heartbeat": "generic/patrol/cycle-1",
+                "plan": "generic/patrol/cycle-1",
             }
             with store.snapshot() as snapshot:
                 for domain, key in expected.items():
                     self.assertIsNotNone(snapshot.get(domain, key), domain)
+            self.assertEqual(set(Path(temporary).rglob("*.json")), legacy_json_before)
+
+    def test_legacy_state_writer_functions_are_removed(self):
+        scripts = self.candidate / "payload/mb-dispatch/scripts"
+        forbidden = {
+            "spawn.py": {
+                "save_runs",
+                "_metrics_upsert",
+                "_record_death",
+                "_trip_breaker",
+                "_review_quota_consume",
+            },
+            "patrol.py": {
+                "save_runs_atomic",
+                "heartbeat_status",
+                "truncate_heartbeat_log",
+                "desk_post",
+                "plan_stale_check",
+                "plan_drift_check",
+                "plan_drain_check",
+                "decision_pending_check",
+                "_log_history",
+            },
+            "api.py": {"_runs_terminal"},
+            "appserver.py": {"_write_runs"},
+            "dispatch_mode.py": {"set_mode"},
+            "quota_state.py": {
+                "save_state",
+                "record_balance",
+                "record_429",
+                "record_ok",
+                "record_output",
+                "probe",
+                "record_quota",
+                "record_breaker",
+            },
+            "huddata.py": {"record_metric"},
+        }
+        for filename, names in forbidden.items():
+            tree = ast.parse((scripts / filename).read_text(encoding="utf-8"))
+            definitions = {
+                node.name
+                for node in ast.walk(tree)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            self.assertFalse(definitions & names, filename)
 
     def test_precheck_requires_verified_matrix(self):
         self.assertTrue(

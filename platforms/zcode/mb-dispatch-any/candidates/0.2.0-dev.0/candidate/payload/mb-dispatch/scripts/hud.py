@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 ERROR = "hud calculation failed"
+HUD_POSITION_KEY = "generic/hud/position"
 
 
 def _pair(value):
@@ -44,10 +45,21 @@ def motion(state, delta, screen, window):
     )
 
 
-def release(state, writer):
-    if not isinstance(state, DragState) or not callable(writer):
+def release(state, *, store):
+    if not isinstance(state, DragState):
         raise TypeError(ERROR)
     if state.released:
         return state
-    writer(state.position)
+    try:
+        with store.transaction() as transaction:
+            transaction.put(
+                "metrics",
+                HUD_POSITION_KEY,
+                {
+                    "x": format(state.position[0], ".17g"),
+                    "y": format(state.position[1], ".17g"),
+                },
+            )
+    except Exception as exc:
+        raise RuntimeError(ERROR) from exc
     return DragState(state.position, True)

@@ -1169,7 +1169,7 @@ def dry_run(
                     seen_buckets.add(pool.quota_bucket_id)
                     value = _breaker(
                         snapshot.get(
-                            "quota", _state_key("bucket", pool.quota_bucket_id)
+                            "breaker", _state_key("bucket", pool.quota_bucket_id)
                         )
                     )
                     eligible, _ = _eligible(
@@ -1257,7 +1257,7 @@ def execute(
 
             with store.transaction() as transaction:
                 reserve_epoch = _epoch(read_time())
-                current_breaker = _breaker(transaction.get("quota", bucket_key))
+                current_breaker = _breaker(transaction.get("breaker", bucket_key))
                 eligible, reserved = _eligible(
                     current_breaker,
                     reserve_epoch,
@@ -1266,8 +1266,19 @@ def execute(
                 )
                 if not eligible:
                     continue
-                transaction.put("quota", bucket_key, reserved)
-                rechecked = _breaker(transaction.get("quota", bucket_key))
+                transaction.put("breaker", bucket_key, reserved)
+                transaction.put(
+                    "quota",
+                    bucket_key,
+                    {
+                        "schema": STATE_SCHEMA,
+                        "pool_id": pool.pool_id,
+                        "status": "reserved",
+                        "lease_id": reserved["lease_id"],
+                        "updated_at": reserve_epoch,
+                    },
+                )
+                rechecked = _breaker(transaction.get("breaker", bucket_key))
                 if rechecked != reserved or not isinstance(reserved["lease_id"], str):
                     _fail()
                 lease_id = reserved["lease_id"]
@@ -1314,7 +1325,7 @@ def execute(
                 finalize_epoch = _epoch(read_time())
                 if finalize_epoch < reserve_epoch:
                     _fail()
-                current_breaker = _breaker(transaction.get("quota", bucket_key))
+                current_breaker = _breaker(transaction.get("breaker", bucket_key))
                 if current_breaker != reserved:
                     _fail()
                 run = transaction.get("runs", run_key)
@@ -1335,7 +1346,18 @@ def execute(
                         "status_code": result.status_code,
                         "error_kind": "actual_mismatch",
                     }
-                    transaction.put("quota", bucket_key, _breaker(None))
+                    transaction.put("breaker", bucket_key, _breaker(None))
+                    transaction.put(
+                        "quota",
+                        bucket_key,
+                        {
+                            "schema": STATE_SCHEMA,
+                            "pool_id": pool.pool_id,
+                            "status": "actual_mismatch",
+                            "lease_id": None,
+                            "updated_at": finalize_epoch,
+                        },
+                    )
                     transaction.put(
                         "runs",
                         run_key,
@@ -1370,7 +1392,22 @@ def execute(
                         }
                     else:
                         finalized_breaker = _breaker(None)
-                    transaction.put("quota", bucket_key, finalized_breaker)
+                    transaction.put("breaker", bucket_key, finalized_breaker)
+                    transaction.put(
+                        "quota",
+                        bucket_key,
+                        {
+                            "schema": STATE_SCHEMA,
+                            "pool_id": pool.pool_id,
+                            "status": (
+                                "rate_limited"
+                                if result.is_structured_429
+                                else "available"
+                            ),
+                            "lease_id": None,
+                            "updated_at": finalize_epoch,
+                        },
+                    )
                     transaction.put(
                         "runs",
                         run_key,

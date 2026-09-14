@@ -349,8 +349,16 @@ def _load(repo: Path, config_path: Path, canonical_zip: Path) -> dict[str, Any]:
     if (
         not isinstance(candidate_commit, dict)
         or set(candidate_commit) != {"status", "value"}
-        or candidate_commit.get("status") != "bound"
-        or re.fullmatch(r"[0-9a-f]{40}", candidate_commit.get("value", "")) is None
+        or not (
+            candidate_commit == {"status": "pending", "value": "UNCOMMITTED"}
+            or (
+                candidate_commit.get("status") == "bound"
+                and re.fullmatch(
+                    r"[0-9a-f]{40}", candidate_commit.get("value", "")
+                )
+                is not None
+            )
+        )
     ):
         raise BuildError
     trees = config.get("baseline_trees")
