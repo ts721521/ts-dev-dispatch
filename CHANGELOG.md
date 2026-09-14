@@ -17,6 +17,9 @@ All notable changes follow this file. Versions follow Semantic Versioning; pre-1
   redaction, self-test checklist, catalog version/install metadata.
 - macOS/Linux dev bootstrap: `.python-version`, `requirements-dev.txt`,
   `tools/bootstrap_dev_env.sh`, `tools/with_dev_python.sh` (Python ≥3.12 venv).
+- Local canonical ZIP materialization from `sources/legacy` when the historical
+  Windows capture is absent (`tools/materialize_canonical_zip.py`, pytest
+  `conftest.py`, rebuilt-pin aware zip verification).
 
 - Replaced exclusive owner/task binding with authenticated-AI maintenance of existing issues while preserving immutable acceptance, evidence, event-chain, release, deployment, and live-change gates.
 

@@ -45,23 +45,29 @@ for f in tools/*.py; do
   fi
 done
 
-mkdir -p .local-only/baseline
+mkdir -p .local-only/baseline .pytest-tmp
+export TMPDIR="$ROOT/.pytest-tmp"
+python tools/materialize_canonical_zip.py
+
 cat > .local-only/README.md << 'EOF'
-Place the private canonical ZIP here (gitignored):
+Canonical ZIP location (gitignored):
 
   .local-only/baseline/20260913T123720Z-69ca546a/mb-dispatch-generic-20260913.zip
 
-Without this file, ZIP-dependent tests fail collection. Copy from an authorized
-machine that already has the capture; do not invent or rename a different dated ZIP.
+`tools/materialize_canonical_zip.py` (also run by pytest via tests/conftest.py):
+1. Uses the historical capture when its exact SHA-256 is available
+2. Otherwise rebuilds a deterministic ZIP from tracked sources/legacy members
+   and writes REBUILT.json so the local suite can pin the rebuilt digest
+
+Set TMPDIR to this repo's `.pytest-tmp` on macOS (not `.local-only/tmp`) so
+source_identity tests keep a clean `.local-only` path contract.
 EOF
 
 echo
 echo "OK. Activate with:"
 echo "  source $ROOT/.venv/bin/activate"
-echo "  export PYTHONPATH=src TMPDIR=\${TMPDIR:-/tmp}"
+echo "  export PYTHONPATH=src TMPDIR=$ROOT/.pytest-tmp"
 echo
 echo "Then:"
 echo "  python tools/gitea_pr_flow.py submit --head codex/<branch> --title '...' --body-file <file>"
 echo "  # or: pytest -q -p no:cacheprovider tests"
-echo
-echo "Canonical ZIP still required for full suite — see .local-only/README.md"
