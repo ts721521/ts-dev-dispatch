@@ -7,9 +7,9 @@ Any AI authenticated to this private repository may use the flow. No principal A
 ## Required checks
 
 - `local/full-suite` runs the complete repository suite on the exact pushed head, including the three tests that require the private canonical ZIP under `.local-only/`.
-- The Gitea Actions context observed on the first real PR runs on either available Linux runner from a clean clone. It compiles source and runs the repository checks that are portable to the runner's bundled Python 3.10 environment. A compatibility bootstrap supplies the Python 3.11 `typing.Self` annotation while loading tests; it does not change candidate source or runtime behavior.
+- The Gitea Actions context observed on the first real PR runs on either available Linux runner from a clean clone. It compiles source and runs a fixed cross-platform contract using the runner's bundled Python 3.10 environment. It does not import or emulate platform-specific candidate runtime code.
 
-The portable check excludes the three modules that require the private canonical ZIP, the three migration schema modules whose `jsonschema` dependency is not installed on the runner, the two offline UAT modules that must execute the candidate under Python 3.12, and the release archive byte-reproduction method that is bound to the release toolchain. The release tag and live-gate test still runs. The exact-head local status covers every excluded test before publishing success.
+The portable suite explicitly classifies every test module. It runs governance, platform-plan, source-inventory, identity, isolation, packaging, PR-flow, source-identity, and release tag/live-gate checks. Platform adapters and modules that require Python 3.12 child processes, `jsonschema`, the private canonical ZIP, or the exact release toolchain are classified local-only and covered by `local/full-suite`. Adding an unclassified `test_*.py` module fails CI instead of silently skipping it.
 
 The workflow resolves `actions/checkout` from the server's public `actions/checkout` mirror and pins commit `11d5960a326750d5838078e36cf38b85af677262`. CI does not depend on GitHub being reachable.
 

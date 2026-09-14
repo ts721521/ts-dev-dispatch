@@ -12,11 +12,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 if not __debug__:
     raise RuntimeError("Optimized Python is unsupported: CI assertions must remain enabled")
-CLEAN_CLONE_EXCLUDED_TESTS = frozenset(
+LOCAL_ONLY_TEST_MODULES = frozenset(
     {
+        "test_activation",
+        "test_activation_macos",
+        "test_activation_windows",
+        "test_provider_routing",
+        "test_state",
         "test_zcode_candidate_build",
         "test_zcode_candidate_discovery",
+        "test_zcode_candidate_generic",
         "test_zcode_candidate_integration",
+        "test_zcode_candidate_native",
         "test_zcode_migration_proposal",
         "test_zcode_migration_rehearsal",
         "test_zcode_migration_rehearsal_faults",
@@ -25,28 +32,28 @@ CLEAN_CLONE_EXCLUDED_TESTS = frozenset(
         "test_zcode_release_artifacts",
     }
 )
+PORTABLE_TEST_MODULES = (
+    "test_alignment_plan",
+    "test_codex_c003_plan",
+    "test_codex_source_inventory",
+    "test_gitea_pr_flow",
+    "test_identity",
+    "test_isolation_check",
+    "test_packaging",
+    "test_portable_ci",
+    "test_source_identity",
+)
 PORTABLE_RELEASE_TEST = (
     "tests.test_zcode_release_artifacts.ZCodeReleaseArtifactTests."
     "test_tag_contract_names_an_offline_release_and_keeps_live_gates_pending"
 )
-PY310_UNITTEST_BOOTSTRAP = """
-import sys
-import typing
-import unittest
-if not hasattr(typing, "Self"):
-    typing.Self = typing.TypeVar("Self")
-suite = unittest.defaultTestLoader.loadTestsFromName(sys.argv[1])
-result = unittest.TextTestRunner(verbosity=2 if len(sys.argv) > 2 else 1).run(suite)
-raise SystemExit(0 if result.wasSuccessful() else 1)
-"""
 
 
 def portable_test_targets() -> list[str]:
-    targets = [
-        f"tests.{path.stem}"
-        for path in sorted((ROOT / "tests").glob("test_*.py"))
-        if path.stem not in CLEAN_CLONE_EXCLUDED_TESTS
-    ]
+    discovered = {path.stem for path in (ROOT / "tests").glob("test_*.py")}
+    classified = set(PORTABLE_TEST_MODULES) | set(LOCAL_ONLY_TEST_MODULES)
+    assert discovered == classified, "every test module must be explicitly classified for CI"
+    targets = [f"tests.{name}" for name in PORTABLE_TEST_MODULES]
     targets.append(PORTABLE_RELEASE_TEST)
     return targets
 
@@ -54,15 +61,23 @@ def portable_test_targets() -> list[str]:
 def run_tests(verbosity: int = 2) -> bool:
     successful = True
     for name in portable_test_targets():
-        if sys.version_info < (3, 11):
-            command = [sys.executable, "-B", "-c", PY310_UNITTEST_BOOTSTRAP, name]
-        else:
-            command = [sys.executable, "-B", "-m", "unittest", name]
+        command = [sys.executable, "-B", "-m", "unittest", name]
         if verbosity > 1:
             command.append("-v")
         result = subprocess.run(command, cwd=ROOT, check=False)
         successful = successful and result.returncode == 0
     return successful
+
+
+def run_governance_selftest() -> bool:
+    return (
+        subprocess.run(
+            [sys.executable, "tools/gitea_governance.py", "selftest"],
+            cwd=ROOT,
+            check=False,
+        ).returncode
+        == 0
+    )
 
 
 def run_diff_check(base: str | None) -> bool:
@@ -99,13 +114,16 @@ def main() -> None:
         for name in ("src", "tools", "tests")
     )
     tests_passed = run_tests(verbosity=1 if args.quiet else 2)
+    governance_passed = run_governance_selftest()
     diff_passed = run_diff_check(args.base)
     print(
-        f"portable CI: compile={compiled} tests={tests_passed} diff={diff_passed}; "
-        "excluded exact-artifact modules="
-        + ",".join(sorted(CLEAN_CLONE_EXCLUDED_TESTS))
+        f"portable CI: compile={compiled} tests={tests_passed} "
+        f"governance={governance_passed} diff={diff_passed}; "
+        "local-only modules=" + ",".join(sorted(LOCAL_ONLY_TEST_MODULES))
     )
-    raise SystemExit(0 if compiled and tests_passed and diff_passed else 1)
+    raise SystemExit(
+        0 if compiled and tests_passed and governance_passed and diff_passed else 1
+    )
 
 
 if __name__ == "__main__":
