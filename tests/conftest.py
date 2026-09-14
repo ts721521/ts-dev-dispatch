@@ -9,10 +9,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def pytest_configure() -> None:
-    tmp = ROOT / ".pytest-tmp"
+    # Sibling of the repo: outside ROOT (offline UAT) and outside macOS
+    # /private/var/folders (source_identity FORBIDDEN_PARTS includes "private").
+    tmp = ROOT.parent / ".mb-dispatch-pytest-tmp"
     tmp.mkdir(parents=True, exist_ok=True)
-    # Force override: inherited macOS TMPDIR under /private/var/folders fails
-    # source_identity FORBIDDEN_PARTS checks ("private").
     os.environ["TMPDIR"] = str(tmp)
     os.environ["TEMP"] = str(tmp)
     os.environ["TMP"] = str(tmp)

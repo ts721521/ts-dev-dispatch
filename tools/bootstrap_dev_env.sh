@@ -45,8 +45,9 @@ for f in tools/*.py; do
   fi
 done
 
-mkdir -p .local-only/baseline .pytest-tmp
-export TMPDIR="$ROOT/.pytest-tmp"
+mkdir -p .local-only/baseline
+export TMPDIR="$(cd "$ROOT/.." && pwd)/.mb-dispatch-pytest-tmp"
+mkdir -p "$TMPDIR"
 python tools/materialize_canonical_zip.py
 
 cat > .local-only/README.md << 'EOF'
@@ -59,14 +60,15 @@ Canonical ZIP location (gitignored):
 2. Otherwise rebuilds a deterministic ZIP from tracked sources/legacy members
    and writes REBUILT.json so the local suite can pin the rebuilt digest
 
-Set TMPDIR to this repo's `.pytest-tmp` on macOS (not `.local-only/tmp`) so
-source_identity tests keep a clean `.local-only` path contract.
+Set TMPDIR to the sibling directory `../.mb-dispatch-pytest-tmp` (not inside
+the repo, and not macOS /private/var/folders) so source_identity and offline
+UAT path contracts both hold.
 EOF
 
 echo
 echo "OK. Activate with:"
 echo "  source $ROOT/.venv/bin/activate"
-echo "  export PYTHONPATH=src TMPDIR=$ROOT/.pytest-tmp"
+echo "  export PYTHONPATH=src TMPDIR=$(cd "$ROOT/.." && pwd)/.mb-dispatch-pytest-tmp"
 echo
 echo "Then:"
 echo "  python tools/gitea_pr_flow.py submit --head codex/<branch> --title '...' --body-file <file>"
