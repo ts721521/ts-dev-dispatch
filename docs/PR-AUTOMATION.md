@@ -44,3 +44,13 @@ Delete stale remote branches only after Git proves that their tips are ancestors
 ```powershell
 python tools/gitea_pr_flow.py cleanup codex/old-branch
 ```
+
+After merged PR branches have been deleted remotely, return to the clean primary `main` checkout and remove local worktrees that no longer carry active work:
+
+```powershell
+git switch main
+git pull --ff-only origin main
+python tools/gitea_pr_flow.py prune-worktrees
+```
+
+This command removes only unlocked and clean `codex/*` worktrees with no open PR whose exact HEAD is already an ancestor of `origin/main`. It verifies that every path belongs to this repository, re-reads status and HEAD immediately before removal, deletes the unchanged local branch ref atomically, and runs `git worktree prune`. Dirty, locked, detached, non-`codex/*`, open-PR, changed-HEAD, and unmerged worktrees are retained and reported. A maintenance change is not complete while a safely removable stale worktree remains.

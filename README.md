@@ -39,4 +39,6 @@ The user has replaced the exclusive-owner model. Any AI authenticated to the pri
 
 Run `python tools/gitea_governance.py verify` for a read-only remote consistency check. Existing-issue writes require Gitea authentication and a real non-empty `CODEX_THREAD_ID`; the verifier checks the event actor against the actual comment author. See [the all-AI permission model](docs/governance/ALL-AI-PERMISSION-MODEL.md).
 
+Merged `codex/*` worktrees are local temporary state. From a clean primary `main` checkout, run `python tools/gitea_pr_flow.py prune-worktrees` after merges; it removes only clean, unlocked, closed-PR worktrees whose exact commits are already in `origin/main`, then deletes unchanged local branch refs and prunes stale metadata.
+
 The repository is private by default. It intentionally has no license until rights are confirmed; absence of a license does not grant reuse or redistribution rights.
