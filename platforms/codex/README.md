@@ -15,3 +15,9 @@ C001 records two Codex runtime catalog entries in one generic router/payload tre
 the Codex native variant remains pending. See
 [the C001 observation](../../docs/evidence/CODEX-C001.md). No implementation,
 installer, activation, source import, or release is authorized.
+
+C002 independently accepted the bounded inventory and recorded four Codex
+findings. [The C003 plan](improvement-plan.json) assigns their priorities and
+defines independent native/generic version, package, install, acceptance, and
+rollback boundaries. Planning is complete; all implementation remains blocked
+pending separate authorization and the plan's evidence gates.
