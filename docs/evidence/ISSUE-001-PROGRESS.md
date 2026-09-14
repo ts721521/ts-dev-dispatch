@@ -131,3 +131,18 @@ execution remain pending; see the final review for exact validation counts.
 Until these prerequisites are met, issue 001 remains incomplete and issues
 002–009 cannot proceed to skill modifications. The accepted cross-platform
 direction is recorded in [PLATFORM-DESIGN.md](../PLATFORM-DESIGN.md).
+
+## 2026-09-14 resolver successor
+
+The later [real resolver observation](ZCODE-RESOLVER-OBSERVATION-20260914.md)
+supersedes the earlier host-attribution gap for the two target descriptors. The
+installed ZCode 3.11.2.6792 resolver selected the ModelBridge native descriptor as
+project-scoped and the generic router as user-scoped; outside ModelBridge it did
+not discover the nested payload as a global native skill. The eight installed
+differences now have explicit dispositions in
+[installed-delta-dispositions.tsv](../../sources/installed-delta-dispositions.tsv).
+
+The successor does not read real configuration, logs, session databases, or
+credentials and does not authorize release, deployment, or live activation.
+Custom-root/override drift, macOS real-machine evidence, and live GUI session
+catalog state remain separate gates rather than unrecorded assumptions.

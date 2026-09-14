@@ -1,0 +1,184 @@
+{
+  "schema_version": 1,
+  "record_kind": "sanitized ZCode resolver observation; raw stdout, guards, patch and sandbox cache remain local-only",
+  "observed_at_utc": "2026-09-14T02:38:36.799081+00:00",
+  "collector_thread_id": "01a09aea-64b5-7fc2-96bd-6951784a5a95",
+  "host": {
+    "platform": "windows",
+    "zcode_product_version": "3.11.2.6792"
+  },
+  "runtime": {
+    "bundle_path": "C:\\Users\\admin\\AppData\\Local\\Programs\\ZCode\\resources\\glm\\zcode.cjs",
+    "bundle_bytes": 12615227,
+    "bundle_sha256": "e9f1868c0fdb863537ed910ee3828b9be96b8c2fd805473f63b439e1113266b8",
+    "commands": [
+      "node <zcode.cjs> skills list --json",
+      "node <zcode.cjs> skills inspect mb-dispatch --json",
+      "node <zcode.cjs> skills inspect mb-dispatch-any --json"
+    ],
+    "all_exit_codes": {
+      "generic_list": 0,
+      "generic_inspect": 0,
+      "generic_native_negative": 1,
+      "project_list": 0,
+      "project_native_inspect": 0,
+      "project_generic_inspect": 0
+    },
+    "stderr": {
+      "successful_commands_empty": true,
+      "generic_native_negative": "Error: Skill not found: mb-dispatch"
+    }
+  },
+  "isolation": {
+    "home_appdata_localappdata_temp_storage_log": "all redirected under .local-only",
+    "user_config": "sandbox path absent; real config content was not read",
+    "plugin_seed_writes": "confined to sandbox",
+    "sandbox_files_after_project_run": 392,
+    "sandbox_plugin_cache_or_marketplace_files": 349,
+    "live_guard": {
+      "real_config_metadata_equal": true,
+      "modelbridge_git_metadata_equal": true,
+      "generic_source_snapshot_equal": true,
+      "native_source_snapshot_equal": true
+    }
+  },
+  "discovery": {
+    "generic_workspace": {
+      "working_directory": "C:\\Github\\mb-dispatch-maintenance\\.local-only\\zcode-resolver-run-20260914\\workspace",
+      "skill_count": 14,
+      "selected": {
+        "name": "mb-dispatch-any",
+        "scope": "user",
+        "source": "agents",
+        "path": "C:\\Github\\mb-dispatch-maintenance\\.local-only\\zcode-resolver-run-20260914\\home\\.agents\\skills\\mb-dispatch-any\\SKILL.md",
+        "directory": "C:\\Github\\mb-dispatch-maintenance\\.local-only\\zcode-resolver-run-20260914\\home\\.agents\\skills\\mb-dispatch-any",
+        "rootPath": "C:\\Github\\mb-dispatch-maintenance\\.local-only\\zcode-resolver-run-20260914\\home\\.agents\\skills"
+      },
+      "native_mb_dispatch_discovered": false,
+      "native_inspect_exit": 1
+    },
+    "modelbridge_workspace": {
+      "working_directory": "C:\\Github\\s3d-e3d-modelbridge",
+      "skill_count": 15,
+      "selected_native": {
+        "name": "mb-dispatch",
+        "scope": "project",
+        "source": "agents",
+        "path": "C:\\Github\\s3d-e3d-modelbridge\\.agents\\skills\\mb-dispatch\\SKILL.md",
+        "directory": "C:\\Github\\s3d-e3d-modelbridge\\.agents\\skills\\mb-dispatch",
+        "rootPath": "C:\\Github\\s3d-e3d-modelbridge\\.agents\\skills"
+      },
+      "selected_generic": {
+        "name": "mb-dispatch-any",
+        "scope": "user",
+        "source": "agents",
+        "path": "C:\\Github\\mb-dispatch-maintenance\\.local-only\\zcode-resolver-run-20260914-modelbridge\\home\\.agents\\skills\\mb-dispatch-any\\SKILL.md",
+        "directory": "C:\\Github\\mb-dispatch-maintenance\\.local-only\\zcode-resolver-run-20260914-modelbridge\\home\\.agents\\skills\\mb-dispatch-any",
+        "rootPath": "C:\\Github\\mb-dispatch-maintenance\\.local-only\\zcode-resolver-run-20260914-modelbridge\\home\\.agents\\skills"
+      },
+      "diagnostics": []
+    },
+    "generic_junction_mapping": {
+      "lexical_descriptor": "C:\\Github\\mb-dispatch-maintenance\\.local-only\\zcode-resolver-run-20260914-modelbridge\\home\\.agents\\skills\\mb-dispatch-any\\SKILL.md",
+      "resolved_descriptor": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any\\SKILL.md",
+      "actual_descriptor": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any\\SKILL.md",
+      "same_file": true,
+      "lexical_file_id": {
+        "device": 2509303146935075305,
+        "inode": 3659174702046531
+      },
+      "actual_file_id": {
+        "device": 2509303146935075305,
+        "inode": 3659174702046531
+      }
+    },
+    "nested_payload_descriptor": {
+      "path": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any\\pkg\\mb-dispatch\\SKILL.md",
+      "sha256": "cecf94477cde3108f802c36f72b78916ed2716a4fb0eba708eaefada18fb3dfe",
+      "globally_discovered_as_mb_dispatch": false
+    },
+    "root_order_basis": {
+      "vendor_guide_path": "C:\\Users\\admin\\AppData\\Local\\Programs\\ZCode\\resources\\glm\\packages\\zcode-guide-plugin\\skills\\diagnosing-skills\\SKILL.md",
+      "vendor_guide_sha256": "ef18a29278f31957f9827625dc1350d59ff4811ccabc5dce81f9fa6dcfa59419",
+      "observed_targets": [
+        "C:\\Github\\s3d-e3d-modelbridge\\.agents\\skills",
+        "C:\\Github\\mb-dispatch-maintenance\\.local-only\\zcode-resolver-run-20260914-modelbridge\\home\\.agents\\skills"
+      ],
+      "note": "real user/project config files were not read; explicit custom roots, overrides and disabled paths remain unobserved"
+    }
+  },
+  "sources": {
+    "generic": {
+      "root": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any",
+      "file_count": 30,
+      "tree_sha256": "05f74be6b0670e8e6c4bbb19b0870605469fd032a52f4354c6758db2b21c8642",
+      "descriptor_sha256": "b87cfcac6e13dd5bd5111ecd64ce8401d7d9c2abe3d2dd797157247b6480bc7c",
+      "payload_descriptor_sha256": "cecf94477cde3108f802c36f72b78916ed2716a4fb0eba708eaefada18fb3dfe"
+    },
+    "native": {
+      "root": "C:\\Github\\s3d-e3d-modelbridge\\.agents\\skills\\mb-dispatch",
+      "file_count": 20,
+      "tree_sha256": "42bb81fac6df7c15abe60e279dfe54ced613dff2c3d5bbc89a8c981447430160",
+      "descriptor_sha256": "7da17a053fd8b8b2a9c5a98ea838137f621d6db550ce4267f3bfdc2607cdb8f0",
+      "git_repository": "C:\\Github\\s3d-e3d-modelbridge",
+      "git_head": "3d8650467f94f3d3348a0d26b9bae608bbf76707",
+      "scoped_changed_paths": [],
+      "scoped_patch_bytes": 0,
+      "scoped_patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "git_metadata_unchanged": true,
+      "descriptor_file_id": {
+        "device": 2509303146935075305,
+        "inode": 25051272927444368
+      }
+    }
+  },
+  "claims": {
+    "zcode_loader_identified": true,
+    "actual_generic_source_file_identity_proven": true,
+    "actual_native_project_source_selected_by_zcode_resolver": true,
+    "only_generic_router_discovered_outside_modelbridge_workspace": true,
+    "nested_payload_not_globally_discovered": true,
+    "live_gui_session_catalog_observed": false,
+    "real_configured_roots_overrides_disabled_state_observed": false,
+    "macos_observed": false,
+    "release_or_deployment_authorized": false
+  },
+  "local_only_artifacts": {
+    "generic/skills-list.json": {
+      "bytes": 17877,
+      "sha256": "c774f4dd0b2652a72bc65c7bb3798975429d869c5b46829d887d5acdffbf291c"
+    },
+    "generic/skills-inspect.json": {
+      "bytes": 6659,
+      "sha256": "e90b27a70409684487175e9511d46223a09705bb8c3f3fbed20a0d576eefebdd"
+    },
+    "generic/inspect-native-not-global.stderr.txt": {
+      "bytes": 37,
+      "sha256": "fce8052543ea506769e744f5fa3b02326118c767c7f8d19b1817b80c7500ada7"
+    },
+    "modelbridge/skills-list.json": {
+      "bytes": 19057,
+      "sha256": "dff07a30fea14bf97e7705f04dde998efdbb7b2cd3aef38b98e703b444d71fbe"
+    },
+    "modelbridge/inspect-native.json": {
+      "bytes": 36361,
+      "sha256": "dd21628920042333b55b07f6352e7e2f322d06c6028dcdf59cd7cc40d8cbedae"
+    },
+    "modelbridge/inspect-generic.json": {
+      "bytes": 6650,
+      "sha256": "ec62977f1e1f92d98f7c4e8556c4cf86a84b1cd3c11cf244164d2a0bde93df3b"
+    },
+    "modelbridge/guard-before.json": {
+      "bytes": 11613,
+      "sha256": "8655d649c38d38ccf97694ce23ab391285bdcde3aec7e900accb6aed1a9eac8a"
+    },
+    "modelbridge/guard-after.json": {
+      "bytes": 11613,
+      "sha256": "8655d649c38d38ccf97694ce23ab391285bdcde3aec7e900accb6aed1a9eac8a"
+    },
+    "modelbridge/native-scope.patch": {
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  }
+}

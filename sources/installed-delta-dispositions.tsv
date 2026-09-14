@@ -1,0 +1,9 @@
+scope	path	observed_state	accepted_disposition	basis
+installed-only	SKILL.md	installed-only	supersede	Legacy router descriptor couples discovery to ensure/upgrade mutation; the isolated candidate replaces it with read-only discovery and explicit lifecycle actions.
+installed-only	anyinit.py	installed-only	supersede	Legacy router performs rebuild, site-data writes, and remote label creation; retain routing constraints while replacing mutation-coupled activation.
+payload-missing	AI-START-HERE.md	absent-from-installed	packaging-only	Distribution onboarding document; it is not required at runtime and must remain outside the discoverable payload.
+payload-missing	DEPLOY-GENERIC.md	absent-from-installed	packaging-only	Human deployment documentation; it is not runtime code and does not belong in the installed payload.
+payload-missing	VERSION.txt	absent-from-installed	packaging-only	Distribution metadata only; external manifest and archive hashes remain authoritative.
+payload-missing	site.example.json	absent-from-installed	packaging-only	Example input only; it must never be treated as live state or credentials.
+payload-mismatch	mb-dispatch/scripts/hud.py	installed-override	port	Preserve hidden Windows process launch and venv HUD detection through the platform-isolated candidate implementation; validate macOS independently.
+payload-mismatch	mb-dispatch/scripts/huddata.py	installed-override	port	Preserve hidden Windows tasklist behavior through the Windows adapter; validate macOS independently.
