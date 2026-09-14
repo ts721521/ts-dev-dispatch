@@ -3,8 +3,8 @@
   "platform": "zcode",
   "version": "0.2.0-dev.0",
   "candidate_commit": {
-    "status": "pending",
-    "value": "UNCOMMITTED"
+    "status": "bound",
+    "value": "208ed1b04b12ceeac1d5438452bf017308a12420"
   },
   "baseline_trees": {
     "native": {

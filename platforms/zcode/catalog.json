@@ -26,8 +26,8 @@
   ],
   "gate_issue": "001",
   "candidate_commit": {
-    "status": "pending",
-    "value": "UNCOMMITTED"
+    "status": "bound",
+    "value": "208ed1b04b12ceeac1d5438452bf017308a12420"
   },
   "input_bindings": {
     "native_tree_sha256": "3dc2d6a7c6707be967d122370124687c820eda9cba1a907b729c7722a39d2b9f",

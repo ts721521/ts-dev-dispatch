@@ -49,8 +49,8 @@ class CandidateIntegrationTests(unittest.TestCase):
                 self.assertEqual(
                     manifest["candidate_commit"],
                     {
-                        "status": "pending",
-                        "value": "UNCOMMITTED",
+                        "status": "bound",
+                        "value": "208ed1b04b12ceeac1d5438452bf017308a12420",
                     },
                 )
                 self.assertTrue(provenance["audit"]["status"].startswith("pass"))
