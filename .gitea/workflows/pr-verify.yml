@@ -14,5 +14,9 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ gitea.event.pull_request.head.sha }}
+      - name: Use the supported Python version
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Run clean-clone checks
-        run: python3 tools/portable_ci.py --base origin/main --quiet
+        run: python tools/portable_ci.py --base origin/main --quiet

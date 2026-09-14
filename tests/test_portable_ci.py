@@ -10,18 +10,19 @@ SPEC.loader.exec_module(PORTABLE)
 
 
 class PortableCiTests(unittest.TestCase):
-    def test_only_private_baseline_modules_are_excluded(self):
+    def test_only_exact_artifact_modules_are_excluded(self):
         self.assertEqual(
-            PORTABLE.PRIVATE_BASELINE_TESTS,
+            PORTABLE.CLEAN_CLONE_EXCLUDED_TESTS,
             {
                 "test_zcode_candidate_build",
                 "test_zcode_candidate_discovery",
                 "test_zcode_candidate_integration",
+                "test_zcode_release_artifacts",
             },
         )
         discovered = set(PORTABLE.portable_test_modules())
         self.assertIn("tests.test_gitea_pr_flow", discovered)
-        for name in PORTABLE.PRIVATE_BASELINE_TESTS:
+        for name in PORTABLE.CLEAN_CLONE_EXCLUDED_TESTS:
             self.assertNotIn(f"tests.{name}", discovered)
 
 

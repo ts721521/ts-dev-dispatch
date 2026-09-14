@@ -12,11 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 if not __debug__:
     raise RuntimeError("Optimized Python is unsupported: CI assertions must remain enabled")
-PRIVATE_BASELINE_TESTS = frozenset(
+CLEAN_CLONE_EXCLUDED_TESTS = frozenset(
     {
         "test_zcode_candidate_build",
         "test_zcode_candidate_discovery",
         "test_zcode_candidate_integration",
+        "test_zcode_release_artifacts",
     }
 )
 
@@ -25,7 +26,7 @@ def portable_test_modules() -> list[str]:
     return [
         f"tests.{path.stem}"
         for path in sorted((ROOT / "tests").glob("test_*.py"))
-        if path.stem not in PRIVATE_BASELINE_TESTS
+        if path.stem not in CLEAN_CLONE_EXCLUDED_TESTS
     ]
 
 
@@ -77,7 +78,8 @@ def main() -> None:
     diff_passed = run_diff_check(args.base)
     print(
         f"portable CI: compile={compiled} tests={tests_passed} diff={diff_passed}; "
-        f"excluded private-baseline modules={','.join(sorted(PRIVATE_BASELINE_TESTS))}"
+        "excluded exact-artifact modules="
+        + ",".join(sorted(CLEAN_CLONE_EXCLUDED_TESTS))
     )
     raise SystemExit(0 if compiled and tests_passed and diff_passed else 1)
 
