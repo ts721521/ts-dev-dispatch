@@ -6,7 +6,7 @@ This repository accepts evidence, implementation proposals, tests, reviews, and 
 
 1. Read [AGENTS.md](AGENTS.md), [docs/SCOPE.md](docs/SCOPE.md), [docs/PLAN.md](docs/PLAN.md), and the linked remote issue.
 2. Confirm the issue is open and that its prerequisites are satisfied.
-3. Work on a short-lived `codex/*` branch and keep the change within the assigned acceptance criteria.
+3. Work on a short-lived `codex/*` branch and keep the change within the assigned acceptance criteria. Submit it with `python tools/gitea_pr_flow.py submit`; direct pushes to `main` are blocked.
 4. Do not install or activate the skill, modify a live ZCode environment, or write to ModelBridge product state.
 
 The nine existing work items are ZCode-hosted skill work only. Codex work uses C001–C003 and must not be added to a ZCode issue even when names or source files appear identical. Native/generic style does not imply host platform. Every issue requires exactly one `platform:zcode` or `platform:codex` label. Issue 001 proves ZCode attribution and the separation boundary; C001 independently proves Codex attribution. Do not modify a platform's skill source until its own evidence gate passes.
@@ -15,7 +15,7 @@ Any AI authenticated to the private Gitea repository and recording its real thre
 
 ## Required change evidence
 
-A pull request should identify the issue, exact base and head commits, affected candidate tree, tests, package or archive hashes when relevant, and security-sensitive assumptions. Implementation reviews and validation reviews are separate. Any change after final review invalidates the prior reviewed hashes and requires a new review.
+A pull request should identify the issue, exact base and head commits, affected candidate tree, tests, package or archive hashes when relevant, and security-sensitive assumptions. Implementation reviews and validation reviews are separate. Any change after final review invalidates the prior reviewed hashes and requires a new review. The required local and Gitea Actions statuses, automatic merge, and branch cleanup are documented in [docs/PR-AUTOMATION.md](docs/PR-AUTOMATION.md).
 
 Do not include credentials, real ZCode configuration, logs, session databases, runtime state, caches, locks, or reparse targets. Exact originals and the canonical ZIP belong in `.local-only/`. Audited source-only freezes may track the generic ZIP members including its payload, two installed router files, installed-payload overrides `hud.py` and `huddata.py`, and the native skill. The installed tree is reconstructed by the manifest from the ZIP, four documented deletions, two overrides, and two router additions, with complete hash verification; it is not duplicated file-for-file. This lets authorized collaborators reconstruct both maintenance tracks, including non-secret machine paths or vendor constants needed for faithful evidence. All tracked freezes must remain labeled legacy, non-candidate, and unremediated until separately audited and promoted through the release gates.
 
