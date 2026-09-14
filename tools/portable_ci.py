@@ -17,25 +17,16 @@ CLEAN_CLONE_EXCLUDED_TESTS = frozenset(
         "test_zcode_candidate_build",
         "test_zcode_candidate_discovery",
         "test_zcode_candidate_integration",
-        "test_zcode_offline_uat",
-        "test_zcode_offline_uat_faults",
-        "test_zcode_release_artifacts",
     }
-)
-PORTABLE_RELEASE_TEST = (
-    "tests.test_zcode_release_artifacts.ZCodeReleaseArtifactTests."
-    "test_tag_contract_names_an_offline_release_and_keeps_live_gates_pending"
 )
 
 
 def portable_test_targets() -> list[str]:
-    targets = [
+    return [
         f"tests.{path.stem}"
         for path in sorted((ROOT / "tests").glob("test_*.py"))
         if path.stem not in CLEAN_CLONE_EXCLUDED_TESTS
     ]
-    targets.append(PORTABLE_RELEASE_TEST)
-    return targets
 
 
 def run_tests(verbosity: int = 2) -> bool:
