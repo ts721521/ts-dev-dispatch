@@ -58,4 +58,4 @@ A second independent reviewer must bind this exact release and UAT evidence
 before the refreshed Issue 008 final review can be accepted. Any change to the
 listed commits, trees, manifests, provenance, archives, input, result, or shared
 core invalidates this review. The superseded `208ed1b`, `08b4006`, `2f1a962`,
-`f351616` predecessors and their earlier tag objects are not evidence.
+and earlier candidate/release chains and tag objects are not evidence.
