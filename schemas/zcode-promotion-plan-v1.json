@@ -37,7 +37,10 @@
       "direct_resume_must_stop": true,
       "freeze_dispatch": true,
       "kill_workers": false,
+      "legacy_writer_direct_resume_proof_required": true,
       "legacy_writers_must_stop": true,
+      "pid_process_enumeration_role": "supplementary_only",
+      "pid_process_enumeration_sufficient": false,
       "preserve_primary_conversation": true,
       "quiet_period_required": true,
       "successor_sessions_only": true

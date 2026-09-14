@@ -36,6 +36,10 @@ proposal never kills workers. Migration cannot continue while a legacy writer,
 direct-resume path, changing quiet-period observation, or lost lease remains.
 The user's primary conversation is preserved. Old workers may be represented
 only as linked successor sessions in a future authorized implementation.
+PID or process enumeration may be collected only as supplementary evidence. It
+cannot establish that a writer or direct-resume path has stopped, cannot replace
+the authoritative drain proof and quiet-period observations, and can never
+satisfy the drain gate by itself.
 
 Before a switch, a new namespaced and schema-compatible snapshot must exist.
 The non-secret backup inventory includes source, router, payload, pointer, site

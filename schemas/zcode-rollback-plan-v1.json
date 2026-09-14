@@ -36,7 +36,7 @@
     ],
     "platform": "zcode",
     "promotion_allowed": false,
-    "promotion_plan_sha256": "68e6300dc92915d160d83a038018bde835b55a0cf3122ffe34a692f81df56672",
+    "promotion_plan_sha256": "eb1a70f98cc63b58667e6626d25c99f051fe3ab0e026883a5b9dc06a2025eafd",
     "release_acceptance": "blocked",
     "rollback_policy_id": "zcode-issue-009-rollback-v1",
     "rpo": "RPO_0_only_before_business_open",

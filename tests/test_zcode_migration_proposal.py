@@ -86,6 +86,44 @@ class MigrationProposalTests(unittest.TestCase):
             with self.assertRaises(proposal.ProposalError):
                 proposal.validate(copy)
 
+    def test_pid_process_enumeration_cannot_satisfy_drain_proof(self):
+        mutations = (
+            lambda drain: drain.update(pid_process_enumeration_sufficient=True),
+            lambda drain: drain.update(pid_process_enumeration_role=["pid", "process"]),
+            lambda drain: drain.update(
+                legacy_writer_direct_resume_proof_required=False
+            ),
+        )
+        for mutate in mutations:
+            temporary, copy = clone_with_untracked()
+            with self.subTest(mutate=mutate), temporary:
+                promotion = json.loads(
+                    (copy / PLAN / "promotion-plan.json").read_text()
+                )
+                mutate(promotion["drain"])
+                dump(copy / PLAN / "promotion-plan.json", promotion)
+                rollback = json.loads(
+                    (copy / PLAN / "rollback-plan.json").read_text()
+                )
+                rollback["promotion_plan_sha256"] = proposal.file_sha(
+                    copy / PLAN / "promotion-plan.json"
+                )
+                dump(copy / PLAN / "rollback-plan.json", rollback)
+                bundle = json.loads(
+                    (copy / PLAN / "proposal-bundle.json").read_text()
+                )
+                bundle["plans"] = {
+                    "promotion_sha256": proposal.file_sha(
+                        copy / PLAN / "promotion-plan.json"
+                    ),
+                    "rollback_sha256": proposal.file_sha(
+                        copy / PLAN / "rollback-plan.json"
+                    ),
+                }
+                dump(copy / PLAN / "proposal-bundle.json", bundle)
+                with self.assertRaises(proposal.ProposalError):
+                    proposal.validate(copy)
+
     def test_empty_backup_or_live_requirements_rejected_even_when_hashes_recomputed(
         self,
     ):
