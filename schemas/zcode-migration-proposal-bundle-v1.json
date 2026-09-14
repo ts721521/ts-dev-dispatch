@@ -1,0 +1,204 @@
+{
+  "$id": "urn:mb-dispatch:zcode-migration-proposal-bundle:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "authorization_receipt": {
+      "type": "null"
+    },
+    "candidates": {
+      "additionalProperties": false,
+      "properties": {
+        "generic": {
+          "additionalProperties": false,
+          "properties": {
+            "archive_sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "tree_sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tree_sha256",
+            "archive_sha256"
+          ],
+          "type": "object"
+        },
+        "native": {
+          "additionalProperties": false,
+          "properties": {
+            "archive_sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "tree_sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tree_sha256",
+            "archive_sha256"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "native",
+        "generic"
+      ],
+      "type": "object"
+    },
+    "execution_allowed": {
+      "const": false
+    },
+    "issue_008": {
+      "additionalProperties": false,
+      "properties": {
+        "final_review_path": {
+          "const": "docs/reviews/ISSUE-008-OFFLINE-UAT-FINAL-REVIEW.md"
+        },
+        "final_review_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "result_path": {
+          "const": "docs/evidence/issue-008/result-82c477a.json"
+        },
+        "result_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "review_commit": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "subject_commit": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject_commit",
+        "review_commit",
+        "result_path",
+        "result_sha256",
+        "final_review_path",
+        "final_review_sha256"
+      ],
+      "type": "object"
+    },
+    "pending": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 7,
+      "minItems": 7,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "plans": {
+      "additionalProperties": false,
+      "properties": {
+        "promotion_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "rollback_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "promotion_sha256",
+        "rollback_sha256"
+      ],
+      "type": "object"
+    },
+    "platform": {
+      "const": "zcode"
+    },
+    "promotion_allowed": {
+      "const": false
+    },
+    "proposal_id": {
+      "const": "zcode-issue-009-v1"
+    },
+    "release_acceptance": {
+      "const": "blocked"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "schemas": {
+      "additionalProperties": false,
+      "properties": {
+        "zcode-migration-proposal-bundle-v1.json": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "zcode-migration-rehearsal-input-v1.json": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "zcode-migration-rehearsal-result-v1.json": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "zcode-promotion-plan-v1.json": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "zcode-rollback-plan-v1.json": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "zcode-promotion-plan-v1.json",
+        "zcode-rollback-plan-v1.json",
+        "zcode-migration-proposal-bundle-v1.json",
+        "zcode-migration-rehearsal-input-v1.json",
+        "zcode-migration-rehearsal-result-v1.json"
+      ],
+      "type": "object"
+    },
+    "shared_core": {
+      "additionalProperties": false,
+      "properties": {
+        "tree_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "version": {
+          "const": "0.2.0-dev.0"
+        }
+      },
+      "required": [
+        "version",
+        "tree_sha256"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "platform",
+    "proposal_id",
+    "execution_allowed",
+    "release_acceptance",
+    "promotion_allowed",
+    "authorization_receipt",
+    "plans",
+    "issue_008",
+    "candidates",
+    "shared_core",
+    "schemas",
+    "pending"
+  ],
+  "type": "object"
+}
