@@ -15,6 +15,8 @@ All notable changes follow this file. Versions follow Semantic Versioning; pre-1
 - `cteam` 0.1.1: multi-agent review fixes — exec waves + integrate, mandatory
   verify/dry_route, authorized_actions, prompt injection hierarchy, evidence
   redaction, self-test checklist, catalog version/install metadata.
+- macOS/Linux dev bootstrap: `.python-version`, `requirements-dev.txt`,
+  `tools/bootstrap_dev_env.sh`, `tools/with_dev_python.sh` (Python ≥3.12 venv).
 
 - Replaced exclusive owner/task binding with authenticated-AI maintenance of existing issues while preserving immutable acceptance, evidence, event-chain, release, deployment, and live-change gates.
 
