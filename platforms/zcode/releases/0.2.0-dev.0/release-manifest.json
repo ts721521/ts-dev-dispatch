@@ -2,8 +2,8 @@
   "schema_version": 1,
   "platform": "zcode",
   "version": "0.2.0-dev.0",
-  "candidate_commit": "208ed1b04b12ceeac1d5438452bf017308a12420",
-  "binding_commit": "08b400672c317f668d26440580e4b0c11b8d1188",
+  "candidate_commit": "c71bebb4718b3db23b0b22ae8d89e592876d89a8",
+  "binding_commit": "8da6996840d5bf8f9330da2bb29862c13224b9e7",
   "release_tag": "zcode-v0.2.0-dev.0",
   "shared_core": {
     "version": "0.2.0-dev.0",
@@ -12,19 +12,19 @@
   "candidates": {
     "native": {
       "candidate_tree_sha256": "9787b4bcc5e2478a7e1b554ae0c1a179ce7cac90bde1440ba6bf66323c09e145",
-      "manifest_sha256": "3f19161a641369f9cc64fb03fad688e26afb3e11f122830143402bf9be6b56f9",
-      "provenance_sha256": "e0a5f51eea61f6edb803d03ec43e895d3fb4aad9e67b7f12d92dc0917a0229cb",
+      "manifest_sha256": "3704549b8fcca02fa2e627c51fdd10d3c2afc4c238f44b8e5c8caa660a4c7a40",
+      "provenance_sha256": "fa6832cc90015a35a6abbd08f6c808363a37d3e44f2812562f9aaefeb07ab063",
       "archive_path": "platforms/zcode/releases/0.2.0-dev.0/mb-dispatch-native-0.2.0-dev.0.zip",
       "archive_sha256": "c5d9b6eba676a1635eb5e47c246e98770f68d293ee7d689f25079b7e24d4e1f1",
       "archive_size": 74324
     },
     "generic": {
-      "candidate_tree_sha256": "5a26acf82bd397f8c86eabcb4eb85e6e13e255b1dfdd7c47bc4c6c02483c3ace",
-      "manifest_sha256": "2aa3869e4a6c5815e7a579eec7f537a51ab4b15874592b13deb4a9c77985a111",
-      "provenance_sha256": "bdea58c6de1e59b85b2e5e36e2abe30598411fffc09a6e03f38365a4d11a930f",
+      "candidate_tree_sha256": "1ca4992172d287f527e60486c48fab67369fff6f6134e13f07dde43d2d8f7f06",
+      "manifest_sha256": "4664181aca14763bd72070c4abf9d39445a5eee0eca888a08a47b1a6b2649006",
+      "provenance_sha256": "1dbf05a60b9a58cdcb91902b41423513579e5f6a9ac2aba1ab689b954c42753d",
       "archive_path": "platforms/zcode/releases/0.2.0-dev.0/mb-dispatch-generic-0.2.0-dev.0.zip",
-      "archive_sha256": "03df16b392d8c1be096acd9a794224d141b5541e12329fe4f1e1201a2e739447",
-      "archive_size": 164432
+      "archive_sha256": "12c0ae06f32e75ccc14c07d643b1c861aa6c76ff0ea6ad58012164915cf12098",
+      "archive_size": 164418
     }
   },
   "deployment_allowed": false,
