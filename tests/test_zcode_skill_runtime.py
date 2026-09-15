@@ -368,8 +368,23 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
 
     def test_control_page_exposes_project_scope_and_fast_role_editing(self):
         page = (SCRIPTS.parent / "assets" / "control.html").read_text(encoding="utf-8")
-        for element_id in ("projectName", "projectLabel", "scopeLabel", "rolePrompts"):
+        for element_id in (
+            "projectName",
+            "projectLabel",
+            "project",
+            "applyProject",
+            "projectLoadState",
+            "scopeLabel",
+            "rolePrompts",
+        ):
             self.assertIn(f'id="{element_id}"', page)
+        self.assertIn("正在配置的项目", page)
+        self.assertIn("加载项目配置", page)
+        self.assertIn("let activeProject =", page)
+        self.assertIn("load(el('project').value)", page)
+        self.assertIn("project: activeProject", page)
+        self.assertNotIn('id="projectButton"', page)
+        self.assertNotIn("projectEdit').classList", page)
         self.assertIn("现在生效的配置来源", page)
         self.assertIn("本次编辑 / 保存目标", page)
         self.assertIn('<section class="role-prompts"', page)
