@@ -16,6 +16,18 @@ import dispatch_config
 ASSET = Path(__file__).resolve().parents[1] / "assets" / "control.html"
 
 
+def canonical_project(project: str | None) -> Path | None:
+    if not project:
+        return None
+    try:
+        root = Path(project).expanduser().resolve(strict=True)
+    except OSError as exc:
+        raise dispatch_config.ConfigError(f"项目目录不存在或无法访问：{project}") from exc
+    if not root.is_dir():
+        raise dispatch_config.ConfigError(f"项目路径必须是目录：{project}")
+    return root
+
+
 class ControlHandler(BaseHTTPRequestHandler):
     server_version = "mb-dispatch-control/1"
 
@@ -49,10 +61,14 @@ class ControlHandler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             return
         if parsed.path == "/api/config" and self._authorized():
-            project = self._query().get("project", [None])[0]
             try:
+                project = canonical_project(self._query().get("project", [None])[0])
                 config, source = dispatch_config.load(project)
-                self._json(200, {"config": config, "source": source})
+                self._json(200, {
+                    "config": config,
+                    "source": source,
+                    "project": str(project) if project else "",
+                })
             except (dispatch_config.ConfigError, OSError) as exc:
                 self._json(400, {"error": str(exc)})
             return

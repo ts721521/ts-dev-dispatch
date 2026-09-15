@@ -73,14 +73,8 @@
       padding: 11px 14px;
       margin-bottom: 18px;
     }
-    .project-button {
-      border: 0;
-      background: none;
-      padding: 0;
-      text-align: left;
-      color: var(--text);
-    }
-    .project-button .project-kicker {
+    .project-context { min-width: 0; flex: 1; }
+    .project-context .project-kicker {
       display: block;
       margin-bottom: 3px;
       color: var(--accent);
@@ -88,8 +82,8 @@
       font-weight: 700;
       letter-spacing: .04em;
     }
-    .project-button strong { display: block; font-size: 16px; }
-    .project-button span {
+    .project-context strong { display: block; font-size: 16px; }
+    .project-context .project-path {
       display: block;
       max-width: 650px;
       overflow: hidden;
@@ -123,14 +117,15 @@
     }
     .save-state { font-size: 12px; color: var(--muted); }
     .save-state.dirty { color: #a35b00; }
-    .project-edit { display: none; gap: 8px; flex: 1; }
-    .project-edit.open { display: flex; }
+    .project-edit { display: flex; gap: 8px; margin-top: 10px; }
     .project-edit input {
       width: 100%;
       border: 1px solid var(--line);
       border-radius: 8px;
       padding: 8px 10px;
     }
+    .project-load-state { display: block; min-height: 16px; margin-top: 4px; font-size: 11px; color: var(--muted); }
+    .project-load-state.pending { color: #a35b00; }
     .secondary {
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -382,14 +377,15 @@
       </div>
     </header>
     <section class="context">
-      <button id="projectButton" class="project-button">
+      <div class="project-context">
         <span class="project-kicker">正在配置的项目</span>
         <strong id="projectName"></strong>
-        <span id="projectLabel"></span>
-      </button>
-      <div id="projectEdit" class="project-edit">
-        <input id="project" aria-label="项目目录">
-        <button id="applyProject" class="secondary">打开</button>
+        <span id="projectLabel" class="project-path"></span>
+        <div class="project-edit">
+          <input id="project" aria-label="要配置的项目目录" placeholder="输入或粘贴本机项目目录">
+          <button id="applyProject" class="secondary">加载项目配置</button>
+        </div>
+        <span id="projectLoadState" class="project-load-state" role="status" aria-live="polite"></span>
       </div>
       <div class="context-status">
         <div class="context-status-item">
@@ -478,7 +474,8 @@
     let drag = null;
     let timer;
     const el = id => document.getElementById(id);
-    el('project').value = qs.get('project') || '';
+    let activeProject = (qs.get('project') || '').trim();
+    el('project').value = activeProject;
 
     const esc = value => String(value).replace(
       /[&<>"]/g,
@@ -512,16 +509,17 @@
       el('saveState').className = 'save-state';
     }
 
-    function configUrl(path = '/api/config') {
+    function configUrl(path = '/api/config', project = activeProject) {
       return path
         + '?token=' + encodeURIComponent(token)
-        + '&project=' + encodeURIComponent(el('project').value.trim());
+        + '&project=' + encodeURIComponent(project);
     }
 
-    async function load() {
+    async function load(project = activeProject) {
+      const requestedProject = project.trim();
       const [configResponse, defaultResponse] = await Promise.all([
-        fetch(configUrl()),
-        fetch(configUrl('/api/default'))
+        fetch(configUrl('/api/config', requestedProject)),
+        fetch(configUrl('/api/default', requestedProject))
       ]);
       const body = await configResponse.json();
       const defaultBody = await defaultResponse.json();
@@ -536,10 +534,17 @@
       cfg = body.config;
       defaultCfg = defaultBody.config;
       effectiveSource = body.source;
+      activeProject = body.project;
+      el('project').value = activeProject;
+      history.replaceState(null, '', '?token=' + encodeURIComponent(token)
+        + '&project=' + encodeURIComponent(activeProject));
       renderSource();
       el('saveState').textContent = '';
       el('saveState').className = 'save-state';
-      el('scope').value = el('project').value.trim() ? 'project' : 'user';
+      el('projectLoadState').textContent = '';
+      el('projectLoadState').className = 'project-load-state';
+      el('save').disabled = false;
+      el('scope').value = activeProject ? 'project' : 'user';
       render();
     }
 
@@ -553,17 +558,19 @@
     }
 
     function renderProject() {
-      const path = el('project').value.trim();
+      const path = activeProject;
       const parts = path.split(/[\\/]+/).filter(Boolean);
-      el('projectName').textContent = path ? parts.at(-1) : '用户默认配置';
-      el('projectLabel').textContent = path || '未指定项目，将使用用户默认配置';
+      el('projectName').textContent = path ? parts.at(-1) : '未选择项目';
+      el('projectLabel').textContent = path || '当前正在编辑全局默认配置';
       renderScope();
     }
 
     function renderScope() {
       const projectScope = el('scope').value === 'project';
-      el('scopeLabel').textContent = projectScope ? '当前项目单独配置' : '全局默认（所有项目）';
-      el('save').textContent = projectScope ? '保存到当前项目' : '保存为全局默认';
+      const parts = activeProject.split(/[\\/]+/).filter(Boolean);
+      const projectName = parts.at(-1) || '当前项目';
+      el('scopeLabel').textContent = projectScope ? projectName + ' · 项目单独配置' : '全局默认（所有项目）';
+      el('save').textContent = projectScope ? '保存到 ' + projectName : '保存为全局默认';
     }
 
     function renderSource() {
@@ -961,15 +968,14 @@
       renderPresets();
     };
 
-    el('projectButton').onclick = () => {
-      el('projectButton').style.display = 'none';
-      el('projectEdit').classList.add('open');
-      el('project').focus();
-    };
     el('applyProject').onclick = () => {
-      el('projectEdit').classList.remove('open');
-      el('projectButton').style.display = 'block';
-      load();
+      load(el('project').value);
+    };
+    el('project').oninput = () => {
+      const pending = el('project').value.trim() !== activeProject;
+      el('projectLoadState').textContent = pending ? '路径已更改，点击“加载项目配置”后再编辑或保存。' : '';
+      el('projectLoadState').className = 'project-load-state' + (pending ? ' pending' : '');
+      el('save').disabled = pending;
     };
     el('project').onkeydown = event => {
       if (event.key === 'Enter') el('applyProject').click();
@@ -981,7 +987,7 @@
 
     el('save').onclick = async () => {
       const scope = el('scope').value;
-      if (scope === 'project' && !el('project').value.trim()) {
+      if (scope === 'project' && !activeProject) {
         toast('先选择一个项目目录', true);
         return;
       }
@@ -990,7 +996,7 @@
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           scope,
-          project: el('project').value.trim(),
+          project: activeProject,
           config: cfg
         })
       });
@@ -1002,7 +1008,7 @@
       const destination = scope === 'project' ? '当前项目' : '全局默认';
       if (scope === 'project') {
         effectiveSource = 'project';
-      } else if (!el('project').value.trim() || effectiveSource !== 'project') {
+      } else if (!activeProject || effectiveSource !== 'project') {
         effectiveSource = 'user';
       }
       renderSource();
