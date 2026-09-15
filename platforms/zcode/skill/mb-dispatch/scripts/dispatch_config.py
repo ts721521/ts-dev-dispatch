@@ -40,6 +40,16 @@ def default_config() -> dict:
             "service_tier": "standard",
             "enabled": True,
         },
+        {
+            "id": "deepseek-flash",
+            "label": "DeepSeek Flash",
+            "provider": "deepseek",
+            "model": "deepseek-flash",
+            "api": "https://api.deepseek.com/anthropic",
+            "reasoning_effort": "high",
+            "service_tier": "standard",
+            "enabled": True,
+        },
     ]
     return {
         "schema": SCHEMA,

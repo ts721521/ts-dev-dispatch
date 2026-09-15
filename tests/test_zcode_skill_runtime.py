@@ -105,6 +105,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         config = self.config.default_config()
         self.config.validate(config)
         self.assertEqual(set(config["modes"]), set(self.config.MODES))
+        self.assertIn("deepseek-flash", {model["id"] for model in config["models"]})
         config["active_mode"] = "single-model"
         for role in self.config.ROLES:
             self.assertEqual(self.config.resolve(config, role)[0]["id"], "glm-flash")
