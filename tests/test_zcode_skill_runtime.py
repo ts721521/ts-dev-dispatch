@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +58,9 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         cls.api = importlib.import_module("api")
         cls.config = importlib.import_module("dispatch_config")
         cls.host = importlib.import_module("host_adapter")
+        sys.modules["mb_dispatch_core.provider_routing"] = ModuleType(
+            "mb_dispatch_core.provider_routing"
+        )
         cls.spawn = importlib.import_module("spawn")
 
     @classmethod
