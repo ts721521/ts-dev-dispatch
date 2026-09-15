@@ -1,11 +1,5 @@
-# ZCode native mb-dispatch
+# Historical ZCode native artifacts
 
-Governance placeholder for the ZCode-hosted native style.
+The versioned `candidates/0.2.0-dev.0` tree is retained only as historical evidence.
 
-- Platform label: `platform:zcode`
-- Style: `native`
-- Work items: existing ZCode issues 001–009 as applicable
-- Source attribution: `pending` issue 001 proof
-- Implementation/release status: none
-
-No `SKILL.md`, source, installer, activation, or live configuration is present here. A future platform-qualified candidate requires verified ZCode loading evidence and isolation from any Codex-shared files.
+The maintained native skill now lives at [`../skill/mb-dispatch`](../skill/mb-dispatch). Do not add new checked-in candidate copies here.

@@ -1,5 +1,11 @@
 # Approved mb-dispatch maintenance plan
 
+> The numbered plan below is historical evidence for the 0.2.0-dev.0
+> investigation, not the active release workflow. New ZCode work uses the single
+> source, native-only build, atomic install, and proportional checks in
+> [RELEASE.md](RELEASE.md). Former pointer, task, capability-matrix, generic
+> candidate, and approval gates must not be reintroduced without a concrete need.
+
 Status: plan approved by transferred architecture and code review summaries. Isolated offline implementation and testing for ZCode issues 002–009 are authorized; release acceptance, promotion, and live activation are not. See [reviews/PLAN-REVIEW.md](reviews/PLAN-REVIEW.md) and the [offline-development authorization](reviews/OFFLINE-DEVELOPMENT-PROPOSAL.md).
 
 Completion update (2026-09-14): all ZCode issues 001–009 and Codex issues C001–C003 are closed with exact append-only acceptance audits. The checklist below preserves the approved work definition; current status comes from Gitea and `python tools/gitea_governance.py verify`. The reviewed `zcode-v0.2.0-dev.0` artifacts remain development candidates with release acceptance, deployment, promotion, and live execution blocked.

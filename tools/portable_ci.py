@@ -11,7 +11,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 if not __debug__:
-    raise RuntimeError("Optimized Python is unsupported: CI assertions must remain enabled")
+    raise RuntimeError(
+        "Optimized Python is unsupported: CI assertions must remain enabled"
+    )
 LOCAL_ONLY_TEST_MODULES = frozenset(
     {
         "test_activation",
@@ -24,18 +26,12 @@ LOCAL_ONLY_TEST_MODULES = frozenset(
         "test_zcode_candidate_generic",
         "test_zcode_candidate_integration",
         "test_zcode_candidate_native",
-        "test_zcode_deploy",
-        "test_zcode_host_adapter",
         "test_zcode_migration_proposal",
         "test_zcode_migration_rehearsal",
         "test_zcode_migration_rehearsal_faults",
         "test_zcode_offline_uat",
         "test_zcode_offline_uat_faults",
-        "test_zcode_production_api_spawn",
-        "test_zcode_production_patrol_hud",
         "test_zcode_release_artifacts",
-        "test_zcode_resolver_observer",
-        "test_zcode_versioned_build",
     }
 )
 PORTABLE_TEST_MODULES = (
@@ -48,6 +44,8 @@ PORTABLE_TEST_MODULES = (
     "test_packaging",
     "test_portable_ci",
     "test_source_identity",
+    "test_zcode_lean_install",
+    "test_zcode_skill_runtime",
 )
 PORTABLE_RELEASE_TEST = (
     "tests.test_zcode_release_artifacts.ZCodeReleaseArtifactTests."
@@ -58,7 +56,9 @@ PORTABLE_RELEASE_TEST = (
 def portable_test_targets() -> list[str]:
     discovered = {path.stem for path in (ROOT / "tests").glob("test_*.py")}
     classified = set(PORTABLE_TEST_MODULES) | set(LOCAL_ONLY_TEST_MODULES)
-    assert discovered == classified, "every test module must be explicitly classified for CI"
+    assert discovered == classified, (
+        "every test module must be explicitly classified for CI"
+    )
     targets = [f"tests.{name}" for name in PORTABLE_TEST_MODULES]
     targets.append(PORTABLE_RELEASE_TEST)
     return targets
@@ -111,7 +111,9 @@ def run_diff_check(base: str | None) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", help="Git ref used for committed diff whitespace checks")
+    parser.add_argument(
+        "--base", help="Git ref used for committed diff whitespace checks"
+    )
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args()
     assert Path.cwd().resolve() == ROOT, "run from the repository root"

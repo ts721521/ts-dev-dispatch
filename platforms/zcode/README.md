@@ -1,8 +1,11 @@
 # ZCode platform
 
-This is the governance root for ZCode-hosted variants. Existing issues 001–009 and milestones M0–M4 remain exclusively ZCode scope and use label `platform:zcode`.
+The maintained ZCode implementation has one source tree:
 
-- [Native `mb-dispatch`](mb-dispatch/README.md)
-- [Generic/router `mb-dispatch-any`](mb-dispatch-any/README.md)
+- [`skill/mb-dispatch`](skill/mb-dispatch)
 
-Issue 001 must prove actual ZCode loading paths, invocation entry points, links/shared directories, and resolved hashes before downstream skill modification. Historical source attribution remains `pending`. This directory currently contains no skill source or installer.
+`tools/build_zcode_release.py` builds one native ZIP on demand. Generated candidates, duplicated baselines, generic/router packages, and release ZIPs are not checked in for new versions.
+
+`tools/zcode_deploy.py` installs with a same-volume staging directory, one backup, a layout check, and one functional precheck. It does not manage pointers, journals, capability matrices, scheduled tasks, or cross-platform deployment.
+
+The `0.2.0-dev.0` trees remain historical evidence only.

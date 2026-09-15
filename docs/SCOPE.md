@@ -1,5 +1,10 @@
 # Platform and style scope
 
+The active ZCode implementation is `platforms/zcode/skill/mb-dispatch`. Historical
+candidate, migration, and evidence trees document prior investigations; they are
+not install inputs or runtime gates. The maintained path is native-only and uses
+the lean build/install process in [RELEASE.md](RELEASE.md).
+
 Current permission model: all authenticated AIs with real thread provenance may maintain existing issues. The former owner and predecessor IDs remain historical event provenance only.
 
 On 2026-09-13 the user first clarified:
