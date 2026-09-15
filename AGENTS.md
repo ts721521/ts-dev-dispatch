@@ -32,3 +32,9 @@ For cleanup or refactoring:
 5. Report deleted code, retained safety boundaries, verification, and remaining functional gaps.
 
 Prefer deletion and existing utilities over new abstractions or dependencies.
+
+<!-- WORKTREE-CLEANUP:START -->
+## Merged worktree cleanup
+
+After a PR or branch is confirmed merged, preserve required evidence and immediately close out its temporary Git worktree. Remove only the exact non-primary, non-current path when it is clean, unlocked, has no active task, and its `HEAD` is verified reachable from the target branch. Use `git worktree remove <exact-path>` without `--force`, then `git worktree prune`, and delete the merged local branch with `git branch -d`. Never use `git clean`, raw recursive directory deletion, or forced worktree or branch removal. Report `cleanup=removed(<exact-path>)`; otherwise retain it and report `cleanup=retained(<exact-path>: <reason>)`.
+<!-- WORKTREE-CLEANUP:END -->
