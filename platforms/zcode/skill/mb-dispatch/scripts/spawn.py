@@ -23,14 +23,6 @@ _DECLARATION = re.compile(
     r"(?:^|\s)分支\s+(?:`(?P<quoted>[^`]*)`|(?P<plain>[^\s；;，,。]+))"
 )
 _RESULT_STATUSES = {"complete", "blocked", "changes-requested", "comment"}
-_ROLE_PROMPTS = {
-    "coordinator": "把目标拆成最少工作项，明确角色、边界、依赖和验收；只并行真正独立的工作，不写生产代码。",
-    "reviewer": "独立审查本次差异和验证证据；先查功能与回归，只报告有证据的问题，不修改代码。",
-    "worker": "只在 ownership 范围内完成满足 acceptance 的最小实现和验证，不增加无需求支持的抽象或门禁。",
-    "complex": "遵守 worker 边界，处理跨模块、迁移或关键黑盒；逆向只做到足以决定当前实现。",
-}
-
-
 class NativeDispatchError(RuntimeError):
     def __init__(self) -> None:
         super().__init__(NATIVE_ERROR)
@@ -334,10 +326,10 @@ def main(argv: list[str] | None = None) -> int:
         cwd = verified_worktree(args.worktrees_root, spec, args.repository_root)
         names = ("provider", "model", "api", "reasoning_effort", "service_tier")
         explicit = {name: getattr(args, name) for name in names}
+        config, _source = dispatch_config.load(args.project_root or args.repository_root)
         if args.from_config:
             if any(explicit.values()):
                 raise NativeDispatchError()
-            config, _source = dispatch_config.load(args.project_root or args.repository_root)
             candidates = dispatch_config.resolve(config, role)
             if not candidates:
                 raise NativeDispatchError()
@@ -369,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
                 "MB_DISPATCH_PLATFORM": "zcode",
                 "MB_DISPATCH_SITE_KEY": args.site_key,
                 "MB_DISPATCH_INPUT_JSON": json.dumps(
-                    {"task": task, "role_prompt": _ROLE_PROMPTS[role]},
+                    {"task": task, "role_prompt": dispatch_config.resolve_prompt(config, role)},
                     ensure_ascii=False,
                     sort_keys=True,
                     separators=(",", ":"),

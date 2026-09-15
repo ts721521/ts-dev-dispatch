@@ -80,7 +80,15 @@
       text-align: left;
       color: var(--text);
     }
-    .project-button strong { display: block; font-size: 13px; }
+    .project-button .project-kicker {
+      display: block;
+      margin-bottom: 3px;
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .04em;
+    }
+    .project-button strong { display: block; font-size: 16px; }
     .project-button span {
       display: block;
       max-width: 650px;
@@ -96,6 +104,13 @@
       font-size: 12px;
       color: var(--good);
       background: #eaf8f1;
+      border-radius: 999px;
+      padding: 5px 9px;
+    }
+    .scope-badge {
+      font-size: 12px;
+      color: var(--accent);
+      background: var(--accent-soft);
       border-radius: 999px;
       padding: 5px 9px;
     }
@@ -242,6 +257,46 @@
     .advanced summary { font-size: 12px; color: var(--muted); cursor: pointer; }
     .advanced .fields { margin-top: 10px; }
     .danger { border: 0; background: none; color: var(--bad); padding: 8px 0; margin-top: 8px; }
+    .role-prompts {
+      margin-top: 18px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      overflow: hidden;
+    }
+    .role-prompts > summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 15px 16px;
+      cursor: pointer;
+    }
+    .role-prompts > summary::-webkit-details-marker { display: none; }
+    .role-prompts > summary strong { font-size: 14px; }
+    .role-prompts > summary span { font-size: 12px; color: var(--muted); }
+    .prompt-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      padding: 14px 16px 16px;
+      border-top: 1px solid var(--line);
+    }
+    .prompt-field label { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 650; }
+    .prompt-field textarea {
+      display: block;
+      width: 100%;
+      min-height: 104px;
+      resize: vertical;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 9px 10px;
+      color: var(--text);
+      background: white;
+      font: inherit;
+      font-size: 12px;
+      line-height: 1.5;
+    }
     .preset-panel {
       display: none;
       border: 1px solid var(--line);
@@ -297,7 +352,7 @@
       .topbar { align-items: flex-start; flex-direction: column; }
       .actions { width: 100%; }
       .scope, .primary { flex: 1; }
-      .modes, .routes, .fields { grid-template-columns: 1fr !important; }
+      .modes, .routes, .fields, .prompt-grid { grid-template-columns: 1fr !important; }
       .context { align-items: flex-start; }
       .project-edit { flex-direction: column; }
     }
@@ -323,7 +378,8 @@
     </header>
     <section class="context">
       <button id="projectButton" class="project-button">
-        <strong>当前项目</strong>
+        <span class="project-kicker">正在配置的项目</span>
+        <strong id="projectName"></strong>
         <span id="projectLabel"></span>
       </button>
       <div id="projectEdit" class="project-edit">
@@ -331,6 +387,7 @@
         <button id="applyProject" class="secondary">打开</button>
       </div>
       <div class="context-status">
+        <span id="scopeLabel" class="scope-badge"></span>
         <span id="source" class="badge"></span>
         <span id="saveState" class="save-state" role="status" aria-live="polite"></span>
       </div>
@@ -345,6 +402,13 @@
       <p id="routeHelp">启用模型按从左到右的优先级排列；启动时只选择第一个可用模型。</p>
     </div>
     <section id="routes" class="routes"></section>
+    <details class="role-prompts">
+      <summary>
+        <strong>角色指令</strong>
+        <span>按项目或用户默认保存⌄</span>
+      </summary>
+      <div id="rolePrompts" class="prompt-grid"></div>
+    </details>
     <details class="library">
       <summary>
         <span class="library-title">
@@ -468,22 +532,37 @@
       renderProject();
       renderModes();
       renderRoutes();
+      renderRolePrompts();
       renderModels();
       renderPresets();
     }
 
     function renderProject() {
       const path = el('project').value.trim();
+      const parts = path.split(/[\\/]+/).filter(Boolean);
+      el('projectName').textContent = path ? parts.at(-1) : '用户默认配置';
       el('projectLabel').textContent = path || '未指定项目，将使用用户默认配置';
+      renderScope();
+    }
+
+    function renderScope() {
+      el('scopeLabel').textContent = el('scope').value === 'project'
+        ? '保存位置：当前项目'
+        : '保存位置：所有项目默认';
     }
 
     function renderModes() {
-      el('modes').innerHTML = Object.keys(modeMeta).map(id => {
-        const active = id === cfg.active_mode;
-        return `<button class="mode ${active ? 'active' : ''}" data-mode="${id}"`
-          + ` aria-pressed="${active}"><i></i><strong>${modeMeta[id][0]}</strong>`
-          + `<span>${modeMeta[id][1]}</span></button>`;
-      }).join('');
+      if (!el('modes').children.length) {
+        el('modes').innerHTML = Object.keys(modeMeta).map(id => (
+          `<button class="mode" data-mode="${id}" aria-pressed="false"><i></i>`
+          + `<strong>${modeMeta[id][0]}</strong><span>${modeMeta[id][1]}</span></button>`
+        )).join('');
+      }
+      el('modes').querySelectorAll('[data-mode]').forEach(button => {
+        const active = button.dataset.mode === cfg.active_mode;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', String(active));
+      });
     }
 
     function groupsForMode() {
@@ -527,8 +606,8 @@
         const disabled = !item?.enabled;
         const label = modelName(id) + (disabled ? '（已停用）' : '');
         return `<div class="chip ${disabled ? 'disabled' : ''}" draggable="true" tabindex="0"`
-          + ` data-index="${index}"><span class="handle" aria-hidden="true">⠿</span>`
-          + `<span>${esc(label)}</span>`
+          + ` data-index="${index}" data-model-id="${esc(id)}"><span class="handle" aria-hidden="true">⠿</span>`
+          + `<span data-model-label>${esc(label)}</span>`
           + (sequence.length > 1
             ? `<button data-remove="${index}" aria-label="移除 ${esc(modelName(id))}">×</button>`
             : '')
@@ -551,6 +630,14 @@
       el('routes').style.gridTemplateColumns = `repeat(${Math.min(groups.length, 3)}, 1fr)`;
       el('routes').innerHTML = groups.map((group, index) => (
         single ? singleModelRoute(group) : standardRoute(group, index)
+      )).join('');
+    }
+
+    function renderRolePrompts() {
+      el('rolePrompts').innerHTML = roles.map(role => (
+        `<div class="prompt-field"><label for="prompt-${role}">${roleNames[role]}</label>`
+        + `<textarea id="prompt-${role}" data-role-prompt="${role}"`
+        + ` aria-label="${roleNames[role]}角色指令">${esc(cfg.role_prompts[role])}</textarea></div>`
       )).join('');
     }
 
@@ -590,6 +677,26 @@
         + '<span>再填写详细信息</span></button>'
       );
       el('presets').innerHTML = presetButtons.join('');
+    }
+
+    function updateModelSummary(row, item) {
+      row.querySelector('.model-info strong').textContent = item.label;
+      row.querySelector('.model-info span').textContent = item.provider + ' · ' + item.model;
+    }
+
+    function refreshModelLabels(modelId) {
+      const item = model(modelId);
+      const label = modelName(modelId) + (!item?.enabled ? '（已停用）' : '');
+      el('routes').querySelectorAll('.chip').forEach(chip => {
+        if (chip.dataset.modelId === modelId) {
+          chip.querySelector('[data-model-label]').textContent = label;
+          const remove = chip.querySelector('[data-remove]');
+          if (remove) remove.setAttribute('aria-label', '移除 ' + modelName(modelId));
+        }
+      });
+      el('routes').querySelectorAll('option').forEach(option => {
+        if (option.value === modelId) option.textContent = modelName(modelId);
+      });
     }
 
     function modeHasEnabledRoutes(modeId) {
@@ -711,26 +818,47 @@
       if (event.target.dataset.delete !== undefined) deleteModel(+row.dataset.index);
     };
 
+    el('models').oninput = event => {
+      const row = event.target.closest('.model-row');
+      const key = event.target.dataset.key;
+      if (!row || !key || event.target.type === 'checkbox') return;
+      const item = cfg.models[+row.dataset.index];
+      item[key] = event.target.value;
+      updateModelSummary(row, item);
+      if (key === 'label') refreshModelLabels(item.id);
+      markDirty();
+    };
+
     el('models').onchange = event => {
       const row = event.target.closest('.model-row');
       const key = event.target.dataset.key;
       if (!row || !key) return;
       const item = cfg.models[+row.dataset.index];
-      const previous = item[key];
-      item[key] = event.target.type === 'checkbox'
-        ? event.target.checked
-        : event.target.value.trim();
-      if (key === 'enabled' && !modeHasEnabledRoutes(cfg.active_mode)) {
-        item[key] = previous;
+      if (event.target.type !== 'checkbox') {
+        item[key] = event.target.value.trim();
+        event.target.value = item[key];
+        updateModelSummary(row, item);
+        if (key === 'label') refreshModelLabels(item.id);
+        return;
+      }
+      const previous = item.enabled;
+      item.enabled = event.target.checked;
+      if (!modeHasEnabledRoutes(cfg.active_mode)) {
+        item.enabled = previous;
         event.target.checked = previous;
         toast('至少一个路由将没有启用模型，不能停用', true);
         return;
       }
-      row.querySelector('.model-info strong').textContent = item.label;
-      row.querySelector('.model-info span').textContent = item.provider + ' · ' + item.model;
       markDirty();
       renderRoutes();
       renderPresets();
+    };
+
+    el('rolePrompts').oninput = event => {
+      const role = event.target.dataset.rolePrompt;
+      if (!role) return;
+      cfg.role_prompts[role] = event.target.value;
+      markDirty();
     };
 
     function deleteModel(index) {
@@ -827,7 +955,10 @@
     el('project').onkeydown = event => {
       if (event.key === 'Enter') el('applyProject').click();
     };
-    el('scope').onchange = markDirty;
+    el('scope').onchange = () => {
+      renderScope();
+      markDirty();
+    };
 
     el('save').onclick = async () => {
       const scope = el('scope').value;
