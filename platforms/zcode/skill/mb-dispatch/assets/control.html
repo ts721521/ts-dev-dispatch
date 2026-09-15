@@ -126,6 +126,18 @@
     }
     .project-load-state { display: block; min-height: 16px; margin-top: 4px; font-size: 11px; color: var(--muted); }
     .project-load-state.pending { color: #a35b00; }
+    .project-candidates {
+      display: none;
+      margin-top: 8px;
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--panel);
+    }
+    .project-candidates.open { display: block; }
+    .project-candidates strong { font-size: 12px; }
+    .project-candidate-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .project-candidate-list button { text-align: left; }
     .secondary {
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -383,9 +395,14 @@
         <span id="projectLabel" class="project-path"></span>
         <div class="project-edit">
           <input id="project" aria-label="要配置的项目目录" placeholder="输入或粘贴本机项目目录">
+          <button id="browseProject" class="secondary">选择项目文件夹…</button>
           <button id="applyProject" class="secondary">加载项目配置</button>
         </div>
         <span id="projectLoadState" class="project-load-state" role="status" aria-live="polite"></span>
+        <div id="projectCandidates" class="project-candidates">
+          <strong id="projectCandidatesTitle"></strong>
+          <div id="projectCandidateList" class="project-candidate-list"></div>
+        </div>
       </div>
       <div class="context-status">
         <div class="context-status-item">
@@ -513,6 +530,51 @@
       return path
         + '?token=' + encodeURIComponent(token)
         + '&project=' + encodeURIComponent(project);
+    }
+
+    function hideProjectCandidates() {
+      el('projectCandidates').classList.remove('open');
+      el('projectCandidateList').replaceChildren();
+    }
+
+    function showProjectCandidates(body) {
+      const projects = body.candidates || [];
+      el('projectCandidatesTitle').textContent = projects.length
+        ? '请选择要配置的 Git 项目' + (body.truncated ? '（结果已限制）' : '')
+        : '该文件夹及其一级子目录中没有找到 Git 项目';
+      el('projectCandidateList').replaceChildren(...projects.map(path => {
+        const button = document.createElement('button');
+        button.className = 'secondary';
+        button.textContent = path.split(/[\\/]+/).filter(Boolean).at(-1) + ' · ' + path;
+        button.onclick = () => load(path);
+        return button;
+      }));
+      el('projectCandidates').classList.add('open');
+    }
+
+    async function browseProject() {
+      el('browseProject').disabled = true;
+      el('projectLoadState').textContent = '正在等待系统文件夹选择器…';
+      try {
+        const response = await fetch('/api/project-picker?token=' + encodeURIComponent(token), {
+          method: 'POST'
+        });
+        const body = await response.json();
+        if (!response.ok) {
+          toast(body.error, true);
+          return;
+        }
+        if (body.cancelled) return;
+        if (body.project) {
+          hideProjectCandidates();
+          await load(body.project);
+          return;
+        }
+        showProjectCandidates(body);
+      } finally {
+        el('browseProject').disabled = false;
+        el('projectLoadState').textContent = '';
+      }
     }
 
     async function load(project = activeProject) {
@@ -969,8 +1031,10 @@
     };
 
     el('applyProject').onclick = () => {
+      hideProjectCandidates();
       load(el('project').value);
     };
+    el('browseProject').onclick = browseProject;
     el('project').oninput = () => {
       const pending = el('project').value.trim() !== activeProject;
       el('projectLoadState').textContent = pending ? '路径已更改，点击“加载项目配置”后再编辑或保存。' : '';

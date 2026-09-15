@@ -376,14 +376,19 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             "projectName",
             "projectLabel",
             "project",
+            "browseProject",
             "applyProject",
             "projectLoadState",
+            "projectCandidates",
             "scopeLabel",
             "rolePrompts",
         ):
             self.assertIn(f'id="{element_id}"', page)
         self.assertIn("正在配置的项目", page)
         self.assertIn("加载项目配置", page)
+        self.assertIn("选择项目文件夹…", page)
+        self.assertIn("/api/project-picker?token=", page)
+        self.assertIn("showProjectCandidates(body)", page)
         self.assertIn("let activeProject =", page)
         self.assertIn("load(el('project').value)", page)
         self.assertIn("activeProject = body.project", page)
@@ -439,6 +444,48 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             file_path.write_text("x", encoding="utf-8")
             with self.assertRaisesRegex(self.config.ConfigError, "必须是目录"):
                 self.control.canonical_project(str(file_path))
+
+    def test_project_picker_identifies_project_or_direct_child_candidates(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            project = root / "direct-project"
+            project.mkdir()
+            (project / ".git").mkdir()
+            nested = root / "collection" / "nested-project"
+            nested.mkdir(parents=True)
+            (nested / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+
+            direct = self.control.project_picker_result(str(project))
+            self.assertEqual(direct["project"], str(project.resolve()))
+            self.assertEqual(direct["candidates"], [])
+
+            collection = self.control.project_picker_result(str(root))
+            self.assertEqual(collection["project"], "")
+            self.assertEqual(collection["candidates"], [str(project.resolve())])
+            self.assertNotIn(str(nested.resolve()), collection["candidates"])
+            self.assertEqual(self.control.project_picker_result(""), {"cancelled": True})
+
+    def test_project_picker_api_preserves_cancel_and_reports_picker_errors(self):
+        handler = object.__new__(self.control.ControlHandler)
+        handler.path = "/api/project-picker?token=test"
+        handler.server = SimpleNamespace(token="test")
+        response = {}
+        handler._json = lambda status, payload: response.update(
+            status=status, payload=payload
+        )
+
+        with patch.object(self.control, "choose_project_directory", return_value=""):
+            handler.do_POST()
+        self.assertEqual(response, {"status": 200, "payload": {"cancelled": True}})
+
+        with patch.object(
+            self.control,
+            "choose_project_directory",
+            side_effect=self.config.ConfigError("选择器不可用"),
+        ):
+            handler.do_POST()
+        self.assertEqual(response["status"], 400)
+        self.assertEqual(response["payload"]["error"], "选择器不可用")
 
 
 if __name__ == "__main__":
