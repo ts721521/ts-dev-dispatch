@@ -1,5 +1,6 @@
 import importlib
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -38,6 +39,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
     def setUpClass(cls):
         names = (
             "api",
+            "dispatch_config",
             "host_adapter",
             "mb_dispatch_core",
             "mb_dispatch_core.identity",
@@ -49,12 +51,13 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         }
         sys.path[:0] = [str(SCRIPTS), str(CORE)]
         cls.api = importlib.import_module("api")
+        cls.config = importlib.import_module("dispatch_config")
         cls.host = importlib.import_module("host_adapter")
 
     @classmethod
     def tearDownClass(cls):
         for name in tuple(sys.modules):
-            if name in {"host_adapter", "api"} or name.startswith("mb_dispatch_core"):
+            if name in {"host_adapter", "api", "dispatch_config"} or name.startswith("mb_dispatch_core"):
                 sys.modules.pop(name, None)
         for name, module in cls.previous_modules.items():
             sys.modules[name] = module
@@ -62,7 +65,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
 
     def test_skill_references_only_existing_runtime_scripts(self):
         skill = (SCRIPTS.parent / "SKILL.md").read_text(encoding="utf-8")
-        for name in ("precheck.py", "spawn.py", "api.py"):
+        for name in ("precheck.py", "spawn.py", "api.py", "control.py", "dispatch_config.py"):
             self.assertIn(name, skill)
             self.assertTrue((SCRIPTS / name).is_file())
         for removed in ("patrol.py", "appserver.py", "hud.py", "quota_state.py"):
@@ -97,6 +100,36 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         self.assertEqual(first, (201, {"id": 7}))
         self.assertEqual(second, (200, {"id": 7}))
         self.assertEqual(len(calls), 1)
+
+    def test_default_modes_and_single_model_resolution(self):
+        config = self.config.default_config()
+        self.config.validate(config)
+        self.assertEqual(set(config["modes"]), set(self.config.MODES))
+        config["active_mode"] = "single-model"
+        for role in self.config.ROLES:
+            self.assertEqual(self.config.resolve(config, role)[0]["id"], "glm-flash")
+
+    def test_project_configuration_overrides_user_default(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            project = root / "project"
+            project.mkdir()
+            user_config = self.config.default_config()
+            user_config["active_mode"] = "flash-all"
+            self.config.save(user_config, scope="user", home=root)
+            loaded, source = self.config.load(project, home=root)
+            self.assertEqual((loaded["active_mode"], source), ("flash-all", "user"))
+            project_config = self.config.default_config()
+            project_config["active_mode"] = "single-model"
+            self.config.save(project_config, scope="project", project_root=project)
+            loaded, source = self.config.load(project, home=root)
+            self.assertEqual((loaded["active_mode"], source), ("single-model", "project"))
+
+    def test_invalid_single_model_configuration_is_rejected(self):
+        config = self.config.default_config()
+        config["modes"]["single-model"]["roles"]["reviewer"] = ["glm-strong"]
+        with self.assertRaises(self.config.ConfigError):
+            self.config.validate(config)
 
 
 if __name__ == "__main__":

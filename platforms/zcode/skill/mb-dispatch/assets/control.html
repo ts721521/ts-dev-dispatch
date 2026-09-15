@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MB Dispatch 配置</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#17202a;background:#f4f6f8}body{margin:0}.wrap{max-width:1100px;margin:28px auto;padding:0 20px}h1{margin:0 0 4px}.sub{color:#65707c;margin:0 0 24px}.card{background:white;border:1px solid #dfe4ea;border-radius:12px;padding:18px;margin:14px 0;box-shadow:0 3px 12px #17202a0d}.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}label{font-size:13px;color:#56616d}input,select,button{font:inherit}input,select{border:1px solid #cdd4dc;border-radius:7px;padding:8px;background:white}input.path{min-width:430px;flex:1}button{border:0;border-radius:7px;padding:8px 12px;background:#e9edf2;cursor:pointer}button.primary{background:#1769e0;color:white}button.danger{color:#a51d2d}.status{min-height:22px;color:#1769e0;margin-left:auto}.models{display:grid;grid-template-columns:1fr 1fr;gap:12px}.model{border:1px solid #e1e5ea;border-radius:9px;padding:12px}.model input{box-sizing:border-box;width:100%;margin:4px 0}.model-head{display:flex;gap:8px;align-items:center}.model-head input{font-weight:650}.mode-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.mode-tabs button.active{background:#17202a;color:white}.roles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.role{border:1px solid #e1e5ea;border-radius:9px;padding:12px}.order-item{display:flex;align-items:center;gap:6px;padding:7px 0;border-bottom:1px solid #eef1f4}.order-item span{flex:1}.small{font-size:12px;color:#6b7580}@media(max-width:720px){.models,.roles{grid-template-columns:1fr}input.path{min-width:100%}}
+  </style>
+</head>
+<body><main class="wrap">
+  <h1>MB Dispatch 配置</h1><p class="sub">模式、模型和顺序从下一次派单开始生效，不改变运行中的任务。</p>
+  <section class="card"><div class="row">
+    <label>项目目录</label><input id="project" class="path" placeholder="选择项目配置时必填">
+    <button id="load">加载</button><span id="source" class="small"></span><span id="status" class="status"></span>
+  </div></section>
+  <section class="card"><div class="row"><label>当前模式</label><select id="active"></select></div><div id="tabs" class="mode-tabs"></div><div id="roles" class="roles"></div></section>
+  <section class="card"><div class="row"><h2 style="margin:0">模型</h2><button id="add">新增模型</button></div><div id="models" class="models"></div></section>
+  <section class="card"><div class="row"><button id="saveUser" class="primary">保存为用户默认</button><button id="saveProject" class="primary">保存到当前项目</button><button id="reset">恢复内置默认</button><span class="small">配置不保存密钥。</span></div></section>
+</main>
+<script>
+const qs=new URLSearchParams(location.search), token=qs.get('token'), roles=['coordinator','worker','complex','reviewer'];
+const roleNames={coordinator:'协调',worker:'普通执行',complex:'复杂执行',reviewer:'审查'};let cfg,currentMode;
+const el=id=>document.getElementById(id), api=()=>'/api/config?token='+encodeURIComponent(token)+'&project='+encodeURIComponent(el('project').value.trim());
+el('project').value=qs.get('project')||'';
+function msg(text,bad=false){el('status').textContent=text;el('status').style.color=bad?'#a51d2d':'#1769e0'}
+async function load(){msg('加载中…');let r=await fetch(api());let body=await r.json();if(!r.ok){msg(body.error,true);return}cfg=body.config;currentMode=cfg.active_mode;el('source').textContent='来源：'+body.source;render();msg('已加载')}
+function render(){el('active').innerHTML=Object.entries(cfg.modes).map(([id,m])=>`<option value="${esc(id)}" ${id===cfg.active_mode?'selected':''}>${esc(m.label)}</option>`).join('');el('tabs').innerHTML=Object.entries(cfg.modes).map(([id,m])=>`<button data-mode="${esc(id)}" class="${id===currentMode?'active':''}">${esc(m.label)}</button>`).join('');renderModels();renderRoles()}
+function renderModels(){el('models').innerHTML=cfg.models.map((m,i)=>`<div class="model" data-i="${i}"><div class="model-head"><input data-k="label" value="${esc(m.label)}"><label><input data-k="enabled" type="checkbox" ${m.enabled?'checked':''}>启用</label><button class="danger" data-del>删除</button></div><label>ID<input data-k="id" value="${esc(m.id)}"></label><label>供应商<input data-k="provider" value="${esc(m.provider)}"></label><label>模型<input data-k="model" value="${esc(m.model)}"></label><label>API 地址<input data-k="api" value="${esc(m.api)}"></label><div class="row"><label>思考档<input data-k="reasoning_effort" value="${esc(m.reasoning_effort)}"></label><label>服务档<input data-k="service_tier" value="${esc(m.service_tier)}"></label></div></div>`).join('')}
+function renderRoles(){let mode=cfg.modes[currentMode];el('roles').innerHTML=roles.map(role=>`<div class="role"><strong>${roleNames[role]}</strong><div>${mode.roles[role].map((id,i)=>`<div class="order-item"><span>${esc(name(id))}</span><button data-role="${role}" data-i="${i}" data-move="-1">↑</button><button data-role="${role}" data-i="${i}" data-move="1">↓</button><button data-role="${role}" data-i="${i}" data-remove>×</button></div>`).join('')}</div><select data-add="${role}"><option value="">添加候选模型…</option>${cfg.models.filter(m=>!mode.roles[role].includes(m.id)).map(m=>`<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('')}</select></div>`).join('')}
+function name(id){return cfg.models.find(m=>m.id===id)?.label||id}function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+el('active').onchange=e=>{cfg.active_mode=e.target.value;currentMode=e.target.value;render()};el('tabs').onclick=e=>{if(e.target.dataset.mode){currentMode=e.target.dataset.mode;render()}};
+el('models').onchange=e=>{let box=e.target.closest('.model');if(!box)return;let m=cfg.models[+box.dataset.i],k=e.target.dataset.k;if(!k)return;let value=e.target.type==='checkbox'?e.target.checked:e.target.value.trim();if(k==='id'){let old=m.id;Object.values(cfg.modes).forEach(mode=>roles.forEach(role=>mode.roles[role]=mode.roles[role].map(id=>id===old?value:id)))}m[k]=value};
+el('models').onclick=e=>{if(!e.target.dataset.del)return;let i=+e.target.closest('.model').dataset.i,id=cfg.models[i].id;if(cfg.models.length===1)return msg('至少保留一个模型',true);cfg.models.splice(i,1);Object.values(cfg.modes).forEach(m=>roles.forEach(r=>m.roles[r]=m.roles[r].filter(x=>x!==id)));render()};
+el('roles').onclick=e=>{let role=e.target.dataset.role;if(!role)return;let seq=cfg.modes[currentMode].roles[role],i=+e.target.dataset.i;if(e.target.dataset.remove!==undefined){if(seq.length>1)seq.splice(i,1)}else{let j=i+(+e.target.dataset.move);if(j>=0&&j<seq.length)[seq[i],seq[j]]=[seq[j],seq[i]]}renderRoles()};
+el('roles').onchange=e=>{let role=e.target.dataset.add;if(role&&e.target.value){let seq=cfg.modes[currentMode].roles[role];if(currentMode==='single-model')roles.forEach(r=>cfg.modes[currentMode].roles[r]=[e.target.value]);else seq.push(e.target.value);renderRoles()}};
+el('add').onclick=()=>{let n=1;while(cfg.models.some(m=>m.id==='model-'+n))n++;cfg.models.push({id:'model-'+n,label:'新模型 '+n,provider:'provider',model:'model',api:'https://api.example/v1',reasoning_effort:'medium',service_tier:'standard',enabled:true});renderModels()};
+async function save(scope){msg('保存中…');let r=await fetch('/api/config?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scope,project:el('project').value.trim(),config:cfg})});let body=await r.json();msg(r.ok?'已保存：'+body.saved:body.error,!r.ok)}
+el('saveUser').onclick=()=>save('user');el('saveProject').onclick=()=>save('project');el('load').onclick=load;el('reset').onclick=async()=>{if(confirm('恢复内置默认并放弃当前未保存修改？')){let r=await fetch('/api/default?token='+encodeURIComponent(token)),body=await r.json();cfg=body.config;currentMode=cfg.active_mode;render();msg('已恢复内置默认，尚未保存')}};load();
+</script></body></html>

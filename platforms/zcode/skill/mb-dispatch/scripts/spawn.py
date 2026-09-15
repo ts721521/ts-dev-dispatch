@@ -12,6 +12,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import dispatch_config
+
 from mb_dispatch_core import provider_routing
 
 NATIVE_ERROR = "native dispatch operation failed"
@@ -264,7 +266,11 @@ def main(argv: list[str] | None = None) -> int:
     launch.add_argument("--repository-root", type=Path, required=True)
     launch.add_argument("--site-key", required=True)
     for name in ("provider", "model", "api", "reasoning-effort", "service-tier"):
-        launch.add_argument(f"--{name}", required=True)
+        launch.add_argument(f"--{name}")
+    launch.add_argument("--from-config", action="store_true")
+    launch.add_argument("--project-root", type=Path)
+    launch.add_argument("--role", choices=dispatch_config.ROLES, default="worker")
+    launch.add_argument("--tier", default="T1")
     launch.add_argument(
         "--worker-argv-json",
         help=(
@@ -278,6 +284,21 @@ def main(argv: list[str] | None = None) -> int:
     try:
         spec = BranchSpec(args.issue, args.branch)
         cwd = verified_worktree(args.worktrees_root, spec, args.repository_root)
+        names = ("provider", "model", "api", "reasoning_effort", "service_tier")
+        explicit = {name: getattr(args, name) for name in names}
+        if args.from_config:
+            if any(explicit.values()):
+                raise NativeDispatchError()
+            config, _source = dispatch_config.load(args.project_root or args.repository_root)
+            candidates = dispatch_config.resolve(config, args.role, tier=args.tier)
+            if not candidates:
+                raise NativeDispatchError()
+            selected = candidates[0]
+            expected = {name: selected[name] for name in names}
+        else:
+            if any(value is None for value in explicit.values()):
+                raise NativeDispatchError()
+            expected = explicit
         raw = args.worker_argv_json or os.environ.get(
             "MB_DISPATCH_WORKER_ARGV_JSON", ""
         )
@@ -306,10 +327,6 @@ def main(argv: list[str] | None = None) -> int:
             if completed.stdout.splitlines()
             else {}
         )
-        expected = {
-            name: getattr(args, name)
-            for name in ("provider", "model", "api", "reasoning_effort", "service_tier")
-        }
         if (
             completed.returncode != 0
             or not isinstance(reported, dict)
