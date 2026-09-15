@@ -370,6 +370,13 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         page = (SCRIPTS.parent / "assets" / "control.html").read_text(encoding="utf-8")
         for element_id in ("projectName", "projectLabel", "scopeLabel", "rolePrompts"):
             self.assertIn(f'id="{element_id}"', page)
+        self.assertIn("现在生效的配置来源", page)
+        self.assertIn("本次编辑 / 保存目标", page)
+        self.assertIn('<section class="role-prompts"', page)
+        self.assertNotIn('<details class="role-prompts"', page)
+        self.assertIn("保存到当前项目", page)
+        self.assertIn("保存为全局默认", page)
+        self.assertIn("el('save').textContent = projectScope", page)
         self.assertIn("data-role-prompt", page)
         self.assertIn("el('models').oninput", page)
         self.assertIn("el('rolePrompts').oninput", page)
