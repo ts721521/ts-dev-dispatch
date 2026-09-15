@@ -1,8 +1,12 @@
 import importlib
+import io
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "platforms/zcode/skill/mb-dispatch/scripts"
@@ -41,6 +45,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             "api",
             "dispatch_config",
             "host_adapter",
+            "spawn",
             "mb_dispatch_core",
             "mb_dispatch_core.identity",
             "mb_dispatch_core.provider_routing",
@@ -53,11 +58,12 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         cls.api = importlib.import_module("api")
         cls.config = importlib.import_module("dispatch_config")
         cls.host = importlib.import_module("host_adapter")
+        cls.spawn = importlib.import_module("spawn")
 
     @classmethod
     def tearDownClass(cls):
         for name in tuple(sys.modules):
-            if name in {"host_adapter", "api", "dispatch_config"} or name.startswith("mb_dispatch_core"):
+            if name in {"host_adapter", "api", "dispatch_config", "spawn"} or name.startswith("mb_dispatch_core"):
                 sys.modules.pop(name, None)
         for name, module in cls.previous_modules.items():
             sys.modules[name] = module
@@ -109,6 +115,118 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         config["active_mode"] = "single-model"
         for role in self.config.ROLES:
             self.assertEqual(self.config.resolve(config, role)[0]["id"], "glm-flash")
+
+    def test_worker_and_complex_keep_separate_routes(self):
+        config = self.config.default_config()
+        config["modes"]["tier"]["roles"]["worker"] = ["glm-flash"]
+        config["modes"]["tier"]["roles"]["complex"] = ["glm-strong"]
+        self.assertEqual(self.config.resolve(config, "worker")[0]["id"], "glm-flash")
+        self.assertEqual(self.config.resolve(config, "complex")[0]["id"], "glm-strong")
+
+    def test_launch_passes_one_task_input_and_returns_role_session_and_result(self):
+        task = {
+            "role": "worker",
+            "task": "make the smallest change",
+            "ownership": ["src/example.py"],
+            "acceptance": ["targeted test passes"],
+        }
+        actual = {
+            "provider": "provider-a",
+            "model": "model-a",
+            "api": "https://api.example/v1",
+            "reasoning_effort": "high",
+            "service_tier": "standard",
+        }
+        result = {
+            "status": "complete",
+            "changed_files": ["src/example.py"],
+            "verification": ["unit test passed"],
+            "blockers": [],
+            "knowledge_status": "none",
+        }
+        reported = {"session_id": "fresh-session", "result": result, **actual}
+        completed = SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps(reported) + "\n",
+            stderr="",
+        )
+        argv = [
+            "launch",
+            "24",
+            "--branch",
+            "t24-role-runtime",
+            "--worktrees-root",
+            str(ROOT),
+            "--repository-root",
+            str(ROOT),
+            "--site-key",
+            "a" * 64,
+            "--task-json",
+            json.dumps(task),
+            "--worker-argv-json",
+            json.dumps(["fake-worker"]),
+        ]
+        for name, value in actual.items():
+            argv.extend((f"--{name.replace('_', '-')}", value))
+        stdout = io.StringIO()
+        with (
+            patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(self.spawn.subprocess, "run", return_value=completed) as run,
+            patch("sys.stdout", stdout),
+        ):
+            self.assertEqual(self.spawn.main(argv), 0)
+        worker_input = json.loads(run.call_args.kwargs["env"]["MB_DISPATCH_INPUT_JSON"])
+        self.assertEqual(worker_input["task"], task)
+        self.assertIn("ownership", worker_input["role_prompt"])
+        envelope = json.loads(stdout.getvalue())
+        self.assertEqual(envelope["role"], "worker")
+        self.assertEqual(envelope["session_id"], "fresh-session")
+        self.assertEqual(envelope["actual"], actual)
+        self.assertEqual(envelope["result"], result)
+        self.assertNotIn("status", envelope)
+
+    def test_launch_failure_keeps_fixed_stderr_and_nonzero_exit(self):
+        task = {
+            "role": "worker",
+            "task": "fail",
+            "ownership": ["src/example.py"],
+            "acceptance": ["failure is fixed"],
+        }
+        argv = [
+            "launch",
+            "24",
+            "--branch",
+            "t24-role-runtime",
+            "--worktrees-root",
+            str(ROOT),
+            "--repository-root",
+            str(ROOT),
+            "--site-key",
+            "a" * 64,
+            "--task-json",
+            json.dumps(task),
+            "--worker-argv-json",
+            json.dumps(["fake-worker"]),
+            "--provider",
+            "provider-a",
+            "--model",
+            "model-a",
+            "--api",
+            "https://api.example/v1",
+            "--reasoning-effort",
+            "high",
+            "--service-tier",
+            "standard",
+        ]
+        stderr = io.StringIO()
+        completed = SimpleNamespace(returncode=1, stdout="", stderr="private failure")
+        with (
+            patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(self.spawn.subprocess, "run", return_value=completed),
+            patch("sys.stderr", stderr),
+        ):
+            self.assertEqual(self.spawn.main(argv), 2)
+        self.assertEqual(stderr.getvalue().strip(), self.spawn.NATIVE_ERROR)
 
     def test_project_configuration_overrides_user_default(self):
         with tempfile.TemporaryDirectory() as raw:

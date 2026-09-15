@@ -22,6 +22,13 @@ _SITE_KEY = re.compile(r"[0-9a-f]{64}\Z")
 _DECLARATION = re.compile(
     r"(?:^|\s)分支\s+(?:`(?P<quoted>[^`]*)`|(?P<plain>[^\s；;，,。]+))"
 )
+_RESULT_STATUSES = {"complete", "blocked", "changes-requested", "comment"}
+_ROLE_PROMPTS = {
+    "coordinator": "把目标拆成最少工作项，明确角色、边界、依赖和验收；只并行真正独立的工作，不写生产代码。",
+    "reviewer": "独立审查本次差异和验证证据；先查功能与回归，只报告有证据的问题，不修改代码。",
+    "worker": "只在 ownership 范围内完成满足 acceptance 的最小实现和验证，不增加无需求支持的抽象或门禁。",
+    "complex": "遵守 worker 边界，处理跨模块、迁移或关键黑盒；逆向只做到足以决定当前实现。",
+}
 
 
 class NativeDispatchError(RuntimeError):
@@ -31,6 +38,47 @@ class NativeDispatchError(RuntimeError):
 
 class BranchSpecError(NativeDispatchError):
     """A declared native branch is ambiguous or malformed."""
+
+
+def _task_input(raw: str) -> tuple[dict, str]:
+    task = json.loads(raw)
+    if not isinstance(task, dict) or {
+        "role",
+        "task",
+        "ownership",
+        "acceptance",
+    } - set(task):
+        raise NativeDispatchError() from None
+    role = task["role"]
+    if (
+        role not in dispatch_config.ROLES
+        or not isinstance(task["task"], str)
+        or not task["task"].strip()
+        or any(
+            not isinstance(task[field], list)
+            or not task[field]
+            or any(
+                not isinstance(item, str) or not item.strip() for item in task[field]
+            )
+            for field in ("ownership", "acceptance")
+        )
+    ):
+        raise NativeDispatchError() from None
+    return task, role
+
+
+def _result(reported: dict) -> dict:
+    result = reported.get("result")
+    if (
+        not isinstance(result, dict)
+        or result.get("status") not in _RESULT_STATUSES
+        or any(
+            not isinstance(result.get(field), list)
+            for field in ("changed_files", "verification", "blockers")
+        )
+    ):
+        raise NativeDispatchError() from None
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,19 +317,19 @@ def main(argv: list[str] | None = None) -> int:
         launch.add_argument(f"--{name}")
     launch.add_argument("--from-config", action="store_true")
     launch.add_argument("--project-root", type=Path)
-    launch.add_argument("--role", choices=dispatch_config.ROLES, default="worker")
-    launch.add_argument("--tier", default="T1")
+    launch.add_argument("--task-json", required=True)
     launch.add_argument(
         "--worker-argv-json",
         help=(
             "JSON string array for the worker command. Defaults to "
             "MB_DISPATCH_WORKER_ARGV_JSON; one of them is required. The worker's "
-            "last stdout line must be JSON containing session_id and the five "
-            "requested provider fields."
+            "last stdout line must be JSON containing session_id, result and the "
+            "five requested provider fields."
         ),
     )
     args = parser.parse_args(argv)
     try:
+        task, role = _task_input(args.task_json)
         spec = BranchSpec(args.issue, args.branch)
         cwd = verified_worktree(args.worktrees_root, spec, args.repository_root)
         names = ("provider", "model", "api", "reasoning_effort", "service_tier")
@@ -290,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
             if any(explicit.values()):
                 raise NativeDispatchError()
             config, _source = dispatch_config.load(args.project_root or args.repository_root)
-            candidates = dispatch_config.resolve(config, args.role, tier=args.tier)
+            candidates = dispatch_config.resolve(config, role)
             if not candidates:
                 raise NativeDispatchError()
             selected = candidates[0]
@@ -320,6 +368,12 @@ def main(argv: list[str] | None = None) -> int:
                 **os.environ,
                 "MB_DISPATCH_PLATFORM": "zcode",
                 "MB_DISPATCH_SITE_KEY": args.site_key,
+                "MB_DISPATCH_INPUT_JSON": json.dumps(
+                    {"task": task, "role_prompt": _ROLE_PROMPTS[role]},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
             },
         )
         reported = (
@@ -334,15 +388,17 @@ def main(argv: list[str] | None = None) -> int:
             or any(reported.get(name) != value for name, value in expected.items())
         ):
             raise NativeDispatchError()
+        result = _result(reported)
         print(
             json.dumps(
                 {
                     "action": "spawn",
                     "issue": args.issue,
-                    "status": "completed",
                     "worktree": str(cwd),
+                    "role": role,
                     "session_id": reported["session_id"],
                     "actual": expected,
+                    "result": result,
                 },
                 sort_keys=True,
                 separators=(",", ":"),
