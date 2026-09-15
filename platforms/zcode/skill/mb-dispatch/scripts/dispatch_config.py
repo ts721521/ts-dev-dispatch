@@ -196,13 +196,12 @@ def save(data: dict, *, scope: str, project_root: str | Path | None = None, home
     return destination
 
 
-def resolve(data: dict, role: str, *, tier: str = "T1") -> list[dict]:
+def resolve(data: dict, role: str) -> list[dict]:
     validate(data)
     if role not in ROLES:
         raise ConfigError("unknown role")
-    effective_role = "complex" if data["active_mode"] == "tier" and tier.upper() in {"T2", "T3"} and role == "worker" else role
     by_id = {model["id"]: model for model in data["models"]}
-    ordered = data["modes"][data["active_mode"]]["roles"][effective_role]
+    ordered = data["modes"][data["active_mode"]]["roles"][role]
     return [copy.deepcopy(by_id[model_id]) for model_id in ordered if by_id[model_id]["enabled"]]
 
 
@@ -211,7 +210,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("operation", choices=("show", "resolve"))
     parser.add_argument("--project-root", type=Path)
     parser.add_argument("--role", choices=ROLES, default="worker")
-    parser.add_argument("--tier", default="T1")
     args = parser.parse_args(argv)
     try:
         config, source = load(args.project_root)
@@ -221,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
                 "source": source,
                 "mode": config["active_mode"],
                 "role": args.role,
-                "models": resolve(config, args.role, tier=args.tier),
+                "models": resolve(config, args.role),
             }
         print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
         return 0

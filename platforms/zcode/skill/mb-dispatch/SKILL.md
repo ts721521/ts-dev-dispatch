@@ -1,26 +1,111 @@
 ---
 name: mb-dispatch
-description: Dispatch ZCode work items through isolated worktrees with explicit provider routing and per-site state.
+description: Dispatch ZCode issue work through small role-based work items with explicit model routing, proportional review, and optional engineering-knowledge support.
 ---
 
 # ZCode dispatcher
 
-Use this skill to plan or launch work for a numbered issue. Keep one worktree per issue and record requested, resolved, and actual provider metadata.
+Use this skill to plan or launch work for a numbered issue. Keep ZCode and Codex roots separate, use one worktree per issue, and prefer the shortest workflow that can safely deliver the requested result.
 
-Before choosing a model, load the effective dispatcher configuration with `scripts/dispatch_config.py`. Project configuration overrides the user's ZCode default. The four modes are `tier`, `flash-all`, `flash-everything`, and `single-model`; use the configured role order and the first enabled model. Configuration changes affect new work only.
+Before choosing a model, load the effective configuration with `scripts/dispatch_config.py`. Project configuration overrides the user's ZCode default. The modes are `tier`, `flash-all`, `flash-everything`, and `single-model`; modes choose models and their order, not role responsibilities. Configuration changes affect new work only. A `worker` remains a worker in every mode; choose `complex` explicitly when the work requires it.
+
+## Roles
+
+- `coordinator`: understand the goal, create the fewest necessary work items, assign ownership and dependencies, and aggregate product and knowledge status. It normally does not edit production code.
+- `worker`: implement a bounded ordinary change within ownership, reuse existing patterns, and run the smallest checks that prove the acceptance criteria. Do not add unrequested abstractions, gates, dependencies, or cleanup.
+- `complex`: follow the worker contract for cross-module, migration, or blocking black-box work. Reverse only enough of a black box to decide and verify the current implementation.
+- `reviewer`: use a fresh session to inspect the fixed diff and verification evidence. Report functional or directly relevant risks with concrete evidence and the smallest repair; do not edit code or block on style preferences.
+
+Do not create a fifth role, controller service, state machine, approval file, knowledge adapter, or persistent orchestration layer. The current dispatcher session performs the small amount of controller logic described below.
+
+## Work item contract
+
+Launch role work through `python scripts/spawn.py launch ... --task-json '<JSON>'`. Keep the input small:
+
+```json
+{
+  "role": "coordinator|reviewer|worker|complex",
+  "task": "current work item",
+  "ownership": ["allowed files or read-only scope"],
+  "acceptance": ["observable completion conditions"],
+  "context": "optional",
+  "id": "optional",
+  "depends_on": ["optional"],
+  "reverse_required": "optional"
+}
+```
+
+Each role returns the minimum useful result:
+
+```json
+{
+  "status": "complete|blocked|changes-requested|comment",
+  "changed_files": [],
+  "verification": [],
+  "blockers": []
+}
+```
+
+Knowledge and reverse fields are added only when their flows are triggered. Preserve the launcher's `actual` provider metadata and returned `session_id`; do not replace real launch failures with synthetic business success.
 
 ## Workflow
 
-1. Run `python scripts/precheck.py issue ISSUE --skill-root SKILL_ROOT` before managed work. Add a probe command only when that feature needs a direct smoke test.
-2. Open the local configuration page with `python scripts/control.py --project-root PROJECT` when the user wants to change modes, models, or order. Save credentials only in the host provider configuration, never in dispatcher JSON.
-3. Preview routing with `scripts.spawn.dry_route(...)`. A preview must not write state or advance routing cursors.
-4. Launch with `python scripts/spawn.py launch ISSUE ... --from-config --role worker --tier T1`. Explicit provider fields remain available for one-off overrides, but do not mix them with `--from-config`. The worker command must return a final JSON object containing `session_id` and the actual provider/model/API/reasoning/service-tier values.
-5. Use `scripts/api.py` for issue reads and updates. Mutations carry deterministic operation keys and reconcile unknown comment outcomes before retrying.
+1. Run `python scripts/precheck.py issue ISSUE --skill-root SKILL_ROOT` once before managed work. Add a probe only when the invoked feature needs a direct smoke test.
+2. Load configuration and preview routing with `scripts.spawn.dry_route(...)`. Preview must not write state or advance routing cursors.
+3. Choose the shortest path:
+   - One bounded, dependency-free implementation item: launch `worker` directly.
+   - Multiple items, dependencies, migration, or a complex blocking black box: ask `coordinator` for the minimum work-item plan, then launch the assigned `worker` or `complex` roles.
+4. Parallelize at most two execution roles, and only when files and shared resources such as lockfiles, generated outputs, test databases, caches, and worktrees do not conflict.
+5. Review proportionally. If there is no code diff, skip review. A normal code diff gets one `reviewer` in a fresh session, bound to the current base, diff, and allowed files. Add a second reviewer only when the user requests it or the change has a concrete security or irreversible data/migration risk.
+6. Treat `comment` as non-blocking. For `changes-requested`, repair only the cited item and run at most one fresh re-review. If it still fails, report `blocked` with evidence instead of entering a review loop.
+7. Aggregate fixed result fields directly. Reuse `coordinator` for final synthesis only when results genuinely require model judgment.
+
+Use `scripts/api.py` for issue reads and requested updates. External mutations use deterministic operation keys and reconcile an unknown comment outcome before a retry. Do not invent separate approval artifacts.
+
+Open the local configuration page with `python scripts/control.py --project-root PROJECT` only when the user wants to change modes, models, or their order. Store credentials in the host provider configuration, never dispatcher JSON.
+
+## Engineering knowledge
+
+The fixed engineering corpus is [`tianshuai/s3d-knowledge-corpus`](http://192.168.3.2:8418/tianshuai/s3d-knowledge-corpus). Consult it only when project code, tests, applicable `AGENTS.md`, configuration, and README do not already answer a material engineering question.
+
+- Resolve the selected corpus ref once per task and keep that commit as the task's snapshot. Do not continually refresh it during the task.
+- Navigate from `AI_START.md` to the relevant platform entry, preferring `TASKS.md`, then README or `00_INDEX.md`.
+- Use semantic, symbol, or relation search according to the question. Keep at most five relevant knowledge items per work item; stop when the implementation decision is supported.
+- Recheck every critical corpus fact with `git show <corpus_commit>:<path>`. If search services are unavailable, use this exact Git reading path as the fallback.
+- Record only exposed snapshot metadata. Mark unavailable or inferred evidence `needs-verification`; do not fabricate index revisions.
+- Treat the local `C:/Github/s3d-knowledge-corpus` worktree as read-only: do not checkout, reset, pull, or clean it.
+
+User requirements and reproducible project evidence outrank corpus material. Report material conflicts rather than silently selecting the more convenient source.
+
+## Blocking black boxes
+
+Reverse engineering is a fallback, not a standard stage. Trigger it only when an undocumented API, binary, COM/Interop surface, file format, protocol, or host behavior blocks implementation, or when documentation conflicts with observed behavior in a way that changes the design.
+
+1. Check the project and corpus for an existing answer.
+2. State one to three questions that must be answered.
+3. Prefer static evidence. Add the smallest dynamic observation only when static evidence cannot answer a blocking question.
+4. Keep dynamic work on an authorized target in a local or isolated environment, read-only and reversible by default.
+5. Link each finding to evidence, mark limitations or unreproduced claims `needs-verification`, and stop as soon as the current product decision can be implemented and tested.
+
+Do not expand a blocking question into full-target reverse engineering, a reusable reverse platform, or exhaustive evidence collection.
+
+## Knowledge delta and external writes
+
+Create a knowledge delta only for a newly verified mechanism that is reusable across projects. Record it first in the consuming project's existing research location when one exists; do not create a documentation hierarchy for ordinary known facts. Keep one canonical body and propose the smallest matching corpus update.
+
+Creating or updating an `R-CORPUS` issue, pushing a branch, or opening a PR changes an external repository and requires explicit user authorization. Without it, return a handoff containing the target path, proposed patch or diff, commit summary, and reproduction evidence. Never push directly to corpus `main` and never create an approval file.
+
+Report completion on two independent axes:
+
+- `product_status=complete|blocked`
+- `knowledge_status=none|handoff-required|pr-open|merged`
+
+`none` means no reusable delta. `handoff-required` means a reusable delta exists but no corpus PR is open. `pr-open` requires a real PR URL. Only a merge reachable from corpus `main` is `merged`. Product completion does not wait for the knowledge change to merge.
 
 ## Boundaries
 
-- Never write Codex's `.agents` skill tree.
+- Never write Codex's `.agents` tree from a ZCode flow.
 - Do not register scheduled tasks or start background patrols merely because the skill was discovered.
-- Provider capabilities are validated when dispatch is invoked, not during installation.
-- A trusted private-network HTTP origin is allowed only when it is an RFC1918 or loopback IP. Public HTTP origins remain rejected.
-- Unsupported legacy commands are absent rather than returning synthetic success.
+- Validate provider capabilities when dispatch invokes that provider, not during installation.
+- Allow private-network HTTP only for a trusted RFC1918 or loopback IP; reject public HTTP origins.
+- Run only checks needed for the changed user journey. Stop after the requested outcome and proportional verification pass; record optional hardening as follow-up work.
