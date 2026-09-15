@@ -5,64 +5,864 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>MB Dispatch</title>
   <style>
-    :root{color-scheme:light;--bg:#f5f7fb;--panel:#fff;--text:#172033;--muted:#6b7485;--line:#e3e7ee;--accent:#2868e8;--accent-soft:#edf3ff;--good:#16794d;--bad:#b4233c;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}button,input,select{font:inherit}button{cursor:pointer}.shell{max-width:1040px;margin:auto;padding:28px 22px 56px}.topbar{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:26px}.brand{display:flex;align-items:center;gap:12px}.mark{display:grid;place-items:center;width:38px;height:38px;border-radius:11px;background:var(--text);color:white;font-weight:800}.brand h1{font-size:20px;margin:0}.brand p{font-size:12px;color:var(--muted);margin:2px 0 0}.actions{display:flex;align-items:center;gap:8px}.scope{height:38px;border:1px solid var(--line);border-radius:9px;background:var(--panel);padding:0 10px;color:var(--text)}button.primary{height:38px;border:0;border-radius:9px;padding:0 18px;background:var(--accent);color:white;font-weight:650}button.primary:hover{background:#1d59cc}.context{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:11px 14px;margin-bottom:18px}.project-button{border:0;background:none;padding:0;text-align:left;color:var(--text)}.project-button strong{display:block;font-size:13px}.project-button span{display:block;max-width:720px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--muted);margin-top:2px}.badge{font-size:12px;color:var(--good);background:#eaf8f1;border-radius:999px;padding:5px 9px}.project-edit{display:none;gap:8px;flex:1}.project-edit.open{display:flex}.project-edit input{width:100%;border:1px solid var(--line);border-radius:8px;padding:8px 10px}.secondary{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:7px 11px;color:var(--text)}.section-head{margin:28px 0 12px}.section-head h2{font-size:17px;margin:0}.section-head p{font-size:13px;color:var(--muted);margin:4px 0 0}.modes{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.mode{position:relative;min-height:112px;border:1px solid var(--line);border-radius:13px;background:var(--panel);padding:15px;text-align:left;color:var(--text)}.mode:hover{border-color:#b8c7e7}.mode.active{border:2px solid var(--accent);padding:14px;background:var(--accent-soft)}.mode strong{display:block;font-size:14px;margin-bottom:7px}.mode span{display:block;font-size:12px;line-height:1.45;color:var(--muted)}.mode i{position:absolute;right:12px;top:12px;width:16px;height:16px;border:1px solid #b8c0ce;border-radius:50%}.mode.active i{border:5px solid var(--accent);background:white}.routes{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.route{min-height:128px;background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:14px}.route-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}.route-head strong{font-size:13px}.route-head span{font-size:11px;color:var(--muted)}.chain{display:flex;flex-wrap:wrap;gap:7px;min-height:36px}.chip{display:flex;align-items:center;gap:5px;border:1px solid #d7ddea;border-radius:8px;background:#f8f9fc;padding:7px 8px;font-size:12px}.chip:first-child{border-color:#a9c0f4;background:var(--accent-soft)}.chip.dragging{opacity:.35}.handle{color:#9aa3b2;cursor:grab}.chip button{border:0;background:none;color:#8a94a5;padding:0 1px;line-height:1}.add-candidate{border:1px dashed #c9d0dc;border-radius:8px;background:transparent;color:var(--muted);padding:7px 9px;font-size:12px}.legend{font-size:11px;color:var(--muted);margin-top:10px}.library{margin-top:26px;background:var(--panel);border:1px solid var(--line);border-radius:13px;overflow:hidden}.library>summary{list-style:none;display:flex;align-items:center;justify-content:space-between;padding:15px 16px;cursor:pointer}.library>summary::-webkit-details-marker{display:none}.library-title strong{font-size:14px}.library-title span{font-size:12px;color:var(--muted);margin-left:8px}.library-body{border-top:1px solid var(--line);padding:8px 16px 16px}.model-row{border-bottom:1px solid #eef1f5}.model-main{display:flex;align-items:center;gap:11px;padding:12px 0}.model-toggle{accent-color:var(--accent)}.model-info{flex:1;min-width:0}.model-info strong{display:block;font-size:13px}.model-info span{display:block;font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.icon-button{border:0;background:transparent;color:var(--muted);padding:6px}.model-editor{display:none;padding:0 0 14px 29px}.model-editor.open{display:block}.fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}.field label{display:block;font-size:11px;color:var(--muted);margin-bottom:4px}.field input{width:100%;border:1px solid var(--line);border-radius:8px;padding:8px}.advanced{margin-top:10px}.advanced summary{font-size:12px;color:var(--muted);cursor:pointer}.advanced .fields{margin-top:10px}.danger{border:0;background:none;color:var(--bad);padding:8px 0;margin-top:8px}.preset-panel{display:none;border:1px solid var(--line);border-radius:11px;background:#fafbfc;padding:12px;margin-top:10px}.preset-panel.open{display:block}.presets{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.preset{border:1px solid var(--line);border-radius:9px;background:white;padding:10px;text-align:left}.preset strong{display:block;font-size:12px}.preset span{font-size:10px;color:var(--muted)}.library-actions{display:flex;align-items:center;justify-content:space-between;padding-top:12px}.text-button{border:0;background:none;color:var(--muted);padding:7px}.toast{position:fixed;right:22px;bottom:22px;max-width:430px;background:var(--text);color:white;border-radius:10px;padding:11px 14px;font-size:13px;box-shadow:0 12px 32px #1118272b;opacity:0;transform:translateY(8px);pointer-events:none;transition:.18s}.toast.show{opacity:1;transform:none}.toast.bad{background:var(--bad)}:focus-visible{outline:3px solid #8fb2ff;outline-offset:2px}@media(max-width:800px){.modes{grid-template-columns:repeat(2,1fr)}.routes{grid-template-columns:1fr 1fr!important}.presets{grid-template-columns:1fr 1fr}}@media(max-width:560px){.shell{padding:18px 14px}.topbar{align-items:flex-start;flex-direction:column}.actions{width:100%}.scope,.primary{flex:1}.modes,.routes,.fields{grid-template-columns:1fr!important}.context{align-items:flex-start}.project-edit{flex-direction:column}}
+    :root {
+      color-scheme: light;
+      --bg: #f5f7fb;
+      --panel: #fff;
+      --text: #172033;
+      --muted: #6b7485;
+      --line: #e3e7ee;
+      --accent: #2868e8;
+      --accent-soft: #edf3ff;
+      --good: #16794d;
+      --bad: #b4233c;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); }
+    button, input, select { font: inherit; }
+    button { cursor: pointer; }
+    .shell { max-width: 1040px; margin: auto; padding: 28px 22px 56px; }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 26px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .mark {
+      display: grid;
+      place-items: center;
+      width: 38px;
+      height: 38px;
+      border-radius: 11px;
+      background: var(--text);
+      color: white;
+      font-weight: 800;
+    }
+    .brand h1 { font-size: 20px; margin: 0; }
+    .brand p { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
+    .actions { display: flex; align-items: center; gap: 8px; }
+    .scope {
+      height: 38px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: var(--panel);
+      padding: 0 10px;
+      color: var(--text);
+    }
+    button.primary {
+      height: 38px;
+      border: 0;
+      border-radius: 9px;
+      padding: 0 18px;
+      background: var(--accent);
+      color: white;
+      font-weight: 650;
+    }
+    button.primary:hover { background: #1d59cc; }
+    .context {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 11px 14px;
+      margin-bottom: 18px;
+    }
+    .project-button {
+      border: 0;
+      background: none;
+      padding: 0;
+      text-align: left;
+      color: var(--text);
+    }
+    .project-button strong { display: block; font-size: 13px; }
+    .project-button span {
+      display: block;
+      max-width: 650px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .context-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      font-size: 12px;
+      color: var(--good);
+      background: #eaf8f1;
+      border-radius: 999px;
+      padding: 5px 9px;
+    }
+    .save-state { font-size: 12px; color: var(--muted); }
+    .save-state.dirty { color: #a35b00; }
+    .project-edit { display: none; gap: 8px; flex: 1; }
+    .project-edit.open { display: flex; }
+    .project-edit input {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .secondary {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      padding: 7px 11px;
+      color: var(--text);
+    }
+    .section-head { margin: 28px 0 12px; }
+    .section-head h2 { font-size: 17px; margin: 0; }
+    .section-head p { font-size: 13px; color: var(--muted); margin: 4px 0 0; }
+    .modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .mode {
+      position: relative;
+      min-height: 112px;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: var(--panel);
+      padding: 15px;
+      text-align: left;
+      color: var(--text);
+    }
+    .mode:hover { border-color: #b8c7e7; }
+    .mode.active {
+      border: 2px solid var(--accent);
+      padding: 14px;
+      background: var(--accent-soft);
+    }
+    .mode strong { display: block; font-size: 14px; margin-bottom: 7px; }
+    .mode span { display: block; font-size: 12px; line-height: 1.45; color: var(--muted); }
+    .mode i {
+      position: absolute;
+      right: 12px;
+      top: 12px;
+      width: 16px;
+      height: 16px;
+      border: 1px solid #b8c0ce;
+      border-radius: 50%;
+    }
+    .mode.active i { border: 5px solid var(--accent); background: white; }
+    .routes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .route {
+      min-height: 128px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      padding: 14px;
+    }
+    .route-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .route-head strong { font-size: 13px; }
+    .route-head span { font-size: 11px; color: var(--muted); }
+    .chain { display: flex; flex-wrap: wrap; gap: 7px; min-height: 36px; }
+    .chip {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      border: 1px solid #d7ddea;
+      border-radius: 8px;
+      background: #f8f9fc;
+      padding: 7px 8px;
+      font-size: 12px;
+    }
+    .chip:first-child { border-color: #a9c0f4; background: var(--accent-soft); }
+    .chip.dragging { opacity: .35; }
+    .chip.disabled { color: var(--muted); text-decoration: line-through; }
+    .handle { color: #9aa3b2; cursor: grab; }
+    .chip button {
+      border: 0;
+      background: none;
+      color: #8a94a5;
+      padding: 0 1px;
+      line-height: 1;
+    }
+    .add-candidate, .single-select {
+      width: 100%;
+      border: 1px dashed #c9d0dc;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      padding: 7px 9px;
+      font-size: 12px;
+    }
+    .library {
+      margin-top: 26px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      overflow: hidden;
+    }
+    .library > summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 15px 16px;
+      cursor: pointer;
+    }
+    .library > summary::-webkit-details-marker { display: none; }
+    .library-title strong { font-size: 14px; }
+    .library-title span { font-size: 12px; color: var(--muted); margin-left: 8px; }
+    .library-body { border-top: 1px solid var(--line); padding: 8px 16px 16px; }
+    .model-row { border-bottom: 1px solid #eef1f5; }
+    .model-main { display: flex; align-items: center; gap: 11px; padding: 12px 0; }
+    .model-toggle { accent-color: var(--accent); }
+    .model-info { flex: 1; min-width: 0; }
+    .model-info strong { display: block; font-size: 13px; }
+    .model-info span {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .icon-button { border: 0; background: transparent; color: var(--muted); padding: 6px; }
+    .model-editor { display: none; padding: 0 0 14px 29px; }
+    .model-editor.open { display: block; }
+    .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .field input {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px;
+    }
+    .advanced { margin-top: 10px; }
+    .advanced summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+    .advanced .fields { margin-top: 10px; }
+    .danger { border: 0; background: none; color: var(--bad); padding: 8px 0; margin-top: 8px; }
+    .preset-panel {
+      display: none;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      background: #fafbfc;
+      padding: 12px;
+      margin-top: 10px;
+    }
+    .preset-panel.open { display: block; }
+    .presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .preset {
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: white;
+      padding: 10px;
+      text-align: left;
+    }
+    .preset strong { display: block; font-size: 12px; }
+    .preset span { font-size: 10px; color: var(--muted); }
+    .library-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 12px;
+    }
+    .text-button { border: 0; background: none; color: var(--muted); padding: 7px; }
+    .toast {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      max-width: 430px;
+      background: var(--text);
+      color: white;
+      border-radius: 10px;
+      padding: 11px 14px;
+      font-size: 13px;
+      box-shadow: 0 12px 32px #1118272b;
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: .18s;
+    }
+    .toast.show { opacity: 1; transform: none; }
+    .toast.bad { background: var(--bad); }
+    :focus-visible { outline: 3px solid #8fb2ff; outline-offset: 2px; }
+    @media (max-width: 800px) {
+      .modes { grid-template-columns: repeat(2, 1fr); }
+      .routes { grid-template-columns: 1fr 1fr !important; }
+      .presets { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 560px) {
+      .shell { padding: 18px 14px; }
+      .topbar { align-items: flex-start; flex-direction: column; }
+      .actions { width: 100%; }
+      .scope, .primary { flex: 1; }
+      .modes, .routes, .fields { grid-template-columns: 1fr !important; }
+      .context { align-items: flex-start; }
+      .project-edit { flex-direction: column; }
+    }
   </style>
 </head>
-<body><main class="shell">
-  <header class="topbar">
-    <div class="brand"><div class="mark">MB</div><div><h1>调度配置</h1><p>选择策略，安排模型，然后开始工作。</p></div></div>
-    <div class="actions"><select id="scope" class="scope" aria-label="保存位置"><option value="project">当前项目</option><option value="user">用户默认</option></select><button id="save" class="primary">保存配置</button></div>
-  </header>
-  <section class="context">
-    <button id="projectButton" class="project-button"><strong>当前项目</strong><span id="projectLabel"></span></button>
-    <div id="projectEdit" class="project-edit"><input id="project" aria-label="项目目录"><button id="applyProject" class="secondary">打开</button></div>
-    <span id="source" class="badge"></span>
-  </section>
-  <div class="section-head"><h2>选择工作模式</h2><p>只影响之后启动的任务。</p></div>
-  <section id="modes" class="modes"></section>
-  <div class="section-head"><h2>模型安排</h2><p>从左到右依次尝试；拖动即可调整顺序。</p></div>
-  <section id="routes" class="routes"></section>
-  <details class="library">
-    <summary><span class="library-title"><strong>模型库</strong><span id="modelCount"></span></span><span>高级设置⌄</span></summary>
-    <div class="library-body"><div id="models"></div>
-      <div id="presetPanel" class="preset-panel"><div class="presets">
-        <button class="preset" data-preset="deepseek"><strong>DeepSeek Flash</strong><span>官方 API 预设</span></button>
-        <button class="preset" data-preset="glm-flash"><strong>GLM Flash</strong><span>快速执行</span></button>
-        <button class="preset" data-preset="glm-strong"><strong>GLM Strong</strong><span>复杂任务</span></button>
-        <button class="preset" data-preset="custom"><strong>自定义模型</strong><span>再填写详细信息</span></button>
-      </div></div>
-      <div class="library-actions"><button id="addModel" class="secondary">＋ 添加模型</button><button id="reset" class="text-button">恢复内置默认</button></div>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="mark">MB</div>
+        <div>
+          <h1>调度配置</h1>
+          <p>选择策略，安排模型，然后开始工作。</p>
+        </div>
+      </div>
+      <div class="actions">
+        <select id="scope" class="scope" aria-label="保存位置">
+          <option value="project">保存到项目</option>
+          <option value="user">保存为用户默认</option>
+        </select>
+        <button id="save" class="primary">保存配置</button>
+      </div>
+    </header>
+    <section class="context">
+      <button id="projectButton" class="project-button">
+        <strong>当前项目</strong>
+        <span id="projectLabel"></span>
+      </button>
+      <div id="projectEdit" class="project-edit">
+        <input id="project" aria-label="项目目录">
+        <button id="applyProject" class="secondary">打开</button>
+      </div>
+      <div class="context-status">
+        <span id="source" class="badge"></span>
+        <span id="saveState" class="save-state" role="status" aria-live="polite"></span>
+      </div>
+    </section>
+    <div class="section-head">
+      <h2>选择工作模式</h2>
+      <p>只影响之后启动的任务。</p>
     </div>
-  </details>
-</main><div id="toast" class="toast" role="status" aria-live="polite"></div>
-<script>
-const qs=new URLSearchParams(location.search),token=qs.get('token'),roles=['coordinator','worker','complex','reviewer'];
-const modeMeta={tier:['按难度分配','快速任务用 Flash，复杂任务和审查用强模型'],'flash-all':['执行全部 Flash','所有执行任务用 Flash，协调与审查保持强模型'],'flash-everything':['全部 Flash','协调、执行和审查都优先使用 Flash'],'single-model':['单模型','所有角色只使用同一个模型']};
-const groupMeta={tier:[['轻量任务',['worker']],['复杂任务',['complex']],['协调与审查',['coordinator','reviewer']]],'flash-all':[['执行',['worker','complex']],['协调与审查',['coordinator','reviewer']]],'flash-everything':[['所有角色',roles]],'single-model':[['统一模型',roles]]};
-const presets={deepseek:{id:'deepseek-flash',label:'DeepSeek Flash',provider:'deepseek',model:'deepseek-flash',api:'https://api.deepseek.com/anthropic',reasoning_effort:'high',service_tier:'standard',enabled:true},'glm-flash':{id:'glm-flash',label:'GLM Flash',provider:'z-ai',model:'GLM-5.3-Flash',api:'https://open.bigmodel.cn/api/anthropic',reasoning_effort:'high',service_tier:'standard',enabled:true},'glm-strong':{id:'glm-strong',label:'GLM Strong',provider:'z-ai',model:'GLM-5.3',api:'https://open.bigmodel.cn/api/anthropic',reasoning_effort:'max',service_tier:'standard',enabled:true}};
-let cfg,drag=null,timer;const el=id=>document.getElementById(id);el('project').value=qs.get('project')||'';
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const model=id=>cfg.models.find(item=>item.id===id);const modelName=id=>model(id)?.label||id;
-function toast(text,bad=false){clearTimeout(timer);el('toast').textContent=text;el('toast').className='toast show'+(bad?' bad':'');timer=setTimeout(()=>el('toast').className='toast',2800)}
-function configUrl(path='/api/config'){return path+'?token='+encodeURIComponent(token)+'&project='+encodeURIComponent(el('project').value.trim())}
-async function load(){let response=await fetch(configUrl()),body=await response.json();if(!response.ok)return toast(body.error,true);cfg=body.config;el('source').textContent=body.source==='project'?'项目配置':body.source==='user'?'用户默认':'内置默认';el('scope').value=el('project').value.trim()?'project':'user';render();toast('配置已加载')}
-function render(){renderProject();renderModes();renderRoutes();renderModels()}
-function renderProject(){let path=el('project').value.trim();el('projectLabel').textContent=path||'未指定项目，将使用用户默认配置'}
-function renderModes(){el('modes').innerHTML=Object.keys(modeMeta).map(id=>`<button class="mode ${id===cfg.active_mode?'active':''}" data-mode="${id}"><i></i><strong>${modeMeta[id][0]}</strong><span>${modeMeta[id][1]}</span></button>`).join('')}
-function sequenceFor(group){return cfg.modes[cfg.active_mode].roles[group[1][0]]}
-function setSequence(group,sequence){let clean=[...new Set(sequence)];group[1].forEach(role=>cfg.modes[cfg.active_mode].roles[role]=[...clean])}
-function renderRoutes(){let groups=groupMeta[cfg.active_mode];el('routes').style.gridTemplateColumns=`repeat(${Math.min(groups.length,3)},1fr)`;el('routes').innerHTML=groups.map((group,g)=>{let sequence=sequenceFor(group),single=cfg.active_mode==='single-model';return `<article class="route"><div class="route-head"><strong>${group[0]}</strong><span>${single?'固定一个模型':'主模型 → 备用'}</span></div><div class="chain" data-group="${g}">${sequence.map((id,i)=>`<div class="chip" draggable="${!single}" data-index="${i}"><span class="handle">⠿</span><span>${esc(modelName(id))}</span>${!single&&sequence.length>1?'<button data-remove="'+i+'" aria-label="移除">×</button>':''}</div>`).join('')}</div><select class="add-candidate" data-add="${g}"><option value="">${single?'选择模型…':'＋ 添加备用模型'}</option>${cfg.models.filter(m=>m.enabled&&!sequence.includes(m.id)).map(m=>`<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('')}</select>${g===0?'<div class="legend">第一个模型是当前首选</div>':''}</article>`}).join('')}
-function renderModels(){el('modelCount').textContent=cfg.models.length+' 个';el('models').innerHTML=cfg.models.map((m,i)=>`<div class="model-row" data-index="${i}"><div class="model-main"><input class="model-toggle" data-key="enabled" type="checkbox" ${m.enabled?'checked':''} aria-label="启用 ${esc(m.label)}"><div class="model-info"><strong>${esc(m.label)}</strong><span>${esc(m.provider)} · ${esc(m.model)}</span></div><button class="icon-button" data-edit aria-label="编辑">编辑</button></div><div class="model-editor"><div class="fields"><div class="field"><label>显示名称</label><input data-key="label" value="${esc(m.label)}"></div><div class="field"><label>模型名称</label><input data-key="model" value="${esc(m.model)}"></div></div><details class="advanced"><summary>连接与推理设置</summary><div class="fields"><div class="field"><label>供应商</label><input data-key="provider" value="${esc(m.provider)}"></div><div class="field"><label>API 地址</label><input data-key="api" value="${esc(m.api)}"></div><div class="field"><label>思考档</label><input data-key="reasoning_effort" value="${esc(m.reasoning_effort)}"></div><div class="field"><label>服务档</label><input data-key="service_tier" value="${esc(m.service_tier)}"></div></div></details><button class="danger" data-delete>删除这个模型</button></div></div>`).join('')}
-el('modes').onclick=e=>{let button=e.target.closest('[data-mode]');if(!button)return;cfg.active_mode=button.dataset.mode;renderModes();renderRoutes()};
-el('routes').onchange=e=>{let g=e.target.dataset.add;if(g===undefined||!e.target.value)return;let group=groupMeta[cfg.active_mode][+g],sequence=sequenceFor(group);setSequence(group,cfg.active_mode==='single-model'?[e.target.value]:[...sequence,e.target.value]);renderRoutes()};
-el('routes').onclick=e=>{if(e.target.dataset.remove===undefined)return;let route=e.target.closest('.route'),g=[...el('routes').children].indexOf(route),group=groupMeta[cfg.active_mode][g],sequence=[...sequenceFor(group)];sequence.splice(+e.target.dataset.remove,1);setSequence(group,sequence);renderRoutes()};
-el('routes').ondragstart=e=>{let chip=e.target.closest('.chip');if(!chip)return;drag={group:+chip.parentElement.dataset.group,index:+chip.dataset.index};chip.classList.add('dragging')};
-el('routes').ondragend=e=>{e.target.closest('.chip')?.classList.remove('dragging');drag=null};el('routes').ondragover=e=>e.preventDefault();el('routes').ondrop=e=>{e.preventDefault();let chip=e.target.closest('.chip'),chain=e.target.closest('.chain');if(!drag||!chain||+chain.dataset.group!==drag.group)return;let group=groupMeta[cfg.active_mode][drag.group],sequence=[...sequenceFor(group)],to=chip?+chip.dataset.index:sequence.length-1,item=sequence.splice(drag.index,1)[0];sequence.splice(to,0,item);setSequence(group,sequence);drag=null;renderRoutes()};
-el('models').onclick=e=>{let row=e.target.closest('.model-row');if(!row)return;if(e.target.dataset.edit!==undefined)row.querySelector('.model-editor').classList.toggle('open');if(e.target.dataset.delete!==undefined)deleteModel(+row.dataset.index)};
-el('models').onchange=e=>{let row=e.target.closest('.model-row'),key=e.target.dataset.key;if(!row||!key)return;let item=cfg.models[+row.dataset.index];item[key]=e.target.type==='checkbox'?e.target.checked:e.target.value.trim();row.querySelector('.model-info strong').textContent=item.label;row.querySelector('.model-info span').textContent=item.provider+' · '+item.model;renderRoutes()};
-function deleteModel(index){if(cfg.models.length===1)return toast('至少保留一个模型',true);let id=cfg.models[index].id;cfg.models.splice(index,1);let replacement=cfg.models[0].id;Object.values(cfg.modes).forEach(mode=>roles.forEach(role=>{mode.roles[role]=mode.roles[role].filter(x=>x!==id);if(!mode.roles[role].length)mode.roles[role]=[replacement]}));let single=cfg.modes['single-model'].roles.coordinator[0];roles.forEach(role=>cfg.modes['single-model'].roles[role]=[single]);render();toast('模型已移除，保存后生效')}
-el('addModel').onclick=()=>el('presetPanel').classList.toggle('open');el('presetPanel').onclick=e=>{let button=e.target.closest('[data-preset]');if(!button)return;let kind=button.dataset.preset,item;if(kind==='custom'){let n=1;while(cfg.models.some(m=>m.id==='custom-'+n))n++;item={id:'custom-'+n,label:'自定义模型',provider:'custom',model:'model-name',api:'https://api.example/v1',reasoning_effort:'medium',service_tier:'standard',enabled:true}}else item={...presets[kind]};let existing=cfg.models.find(m=>m.id===item.id);if(existing){existing.enabled=true;toast('这个预设已经在模型库中')}else{cfg.models.push(item);toast('已添加 '+item.label)}el('presetPanel').classList.remove('open');renderModels();renderRoutes()};
-el('projectButton').onclick=()=>{el('projectButton').style.display='none';el('projectEdit').classList.add('open');el('project').focus()};el('applyProject').onclick=()=>{el('projectEdit').classList.remove('open');el('projectButton').style.display='block';load()};el('project').onkeydown=e=>{if(e.key==='Enter')el('applyProject').click()};
-el('save').onclick=async()=>{let scope=el('scope').value;if(scope==='project'&&!el('project').value.trim())return toast('先选择一个项目目录',true);let response=await fetch('/api/config?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scope,project:el('project').value.trim(),config:cfg})}),body=await response.json();if(!response.ok)return toast(body.error,true);el('source').textContent=scope==='project'?'项目配置':'用户默认';toast('已保存到 '+body.saved)};
-el('reset').onclick=async()=>{if(!confirm('恢复内置模式和模型？当前修改不会自动保存。'))return;let response=await fetch(configUrl('/api/default')),body=await response.json();cfg=body.config;render();toast('已恢复内置默认，保存后生效')};load();
-</script></body></html>
+    <section id="modes" class="modes"></section>
+    <div class="section-head">
+      <h2>模型安排</h2>
+      <p id="routeHelp">启用模型按从左到右的优先级排列；启动时只选择第一个可用模型。</p>
+    </div>
+    <section id="routes" class="routes"></section>
+    <details class="library">
+      <summary>
+        <span class="library-title">
+          <strong>模型库</strong>
+          <span id="modelCount"></span>
+        </span>
+        <span>高级设置⌄</span>
+      </summary>
+      <div class="library-body">
+        <div id="models"></div>
+        <div id="presetPanel" class="preset-panel">
+          <div id="presets" class="presets"></div>
+        </div>
+        <div class="library-actions">
+          <button id="addModel" class="secondary">＋ 添加模型</button>
+          <button id="reset" class="text-button">恢复内置默认</button>
+        </div>
+      </div>
+    </details>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script>
+    const qs = new URLSearchParams(location.search);
+    const token = qs.get('token');
+    const roles = ['coordinator', 'worker', 'complex', 'reviewer'];
+    const roleNames = {
+      coordinator: '协调',
+      worker: '轻量任务',
+      complex: '复杂任务',
+      reviewer: '审查'
+    };
+    const modeMeta = {
+      tier: ['按难度分配', '快速任务用 Flash，复杂任务和审查用强模型'],
+      'flash-all': ['执行全部 Flash', '所有执行任务用 Flash，协调与审查保持强模型'],
+      'flash-everything': ['全部 Flash', '协调、执行和审查都优先使用 Flash'],
+      'single-model': ['单模型', '所有角色只使用同一个模型']
+    };
+    const groupMeta = {
+      tier: [
+        ['轻量任务', ['worker']],
+        ['复杂任务', ['complex']],
+        ['协调与审查', ['coordinator', 'reviewer']]
+      ],
+      'flash-all': [
+        ['执行', ['worker', 'complex']],
+        ['协调与审查', ['coordinator', 'reviewer']]
+      ],
+      'flash-everything': [['所有角色', roles]],
+      'single-model': [['统一模型', roles]]
+    };
+    let cfg;
+    let defaultCfg;
+    let drag = null;
+    let timer;
+    const el = id => document.getElementById(id);
+    el('project').value = qs.get('project') || '';
+
+    const esc = value => String(value).replace(
+      /[&<>"]/g,
+      character => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[character])
+    );
+    const sameSequence = (left, right) => (
+      left.length === right.length && left.every((item, index) => item === right[index])
+    );
+    const model = id => cfg.models.find(item => item.id === id);
+    const modelName = id => model(id)?.label || id;
+    const sourceName = source => ({
+      project: '项目配置',
+      user: '用户默认',
+      default: '内置默认'
+    }[source]);
+
+    function toast(text, bad = false) {
+      clearTimeout(timer);
+      el('toast').textContent = text;
+      el('toast').className = 'toast show' + (bad ? ' bad' : '');
+      timer = setTimeout(() => { el('toast').className = 'toast'; }, 2800);
+    }
+
+    function markDirty() {
+      el('saveState').textContent = '未保存';
+      el('saveState').className = 'save-state dirty';
+    }
+
+    function markSaved(destination) {
+      el('saveState').textContent = '已保存 · ' + destination;
+      el('saveState').className = 'save-state';
+    }
+
+    function configUrl(path = '/api/config') {
+      return path
+        + '?token=' + encodeURIComponent(token)
+        + '&project=' + encodeURIComponent(el('project').value.trim());
+    }
+
+    async function load() {
+      const [configResponse, defaultResponse] = await Promise.all([
+        fetch(configUrl()),
+        fetch(configUrl('/api/default'))
+      ]);
+      const body = await configResponse.json();
+      const defaultBody = await defaultResponse.json();
+      if (!configResponse.ok) {
+        toast(body.error, true);
+        return;
+      }
+      if (!defaultResponse.ok) {
+        toast(defaultBody.error, true);
+        return;
+      }
+      cfg = body.config;
+      defaultCfg = defaultBody.config;
+      el('source').textContent = '来源：' + sourceName(body.source);
+      el('saveState').textContent = '';
+      el('saveState').className = 'save-state';
+      el('scope').value = el('project').value.trim() ? 'project' : 'user';
+      render();
+    }
+
+    function render() {
+      renderProject();
+      renderModes();
+      renderRoutes();
+      renderModels();
+      renderPresets();
+    }
+
+    function renderProject() {
+      const path = el('project').value.trim();
+      el('projectLabel').textContent = path || '未指定项目，将使用用户默认配置';
+    }
+
+    function renderModes() {
+      el('modes').innerHTML = Object.keys(modeMeta).map(id => {
+        const active = id === cfg.active_mode;
+        return `<button class="mode ${active ? 'active' : ''}" data-mode="${id}"`
+          + ` aria-pressed="${active}"><i></i><strong>${modeMeta[id][0]}</strong>`
+          + `<span>${modeMeta[id][1]}</span></button>`;
+      }).join('');
+    }
+
+    function groupsForMode() {
+      return groupMeta[cfg.active_mode].flatMap(group => {
+        const [label, groupRoles] = group;
+        const first = cfg.modes[cfg.active_mode].roles[groupRoles[0]];
+        const matches = groupRoles.every(role => (
+          sameSequence(first, cfg.modes[cfg.active_mode].roles[role])
+        ));
+        if (matches) return [[label, groupRoles]];
+        return groupRoles.map(role => [roleNames[role], [role]]);
+      });
+    }
+
+    function sequenceFor(group) {
+      return cfg.modes[cfg.active_mode].roles[group[1][0]];
+    }
+
+    function setSequence(group, sequence) {
+      const clean = [...new Set(sequence)];
+      group[1].forEach(role => {
+        cfg.modes[cfg.active_mode].roles[role] = [...clean];
+      });
+    }
+
+    function singleModelRoute(group) {
+      const selected = sequenceFor(group)[0];
+      const options = cfg.models.filter(item => item.enabled).map(item => (
+        `<option value="${esc(item.id)}" ${item.id === selected ? 'selected' : ''}>`
+        + `${esc(item.label)}</option>`
+      )).join('');
+      return `<article class="route"><div class="route-head"><strong>${group[0]}</strong></div>`
+        + `<select class="single-select" data-single="true" aria-label="统一模型">`
+        + `${options}</select></article>`;
+    }
+
+    function standardRoute(group, groupIndex) {
+      const sequence = sequenceFor(group);
+      const chips = sequence.map((id, index) => {
+        const item = model(id);
+        const disabled = !item?.enabled;
+        const label = modelName(id) + (disabled ? '（已停用）' : '');
+        return `<div class="chip ${disabled ? 'disabled' : ''}" draggable="true" tabindex="0"`
+          + ` data-index="${index}"><span class="handle" aria-hidden="true">⠿</span>`
+          + `<span>${esc(label)}</span>`
+          + (sequence.length > 1
+            ? `<button data-remove="${index}" aria-label="移除 ${esc(modelName(id))}">×</button>`
+            : '')
+          + '</div>';
+      }).join('');
+      const options = cfg.models.filter(item => (
+        item.enabled && !sequence.includes(item.id)
+      )).map(item => `<option value="${esc(item.id)}">${esc(item.label)}</option>`).join('');
+      return `<article class="route"><div class="route-head"><strong>${group[0]}</strong>`
+        + '<span>左侧优先</span></div>'
+        + `<div class="chain" data-group="${groupIndex}">${chips}</div>`
+        + `<select class="add-candidate" data-add="${groupIndex}">`
+        + `<option value="">＋ 添加候选模型</option>${options}</select></article>`;
+    }
+
+    function renderRoutes() {
+      const groups = groupsForMode();
+      const single = cfg.active_mode === 'single-model';
+      el('routeHelp').hidden = single;
+      el('routes').style.gridTemplateColumns = `repeat(${Math.min(groups.length, 3)}, 1fr)`;
+      el('routes').innerHTML = groups.map((group, index) => (
+        single ? singleModelRoute(group) : standardRoute(group, index)
+      )).join('');
+    }
+
+    function renderModels() {
+      el('modelCount').textContent = cfg.models.length + ' 个';
+      el('models').innerHTML = cfg.models.map((item, index) => (
+        `<div class="model-row" data-index="${index}"><div class="model-main">`
+        + `<input class="model-toggle" data-key="enabled" type="checkbox"`
+        + ` ${item.enabled ? 'checked' : ''} aria-label="启用 ${esc(item.label)}">`
+        + `<div class="model-info"><strong>${esc(item.label)}</strong>`
+        + `<span>${esc(item.provider)} · ${esc(item.model)}</span></div>`
+        + `<button class="icon-button" data-edit aria-label="编辑 ${esc(item.label)}">编辑</button>`
+        + '</div><div class="model-editor"><div class="fields">'
+        + `<div class="field"><label>显示名称</label><input data-key="label" value="${esc(item.label)}"></div>`
+        + `<div class="field"><label>模型名称</label><input data-key="model" value="${esc(item.model)}"></div>`
+        + '</div><details class="advanced"><summary>连接与推理设置</summary><div class="fields">'
+        + `<div class="field"><label>供应商</label><input data-key="provider" value="${esc(item.provider)}"></div>`
+        + `<div class="field"><label>API 地址</label><input data-key="api" value="${esc(item.api)}"></div>`
+        + `<div class="field"><label>思考档</label><input data-key="reasoning_effort" value="${esc(item.reasoning_effort)}"></div>`
+        + `<div class="field"><label>服务档</label><input data-key="service_tier" value="${esc(item.service_tier)}"></div>`
+        + '</div></details><button class="danger" data-delete>删除这个模型</button></div></div>'
+      )).join('');
+    }
+
+    function renderPresets() {
+      if (!defaultCfg) return;
+      const recoverable = defaultCfg.models.map(defaultModel => {
+        const existing = cfg.models.find(item => item.id === defaultModel.id);
+        return {item: defaultModel, existing};
+      }).filter(entry => !entry.existing || !entry.existing.enabled);
+      const presetButtons = recoverable.map(({item, existing}) => (
+        `<button class="preset" data-preset="${esc(item.id)}"><strong>${esc(item.label)}</strong>`
+        + `<span>${existing ? '重新启用' : '恢复内置模型'}</span></button>`
+      ));
+      presetButtons.push(
+        '<button class="preset" data-preset="custom"><strong>自定义模型</strong>'
+        + '<span>再填写详细信息</span></button>'
+      );
+      el('presets').innerHTML = presetButtons.join('');
+    }
+
+    function modeHasEnabledRoutes(modeId) {
+      const enabled = new Set(cfg.models.filter(item => item.enabled).map(item => item.id));
+      return roles.every(role => (
+        cfg.modes[modeId].roles[role].some(id => enabled.has(id))
+      ));
+    }
+
+    function moveCandidate(groupIndex, from, to) {
+      const group = groupsForMode()[groupIndex];
+      const sequence = [...sequenceFor(group)];
+      if (to < 0 || to >= sequence.length || from === to) return;
+      const item = sequence.splice(from, 1)[0];
+      sequence.splice(to, 0, item);
+      setSequence(group, sequence);
+      markDirty();
+      renderRoutes();
+      el('routes').querySelector(
+        `.chain[data-group="${groupIndex}"] .chip[data-index="${to}"]`
+      )?.focus();
+    }
+
+    el('modes').onclick = event => {
+      const button = event.target.closest('[data-mode]');
+      if (!button || cfg.active_mode === button.dataset.mode) return;
+      const nextMode = button.dataset.mode;
+      let incomplete = false;
+      if (!modeHasEnabledRoutes(nextMode)) {
+        if (nextMode !== 'single-model') {
+          incomplete = true;
+        } else {
+          const firstEnabled = cfg.models.find(item => item.enabled);
+          if (!firstEnabled) {
+            toast('请先启用一个模型', true);
+            return;
+          }
+          roles.forEach(role => {
+            cfg.modes['single-model'].roles[role] = [firstEnabled.id];
+          });
+        }
+      }
+      cfg.active_mode = nextMode;
+      markDirty();
+      renderModes();
+      renderRoutes();
+      if (incomplete) toast('补充启用模型后再保存', true);
+    };
+
+    el('routes').onchange = event => {
+      if (event.target.dataset.single !== undefined) {
+        roles.forEach(role => {
+          cfg.modes['single-model'].roles[role] = [event.target.value];
+        });
+        markDirty();
+        renderRoutes();
+        return;
+      }
+      const groupIndex = event.target.dataset.add;
+      if (groupIndex === undefined || !event.target.value) return;
+      const group = groupsForMode()[+groupIndex];
+      setSequence(group, [...sequenceFor(group), event.target.value]);
+      markDirty();
+      renderRoutes();
+    };
+
+    el('routes').onclick = event => {
+      if (event.target.dataset.remove === undefined) return;
+      const route = event.target.closest('.route');
+      const groupIndex = [...el('routes').children].indexOf(route);
+      const group = groupsForMode()[groupIndex];
+      const sequence = [...sequenceFor(group)];
+      sequence.splice(+event.target.dataset.remove, 1);
+      if (!sequence.some(id => model(id)?.enabled)) {
+        toast('这个路由至少需要一个启用模型', true);
+        return;
+      }
+      setSequence(group, sequence);
+      markDirty();
+      renderRoutes();
+    };
+
+    el('routes').onkeydown = event => {
+      const chip = event.target.closest('.chip');
+      if (!chip || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      event.preventDefault();
+      const groupIndex = +chip.parentElement.dataset.group;
+      const direction = event.key === 'ArrowLeft' ? -1 : 1;
+      moveCandidate(groupIndex, +chip.dataset.index, +chip.dataset.index + direction);
+    };
+
+    el('routes').ondragstart = event => {
+      const chip = event.target.closest('.chip');
+      if (!chip) return;
+      drag = {group: +chip.parentElement.dataset.group, index: +chip.dataset.index};
+      chip.classList.add('dragging');
+    };
+    el('routes').ondragend = event => {
+      event.target.closest('.chip')?.classList.remove('dragging');
+      drag = null;
+    };
+    el('routes').ondragover = event => { event.preventDefault(); };
+    el('routes').ondrop = event => {
+      event.preventDefault();
+      const chip = event.target.closest('.chip');
+      const chain = event.target.closest('.chain');
+      if (!drag || !chain || +chain.dataset.group !== drag.group) return;
+      const to = chip ? +chip.dataset.index : chain.children.length - 1;
+      moveCandidate(drag.group, drag.index, to);
+      drag = null;
+    };
+
+    el('models').onclick = event => {
+      const row = event.target.closest('.model-row');
+      if (!row) return;
+      if (event.target.dataset.edit !== undefined) {
+        row.querySelector('.model-editor').classList.toggle('open');
+      }
+      if (event.target.dataset.delete !== undefined) deleteModel(+row.dataset.index);
+    };
+
+    el('models').onchange = event => {
+      const row = event.target.closest('.model-row');
+      const key = event.target.dataset.key;
+      if (!row || !key) return;
+      const item = cfg.models[+row.dataset.index];
+      const previous = item[key];
+      item[key] = event.target.type === 'checkbox'
+        ? event.target.checked
+        : event.target.value.trim();
+      if (key === 'enabled' && !modeHasEnabledRoutes(cfg.active_mode)) {
+        item[key] = previous;
+        event.target.checked = previous;
+        toast('至少一个路由将没有启用模型，不能停用', true);
+        return;
+      }
+      row.querySelector('.model-info strong').textContent = item.label;
+      row.querySelector('.model-info span').textContent = item.provider + ' · ' + item.model;
+      markDirty();
+      renderRoutes();
+      renderPresets();
+    };
+
+    function deleteModel(index) {
+      if (cfg.models.length === 1) {
+        toast('至少保留一个模型', true);
+        return;
+      }
+      const candidate = cfg.models[index];
+      const remaining = cfg.models.filter((_, itemIndex) => itemIndex !== index);
+      const replacement = remaining.find(item => item.enabled);
+      if (!replacement) {
+        toast('至少保留一个启用模型', true);
+        return;
+      }
+      cfg.models = remaining;
+      Object.entries(cfg.modes).forEach(([modeId, mode]) => {
+        roles.forEach(role => {
+          mode.roles[role] = mode.roles[role].filter(id => id !== candidate.id);
+          if (!mode.roles[role].length) mode.roles[role].push(remaining[0].id);
+        });
+        if (modeId === 'single-model') {
+          const selected = mode.roles.coordinator[0];
+          roles.forEach(role => { mode.roles[role] = [selected]; });
+        }
+      });
+      if (!modeHasEnabledRoutes(cfg.active_mode)) {
+        if (cfg.active_mode === 'single-model') {
+          roles.forEach(role => {
+            cfg.modes['single-model'].roles[role] = [replacement.id];
+          });
+        } else {
+          roles.forEach(role => {
+            const sequence = cfg.modes[cfg.active_mode].roles[role];
+            if (!sequence.some(id => model(id)?.enabled)) sequence.push(replacement.id);
+          });
+        }
+      }
+      markDirty();
+      render();
+      toast('模型已移除，保存后生效');
+    }
+
+    el('addModel').onclick = () => {
+      el('presetPanel').classList.toggle('open');
+      renderPresets();
+    };
+
+    el('presetPanel').onclick = event => {
+      const button = event.target.closest('[data-preset]');
+      if (!button) return;
+      const kind = button.dataset.preset;
+      let item;
+      if (kind === 'custom') {
+        let number = 1;
+        while (cfg.models.some(modelItem => modelItem.id === 'custom-' + number)) number++;
+        item = {
+          id: 'custom-' + number,
+          label: '自定义模型',
+          provider: 'custom',
+          model: 'model-name',
+          api: 'https://api.example/v1',
+          reasoning_effort: 'medium',
+          service_tier: 'standard',
+          enabled: true
+        };
+      } else {
+        item = structuredClone(defaultCfg.models.find(modelItem => modelItem.id === kind));
+      }
+      const existing = cfg.models.find(modelItem => modelItem.id === item.id);
+      if (existing) {
+        existing.enabled = true;
+        toast('已重新启用 ' + existing.label);
+      } else {
+        cfg.models.push(item);
+        toast('已添加 ' + item.label);
+      }
+      el('presetPanel').classList.remove('open');
+      markDirty();
+      renderModels();
+      renderRoutes();
+      renderPresets();
+    };
+
+    el('projectButton').onclick = () => {
+      el('projectButton').style.display = 'none';
+      el('projectEdit').classList.add('open');
+      el('project').focus();
+    };
+    el('applyProject').onclick = () => {
+      el('projectEdit').classList.remove('open');
+      el('projectButton').style.display = 'block';
+      load();
+    };
+    el('project').onkeydown = event => {
+      if (event.key === 'Enter') el('applyProject').click();
+    };
+    el('scope').onchange = markDirty;
+
+    el('save').onclick = async () => {
+      const scope = el('scope').value;
+      if (scope === 'project' && !el('project').value.trim()) {
+        toast('先选择一个项目目录', true);
+        return;
+      }
+      const response = await fetch('/api/config?token=' + encodeURIComponent(token), {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          scope,
+          project: el('project').value.trim(),
+          config: cfg
+        })
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        toast(body.error, true);
+        return;
+      }
+      const destination = scope === 'project' ? '项目配置' : '用户默认';
+      el('source').textContent = '来源：' + destination;
+      markSaved(destination);
+    };
+
+    el('reset').onclick = () => {
+      if (!confirm('恢复内置模式和模型？当前修改不会自动保存。')) return;
+      cfg = structuredClone(defaultCfg);
+      markDirty();
+      render();
+      toast('已恢复内置默认，保存后生效');
+    };
+
+    load();
+  </script>
+</body>
+</html>

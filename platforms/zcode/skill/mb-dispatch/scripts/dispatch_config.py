@@ -140,6 +140,7 @@ def validate(data: object) -> None:
         if not isinstance(model["enabled"], bool) or model["id"] in model_ids:
             raise ConfigError("duplicate or invalid model")
         model_ids.add(model["id"])
+    enabled_model_ids = {model["id"] for model in models if model["enabled"]}
     if set(modes) != set(MODES):
         raise ConfigError("all built-in modes are required")
     for mode_id in MODES:
@@ -157,8 +158,16 @@ def validate(data: object) -> None:
                 or any(item not in model_ids for item in sequence)
             ):
                 raise ConfigError("invalid model order")
-        if mode_id == "single-model" and len({seq[0] for seq in roles.values()}) != 1:
-            raise ConfigError("single-model must use one primary model")
+            if mode_id == data["active_mode"] and not any(
+                item in enabled_model_ids for item in sequence
+            ):
+                raise ConfigError("each route must include an enabled model")
+        if mode_id == "single-model":
+            sequences = list(roles.values())
+            if any(len(sequence) != 1 for sequence in sequences) or len(
+                {tuple(sequence) for sequence in sequences}
+            ) != 1:
+                raise ConfigError("single-model must use exactly one shared model")
 
 
 def save(data: dict, *, scope: str, project_root: str | Path | None = None, home: str | Path | None = None) -> Path:

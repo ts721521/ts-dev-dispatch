@@ -132,6 +132,24 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         with self.assertRaises(self.config.ConfigError):
             self.config.validate(config)
 
+        config = self.config.default_config()
+        config["modes"]["single-model"]["roles"]["reviewer"].append("glm-strong")
+        with self.assertRaises(self.config.ConfigError):
+            self.config.validate(config)
+
+    def test_route_without_enabled_model_is_rejected(self):
+        config = self.config.default_config()
+        config["modes"]["tier"]["roles"]["worker"] = ["deepseek-flash"]
+        for model in config["models"]:
+            if model["id"] == "deepseek-flash":
+                model["enabled"] = False
+        config["active_mode"] = "flash-everything"
+        self.config.validate(config)
+
+        config["active_mode"] = "tier"
+        with self.assertRaises(self.config.ConfigError):
+            self.config.validate(config)
+
 
 if __name__ == "__main__":
     unittest.main()
