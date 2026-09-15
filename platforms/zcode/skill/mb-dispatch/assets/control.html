@@ -534,7 +534,7 @@
       cfg = body.config;
       defaultCfg = defaultBody.config;
       effectiveSource = body.source;
-      activeProject = requestedProject;
+      activeProject = body.project;
       el('project').value = activeProject;
       history.replaceState(null, '', '?token=' + encodeURIComponent(token)
         + '&project=' + encodeURIComponent(activeProject));

@@ -1,9 +1,11 @@
 import importlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
@@ -43,6 +45,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
     def setUpClass(cls):
         names = (
             "api",
+            "control",
             "dispatch_config",
             "host_adapter",
             "spawn",
@@ -57,6 +60,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         sys.path[:0] = [str(SCRIPTS), str(CORE)]
         cls.api = importlib.import_module("api")
         cls.config = importlib.import_module("dispatch_config")
+        cls.control = importlib.import_module("control")
         cls.host = importlib.import_module("host_adapter")
         sys.modules["mb_dispatch_core.provider_routing"] = ModuleType(
             "mb_dispatch_core.provider_routing"
@@ -66,7 +70,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         for name in tuple(sys.modules):
-            if name in {"host_adapter", "api", "dispatch_config", "spawn"} or name.startswith("mb_dispatch_core"):
+            if name in {"host_adapter", "api", "control", "dispatch_config", "spawn"} or name.startswith("mb_dispatch_core"):
                 sys.modules.pop(name, None)
         for name, module in cls.previous_modules.items():
             sys.modules[name] = module
@@ -382,6 +386,12 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         self.assertIn("加载项目配置", page)
         self.assertIn("let activeProject =", page)
         self.assertIn("load(el('project').value)", page)
+        self.assertIn("activeProject = body.project", page)
+        self.assertIn("el('save').disabled = pending", page)
+        self.assertLess(
+            page.index("if (!configResponse.ok)"),
+            page.index("activeProject = body.project"),
+        )
         self.assertIn("project: activeProject", page)
         self.assertNotIn('id="projectButton"', page)
         self.assertNotIn("projectEdit').classList", page)
@@ -396,6 +406,39 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         self.assertIn("el('models').oninput", page)
         self.assertIn("el('rolePrompts').oninput", page)
         self.assertIn("refreshModelLabels(item.id)", page)
+
+    def test_control_canonicalizes_project_and_rejects_invalid_paths(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            project = root / "project"
+            project.mkdir()
+            relative = os.path.relpath(project, Path.cwd())
+            self.assertEqual(self.control.canonical_project(relative), project.resolve())
+
+            handler = object.__new__(self.control.ControlHandler)
+            handler.path = "/api/config?token=test&project=" + urllib.parse.quote(relative)
+            handler.server = SimpleNamespace(token="test")
+            response = {}
+            handler._json = lambda status, payload: response.update(
+                status=status, payload=payload
+            )
+            with patch.object(
+                self.control.dispatch_config,
+                "load",
+                return_value=(self.config.default_config(), "default"),
+            ) as load_config:
+                handler.do_GET()
+            self.assertEqual(response["status"], 200)
+            self.assertEqual(response["payload"]["project"], str(project.resolve()))
+            load_config.assert_called_once_with(project.resolve())
+
+            with self.assertRaisesRegex(self.config.ConfigError, "项目目录不存在"):
+                self.control.canonical_project(str(root / "missing"))
+
+            file_path = root / "file.txt"
+            file_path.write_text("x", encoding="utf-8")
+            with self.assertRaisesRegex(self.config.ConfigError, "必须是目录"):
+                self.control.canonical_project(str(file_path))
 
 
 if __name__ == "__main__":
