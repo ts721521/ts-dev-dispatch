@@ -14,6 +14,8 @@ from pathlib import Path
 import dispatch_config
 
 ASSET = Path(__file__).resolve().parents[1] / "assets" / "control.html"
+MAX_PROJECT_CANDIDATES = 100
+MAX_DIRECTORY_ENTRIES = 500
 
 
 def canonical_project(project: str | None) -> Path | None:
@@ -26,6 +28,72 @@ def canonical_project(project: str | None) -> Path | None:
     if not root.is_dir():
         raise dispatch_config.ConfigError(f"项目路径必须是目录：{project}")
     return root
+
+
+def is_git_project(path: Path) -> bool:
+    return path.is_dir() and (path / ".git").exists()
+
+
+def discover_git_projects(root: Path) -> tuple[list[Path], bool]:
+    projects: list[Path] = []
+    truncated = False
+    try:
+        entries = root.iterdir()
+        for index, child in enumerate(entries):
+            if index >= MAX_DIRECTORY_ENTRIES:
+                truncated = True
+                break
+            if child.is_symlink() or not child.is_dir():
+                continue
+            if is_git_project(child):
+                projects.append(child.resolve())
+                if len(projects) >= MAX_PROJECT_CANDIDATES:
+                    truncated = True
+                    break
+    except OSError as exc:
+        raise dispatch_config.ConfigError(f"无法扫描所选目录：{root}") from exc
+    projects.sort(key=lambda path: path.name.casefold())
+    return projects, truncated
+
+
+def choose_project_directory() -> str:
+    try:
+        import tkinter
+        from tkinter import filedialog
+
+        window = tkinter.Tk()
+        window.withdraw()
+        window.attributes("-topmost", True)
+        window.update()
+        try:
+            return filedialog.askdirectory(
+                parent=window,
+                title="选择项目或项目集合文件夹",
+                mustexist=True,
+            )
+        finally:
+            window.destroy()
+    except Exception as exc:
+        raise dispatch_config.ConfigError(
+            "无法打开系统文件夹选择器，请继续粘贴项目路径。"
+        ) from exc
+
+
+def project_picker_result(selected: str | None) -> dict[str, object]:
+    if not selected:
+        return {"cancelled": True}
+    root = canonical_project(selected)
+    assert root is not None
+    if is_git_project(root):
+        return {"cancelled": False, "project": str(root), "candidates": []}
+    candidates, truncated = discover_git_projects(root)
+    return {
+        "cancelled": False,
+        "project": "",
+        "selected": str(root),
+        "candidates": [str(path) for path in candidates],
+        "truncated": truncated,
+    }
 
 
 class ControlHandler(BaseHTTPRequestHandler):
@@ -79,7 +147,16 @@ class ControlHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
-        if parsed.path != "/api/config" or not self._authorized():
+        if not self._authorized():
+            self._json(404, {"error": "not found"})
+            return
+        if parsed.path == "/api/project-picker":
+            try:
+                self._json(200, project_picker_result(choose_project_directory()))
+            except (dispatch_config.ConfigError, OSError) as exc:
+                self._json(400, {"error": str(exc)})
+            return
+        if parsed.path != "/api/config":
             self._json(404, {"error": "not found"})
             return
         try:
