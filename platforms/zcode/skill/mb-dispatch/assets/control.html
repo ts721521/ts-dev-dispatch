@@ -99,7 +99,14 @@
       color: var(--muted);
       margin-top: 2px;
     }
-    .context-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .context-status { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .context-status-item { display: grid; gap: 3px; }
+    .context-status-label {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .04em;
+      color: var(--muted);
+    }
     .badge {
       font-size: 12px;
       color: var(--good);
@@ -264,17 +271,14 @@
       border-radius: 13px;
       overflow: hidden;
     }
-    .role-prompts > summary {
-      list-style: none;
+    .role-prompts-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       padding: 15px 16px;
-      cursor: pointer;
     }
-    .role-prompts > summary::-webkit-details-marker { display: none; }
-    .role-prompts > summary strong { font-size: 14px; }
-    .role-prompts > summary span { font-size: 12px; color: var(--muted); }
+    .role-prompts-head strong { display: block; font-size: 14px; }
+    .role-prompts-head span { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
     .prompt-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -353,7 +357,8 @@
       .actions { width: 100%; }
       .scope, .primary { flex: 1; }
       .modes, .routes, .fields, .prompt-grid { grid-template-columns: 1fr !important; }
-      .context { align-items: flex-start; }
+      .context { align-items: flex-start; flex-direction: column; }
+      .context-status { width: 100%; }
       .project-edit { flex-direction: column; }
     }
   </style>
@@ -370,10 +375,10 @@
       </div>
       <div class="actions">
         <select id="scope" class="scope" aria-label="保存位置">
-          <option value="project">保存到项目</option>
-          <option value="user">保存为用户默认</option>
+          <option value="project">当前项目</option>
+          <option value="user">全局默认</option>
         </select>
-        <button id="save" class="primary">保存配置</button>
+        <button id="save" class="primary">保存到当前项目</button>
       </div>
     </header>
     <section class="context">
@@ -387,8 +392,14 @@
         <button id="applyProject" class="secondary">打开</button>
       </div>
       <div class="context-status">
-        <span id="scopeLabel" class="scope-badge"></span>
-        <span id="source" class="badge"></span>
+        <div class="context-status-item">
+          <span class="context-status-label">现在生效的配置来源</span>
+          <span id="source" class="badge"></span>
+        </div>
+        <div class="context-status-item">
+          <span class="context-status-label">本次编辑 / 保存目标</span>
+          <span id="scopeLabel" class="scope-badge"></span>
+        </div>
         <span id="saveState" class="save-state" role="status" aria-live="polite"></span>
       </div>
     </section>
@@ -402,13 +413,15 @@
       <p id="routeHelp">启用模型按从左到右的优先级排列；启动时只选择第一个可用模型。</p>
     </div>
     <section id="routes" class="routes"></section>
-    <details class="role-prompts">
-      <summary>
-        <strong>角色指令</strong>
-        <span>按项目或用户默认保存⌄</span>
-      </summary>
+    <section class="role-prompts" aria-labelledby="rolePromptsTitle">
+      <div class="role-prompts-head">
+        <div>
+          <strong id="rolePromptsTitle">角色提示词</strong>
+          <span>直接编辑；保存范围与页面顶部的目标一致。</span>
+        </div>
+      </div>
       <div id="rolePrompts" class="prompt-grid"></div>
-    </details>
+    </section>
     <details class="library">
       <summary>
         <span class="library-title">
@@ -461,6 +474,7 @@
     };
     let cfg;
     let defaultCfg;
+    let effectiveSource = 'default';
     let drag = null;
     let timer;
     const el = id => document.getElementById(id);
@@ -476,9 +490,9 @@
     const model = id => cfg.models.find(item => item.id === id);
     const modelName = id => model(id)?.label || id;
     const sourceName = source => ({
-      project: '项目配置',
-      user: '用户默认',
-      default: '内置默认'
+      project: '当前项目单独配置',
+      user: '全局默认（所有项目）',
+      default: '内置默认（尚未保存）'
     }[source]);
 
     function toast(text, bad = false) {
@@ -521,7 +535,8 @@
       }
       cfg = body.config;
       defaultCfg = defaultBody.config;
-      el('source').textContent = '来源：' + sourceName(body.source);
+      effectiveSource = body.source;
+      renderSource();
       el('saveState').textContent = '';
       el('saveState').className = 'save-state';
       el('scope').value = el('project').value.trim() ? 'project' : 'user';
@@ -546,9 +561,13 @@
     }
 
     function renderScope() {
-      el('scopeLabel').textContent = el('scope').value === 'project'
-        ? '保存位置：当前项目'
-        : '保存位置：所有项目默认';
+      const projectScope = el('scope').value === 'project';
+      el('scopeLabel').textContent = projectScope ? '当前项目单独配置' : '全局默认（所有项目）';
+      el('save').textContent = projectScope ? '保存到当前项目' : '保存为全局默认';
+    }
+
+    function renderSource() {
+      el('source').textContent = sourceName(effectiveSource);
     }
 
     function renderModes() {
@@ -980,8 +999,13 @@
         toast(body.error, true);
         return;
       }
-      const destination = scope === 'project' ? '项目配置' : '用户默认';
-      el('source').textContent = '来源：' + destination;
+      const destination = scope === 'project' ? '当前项目' : '全局默认';
+      if (scope === 'project') {
+        effectiveSource = 'project';
+      } else if (!el('project').value.trim() || effectiveSource !== 'project') {
+        effectiveSource = 'user';
+      }
+      renderSource();
       markSaved(destination);
     };
 
