@@ -12,6 +12,12 @@ from pathlib import Path
 SCHEMA = "mb-dispatch-config-v1"
 MODES = ("tier", "flash-all", "flash-everything", "single-model")
 ROLES = ("coordinator", "worker", "complex", "reviewer")
+DEFAULT_ROLE_PROMPTS = {
+    "coordinator": "把目标拆成最少工作项，明确角色、边界、依赖和验收；只并行真正独立的工作，不写生产代码。",
+    "worker": "只在 ownership 范围内完成满足 acceptance 的最小实现和验证，不增加无需求支持的抽象或门禁。",
+    "complex": "遵守 worker 边界，处理跨模块、迁移或关键黑盒；逆向只做到足以决定当前实现。",
+    "reviewer": "独立审查本次差异和验证证据；先查功能与回归，只报告有证据的问题，不修改代码。",
+}
 
 
 class ConfigError(ValueError):
@@ -54,6 +60,7 @@ def default_config() -> dict:
     return {
         "schema": SCHEMA,
         "active_mode": "tier",
+        "role_prompts": copy.deepcopy(DEFAULT_ROLE_PROMPTS),
         "models": models,
         "modes": {
             "tier": {
@@ -106,14 +113,26 @@ def _read(path: Path) -> dict | None:
     return data
 
 
+def _with_role_prompts(data: dict, inherited: dict[str, str] | None = None) -> dict:
+    result = copy.deepcopy(data)
+    prompts = copy.deepcopy(DEFAULT_ROLE_PROMPTS)
+    if inherited:
+        prompts.update(inherited)
+    prompts.update(result.get("role_prompts", {}))
+    result["role_prompts"] = prompts
+    validate(result)
+    return result
+
+
 def load(project_root: str | Path | None = None, *, home: str | Path | None = None) -> tuple[dict, str]:
+    user = _read(user_path(home))
+    effective_user = _with_role_prompts(user) if user is not None else default_config()
     if project_root is not None:
         project = _read(project_path(project_root))
         if project is not None:
-            return project, "project"
-    user = _read(user_path(home))
+            return _with_role_prompts(project, effective_user["role_prompts"]), "project"
     if user is not None:
-        return user, "user"
+        return effective_user, "user"
     return default_config(), "default"
 
 
@@ -127,6 +146,16 @@ def validate(data: object) -> None:
     if not isinstance(models, list) or not models or not isinstance(modes, dict):
         raise ConfigError("models and modes are required")
     model_ids: set[str] = set()
+    role_prompts = data.get("role_prompts")
+    if role_prompts is not None and (
+        not isinstance(role_prompts, dict)
+        or not set(role_prompts).issubset(ROLES)
+        or any(
+            not isinstance(prompt, str) or not prompt.strip()
+            for prompt in role_prompts.values()
+        )
+    ):
+        raise ConfigError("invalid role prompts")
     required = {
         "id", "label", "provider", "model", "api", "reasoning_effort",
         "service_tier", "enabled",
@@ -203,6 +232,13 @@ def resolve(data: dict, role: str) -> list[dict]:
     by_id = {model["id"]: model for model in data["models"]}
     ordered = data["modes"][data["active_mode"]]["roles"][role]
     return [copy.deepcopy(by_id[model_id]) for model_id in ordered if by_id[model_id]["enabled"]]
+
+
+def resolve_prompt(data: dict, role: str) -> str:
+    validate(data)
+    if role not in ROLES:
+        raise ConfigError("unknown role")
+    return data.get("role_prompts", {}).get(role, DEFAULT_ROLE_PROMPTS[role])
 
 
 def main(argv: list[str] | None = None) -> int:

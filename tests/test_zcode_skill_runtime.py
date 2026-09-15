@@ -118,6 +118,31 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         config["active_mode"] = "single-model"
         for role in self.config.ROLES:
             self.assertEqual(self.config.resolve(config, role)[0]["id"], "glm-flash")
+            self.assertEqual(
+                self.config.resolve_prompt(config, role),
+                self.config.DEFAULT_ROLE_PROMPTS[role],
+            )
+
+    def test_old_project_config_inherits_user_role_prompts(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            project = root / "project"
+            project.mkdir()
+            user_config = self.config.default_config()
+            user_config["role_prompts"]["reviewer"] = "用户级独立审查指令"
+            self.config.save(user_config, scope="user", home=root)
+            project_config = self.config.default_config()
+            del project_config["role_prompts"]
+            self.config.save(project_config, scope="project", project_root=project)
+
+            loaded, source = self.config.load(project, home=root)
+
+            self.assertEqual(source, "project")
+            self.assertEqual(loaded["role_prompts"]["reviewer"], "用户级独立审查指令")
+            self.assertEqual(
+                loaded["role_prompts"]["worker"],
+                self.config.DEFAULT_ROLE_PROMPTS["worker"],
+            )
 
     def test_worker_and_complex_keep_separate_routes(self):
         config = self.config.default_config()
@@ -174,6 +199,11 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         stdout = io.StringIO()
         with (
             patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(
+                self.spawn.dispatch_config,
+                "load",
+                return_value=(self.config.default_config(), "default"),
+            ),
             patch.object(self.spawn.subprocess, "run", return_value=completed) as run,
             patch("sys.stdout", stdout),
         ):
@@ -187,6 +217,50 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         self.assertEqual(envelope["actual"], actual)
         self.assertEqual(envelope["result"], result)
         self.assertNotIn("status", envelope)
+
+    def test_launch_uses_configured_role_prompt(self):
+        task = {
+            "role": "worker",
+            "task": "make the smallest change",
+            "ownership": ["src/example.py"],
+            "acceptance": ["targeted test passes"],
+        }
+        config = self.config.default_config()
+        config["role_prompts"]["worker"] = "项目专用 worker 指令"
+        reported = {
+            "session_id": "fresh-session",
+            "provider": "provider-a",
+            "model": "model-a",
+            "api": "https://api.example/v1",
+            "reasoning_effort": "high",
+            "service_tier": "standard",
+            "result": {
+                "status": "complete",
+                "changed_files": [],
+                "verification": ["unit test passed"],
+                "blockers": [],
+            },
+        }
+        argv = [
+            "launch", "24", "--branch", "t24-role-runtime",
+            "--worktrees-root", str(ROOT), "--repository-root", str(ROOT),
+            "--site-key", "a" * 64, "--task-json", json.dumps(task),
+            "--worker-argv-json", json.dumps(["fake-worker"]),
+            "--provider", "provider-a", "--model", "model-a",
+            "--api", "https://api.example/v1", "--reasoning-effort", "high",
+            "--service-tier", "standard",
+        ]
+        completed = SimpleNamespace(
+            returncode=0, stdout=json.dumps(reported) + "\n", stderr=""
+        )
+        with (
+            patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(self.spawn.dispatch_config, "load", return_value=(config, "project")),
+            patch.object(self.spawn.subprocess, "run", return_value=completed) as run,
+        ):
+            self.assertEqual(self.spawn.main(argv), 0)
+        worker_input = json.loads(run.call_args.kwargs["env"]["MB_DISPATCH_INPUT_JSON"])
+        self.assertEqual(worker_input["role_prompt"], "项目专用 worker 指令")
 
     def test_launch_failure_keeps_fixed_stderr_and_nonzero_exit(self):
         task = {
@@ -225,6 +299,11 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         completed = SimpleNamespace(returncode=1, stdout="", stderr="private failure")
         with (
             patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(
+                self.spawn.dispatch_config,
+                "load",
+                return_value=(self.config.default_config(), "default"),
+            ),
             patch.object(self.spawn.subprocess, "run", return_value=completed),
             patch("sys.stderr", stderr),
         ):
@@ -270,6 +349,15 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         config["active_mode"] = "tier"
         with self.assertRaises(self.config.ConfigError):
             self.config.validate(config)
+
+    def test_control_page_exposes_project_scope_and_fast_role_editing(self):
+        page = (SCRIPTS.parent / "assets" / "control.html").read_text(encoding="utf-8")
+        for element_id in ("projectName", "projectLabel", "scopeLabel", "rolePrompts"):
+            self.assertIn(f'id="{element_id}"', page)
+        self.assertIn("data-role-prompt", page)
+        self.assertIn("el('models').oninput", page)
+        self.assertIn("el('rolePrompts').oninput", page)
+        self.assertIn("refreshModelLabels(item.id)", page)
 
 
 if __name__ == "__main__":
