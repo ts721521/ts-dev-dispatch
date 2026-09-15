@@ -125,14 +125,20 @@ def _with_role_prompts(data: dict, inherited: dict[str, str] | None = None) -> d
 
 
 def load(project_root: str | Path | None = None, *, home: str | Path | None = None) -> tuple[dict, str]:
-    user = _read(user_path(home))
-    effective_user = _with_role_prompts(user) if user is not None else default_config()
     if project_root is not None:
         project = _read(project_path(project_root))
         if project is not None:
+            project_prompts = project.get("role_prompts", {})
+            if set(project_prompts) == set(ROLES):
+                return _with_role_prompts(project), "project"
+            user = _read(user_path(home))
+            effective_user = (
+                _with_role_prompts(user) if user is not None else default_config()
+            )
             return _with_role_prompts(project, effective_user["role_prompts"]), "project"
+    user = _read(user_path(home))
     if user is not None:
-        return effective_user, "user"
+        return _with_role_prompts(user), "user"
     return default_config(), "default"
 
 

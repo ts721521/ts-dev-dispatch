@@ -144,6 +144,22 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
                 self.config.DEFAULT_ROLE_PROMPTS["worker"],
             )
 
+    def test_complete_project_config_ignores_broken_user_config(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            project = root / "project"
+            project.mkdir()
+            self.config.user_path(root).parent.mkdir(parents=True)
+            self.config.user_path(root).write_text("{broken", encoding="utf-8")
+            project_config = self.config.default_config()
+            project_config["role_prompts"]["worker"] = "完整项目指令"
+            self.config.save(project_config, scope="project", project_root=project)
+
+            loaded, source = self.config.load(project, home=root)
+
+            self.assertEqual(source, "project")
+            self.assertEqual(loaded["role_prompts"]["worker"], "完整项目指令")
+
     def test_worker_and_complex_keep_separate_routes(self):
         config = self.config.default_config()
         config["modes"]["tier"]["roles"]["worker"] = ["glm-flash"]
