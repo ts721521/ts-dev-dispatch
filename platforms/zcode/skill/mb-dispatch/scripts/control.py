@@ -50,8 +50,13 @@ class ControlHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/config" and self._authorized():
             try:
-                config, source = dispatch_config.load()
-                self._json(200, {"config": config, "source": source, "catalog_source": "ZCode"})
+                config, source, route_errors = dispatch_config.load_for_control()
+                self._json(200, {
+                    "config": config,
+                    "source": source,
+                    "catalog_source": "ZCode",
+                    "route_errors": route_errors,
+                })
             except (dispatch_config.ConfigError, OSError) as exc:
                 self._json(400, {"error": str(exc)})
             return

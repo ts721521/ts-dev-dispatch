@@ -178,7 +178,10 @@ def _legacy_id_map(saved: dict, catalog: list[dict]) -> dict[str, str]:
     return mapped
 
 
-def align_config(saved: dict | None, catalog: list[dict], *, strict_routes: bool = False) -> dict:
+def align_config(
+    saved: dict | None, catalog: list[dict], *, strict_routes: bool = False,
+    allow_stale: bool = False,
+) -> dict:
     base = default_config(catalog)
     if saved is None:
         return base
@@ -212,10 +215,22 @@ def align_config(saved: dict | None, catalog: list[dict], *, strict_routes: bool
                         resolved.append(target)
                 if resolved:
                     base["modes"][mode_id]["roles"][role] = resolved
+                else:
+                    message = (
+                        f"已保存的 {mode_id}/{role} 路线没有可用的 ZCode 模型；"
+                        "请打开全局配置页面重新选择并保存"
+                    )
+                    if not allow_stale:
+                        raise ConfigError(message)
+                    base["modes"][mode_id]["roles"][role] = []
     if base["active_mode"] == "single-model":
-        selected = base["modes"]["single-model"]["roles"]["coordinator"][0]
-        base["modes"]["single-model"]["roles"] = {role: [selected] for role in ROLES}
-    validate(base)
+        coordinator = base["modes"]["single-model"]["roles"]["coordinator"]
+        if coordinator:
+            base["modes"]["single-model"]["roles"] = {
+                role: [coordinator[0]] for role in ROLES
+            }
+    if not allow_stale:
+        validate(base)
     return base
 
 
@@ -225,6 +240,20 @@ def load(project_root: str | Path | None = None, *, home: str | Path | None = No
     catalog = read_zcode_models(home)
     saved = _read_saved(user_path(home))
     return align_config(saved, catalog), "user" if saved is not None else "default"
+
+
+def load_for_control(*, home: str | Path | None = None) -> tuple[dict, str, list[str]]:
+    """Load editable state while exposing, never replacing, stale saved routes."""
+    catalog = read_zcode_models(home)
+    saved = _read_saved(user_path(home))
+    config = align_config(saved, catalog, allow_stale=True)
+    errors = [
+        f"{mode_id}/{role}"
+        for mode_id in MODES
+        for role in ROLES
+        if not config["modes"][mode_id]["roles"][role]
+    ]
+    return config, "user" if saved is not None else "default", errors
 
 
 def validate(data: object) -> None:

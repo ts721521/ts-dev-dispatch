@@ -23,6 +23,10 @@ _DECLARATION = re.compile(
     r"(?:^|\s)分支\s+(?:`(?P<quoted>[^`]*)`|(?P<plain>[^\s；;，,。]+))"
 )
 _RESULT_STATUSES = {"complete", "blocked", "changes-requested", "comment"}
+_SENSITIVE_RESULT_KEYS = {
+    "api", "apikey", "apiurl", "baseurl", "endpoint", "endpointurl",
+    "headers", "authorization", "token", "credential", "credentials",
+}
 class NativeDispatchError(RuntimeError):
     def __init__(self) -> None:
         super().__init__(NATIVE_ERROR)
@@ -68,9 +72,23 @@ def _result(reported: dict) -> dict:
             not isinstance(result.get(field), list)
             for field in ("changed_files", "verification", "blockers")
         )
+        or _contains_sensitive_key(result)
     ):
         raise NativeDispatchError() from None
     return result
+
+
+def _contains_sensitive_key(value: object) -> bool:
+    if isinstance(value, dict):
+        return any(
+            isinstance(key, str)
+            and re.sub(r"[^a-z0-9]", "", key.casefold()) in _SENSITIVE_RESULT_KEYS
+            or _contains_sensitive_key(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return any(_contains_sensitive_key(item) for item in value)
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         spec = BranchSpec(args.issue, args.branch)
         cwd = verified_worktree(args.worktrees_root, spec, args.repository_root)
         names = ("provider", "model", "api", "reasoning_effort", "service_tier")
+        safe_names = ("provider", "model", "reasoning_effort", "service_tier")
         explicit = {name: getattr(args, name) for name in names}
         config, _source = dispatch_config.load()
         if args.from_config:
@@ -337,12 +356,12 @@ def main(argv: list[str] | None = None) -> int:
             if not candidates:
                 raise NativeDispatchError()
             selected = candidates[0]
-            safe_names = ("provider", "model", "reasoning_effort", "service_tier")
             expected = {name: selected[name] for name in safe_names}
         else:
             if any(value is None for value in explicit.values()):
                 raise NativeDispatchError()
             expected = explicit
+        safe_route = {name: expected[name] for name in safe_names}
         raw = args.worker_argv_json or os.environ.get(
             "MB_DISPATCH_WORKER_ARGV_JSON", ""
         )
@@ -365,7 +384,11 @@ def main(argv: list[str] | None = None) -> int:
                 "MB_DISPATCH_PLATFORM": "zcode",
                 "MB_DISPATCH_SITE_KEY": args.site_key,
                 "MB_DISPATCH_INPUT_JSON": json.dumps(
-                    {"task": task, "role_prompt": dispatch_config.resolve_prompt(config, role)},
+                    {
+                        "task": task,
+                        "role_prompt": dispatch_config.resolve_prompt(config, role),
+                        "route": safe_route,
+                    },
                     ensure_ascii=False,
                     sort_keys=True,
                     separators=(",", ":"),
@@ -393,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
                     "worktree": str(cwd),
                     "role": role,
                     "session_id": reported["session_id"],
-                    "actual": expected,
+                    "actual": safe_route,
                     "result": result,
                 },
                 sort_keys=True,

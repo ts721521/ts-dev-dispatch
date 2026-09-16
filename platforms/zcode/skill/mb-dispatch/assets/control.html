@@ -47,6 +47,8 @@
     .model strong,.model span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .model span { color:var(--muted); font-size:12px; }
     .save-state { min-height:20px; color:var(--muted); margin-top:8px; text-align:right; }
+    .warning { display:none; margin:-12px 0 20px; padding:10px 12px; border:1px solid #d9962f; border-radius:9px; background:#fff7e8; color:#7a4800; }
+    .warning.show { display:block; }
     .toast { position:fixed; left:50%; bottom:22px; transform:translate(-50%,14px); opacity:0; pointer-events:none; background:#17212b; color:#fff; padding:9px 14px; border-radius:9px; transition:.18s; }
     .toast.show { opacity:1; transform:translate(-50%,0); }
     .toast.bad { background:#a52929; }
@@ -63,6 +65,7 @@
       <div><strong>配置范围：全局</strong><span class="meta">项目目录不会创建、读取或覆盖调度配置。</span></div>
       <span id="source" class="badge"></span>
     </section>
+    <div id="routeWarning" class="warning" role="alert"></div>
 
     <div class="section-head"><div><h2>工作模式</h2><p class="hint">只影响之后启动的任务。</p></div></div>
     <section id="modes" class="modes"></section>
@@ -116,6 +119,9 @@
       if(!response.ok){ toast(body.error,true); return; }
       cfg=body.config;
       el('source').textContent=(body.source==='user'?'已保存全局配置':'尚未保存')+' · 模型来源 '+body.catalog_source;
+      const stale=body.route_errors||[];
+      el('routeWarning').textContent=stale.length?'以下已保存路线没有可用模型，派单已阻断。请逐项重新选择并保存：'+stale.join('、'):'';
+      el('routeWarning').className='warning'+(stale.length?' show':'');
       el('saveState').textContent='';
       render();
       if(showToast) toast('已重新读取 ZCode 模型');
@@ -150,7 +156,7 @@
     el('routes').ondrop=event=>{ event.preventDefault(); const chain=event.target.closest('.chain'); if(!drag||!chain||+chain.dataset.group!==drag.group)return; const target=event.target.closest('.chip'); const next=[...sequence(groups()[drag.group])]; const item=next.splice(drag.index,1)[0]; next.splice(target?+target.dataset.index:next.length,0,item); setSequence(groups()[drag.group],next); drag=null; dirty(); renderRoutes(); };
     el('rolePrompts').oninput=event=>{ const role=event.target.dataset.rolePrompt; if(role){cfg.role_prompts[role]=event.target.value;dirty();} };
     el('reload').onclick=()=>load(true);
-    el('save').onclick=async()=>{ const response=await fetch('/api/config?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({config:cfg})}); const body=await response.json(); if(!response.ok){toast(body.error,true);return;} el('source').textContent='已保存全局配置 · 模型来源 ZCode'; el('saveState').textContent='已保存 · 全局'; toast('全局配置已保存'); };
+    el('save').onclick=async()=>{ const response=await fetch('/api/config?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({config:cfg})}); const body=await response.json(); if(!response.ok){toast(body.error,true);return;} el('source').textContent='已保存全局配置 · 模型来源 ZCode'; el('routeWarning').className='warning'; el('routeWarning').textContent=''; el('saveState').textContent='已保存 · 全局'; toast('全局配置已保存'); };
     load();
   </script>
 </body>

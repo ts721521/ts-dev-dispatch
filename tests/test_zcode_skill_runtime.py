@@ -252,12 +252,17 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         worker_input = json.loads(run.call_args.kwargs["env"]["MB_DISPATCH_INPUT_JSON"])
         self.assertEqual(worker_input["task"], task)
         self.assertIn("ownership", worker_input["role_prompt"])
+        safe_actual = {key: actual[key] for key in (
+            "provider", "model", "reasoning_effort", "service_tier"
+        )}
+        self.assertEqual(worker_input["route"], safe_actual)
         envelope = json.loads(stdout.getvalue())
         self.assertEqual(envelope["role"], "worker")
         self.assertEqual(envelope["session_id"], "fresh-session")
-        self.assertEqual(envelope["actual"], actual)
+        self.assertEqual(envelope["actual"], safe_actual)
         self.assertEqual(envelope["result"], result)
         self.assertNotIn("status", envelope)
+        self.assertNotIn("https://api.example/v1", stdout.getvalue())
 
     def test_launch_uses_configured_role_prompt(self):
         task = {
@@ -302,6 +307,8 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             self.assertEqual(self.spawn.main(argv), 0)
         worker_input = json.loads(run.call_args.kwargs["env"]["MB_DISPATCH_INPUT_JSON"])
         self.assertEqual(worker_input["role_prompt"], "全局 worker 指令")
+        self.assertEqual(worker_input["route"]["provider"], "provider-a")
+        self.assertNotIn("api", worker_input["route"])
         load_config.assert_called_once_with()
 
     def test_launch_from_config_ignores_project_root_and_exposes_no_endpoint(self):
@@ -331,14 +338,20 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         with (
             patch.object(self.spawn, "verified_worktree", return_value=ROOT),
             patch.object(self.spawn.dispatch_config, "load", return_value=(config, "user")) as load_config,
-            patch.object(self.spawn.subprocess, "run", return_value=completed),
+            patch.object(self.spawn.subprocess, "run", return_value=completed) as run,
             patch("sys.stdout", stdout),
         ):
             self.assertEqual(self.spawn.main(argv), 0)
         load_config.assert_called_once_with()
+        worker_input = json.loads(run.call_args.kwargs["env"]["MB_DISPATCH_INPUT_JSON"])
+        expected_route = {key: selected[key] for key in (
+            "provider", "model", "reasoning_effort", "service_tier"
+        )}
+        self.assertEqual(worker_input["route"], expected_route)
         actual = json.loads(stdout.getvalue())["actual"]
         self.assertNotIn("api", actual)
-        self.assertEqual(actual["provider"], selected["provider"])
+        self.assertEqual(actual, expected_route)
+        self.assertNotIn("https://runtime-only.example", stdout.getvalue())
 
     def test_launch_failure_keeps_fixed_stderr_and_nonzero_exit(self):
         task = {
@@ -388,6 +401,14 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             self.assertEqual(self.spawn.main(argv), 2)
         self.assertEqual(stderr.getvalue().strip(), self.spawn.NATIVE_ERROR)
 
+    def test_result_with_endpoint_metadata_is_rejected(self):
+        with self.assertRaises(self.spawn.NativeDispatchError):
+            self.spawn._result({"result": {
+                "status": "complete", "changed_files": [],
+                "verification": [], "blockers": [],
+                "details": {"endpoint": "https://must-not-leak.example"},
+            }})
+
     def test_global_load_aligns_saved_routes_to_current_zcode_catalog(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
@@ -419,6 +440,26 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             self.assertIn("provider-a::brand-new", {item["id"] for item in loaded["models"]})
             self.assertEqual(loaded["modes"]["tier"]["roles"]["worker"], [chosen])
 
+    def test_stale_saved_route_blocks_spawn_load_and_is_reported_to_ui(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            self.write_zcode_catalog(root)
+            config = self.config.default_config(self.config.read_zcode_models(root))
+            stale = config["models"][0]["id"]
+            config["modes"]["tier"]["roles"]["worker"] = [stale]
+            self.config.save(config, home=root)
+            self.write_zcode_catalog(root, {
+                "provider-a": {"name": "Team A", "models": {
+                    "model-flash": {}, "model-strong": {},
+                }, "zcode": {"deletedModels": ["model-flash"]}}
+            })
+            with self.assertRaisesRegex(self.config.ConfigError, "全局配置页面重新选择"):
+                self.config.load(home=root)
+            editable, source, errors = self.config.load_for_control(home=root)
+            self.assertEqual(source, "user")
+            self.assertIn("tier/worker", errors)
+            self.assertEqual(editable["modes"]["tier"]["roles"]["worker"], [])
+
     def test_invalid_single_model_configuration_is_rejected(self):
         config = self.config.default_config()
         config["modes"]["single-model"]["roles"]["reviewer"] = ["z-ai::GLM-5.3"]
@@ -438,12 +479,13 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
 
     def test_control_page_is_global_with_read_only_zcode_catalog(self):
         page = (SCRIPTS.parent / "assets" / "control.html").read_text(encoding="utf-8")
-        for element_id in ("reload", "save", "rolePrompts", "models"):
+        for element_id in ("reload", "save", "rolePrompts", "models", "routeWarning"):
             self.assertIn(f'id="{element_id}"', page)
         self.assertIn("全局调度配置", page)
         self.assertIn("适用于所有项目", page)
         self.assertIn("ZCode 模型库（只读）", page)
         self.assertIn("重新读取 ZCode 模型", page)
+        self.assertIn("派单已阻断", page)
         self.assertIn("data-role-prompt", page)
         self.assertIn("el('rolePrompts').oninput", page)
         for forbidden in (
@@ -460,10 +502,14 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         handler._json = lambda status, payload: response.update(
             status=status, payload=payload
         )
-        with patch.object(self.control.dispatch_config, "load", return_value=(self.config.default_config(), "user")) as load_config:
+        with patch.object(
+            self.control.dispatch_config, "load_for_control",
+            return_value=(self.config.default_config(), "user", []),
+        ) as load_config:
             handler.do_GET()
         self.assertEqual(response["status"], 200)
         self.assertEqual(response["payload"]["catalog_source"], "ZCode")
+        self.assertEqual(response["payload"]["route_errors"], [])
         self.assertNotIn("project", response["payload"])
         load_config.assert_called_once_with()
 
