@@ -402,12 +402,23 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         self.assertEqual(stderr.getvalue().strip(), self.spawn.NATIVE_ERROR)
 
     def test_result_with_endpoint_metadata_is_rejected(self):
-        with self.assertRaises(self.spawn.NativeDispatchError):
-            self.spawn._result({"result": {
-                "status": "complete", "changed_files": [],
-                "verification": [], "blockers": [],
-                "details": {"endpoint": "https://must-not-leak.example"},
-            }})
+        secret_values = (
+            "https://must-not-leak.example/v1",
+            "endpoint=https://must-not-leak.example",
+            "apiKey=private-value",
+            "token=private-value",
+            "authorization=Bearer private-value",
+            "headers={private-value}",
+        )
+        for secret in secret_values:
+            with self.subTest(secret=secret):
+                with self.assertRaises(self.spawn.NativeDispatchError) as raised:
+                    self.spawn._result({"result": {
+                        "status": "complete", "changed_files": ["safe.py"],
+                        "verification": [{"message": [secret]}], "blockers": [],
+                    }})
+                self.assertEqual(str(raised.exception), self.spawn.NATIVE_ERROR)
+                self.assertNotIn(secret, str(raised.exception))
 
     def test_global_load_aligns_saved_routes_to_current_zcode_catalog(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -446,7 +457,8 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             self.write_zcode_catalog(root)
             config = self.config.default_config(self.config.read_zcode_models(root))
             stale = config["models"][0]["id"]
-            config["modes"]["tier"]["roles"]["worker"] = [stale]
+            valid = config["models"][1]["id"]
+            config["modes"]["tier"]["roles"]["worker"] = [stale, valid]
             self.config.save(config, home=root)
             self.write_zcode_catalog(root, {
                 "provider-a": {"name": "Team A", "models": {
@@ -457,8 +469,9 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
                 self.config.load(home=root)
             editable, source, errors = self.config.load_for_control(home=root)
             self.assertEqual(source, "user")
-            self.assertIn("tier/worker", errors)
-            self.assertEqual(editable["modes"]["tier"]["roles"]["worker"], [])
+            self.assertTrue(any(error.startswith("tier/worker:") for error in errors))
+            self.assertTrue(any(stale in error for error in errors))
+            self.assertEqual(editable["modes"]["tier"]["roles"]["worker"], [valid])
 
     def test_invalid_single_model_configuration_is_rejected(self):
         config = self.config.default_config()

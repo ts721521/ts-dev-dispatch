@@ -27,6 +27,10 @@ _SENSITIVE_RESULT_KEYS = {
     "api", "apikey", "apiurl", "baseurl", "endpoint", "endpointurl",
     "headers", "authorization", "token", "credential", "credentials",
 }
+_SENSITIVE_RESULT_VALUE = re.compile(
+    r"https?://|(?:api[_-]?key|token|authorization|headers|base[_-]?url|endpoint)\s*[:=]",
+    re.IGNORECASE,
+)
 class NativeDispatchError(RuntimeError):
     def __init__(self) -> None:
         super().__init__(NATIVE_ERROR)
@@ -72,23 +76,23 @@ def _result(reported: dict) -> dict:
             not isinstance(result.get(field), list)
             for field in ("changed_files", "verification", "blockers")
         )
-        or _contains_sensitive_key(result)
+        or _contains_sensitive_data(result)
     ):
         raise NativeDispatchError() from None
     return result
 
 
-def _contains_sensitive_key(value: object) -> bool:
+def _contains_sensitive_data(value: object) -> bool:
     if isinstance(value, dict):
         return any(
             isinstance(key, str)
             and re.sub(r"[^a-z0-9]", "", key.casefold()) in _SENSITIVE_RESULT_KEYS
-            or _contains_sensitive_key(item)
+            or _contains_sensitive_data(item)
             for key, item in value.items()
         )
     if isinstance(value, list):
-        return any(_contains_sensitive_key(item) for item in value)
-    return False
+        return any(_contains_sensitive_data(item) for item in value)
+    return isinstance(value, str) and _SENSITIVE_RESULT_VALUE.search(value) is not None
 
 
 @dataclass(frozen=True, slots=True)

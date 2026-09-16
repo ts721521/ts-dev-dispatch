@@ -180,7 +180,7 @@ def _legacy_id_map(saved: dict, catalog: list[dict]) -> dict[str, str]:
 
 def align_config(
     saved: dict | None, catalog: list[dict], *, strict_routes: bool = False,
-    allow_stale: bool = False,
+    allow_stale: bool = False, route_errors: list[str] | None = None,
 ) -> dict:
     base = default_config(catalog)
     if saved is None:
@@ -207,21 +207,32 @@ def align_config(
                 if not isinstance(sequence, list):
                     continue
                 resolved: list[str] = []
+                stale_items: list[str] = []
                 for item in sequence:
-                    if strict_routes and item not in current_ids:
-                        raise ConfigError("route contains a model unavailable in ZCode")
-                    target = item if strict_routes and item in current_ids else mapping.get(item)
+                    target = (
+                        item if strict_routes and item in current_ids
+                        else None if strict_routes
+                        else mapping.get(item)
+                    )
                     if target in current_ids and target not in resolved:
                         resolved.append(target)
-                if resolved:
-                    base["modes"][mode_id]["roles"][role] = resolved
-                else:
+                    elif isinstance(item, str):
+                        stale_items.append(item)
+                    else:
+                        stale_items.append("<invalid>")
+                if stale_items or not resolved:
+                    unavailable = ", ".join(stale_items or ["<empty>"])
                     message = (
-                        f"已保存的 {mode_id}/{role} 路线没有可用的 ZCode 模型；"
-                        "请打开全局配置页面重新选择并保存"
+                        f"已保存的 {mode_id}/{role} 路线包含不可用的 ZCode 模型 "
+                        f"{unavailable}；请打开全局配置页面重新选择并保存"
                     )
                     if not allow_stale:
                         raise ConfigError(message)
+                    if route_errors is not None:
+                        route_errors.append(f"{mode_id}/{role}: {unavailable}")
+                if resolved:
+                    base["modes"][mode_id]["roles"][role] = resolved
+                else:
                     base["modes"][mode_id]["roles"][role] = []
     if base["active_mode"] == "single-model":
         coordinator = base["modes"]["single-model"]["roles"]["coordinator"]
@@ -246,13 +257,8 @@ def load_for_control(*, home: str | Path | None = None) -> tuple[dict, str, list
     """Load editable state while exposing, never replacing, stale saved routes."""
     catalog = read_zcode_models(home)
     saved = _read_saved(user_path(home))
-    config = align_config(saved, catalog, allow_stale=True)
-    errors = [
-        f"{mode_id}/{role}"
-        for mode_id in MODES
-        for role in ROLES
-        if not config["modes"][mode_id]["roles"][role]
-    ]
+    errors: list[str] = []
+    config = align_config(saved, catalog, allow_stale=True, route_errors=errors)
     return config, "user" if saved is not None else "default", errors
 
 
