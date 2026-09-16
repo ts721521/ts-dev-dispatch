@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import stat
 import sys
@@ -176,10 +177,19 @@ class PackagingTests(unittest.TestCase):
                     for info, data in entries]
 
         def bad_mode(entries):
+            embedded = json.loads(next(
+                data for info, data in entries
+                if info.filename == packaging.MANIFEST_NAME
+            ))
+            expected_mode = embedded["files"]["SKILL.md"]["mode"]
             result = []
             for info, data in entries:
                 if info.filename == "SKILL.md":
-                    info.external_attr = (stat.S_IFREG | 0o755) << 16
+                    original_mode = stat.S_IMODE(info.external_attr >> 16)
+                    self.assertEqual(original_mode, expected_mode)
+                    mutated_mode = 0o644 if original_mode == 0o755 else 0o755
+                    self.assertNotEqual(mutated_mode, expected_mode)
+                    info.external_attr = (stat.S_IFREG | mutated_mode) << 16
                 result.append((info, data))
             return result
 

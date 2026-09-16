@@ -16,6 +16,21 @@ import dispatch_config
 ASSET = Path(__file__).resolve().parents[1] / "assets" / "control.html"
 
 
+def control_about() -> dict[str, str]:
+    """Return non-sensitive identity shown by the local control page."""
+    return {
+        "platform": "ZCode",
+        "skill": "mb-dispatch",
+        "variant": "native",
+        "scope": "全局唯一，适用于所有项目",
+        "config_path": str(dispatch_config.user_path()),
+        "related_skill": (
+            "mb-dispatch-any 是 Codex/.agents 通用调度技能，"
+            "不是此 ZCode 配置页的运行包。"
+        ),
+    }
+
+
 class ControlHandler(BaseHTTPRequestHandler):
     server_version = "mb-dispatch-control/1"
 
@@ -56,6 +71,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                     "source": source,
                     "catalog_source": "ZCode",
                     "route_errors": route_errors,
+                    "about": control_about(),
                 })
             except (dispatch_config.ConfigError, OSError) as exc:
                 self._json(400, {"error": str(exc)})

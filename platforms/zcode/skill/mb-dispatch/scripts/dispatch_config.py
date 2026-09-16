@@ -28,6 +28,13 @@ class ConfigError(ValueError):
     pass
 
 
+def _is_flash_model(model: dict) -> bool:
+    return any(
+        "flash" in str(model.get(field, "")).casefold()
+        for field in ("label", "model")
+    )
+
+
 def user_path(home: str | Path | None = None) -> Path:
     root = Path(home) if home is not None else Path.home()
     return root / ".zcode" / "mb-dispatch" / "config.json"
@@ -98,8 +105,8 @@ def read_zcode_models(home: str | Path | None = None) -> list[dict]:
 
 
 def _pick_defaults(models: list[dict]) -> tuple[str, str]:
-    flash = next((m["id"] for m in models if "flash" in m["model"].casefold()), models[0]["id"])
-    strong = next((m["id"] for m in models if "flash" not in m["model"].casefold()), flash)
+    flash = next((m["id"] for m in models if _is_flash_model(m)), models[0]["id"])
+    strong = next((m["id"] for m in models if not _is_flash_model(m)), flash)
     return flash, strong
 
 
@@ -240,6 +247,14 @@ def align_config(
             base["modes"]["single-model"]["roles"] = {
                 role: [coordinator[0]] for role in ROLES
             }
+    single_sequence = base["modes"]["single-model"]["roles"]["coordinator"]
+    model_by_id = {model["id"]: model for model in catalog}
+    if (
+        allow_stale and single_sequence
+        and not _is_flash_model(model_by_id.get(single_sequence[0], {}))
+        and route_errors is not None
+    ):
+        route_errors.append("single-model: D · 纯 Flash 模式只能选择名称包含 Flash 的模型")
     if not allow_stale:
         validate(base)
     return base
@@ -276,6 +291,7 @@ def validate(data: object) -> None:
     ):
         raise ConfigError("invalid role prompts")
     model_ids: set[str] = set()
+    flash_ids: set[str] = set()
     for model in models:
         if not isinstance(model, dict) or set(model) != MODEL_FIELDS:
             raise ConfigError("invalid model entry")
@@ -284,6 +300,8 @@ def validate(data: object) -> None:
         if model["enabled"] is not True or model["id"] in model_ids:
             raise ConfigError("duplicate or unavailable model")
         model_ids.add(model["id"])
+        if _is_flash_model(model):
+            flash_ids.add(model["id"])
     if set(modes) != set(MODES):
         raise ConfigError("all built-in modes are required")
     for mode_id in MODES:
@@ -300,6 +318,8 @@ def validate(data: object) -> None:
             sequences = list(roles.values())
             if any(len(sequence) != 1 for sequence in sequences) or len({tuple(sequence) for sequence in sequences}) != 1:
                 raise ConfigError("single-model must use exactly one shared model")
+            if sequences[0][0] not in flash_ids:
+                raise ConfigError("D · 纯 Flash 模式只能选择名称包含 Flash 的模型")
 
 
 def save(
