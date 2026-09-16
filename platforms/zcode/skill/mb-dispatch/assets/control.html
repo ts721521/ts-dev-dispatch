@@ -170,7 +170,7 @@
 
     el('modes').onclick=event=>{ const button=event.target.closest('[data-mode]'); if(!button||button.dataset.mode===cfg.active_mode)return; cfg.active_mode=button.dataset.mode; dirty(); renderModes(); renderRoutes(); };
     el('routes').onchange=event=>{
-      if(event.target.dataset.single!==undefined){ roles.forEach(role=>cfg.modes['single-model'].roles[role]=[event.target.value]); dirty(); renderRoutes(); return; }
+      if(event.target.dataset.single!==undefined){ roles.forEach(role=>cfg.modes['single-model'].roles[role]=[event.target.value]); dirty(); renderModes(); renderRoutes(); return; }
       if(event.target.dataset.add===undefined||!event.target.value)return;
       const group=groups()[+event.target.dataset.add]; setSequence(group,[...sequence(group),event.target.value]); dirty(); renderRoutes();
     };

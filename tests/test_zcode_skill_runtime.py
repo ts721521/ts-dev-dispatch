@@ -512,9 +512,8 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             self.config.resolve(config, "worker")
         with tempfile.TemporaryDirectory() as raw, patch.object(
             self.config, "read_zcode_models", return_value=config["models"]
-        ):
-            with self.assertRaisesRegex(self.config.ConfigError, "纯 Flash"):
-                self.config.save(config, home=Path(raw))
+        ), self.assertRaisesRegex(self.config.ConfigError, "纯 Flash"):
+            self.config.save(config, home=Path(raw))
 
     def test_unavailable_model_entry_is_rejected(self):
         config = self.config.default_config()
@@ -547,6 +546,10 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         self.assertIn('aria-label="工作模式选择"', page)
         self.assertIn('aria-pressed="${id===cfg.active_mode}"', page)
         self.assertIn("cfg.models.filter(isFlash)", page)
+        self.assertIn(
+            "dirty(); renderModes(); renderRoutes(); return;",
+            page,
+        )
         self.assertIn("ZCode 模型库（只读）", page)
         self.assertIn("重新读取 ZCode 模型", page)
         self.assertIn("派单已阻断", page)
