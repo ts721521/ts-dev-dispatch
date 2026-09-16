@@ -13,12 +13,27 @@ from pathlib import Path
 from typing import TextIO
 
 ERROR_PREFIX = "zcode worker bridge error: "
+ENV_ALLOWLIST = (
+    "PATH",
+    "SystemRoot",
+    "WINDIR",
+    "COMSPEC",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "MB_DISPATCH_INPUT_JSON",
+)
 _TERMINAL_STATUSES = {"idle", "completed"}
 _RESULT_STATUSES = {"complete", "blocked", "changes-requested", "comment"}
 
 
 class BridgeError(RuntimeError):
     """A safe, user-actionable worker bridge failure."""
+
+
+def app_server_env() -> dict[str, str]:
+    return {name: os.environ[name] for name in ENV_ALLOWLIST if name in os.environ}
 
 
 def _input() -> dict:
@@ -244,6 +259,7 @@ def run(payload: dict, *, cwd: Path, timeout_seconds: float = 3600) -> dict:
             encoding="utf-8",
             bufsize=1,
             creationflags=creationflags,
+            env=app_server_env(),
         )
     except OSError:
         raise BridgeError("ZCode app-server could not be started") from None

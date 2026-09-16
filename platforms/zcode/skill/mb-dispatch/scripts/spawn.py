@@ -23,6 +23,16 @@ WORKER_COMMAND_ERROR = (
     "--worker-argv-json or MB_DISPATCH_WORKER_ARGV_JSON"
 )
 BRIDGE_ERROR_PREFIX = "zcode worker bridge error: "
+BRIDGE_ENV_ALLOWLIST = (
+    "PATH",
+    "SystemRoot",
+    "WINDIR",
+    "COMSPEC",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+)
 WORKTREE_PATH_LIMIT = 240
 WORKTREE_PATH_ERROR = (
     "worktree path is too long; use a shorter --worktrees-root or branch"
@@ -63,6 +73,24 @@ class WorktreePathError(NativeDispatchError):
 class WorkerCommandError(NativeDispatchError):
     def __init__(self) -> None:
         RuntimeError.__init__(self, WORKER_COMMAND_ERROR)
+
+
+def _worker_env(
+    input_json: str, *, default_bridge: bool, site_key: str | None = None
+) -> dict[str, str]:
+    if not default_bridge:
+        environment = {
+            **os.environ,
+            "MB_DISPATCH_PLATFORM": "zcode",
+            "MB_DISPATCH_INPUT_JSON": input_json,
+        }
+        if site_key is not None:
+            environment["MB_DISPATCH_SITE_KEY"] = site_key
+        return environment
+    return {
+        **{name: os.environ[name] for name in BRIDGE_ENV_ALLOWLIST if name in os.environ},
+        "MB_DISPATCH_INPUT_JSON": input_json,
+    }
 
 
 def _task_input(raw: str) -> tuple[dict, str]:
@@ -449,6 +477,25 @@ def main(argv: list[str] | None = None) -> int:
                 or any(not isinstance(item, str) or not item for item in worker_argv)
             ):
                 raise WorkerCommandError()
+        worker_input = json.dumps(
+            {
+                "task": task,
+                "role_prompt": "\n\n".join(
+                    part
+                    for part in (
+                        dispatch_config.resolve_prompt(config, role),
+                        WORKER_OUTPUT_FORMAT_HINT
+                        if role in {"worker", "complex"}
+                        else "",
+                    )
+                    if part
+                ),
+                "route": safe_route,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
         completed = subprocess.run(
             tuple(worker_argv),
             cwd=cwd,
@@ -456,30 +503,11 @@ def main(argv: list[str] | None = None) -> int:
             capture_output=True,
             check=False,
             timeout=3600,
-            env={
-                **os.environ,
-                "MB_DISPATCH_PLATFORM": "zcode",
-                "MB_DISPATCH_SITE_KEY": args.site_key,
-                "MB_DISPATCH_INPUT_JSON": json.dumps(
-                    {
-                        "task": task,
-                        "role_prompt": "\n\n".join(
-                            part
-                            for part in (
-                                dispatch_config.resolve_prompt(config, role),
-                                WORKER_OUTPUT_FORMAT_HINT
-                                if role in {"worker", "complex"}
-                                else "",
-                            )
-                            if part
-                        ),
-                        "route": safe_route,
-                    },
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ),
-            },
+            env=_worker_env(
+                worker_input,
+                default_bridge=using_default_bridge,
+                site_key=args.site_key,
+            ),
         )
         reported = (
             json.loads(completed.stdout.splitlines()[-1])

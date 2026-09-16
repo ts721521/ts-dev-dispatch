@@ -376,6 +376,51 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             "zcode worker bridge error: app-server protocol is unsupported",
         )
 
+    def test_default_bridge_environment_excludes_secrets_site_and_proxy(self):
+        sentinel = {
+            "MB_DISPATCH_SITE_KEY": "site-secret",
+            "MB_OTHER_STATE": "state-secret",
+            "API_KEY": "api-secret",
+            "ACCESS_TOKEN": "token-secret",
+            "HTTPS_PROXY": "proxy-secret",
+            "UNRELATED_SECRET": "other-secret",
+        }
+        allowed = {
+            "PATH": "safe-path",
+            "SystemRoot": "safe-root",
+            "LOCALAPPDATA": "safe-local",
+        }
+        worker_input = '{"route":{}}'
+        with patch.dict(self.spawn.os.environ, {**allowed, **sentinel}, clear=True):
+            worker_env = self.spawn._worker_env(worker_input, default_bridge=True)
+        self.assertEqual(
+            worker_env,
+            {**allowed, "MB_DISPATCH_INPUT_JSON": worker_input},
+        )
+
+        with patch.dict(
+            self.bridge.os.environ,
+            {**worker_env, **sentinel},
+            clear=True,
+        ):
+            app_server_env = self.bridge.app_server_env()
+        self.assertEqual(app_server_env, worker_env)
+        for name in sentinel:
+            self.assertNotIn(name, app_server_env)
+
+    def test_custom_worker_keeps_existing_environment_contract(self):
+        with patch.dict(
+            self.spawn.os.environ,
+            {"CUSTOM_COMPAT": "kept", "MB_DISPATCH_SITE_KEY": "legacy-site"},
+            clear=True,
+        ):
+            environment = self.spawn._worker_env(
+                "{}", default_bridge=False, site_key="requested-site"
+            )
+        self.assertEqual(environment["CUSTOM_COMPAT"], "kept")
+        self.assertEqual(environment["MB_DISPATCH_SITE_KEY"], "requested-site")
+        self.assertEqual(environment["MB_DISPATCH_PLATFORM"], "zcode")
+
     def test_bridge_handles_runtime_preferences_and_extracts_result(self):
         writes = io.StringIO()
         reads = io.StringIO("\n".join((
