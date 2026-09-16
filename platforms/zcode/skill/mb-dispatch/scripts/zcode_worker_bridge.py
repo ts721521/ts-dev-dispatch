@@ -23,6 +23,7 @@ ENV_ALLOWLIST = (
     "APPDATA",
     "LOCALAPPDATA",
     "MB_DISPATCH_INPUT_JSON",
+    "ZCODE_CLI_PATH",
 )
 _TERMINAL_STATUSES = {"idle", "completed"}
 _RESULT_STATUSES = {"complete", "blocked", "changes-requested", "comment"}
