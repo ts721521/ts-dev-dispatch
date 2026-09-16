@@ -202,7 +202,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         other = self.spawn.default_worktrees_root(ROOT.parent / "Other" / "PCFto3D")
         self.assertEqual(first, again)
         self.assertNotEqual(first, other)
-        self.assertEqual(first.parent, Path("C:/mbw"))
+        self.assertEqual(first.parent, Path.home() / "mbw")
         self.assertLessEqual(len(first.name), 24)
         self.assertRegex(first.name, r"^pcfto3d-[0-9a-f]{8}$")
 
