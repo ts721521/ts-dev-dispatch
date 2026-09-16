@@ -18,6 +18,22 @@ import dispatch_config
 from mb_dispatch_core import provider_routing
 
 NATIVE_ERROR = "native dispatch operation failed"
+WORKER_COMMAND_ERROR = (
+    "worker command is invalid: use a non-empty JSON string array in "
+    "--worker-argv-json or MB_DISPATCH_WORKER_ARGV_JSON"
+)
+BRIDGE_ERROR_PREFIX = "zcode worker bridge error: "
+BRIDGE_ENV_ALLOWLIST = (
+    "PATH",
+    "SystemRoot",
+    "WINDIR",
+    "COMSPEC",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ZCODE_CLI_PATH",
+)
 WORKTREE_PATH_LIMIT = 240
 WORKTREE_PATH_ERROR = (
     "worktree path is too long; use a shorter --worktrees-root or branch"
@@ -53,6 +69,29 @@ class WorktreePathError(NativeDispatchError):
 
     def __init__(self) -> None:
         RuntimeError.__init__(self, WORKTREE_PATH_ERROR)
+
+
+class WorkerCommandError(NativeDispatchError):
+    def __init__(self) -> None:
+        RuntimeError.__init__(self, WORKER_COMMAND_ERROR)
+
+
+def _worker_env(
+    input_json: str, *, default_bridge: bool, site_key: str | None = None
+) -> dict[str, str]:
+    if not default_bridge:
+        environment = {
+            **os.environ,
+            "MB_DISPATCH_PLATFORM": "zcode",
+            "MB_DISPATCH_INPUT_JSON": input_json,
+        }
+        if site_key is not None:
+            environment["MB_DISPATCH_SITE_KEY"] = site_key
+        return environment
+    return {
+        **{name: os.environ[name] for name in BRIDGE_ENV_ALLOWLIST if name in os.environ},
+        "MB_DISPATCH_INPUT_JSON": input_json,
+    }
 
 
 def _task_input(raw: str) -> tuple[dict, str]:
@@ -387,8 +426,9 @@ def main(argv: list[str] | None = None) -> int:
     launch.add_argument(
         "--worker-argv-json",
         help=(
-            "JSON string array for the worker command. Defaults to "
-            "MB_DISPATCH_WORKER_ARGV_JSON; one of them is required. The worker's "
+            "JSON string array for a custom worker command. Defaults to "
+            "MB_DISPATCH_WORKER_ARGV_JSON, then the bundled ZCode app-server "
+            "bridge. The worker's "
             "last stdout line must be JSON containing session_id, result and the "
             "five requested provider fields."
         ),
@@ -416,16 +456,47 @@ def main(argv: list[str] | None = None) -> int:
                 raise NativeDispatchError()
             expected = explicit
         safe_route = {name: expected[name] for name in safe_names}
-        raw = args.worker_argv_json or os.environ.get(
-            "MB_DISPATCH_WORKER_ARGV_JSON", ""
+        raw = (
+            args.worker_argv_json
+            if args.worker_argv_json is not None
+            else os.environ.get("MB_DISPATCH_WORKER_ARGV_JSON")
         )
-        worker_argv = json.loads(raw)
-        if (
-            not isinstance(worker_argv, list)
-            or not worker_argv
-            or any(not isinstance(item, str) or not item for item in worker_argv)
-        ):
-            raise NativeDispatchError()
+        using_default_bridge = raw is None
+        if using_default_bridge:
+            bridge = Path(__file__).with_name("zcode_worker_bridge.py")
+            if not bridge.is_file():
+                raise WorkerCommandError()
+            worker_argv = [sys.executable, str(bridge)]
+        else:
+            try:
+                worker_argv = json.loads(raw)
+            except (TypeError, json.JSONDecodeError):
+                raise WorkerCommandError() from None
+            if (
+                not isinstance(worker_argv, list)
+                or not worker_argv
+                or any(not isinstance(item, str) or not item for item in worker_argv)
+            ):
+                raise WorkerCommandError()
+        worker_input = json.dumps(
+            {
+                "task": task,
+                "role_prompt": "\n\n".join(
+                    part
+                    for part in (
+                        dispatch_config.resolve_prompt(config, role),
+                        WORKER_OUTPUT_FORMAT_HINT
+                        if role in {"worker", "complex"}
+                        else "",
+                    )
+                    if part
+                ),
+                "route": safe_route,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
         completed = subprocess.run(
             tuple(worker_argv),
             cwd=cwd,
@@ -433,30 +504,11 @@ def main(argv: list[str] | None = None) -> int:
             capture_output=True,
             check=False,
             timeout=3600,
-            env={
-                **os.environ,
-                "MB_DISPATCH_PLATFORM": "zcode",
-                "MB_DISPATCH_SITE_KEY": args.site_key,
-                "MB_DISPATCH_INPUT_JSON": json.dumps(
-                    {
-                        "task": task,
-                        "role_prompt": "\n\n".join(
-                            part
-                            for part in (
-                                dispatch_config.resolve_prompt(config, role),
-                                WORKER_OUTPUT_FORMAT_HINT
-                                if role in {"worker", "complex"}
-                                else "",
-                            )
-                            if part
-                        ),
-                        "route": safe_route,
-                    },
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ),
-            },
+            env=_worker_env(
+                worker_input,
+                default_bridge=using_default_bridge,
+                site_key=args.site_key,
+            ),
         )
         reported = (
             json.loads(completed.stdout.splitlines()[-1])
@@ -467,8 +519,21 @@ def main(argv: list[str] | None = None) -> int:
             completed.returncode != 0
             or not isinstance(reported, dict)
             or not isinstance(reported.get("session_id"), str)
-            or any(reported.get(name) != value for name, value in expected.items())
+            or any(
+                reported.get(name) != expected[name]
+                for name in safe_names
+            )
+            or (
+                not using_default_bridge
+                and "api" in expected
+                and reported.get("api") != expected["api"]
+            )
         ):
+            if using_default_bridge:
+                safe_error = completed.stderr.strip()
+                if safe_error.startswith(BRIDGE_ERROR_PREFIX):
+                    print(safe_error.splitlines()[0], file=sys.stderr)
+                    return 2
             raise NativeDispatchError()
         result = _result(reported)
         print(
@@ -488,6 +553,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     except WorktreePathError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except WorkerCommandError as exc:
         print(str(exc), file=sys.stderr)
         return 2
     except Exception:  # noqa: BLE001 - CLI boundary emits one fixed error

@@ -62,6 +62,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             "dispatch_config",
             "host_adapter",
             "spawn",
+            "zcode_worker_bridge",
             "mb_dispatch_core",
             "mb_dispatch_core.identity",
             "mb_dispatch_core.provider_routing",
@@ -75,6 +76,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         cls.config = importlib.import_module("dispatch_config")
         cls.control = importlib.import_module("control")
         cls.host = importlib.import_module("host_adapter")
+        cls.bridge = importlib.import_module("zcode_worker_bridge")
         sys.modules["mb_dispatch_core.provider_routing"] = ModuleType(
             "mb_dispatch_core.provider_routing"
         )
@@ -83,7 +85,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         for name in tuple(sys.modules):
-            if name in {"host_adapter", "api", "control", "dispatch_config", "spawn"} or name.startswith("mb_dispatch_core"):
+            if name in {"host_adapter", "api", "control", "dispatch_config", "spawn", "zcode_worker_bridge"} or name.startswith("mb_dispatch_core"):
                 sys.modules.pop(name, None)
         for name, module in cls.previous_modules.items():
             sys.modules[name] = module
@@ -94,6 +96,8 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         for name in ("precheck.py", "spawn.py", "api.py", "control.py", "dispatch_config.py"):
             self.assertIn(name, skill)
             self.assertTrue((SCRIPTS / name).is_file())
+        self.assertIn("zcode_worker_bridge.py", skill)
+        self.assertTrue((SCRIPTS / "zcode_worker_bridge.py").is_file())
         for removed in ("patrol.py", "appserver.py", "hud.py", "quota_state.py"):
             self.assertNotIn(removed, skill)
             self.assertFalse((SCRIPTS / removed).exists())
@@ -290,6 +294,176 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         self.assertEqual(envelope["result"], result)
         self.assertNotIn("status", envelope)
         self.assertNotIn("https://api.example/v1", stdout.getvalue())
+
+    def test_launch_defaults_to_bundled_zcode_worker_bridge(self):
+        task = {
+            "role": "worker", "task": "use native bridge",
+            "ownership": ["src/example.py"], "acceptance": ["launches"],
+        }
+        actual = {
+            "provider": "provider-a", "model": "model-a",
+            "api": "", "reasoning_effort": "high", "service_tier": "standard",
+        }
+        reported = {
+            "session_id": "native-session", **actual,
+            "result": {"status": "complete", "changed_files": [], "verification": ["ok"], "blockers": []},
+        }
+        argv = [
+            "launch", "24", "--branch", "t24-role-runtime",
+            "--repository-root", str(ROOT), "--site-key", "a" * 64,
+            "--task-json", json.dumps(task), "--provider", "provider-a",
+            "--model", "model-a", "--api", "", "--reasoning-effort", "high",
+            "--service-tier", "standard",
+        ]
+        completed = SimpleNamespace(returncode=0, stdout=json.dumps(reported) + "\n", stderr="")
+        with (
+            patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(self.spawn.dispatch_config, "load", return_value=(self.config.default_config(), "default")),
+            patch.object(self.spawn.subprocess, "run", return_value=completed) as run,
+        ):
+            self.assertEqual(self.spawn.main(argv), 0)
+        worker_argv = run.call_args.args[0]
+        self.assertEqual(worker_argv[0], sys.executable)
+        self.assertEqual(Path(worker_argv[1]).name, "zcode_worker_bridge.py")
+
+    def test_invalid_worker_override_reports_the_missing_contract(self):
+        task = {
+            "role": "worker", "task": "fail clearly",
+            "ownership": ["src/example.py"], "acceptance": ["clear error"],
+        }
+        argv = [
+            "launch", "24", "--branch", "t24-role-runtime",
+            "--repository-root", str(ROOT), "--site-key", "a" * 64,
+            "--task-json", json.dumps(task), "--worker-argv-json", "",
+            "--provider", "provider-a", "--model", "model-a", "--api", "api",
+            "--reasoning-effort", "high", "--service-tier", "standard",
+        ]
+        stderr = io.StringIO()
+        with (
+            patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(self.spawn.dispatch_config, "load", return_value=(self.config.default_config(), "default")),
+            patch("sys.stderr", stderr),
+        ):
+            self.assertEqual(self.spawn.main(argv), 2)
+        self.assertIn("worker command is invalid", stderr.getvalue())
+
+    def test_default_bridge_surfaces_only_its_controlled_error(self):
+        task = {
+            "role": "worker", "task": "fail clearly",
+            "ownership": ["src/example.py"], "acceptance": ["clear error"],
+        }
+        argv = [
+            "launch", "24", "--branch", "t24-role-runtime",
+            "--repository-root", str(ROOT), "--site-key", "a" * 64,
+            "--task-json", json.dumps(task), "--provider", "provider-a",
+            "--model", "model-a", "--api", "api", "--reasoning-effort", "high",
+            "--service-tier", "standard",
+        ]
+        completed = SimpleNamespace(
+            returncode=2, stdout="",
+            stderr="zcode worker bridge error: app-server protocol is unsupported\nprivate detail",
+        )
+        stderr = io.StringIO()
+        with (
+            patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(self.spawn.dispatch_config, "load", return_value=(self.config.default_config(), "default")),
+            patch.object(self.spawn.subprocess, "run", return_value=completed),
+            patch("sys.stderr", stderr),
+        ):
+            self.assertEqual(self.spawn.main(argv), 2)
+        self.assertEqual(
+            stderr.getvalue().strip(),
+            "zcode worker bridge error: app-server protocol is unsupported",
+        )
+
+    def test_default_bridge_environment_excludes_secrets_site_and_proxy(self):
+        sentinel = {
+            "MB_DISPATCH_SITE_KEY": "site-secret",
+            "MB_OTHER_STATE": "state-secret",
+            "API_KEY": "api-secret",
+            "ACCESS_TOKEN": "token-secret",
+            "HTTPS_PROXY": "proxy-secret",
+            "UNRELATED_SECRET": "other-secret",
+        }
+        allowed = {
+            "PATH": "safe-path",
+            "SystemRoot": "safe-root",
+            "LOCALAPPDATA": "safe-local",
+            "ZCODE_CLI_PATH": "C:/safe/zcode.cjs",
+        }
+        worker_input = '{"route":{}}'
+        with patch.dict(self.spawn.os.environ, {**allowed, **sentinel}, clear=True):
+            worker_env = self.spawn._worker_env(worker_input, default_bridge=True)
+        self.assertEqual(
+            worker_env,
+            {**allowed, "MB_DISPATCH_INPUT_JSON": worker_input},
+        )
+
+        with patch.dict(
+            self.bridge.os.environ,
+            {**worker_env, **sentinel},
+            clear=True,
+        ):
+            app_server_env = self.bridge.app_server_env()
+        self.assertEqual(app_server_env, worker_env)
+        for name in sentinel:
+            self.assertNotIn(name, app_server_env)
+
+    def test_custom_worker_keeps_existing_environment_contract(self):
+        with patch.dict(
+            self.spawn.os.environ,
+            {"CUSTOM_COMPAT": "kept", "MB_DISPATCH_SITE_KEY": "legacy-site"},
+            clear=True,
+        ):
+            environment = self.spawn._worker_env(
+                "{}", default_bridge=False, site_key="requested-site"
+            )
+        self.assertEqual(environment["CUSTOM_COMPAT"], "kept")
+        self.assertEqual(environment["MB_DISPATCH_SITE_KEY"], "requested-site")
+        self.assertEqual(environment["MB_DISPATCH_PLATFORM"], "zcode")
+
+    def test_bridge_handles_runtime_preferences_and_extracts_result(self):
+        writes = io.StringIO()
+        reads = io.StringIO("\n".join((
+            json.dumps({"id": "server-1", "method": "session/requestRuntimePreferences", "params": {}}),
+            json.dumps({"id": "1", "result": {"session": {"sessionId": "sess-1"}}}),
+        )) + "\n")
+        protocol = self.bridge.Protocol(writes, reads)
+        self.assertEqual(
+            protocol.request("session/create", {}),
+            {"session": {"sessionId": "sess-1"}},
+        )
+        written = [json.loads(line) for line in writes.getvalue().splitlines()]
+        self.assertEqual(written[0]["method"], "session/create")
+        self.assertFalse(written[1]["result"]["memoryEnabled"])
+
+        snapshot = {
+            "messages": [{
+                "info": {"role": "assistant"},
+                "parts": [{"type": "text", "text": 'done\n{"status":"complete","changed_files":[],"verification":["ok"],"blockers":[]}'}],
+            }]
+        }
+        text = self.bridge._assistant_text(snapshot)
+        self.assertEqual(self.bridge._result(text)["status"], "complete")
+
+    def test_bridge_turns_missing_cli_model_config_into_safe_actionable_error(self):
+        writes = io.StringIO()
+        reads = io.StringIO(json.dumps({
+            "id": "1",
+            "error": {
+                "code": -32603,
+                "message": "Model config is missing. Create private/path with a provider.",
+                "data": {"secret": "must-not-leak"},
+            },
+        }) + "\n")
+        protocol = self.bridge.Protocol(writes, reads)
+        with self.assertRaisesRegex(
+            self.bridge.BridgeError,
+            "ZCode app-server model provider is not configured",
+        ) as raised:
+            protocol.request("session/create", {})
+        self.assertNotIn("private/path", str(raised.exception))
+        self.assertNotIn("must-not-leak", str(raised.exception))
 
     def test_launch_uses_configured_role_prompt(self):
         task = {
