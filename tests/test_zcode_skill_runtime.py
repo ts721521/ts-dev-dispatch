@@ -192,6 +192,31 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         self.assertEqual(self.config.resolve(config, "worker")[0]["id"], "z-ai::GLM-5.3-Flash")
         self.assertEqual(self.config.resolve(config, "complex")[0]["id"], "z-ai::GLM-5.3")
 
+    def test_default_worktrees_root_is_short_stable_and_path_isolated(self):
+        first = self.spawn.default_worktrees_root(ROOT.parent / "Team" / "PCFto3D")
+        again = self.spawn.default_worktrees_root(ROOT.parent / "Team" / "PCFto3D")
+        other = self.spawn.default_worktrees_root(ROOT.parent / "Other" / "PCFto3D")
+        self.assertEqual(first, again)
+        self.assertNotEqual(first, other)
+        self.assertEqual(first.parent, Path("C:/mbw"))
+        self.assertLessEqual(len(first.name), 24)
+        self.assertRegex(first.name, r"^pcfto3d-[0-9a-f]{8}$")
+
+    def test_explicit_worktrees_root_is_preserved(self):
+        explicit = Path("C:/custom/existing-root")
+        self.assertEqual(
+            self.spawn.selected_worktrees_root(explicit, Path("C:/Github/PCFto3D")),
+            explicit,
+        )
+
+    def test_worktree_path_budget_rejects_before_git_verification(self):
+        spec = self.spawn.BranchSpec(24, "t24-role-runtime")
+        root = Path(ROOT.anchor) / ("x" * self.spawn.WORKTREE_PATH_LIMIT)
+        with self.assertRaisesRegex(
+            self.spawn.WorktreePathError, "use a shorter --worktrees-root or branch"
+        ):
+            self.spawn.verified_worktree(root, spec, ROOT)
+
     def test_launch_passes_one_task_input_and_returns_role_session_and_result(self):
         task = {
             "role": "worker",
@@ -252,6 +277,8 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         worker_input = json.loads(run.call_args.kwargs["env"]["MB_DISPATCH_INPUT_JSON"])
         self.assertEqual(worker_input["task"], task)
         self.assertIn("ownership", worker_input["role_prompt"])
+        self.assertIn("普通 Markdown", worker_input["role_prompt"])
+        self.assertIn("不要使用 HTML 实体", worker_input["role_prompt"])
         safe_actual = {key: actual[key] for key in (
             "provider", "model", "reasoning_effort", "service_tier"
         )}
@@ -289,7 +316,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         }
         argv = [
             "launch", "24", "--branch", "t24-role-runtime",
-            "--worktrees-root", str(ROOT), "--repository-root", str(ROOT),
+            "--repository-root", str(ROOT),
             "--site-key", "a" * 64, "--task-json", json.dumps(task),
             "--worker-argv-json", json.dumps(["fake-worker"]),
             "--provider", "provider-a", "--model", "model-a",
@@ -300,13 +327,18 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             returncode=0, stdout=json.dumps(reported) + "\n", stderr=""
         )
         with (
-            patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(self.spawn, "verified_worktree", return_value=ROOT) as verify_worktree,
             patch.object(self.spawn.dispatch_config, "load", return_value=(config, "user")) as load_config,
             patch.object(self.spawn.subprocess, "run", return_value=completed) as run,
         ):
             self.assertEqual(self.spawn.main(argv), 0)
         worker_input = json.loads(run.call_args.kwargs["env"]["MB_DISPATCH_INPUT_JSON"])
-        self.assertEqual(worker_input["role_prompt"], "全局 worker 指令")
+        self.assertEqual(
+            verify_worktree.call_args.args[0],
+            self.spawn.default_worktrees_root(ROOT),
+        )
+        self.assertTrue(worker_input["role_prompt"].startswith("全局 worker 指令\n\n"))
+        self.assertIn("普通 Markdown", worker_input["role_prompt"])
         self.assertEqual(worker_input["route"]["provider"], "provider-a")
         self.assertNotIn("api", worker_input["route"])
         load_config.assert_called_once_with()

@@ -22,6 +22,8 @@ Do not create a fifth role, controller service, state machine, approval file, kn
 
 Launch role work through `python scripts/spawn.py launch ... --task-json '<JSON>'`. Keep the input small:
 
+On Windows, omit `--worktrees-root` to use the stable short default `C:\\mbw\\<project-key>`, where the project key is a safe repository basename plus a short path hash (at most 24 characters). Prepare the issue worktree directly beneath that root, using the branch as its single directory name; the dispatcher only locates and verifies it and never creates a worktree. Do not default to deep roots such as `.mb-dispatch\\workers\\...`. Existing callers may still pass an explicit `--worktrees-root`; it is preserved unchanged. If the selected root plus branch exceeds the lightweight path budget, shorten the root or branch before launch rather than changing Windows long-path policy.
+
 ```json
 {
   "role": "coordinator|reviewer|worker|complex",
@@ -45,6 +47,8 @@ Each role returns the minimum useful result:
   "blockers": []
 }
 ```
+
+Every `worker` and `complex` final report must use ordinary Markdown and Unicode spaces. Do not emit HTML space entities such as `&#x20;`.
 
 Knowledge and reverse fields are added only when their flows are triggered. Preserve the launcher's `actual` provider metadata and returned `session_id`; do not replace real launch failures with synthetic business success.
 
