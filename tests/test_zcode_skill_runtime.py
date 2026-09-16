@@ -193,9 +193,9 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         self.assertEqual(self.config.resolve(config, "complex")[0]["id"], "z-ai::GLM-5.3")
 
     def test_default_worktrees_root_is_short_stable_and_path_isolated(self):
-        first = self.spawn.default_worktrees_root(Path("C:/Github/Team/PCFto3D"))
-        again = self.spawn.default_worktrees_root(Path("C:/Github/Team/PCFto3D"))
-        other = self.spawn.default_worktrees_root(Path("C:/Other/PCFto3D"))
+        first = self.spawn.default_worktrees_root(ROOT.parent / "Team" / "PCFto3D")
+        again = self.spawn.default_worktrees_root(ROOT.parent / "Team" / "PCFto3D")
+        other = self.spawn.default_worktrees_root(ROOT.parent / "Other" / "PCFto3D")
         self.assertEqual(first, again)
         self.assertNotEqual(first, other)
         self.assertEqual(first.parent, Path("C:/mbw"))
@@ -211,7 +211,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
 
     def test_worktree_path_budget_rejects_before_git_verification(self):
         spec = self.spawn.BranchSpec(24, "t24-role-runtime")
-        root = Path("C:/") / ("x" * self.spawn.WORKTREE_PATH_LIMIT)
+        root = Path(ROOT.anchor) / ("x" * self.spawn.WORKTREE_PATH_LIMIT)
         with self.assertRaisesRegex(
             self.spawn.WorktreePathError, "use a shorter --worktrees-root or branch"
         ):
