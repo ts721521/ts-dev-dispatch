@@ -238,7 +238,7 @@ def project_key(repository_root: str | Path) -> str:
 
 
 def default_worktrees_root(repository_root: str | Path) -> Path:
-    return Path("C:/mbw") / project_key(repository_root)
+    return Path.home() / "mbw" / project_key(repository_root)
 
 
 def selected_worktrees_root(
@@ -411,7 +411,10 @@ def main(argv: list[str] | None = None) -> int:
     launch.add_argument(
         "--worktrees-root",
         type=Path,
-        help="existing worktree parent; defaults to C:\\mbw\\<short-project-key>",
+        help=(
+            "existing worktree parent; defaults to "
+            "<user-home>\\mbw\\<short-project-key>"
+        ),
     )
     launch.add_argument("--repository-root", type=Path, required=True)
     launch.add_argument("--site-key", required=True)
