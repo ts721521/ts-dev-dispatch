@@ -495,6 +495,27 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         with self.assertRaises(self.config.ConfigError):
             self.config.validate(config)
 
+    def test_single_model_requires_a_flash_model(self):
+        config = self.config.default_config()
+        for role in self.config.ROLES:
+            config["modes"]["single-model"]["roles"][role] = [
+                "deepseek::deepseek-flash"
+            ]
+        self.config.validate(config)
+
+        for role in self.config.ROLES:
+            config["modes"]["single-model"]["roles"][role] = ["z-ai::GLM-5.3"]
+        with self.assertRaisesRegex(self.config.ConfigError, "纯 Flash"):
+            self.config.validate(config)
+        config["active_mode"] = "single-model"
+        with self.assertRaisesRegex(self.config.ConfigError, "纯 Flash"):
+            self.config.resolve(config, "worker")
+        with tempfile.TemporaryDirectory() as raw, patch.object(
+            self.config, "read_zcode_models", return_value=config["models"]
+        ):
+            with self.assertRaisesRegex(self.config.ConfigError, "纯 Flash"):
+                self.config.save(config, home=Path(raw))
+
     def test_unavailable_model_entry_is_rejected(self):
         config = self.config.default_config()
         config["models"][0]["enabled"] = False
@@ -521,6 +542,11 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         ):
             self.assertIn(label, page)
         self.assertIn("'当前：'+active[0]+' · '+active[1]", page)
+        self.assertIn("当前：D · 纯 Flash · ", page)
+        self.assertIn('role="status" aria-live="polite"', page)
+        self.assertIn('aria-label="工作模式选择"', page)
+        self.assertIn('aria-pressed="${id===cfg.active_mode}"', page)
+        self.assertIn("cfg.models.filter(isFlash)", page)
         self.assertIn("ZCode 模型库（只读）", page)
         self.assertIn("重新读取 ZCode 模型", page)
         self.assertIn("派单已阻断", page)

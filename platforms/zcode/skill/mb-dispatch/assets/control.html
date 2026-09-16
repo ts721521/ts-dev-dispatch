@@ -77,12 +77,12 @@
     </section>
     <section class="banner">
       <div><strong>配置范围：全局</strong><span class="meta">项目目录不会创建、读取或覆盖调度配置。</span></div>
-      <div class="banner-badges"><span id="currentMode" class="badge current"></span><span id="source" class="badge"></span></div>
+      <div class="banner-badges"><span id="currentMode" class="badge current" role="status" aria-live="polite"></span><span id="source" class="badge"></span></div>
     </section>
     <div id="routeWarning" class="warning" role="alert"></div>
 
     <div class="section-head"><div><h2>工作模式</h2><p class="hint">只影响之后启动的任务。</p></div></div>
-    <section id="modes" class="modes"></section>
+    <section id="modes" class="modes" aria-label="工作模式选择"></section>
 
     <div class="section-head"><div><h2>角色模型顺序</h2><p class="hint">从上到下依次尝试；ZCode 新增模型会出现在候选中，但不会自动改变已保存路线。</p></div></div>
     <section id="routes" class="routes"></section>
@@ -119,6 +119,7 @@
     const el = id => document.getElementById(id);
     const esc = value => String(value).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
     const model = id => cfg.models.find(item=>item.id===id);
+    const isFlash = item => item && (String(item.label).toLowerCase().includes('flash')||String(item.model).toLowerCase().includes('flash'));
     const same = (a,b) => a.length===b.length && a.every((item,index)=>item===b[index]);
 
     function toast(text,bad=false){ clearTimeout(timer); el('toast').textContent=text; el('toast').className='toast show'+(bad?' bad':''); timer=setTimeout(()=>el('toast').className='toast',2800); }
@@ -149,13 +150,14 @@
     function render(){ renderModes(); renderRoutes(); renderPrompts(); renderModels(); }
     function renderModes(){
       const active=modeMeta[cfg.active_mode];
-      el('currentMode').textContent='当前：'+active[0]+' · '+active[1];
-      el('modes').innerHTML=Object.entries(modeMeta).map(([id,meta])=>`<button class="mode ${id===cfg.active_mode?'active':''}" data-mode="${id}"><strong>${meta[0]} · ${meta[1]}</strong><span>${meta[2]}</span></button>`).join('');
+      const selected=cfg.active_mode==='single-model'?model(cfg.modes['single-model'].roles.coordinator[0]):null;
+      el('currentMode').textContent=cfg.active_mode==='single-model'?'当前：D · 纯 Flash · '+(selected?.label||'未选择'):('当前：'+active[0]+' · '+active[1]);
+      el('modes').innerHTML=Object.entries(modeMeta).map(([id,meta])=>`<button class="mode ${id===cfg.active_mode?'active':''}" data-mode="${id}" aria-pressed="${id===cfg.active_mode}"><strong>${meta[0]} · ${meta[1]}</strong><span>${meta[2]}</span></button>`).join('');
     }
     function routeCard(group,index){
       const seq=sequence(group);
       if(cfg.active_mode==='single-model'){
-        const options=cfg.models.map(item=>`<option value="${esc(item.id)}" ${item.id===seq[0]?'selected':''}>${esc(item.label)}</option>`).join('');
+        const options=cfg.models.filter(isFlash).map(item=>`<option value="${esc(item.id)}" ${item.id===seq[0]?'selected':''}>${esc(item.label)}</option>`).join('');
         return `<article class="route"><div class="route-head"><strong>${group[0]}</strong></div><select data-single>${options}</select></article>`;
       }
       const chips=seq.map((id,i)=>`<div class="chip" draggable="true" tabindex="0" data-index="${i}"><span>⠿</span><span>${esc(model(id)?.label||id)}</span>${seq.length>1?`<button data-remove="${i}" aria-label="移除">×</button>`:''}</div>`).join('');
