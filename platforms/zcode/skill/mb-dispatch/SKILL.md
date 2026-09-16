@@ -7,7 +7,7 @@ description: Dispatch ZCode issue work through small role-based work items with 
 
 Use this skill to plan or launch work for a numbered issue. Keep ZCode and Codex roots separate, use one worktree per issue, and prefer the shortest workflow that can safely deliver the requested result.
 
-Before choosing a model, load the effective configuration with `scripts/dispatch_config.py`. Project configuration overrides the user's ZCode default. The modes are `tier`, `flash-all`, `flash-everything`, and `single-model`; modes choose models and their order, not role responsibilities. Configuration changes affect new work only. A `worker` remains a worker in every mode; choose `complex` explicitly when the work requires it.
+Before choosing a model, load the global configuration with `scripts/dispatch_config.py`. Modes, role prompts, and role model order are shared by every project; legacy `<project>/.mb-dispatch/zcode.json` files are ignored. The available model catalog is re-read from ZCode's own `~/.zcode/v2/config.json` provider/model entries on each load and spawn. The dispatcher stores no provider credentials, endpoints, headers, tokens, or environment values. The modes are `tier`, `flash-all`, `flash-everything`, and `single-model`; modes choose models and their order, not role responsibilities. Configuration changes affect new work only. A `worker` remains a worker in every mode; choose `complex` explicitly when the work requires it.
 
 ## Roles
 
@@ -63,7 +63,7 @@ Knowledge and reverse fields are added only when their flows are triggered. Pres
 
 Use `scripts/api.py` for issue reads and requested updates. External mutations use deterministic operation keys and reconcile an unknown comment outcome before a retry. Do not invent separate approval artifacts.
 
-Open the local configuration page with `python scripts/control.py --project-root PROJECT` only when the user wants to change modes, models, or their order. Store credentials in the host provider configuration, never dispatcher JSON.
+Open the local configuration page with `python scripts/control.py` only when the user wants to change modes, role prompts, or model order. `--project-root` remains a deprecated compatibility argument and is ignored. Add, remove, enable, or edit models and providers in ZCode itself; the page shows a read-only safe projection and can re-read it on demand. Store credentials and endpoints only in ZCode's provider configuration, never dispatcher JSON.
 
 ## Engineering knowledge
 

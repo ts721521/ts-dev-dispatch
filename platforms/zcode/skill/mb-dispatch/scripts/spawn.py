@@ -308,7 +308,10 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("provider", "model", "api", "reasoning-effort", "service-tier"):
         launch.add_argument(f"--{name}")
     launch.add_argument("--from-config", action="store_true")
-    launch.add_argument("--project-root", type=Path)
+    launch.add_argument(
+        "--project-root", type=Path,
+        help="deprecated compatibility option; global configuration is always used",
+    )
     launch.add_argument("--task-json", required=True)
     launch.add_argument(
         "--worker-argv-json",
@@ -326,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
         cwd = verified_worktree(args.worktrees_root, spec, args.repository_root)
         names = ("provider", "model", "api", "reasoning_effort", "service_tier")
         explicit = {name: getattr(args, name) for name in names}
-        config, _source = dispatch_config.load(args.project_root or args.repository_root)
+        config, _source = dispatch_config.load()
         if args.from_config:
             if any(explicit.values()):
                 raise NativeDispatchError()
@@ -334,7 +337,8 @@ def main(argv: list[str] | None = None) -> int:
             if not candidates:
                 raise NativeDispatchError()
             selected = candidates[0]
-            expected = {name: selected[name] for name in names}
+            safe_names = ("provider", "model", "reasoning_effort", "service_tier")
+            expected = {name: selected[name] for name in safe_names}
         else:
             if any(value is None for value in explicit.values()):
                 raise NativeDispatchError()

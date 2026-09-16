@@ -1,11 +1,9 @@
 import importlib
 import io
 import json
-import os
 import sys
 import tempfile
 import unittest
-import urllib.parse
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
@@ -41,6 +39,21 @@ class _Store:
 
 
 class LeanZCodeRuntimeTests(unittest.TestCase):
+    def write_zcode_catalog(self, root, providers=None):
+        path = self.config.zcode_path(root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"provider": providers or {
+            "provider-a": {
+                "name": "Team A",
+                "models": {
+                    "model-flash": {"name": "Flash"},
+                    "model-strong": {"name": "Strong"},
+                },
+                "options": {"apiKey": "must-not-leak", "baseURL": "https://secret.example"},
+            }
+        }}), encoding="utf-8")
+        return path
+
     @classmethod
     def setUpClass(cls):
         names = (
@@ -118,58 +131,66 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         config = self.config.default_config()
         self.config.validate(config)
         self.assertEqual(set(config["modes"]), set(self.config.MODES))
-        self.assertIn("deepseek-flash", {model["id"] for model in config["models"]})
+        self.assertIn("deepseek::deepseek-flash", {model["id"] for model in config["models"]})
         config["active_mode"] = "single-model"
         for role in self.config.ROLES:
-            self.assertEqual(self.config.resolve(config, role)[0]["id"], "glm-flash")
+            self.assertEqual(self.config.resolve(config, role)[0]["id"], "z-ai::GLM-5.3-Flash")
             self.assertEqual(
                 self.config.resolve_prompt(config, role),
                 self.config.DEFAULT_ROLE_PROMPTS[role],
             )
 
-    def test_old_project_config_inherits_user_role_prompts(self):
+    def test_project_config_is_ignored_and_only_global_can_be_saved(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
+            self.write_zcode_catalog(root)
             project = root / "project"
             project.mkdir()
-            user_config = self.config.default_config()
-            user_config["role_prompts"]["reviewer"] = "用户级独立审查指令"
+            catalog = self.config.read_zcode_models(root)
+            user_config = self.config.default_config(catalog)
+            user_config["role_prompts"]["reviewer"] = "全局独立审查指令"
             self.config.save(user_config, scope="user", home=root)
-            project_config = self.config.default_config()
-            del project_config["role_prompts"]
-            self.config.save(project_config, scope="project", project_root=project)
+            persisted = json.loads(self.config.user_path(root).read_text(encoding="utf-8"))
+            self.assertNotIn("models", persisted)
+            persisted_text = json.dumps(persisted)
+            for secret_field in ("apiKey", "baseURL", "headers", "token", "options"):
+                self.assertNotIn(secret_field, persisted_text)
+            legacy = self.config.project_path(project)
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text(json.dumps({"schema": self.config.SCHEMA, "active_mode": "single-model"}), encoding="utf-8")
 
             loaded, source = self.config.load(project, home=root)
 
-            self.assertEqual(source, "project")
-            self.assertEqual(loaded["role_prompts"]["reviewer"], "用户级独立审查指令")
-            self.assertEqual(
-                loaded["role_prompts"]["worker"],
-                self.config.DEFAULT_ROLE_PROMPTS["worker"],
-            )
+            self.assertEqual(source, "user")
+            self.assertEqual(loaded["role_prompts"]["reviewer"], "全局独立审查指令")
+            with self.assertRaisesRegex(self.config.ConfigError, "only global"):
+                self.config.save(loaded, scope="project", project_root=project, home=root)
+            self.assertTrue(legacy.is_file())
 
-    def test_complete_project_config_ignores_broken_user_config(self):
+    def test_zcode_catalog_projection_excludes_secrets_disabled_and_deleted(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            project = root / "project"
-            project.mkdir()
-            self.config.user_path(root).parent.mkdir(parents=True)
-            self.config.user_path(root).write_text("{broken", encoding="utf-8")
-            project_config = self.config.default_config()
-            project_config["role_prompts"]["worker"] = "完整项目指令"
-            self.config.save(project_config, scope="project", project_root=project)
-
-            loaded, source = self.config.load(project, home=root)
-
-            self.assertEqual(source, "project")
-            self.assertEqual(loaded["role_prompts"]["worker"], "完整项目指令")
+            self.write_zcode_catalog(root, {
+                "live": {
+                    "name": "Live", "apiKey": "secret", "headers": {"x-token": "secret"},
+                    "models": {"ok": {"name": "Okay", "token": "secret"}, "gone": {}},
+                    "zcode": {"deletedModels": ["gone"]},
+                },
+                "off": {"enabled": False, "models": {"hidden": {}}},
+                "broken": {"systemDisabledReason": "offline", "models": {"hidden": {}}},
+            })
+            catalog = self.config.read_zcode_models(root)
+            self.assertEqual([(item["provider"], item["model"]) for item in catalog], [("live", "ok")])
+            serialized = json.dumps(catalog)
+            for secret in ("apiKey", "baseURL", "headers", "token", "secret", "systemDisabledReason"):
+                self.assertNotIn(secret, serialized)
 
     def test_worker_and_complex_keep_separate_routes(self):
         config = self.config.default_config()
-        config["modes"]["tier"]["roles"]["worker"] = ["glm-flash"]
-        config["modes"]["tier"]["roles"]["complex"] = ["glm-strong"]
-        self.assertEqual(self.config.resolve(config, "worker")[0]["id"], "glm-flash")
-        self.assertEqual(self.config.resolve(config, "complex")[0]["id"], "glm-strong")
+        config["modes"]["tier"]["roles"]["worker"] = ["z-ai::GLM-5.3-Flash"]
+        config["modes"]["tier"]["roles"]["complex"] = ["z-ai::GLM-5.3"]
+        self.assertEqual(self.config.resolve(config, "worker")[0]["id"], "z-ai::GLM-5.3-Flash")
+        self.assertEqual(self.config.resolve(config, "complex")[0]["id"], "z-ai::GLM-5.3")
 
     def test_launch_passes_one_task_input_and_returns_role_session_and_result(self):
         task = {
@@ -246,7 +267,7 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             "acceptance": ["targeted test passes"],
         }
         config = self.config.default_config()
-        config["role_prompts"]["worker"] = "项目专用 worker 指令"
+        config["role_prompts"]["worker"] = "全局 worker 指令"
         reported = {
             "session_id": "fresh-session",
             "provider": "provider-a",
@@ -275,12 +296,49 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         )
         with (
             patch.object(self.spawn, "verified_worktree", return_value=ROOT),
-            patch.object(self.spawn.dispatch_config, "load", return_value=(config, "project")),
+            patch.object(self.spawn.dispatch_config, "load", return_value=(config, "user")) as load_config,
             patch.object(self.spawn.subprocess, "run", return_value=completed) as run,
         ):
             self.assertEqual(self.spawn.main(argv), 0)
         worker_input = json.loads(run.call_args.kwargs["env"]["MB_DISPATCH_INPUT_JSON"])
-        self.assertEqual(worker_input["role_prompt"], "项目专用 worker 指令")
+        self.assertEqual(worker_input["role_prompt"], "全局 worker 指令")
+        load_config.assert_called_once_with()
+
+    def test_launch_from_config_ignores_project_root_and_exposes_no_endpoint(self):
+        task = {
+            "role": "worker", "task": "use global route",
+            "ownership": ["src/example.py"], "acceptance": ["launches"],
+        }
+        config = self.config.default_config()
+        selected = self.config.resolve(config, "worker")[0]
+        reported = {
+            "session_id": "fresh-session",
+            "provider": selected["provider"], "model": selected["model"],
+            "reasoning_effort": selected["reasoning_effort"],
+            "service_tier": selected["service_tier"],
+            "api": "https://runtime-only.example",
+            "result": {"status": "complete", "changed_files": [], "verification": ["ok"], "blockers": []},
+        }
+        argv = [
+            "launch", "24", "--branch", "t24-role-runtime",
+            "--worktrees-root", str(ROOT), "--repository-root", str(ROOT),
+            "--project-root", str(ROOT / "some-project"),
+            "--site-key", "a" * 64, "--task-json", json.dumps(task),
+            "--worker-argv-json", json.dumps(["fake-worker"]), "--from-config",
+        ]
+        completed = SimpleNamespace(returncode=0, stdout=json.dumps(reported) + "\n", stderr="")
+        stdout = io.StringIO()
+        with (
+            patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(self.spawn.dispatch_config, "load", return_value=(config, "user")) as load_config,
+            patch.object(self.spawn.subprocess, "run", return_value=completed),
+            patch("sys.stdout", stdout),
+        ):
+            self.assertEqual(self.spawn.main(argv), 0)
+        load_config.assert_called_once_with()
+        actual = json.loads(stdout.getvalue())["actual"]
+        self.assertNotIn("api", actual)
+        self.assertEqual(actual["provider"], selected["provider"])
 
     def test_launch_failure_keeps_fixed_stderr_and_nonzero_exit(self):
         task = {
@@ -330,162 +388,96 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             self.assertEqual(self.spawn.main(argv), 2)
         self.assertEqual(stderr.getvalue().strip(), self.spawn.NATIVE_ERROR)
 
-    def test_project_configuration_overrides_user_default(self):
+    def test_global_load_aligns_saved_routes_to_current_zcode_catalog(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            project = root / "project"
-            project.mkdir()
-            user_config = self.config.default_config()
+            self.write_zcode_catalog(root)
+            catalog = self.config.read_zcode_models(root)
+            user_config = self.config.default_config(catalog)
             user_config["active_mode"] = "flash-all"
             self.config.save(user_config, scope="user", home=root)
-            loaded, source = self.config.load(project, home=root)
+            loaded, source = self.config.load(root / "ignored-project", home=root)
             self.assertEqual((loaded["active_mode"], source), ("flash-all", "user"))
-            project_config = self.config.default_config()
-            project_config["active_mode"] = "single-model"
-            self.config.save(project_config, scope="project", project_root=project)
-            loaded, source = self.config.load(project, home=root)
-            self.assertEqual((loaded["active_mode"], source), ("single-model", "project"))
+            self.assertEqual(loaded["models"], catalog)
+
+    def test_new_zcode_model_is_available_without_changing_saved_route(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            self.write_zcode_catalog(root)
+            config = self.config.default_config(self.config.read_zcode_models(root))
+            chosen = config["models"][0]["id"]
+            config["modes"]["tier"]["roles"]["worker"] = [chosen]
+            self.config.save(config, home=root)
+            self.write_zcode_catalog(root, {
+                "provider-a": {"name": "Team A", "models": {
+                    "model-flash": {"name": "Flash"},
+                    "model-strong": {"name": "Strong"},
+                    "brand-new": {"name": "New"},
+                }}
+            })
+            loaded, _ = self.config.load(home=root)
+            self.assertIn("provider-a::brand-new", {item["id"] for item in loaded["models"]})
+            self.assertEqual(loaded["modes"]["tier"]["roles"]["worker"], [chosen])
 
     def test_invalid_single_model_configuration_is_rejected(self):
         config = self.config.default_config()
-        config["modes"]["single-model"]["roles"]["reviewer"] = ["glm-strong"]
+        config["modes"]["single-model"]["roles"]["reviewer"] = ["z-ai::GLM-5.3"]
         with self.assertRaises(self.config.ConfigError):
             self.config.validate(config)
 
         config = self.config.default_config()
-        config["modes"]["single-model"]["roles"]["reviewer"].append("glm-strong")
+        config["modes"]["single-model"]["roles"]["reviewer"].append("z-ai::GLM-5.3")
         with self.assertRaises(self.config.ConfigError):
             self.config.validate(config)
 
-    def test_route_without_enabled_model_is_rejected(self):
+    def test_unavailable_model_entry_is_rejected(self):
         config = self.config.default_config()
-        config["modes"]["tier"]["roles"]["worker"] = ["deepseek-flash"]
-        for model in config["models"]:
-            if model["id"] == "deepseek-flash":
-                model["enabled"] = False
-        config["active_mode"] = "flash-everything"
-        self.config.validate(config)
-
-        config["active_mode"] = "tier"
+        config["models"][0]["enabled"] = False
         with self.assertRaises(self.config.ConfigError):
             self.config.validate(config)
 
-    def test_control_page_exposes_project_scope_and_fast_role_editing(self):
+    def test_control_page_is_global_with_read_only_zcode_catalog(self):
         page = (SCRIPTS.parent / "assets" / "control.html").read_text(encoding="utf-8")
-        for element_id in (
-            "projectName",
-            "projectLabel",
-            "project",
-            "browseProject",
-            "applyProject",
-            "projectLoadState",
-            "projectCandidates",
-            "scopeLabel",
-            "rolePrompts",
-        ):
+        for element_id in ("reload", "save", "rolePrompts", "models"):
             self.assertIn(f'id="{element_id}"', page)
-        self.assertIn("正在配置的项目", page)
-        self.assertIn("加载项目配置", page)
-        self.assertIn("选择项目文件夹…", page)
-        self.assertIn("/api/project-picker?token=", page)
-        self.assertIn("showProjectCandidates(body)", page)
-        self.assertIn("let activeProject =", page)
-        self.assertIn("load(el('project').value)", page)
-        self.assertIn("activeProject = body.project", page)
-        self.assertIn("el('save').disabled = pending", page)
-        self.assertLess(
-            page.index("if (!configResponse.ok)"),
-            page.index("activeProject = body.project"),
-        )
-        self.assertIn("project: activeProject", page)
-        self.assertNotIn('id="projectButton"', page)
-        self.assertNotIn("projectEdit').classList", page)
-        self.assertIn("现在生效的配置来源", page)
-        self.assertIn("本次编辑 / 保存目标", page)
-        self.assertIn('<section class="role-prompts"', page)
-        self.assertNotIn('<details class="role-prompts"', page)
-        self.assertIn("保存到当前项目", page)
-        self.assertIn("保存为全局默认", page)
-        self.assertIn("el('save').textContent = projectScope", page)
+        self.assertIn("全局调度配置", page)
+        self.assertIn("适用于所有项目", page)
+        self.assertIn("ZCode 模型库（只读）", page)
+        self.assertIn("重新读取 ZCode 模型", page)
         self.assertIn("data-role-prompt", page)
-        self.assertIn("el('models').oninput", page)
         self.assertIn("el('rolePrompts').oninput", page)
-        self.assertIn("refreshModelLabels(item.id)", page)
+        for forbidden in (
+            "project-picker", "activeProject", "保存到当前项目", "API 地址",
+            "data-edit", "data-delete", "addModel", "apiKey", "baseURL",
+        ):
+            self.assertNotIn(forbidden, page)
 
-    def test_control_canonicalizes_project_and_rejects_invalid_paths(self):
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            project = root / "project"
-            project.mkdir()
-            relative = os.path.relpath(project, Path.cwd())
-            self.assertEqual(self.control.canonical_project(relative), project.resolve())
-
-            handler = object.__new__(self.control.ControlHandler)
-            handler.path = "/api/config?token=test&project=" + urllib.parse.quote(relative)
-            handler.server = SimpleNamespace(token="test")
-            response = {}
-            handler._json = lambda status, payload: response.update(
-                status=status, payload=payload
-            )
-            with patch.object(
-                self.control.dispatch_config,
-                "load",
-                return_value=(self.config.default_config(), "default"),
-            ) as load_config:
-                handler.do_GET()
-            self.assertEqual(response["status"], 200)
-            self.assertEqual(response["payload"]["project"], str(project.resolve()))
-            load_config.assert_called_once_with(project.resolve())
-
-            with self.assertRaisesRegex(self.config.ConfigError, "项目目录不存在"):
-                self.control.canonical_project(str(root / "missing"))
-
-            file_path = root / "file.txt"
-            file_path.write_text("x", encoding="utf-8")
-            with self.assertRaisesRegex(self.config.ConfigError, "必须是目录"):
-                self.control.canonical_project(str(file_path))
-
-    def test_project_picker_identifies_project_or_direct_child_candidates(self):
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            project = root / "direct-project"
-            project.mkdir()
-            (project / ".git").mkdir()
-            nested = root / "collection" / "nested-project"
-            nested.mkdir(parents=True)
-            (nested / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
-
-            direct = self.control.project_picker_result(str(project))
-            self.assertEqual(direct["project"], str(project.resolve()))
-            self.assertEqual(direct["candidates"], [])
-
-            collection = self.control.project_picker_result(str(root))
-            self.assertEqual(collection["project"], "")
-            self.assertEqual(collection["candidates"], [str(project.resolve())])
-            self.assertNotIn(str(nested.resolve()), collection["candidates"])
-            self.assertEqual(self.control.project_picker_result(""), {"cancelled": True})
-
-    def test_project_picker_api_preserves_cancel_and_reports_picker_errors(self):
+    def test_control_api_loads_and_saves_global_only(self):
         handler = object.__new__(self.control.ControlHandler)
-        handler.path = "/api/project-picker?token=test"
+        handler.path = "/api/config?token=test&project=ignored"
         handler.server = SimpleNamespace(token="test")
         response = {}
         handler._json = lambda status, payload: response.update(
             status=status, payload=payload
         )
+        with patch.object(self.control.dispatch_config, "load", return_value=(self.config.default_config(), "user")) as load_config:
+            handler.do_GET()
+        self.assertEqual(response["status"], 200)
+        self.assertEqual(response["payload"]["catalog_source"], "ZCode")
+        self.assertNotIn("project", response["payload"])
+        load_config.assert_called_once_with()
 
-        with patch.object(self.control, "choose_project_directory", return_value=""):
-            handler.do_POST()
-        self.assertEqual(response, {"status": 200, "payload": {"cancelled": True}})
-
-        with patch.object(
-            self.control,
-            "choose_project_directory",
-            side_effect=self.config.ConfigError("选择器不可用"),
-        ):
+        raw = json.dumps({"scope": "project", "project": "ignored", "config": {}}).encode()
+        handler.headers = SimpleNamespace(
+            get_content_type=lambda: "application/json",
+            get=lambda name, default=None: str(len(raw)) if name == "Content-Length" else default,
+        )
+        handler.rfile = io.BytesIO(raw)
+        with patch.object(self.control.dispatch_config, "save") as save_config:
             handler.do_POST()
         self.assertEqual(response["status"], 400)
-        self.assertEqual(response["payload"]["error"], "选择器不可用")
+        self.assertIn("only global", response["payload"]["error"])
+        save_config.assert_not_called()
 
 
 if __name__ == "__main__":
