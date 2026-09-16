@@ -1,4 +1,4 @@
-"""Open the mb-dispatch local configuration page."""
+"""Open the global mb-dispatch configuration page."""
 
 from __future__ import annotations
 
@@ -14,86 +14,6 @@ from pathlib import Path
 import dispatch_config
 
 ASSET = Path(__file__).resolve().parents[1] / "assets" / "control.html"
-MAX_PROJECT_CANDIDATES = 100
-MAX_DIRECTORY_ENTRIES = 500
-
-
-def canonical_project(project: str | None) -> Path | None:
-    if not project:
-        return None
-    try:
-        root = Path(project).expanduser().resolve(strict=True)
-    except OSError as exc:
-        raise dispatch_config.ConfigError(f"项目目录不存在或无法访问：{project}") from exc
-    if not root.is_dir():
-        raise dispatch_config.ConfigError(f"项目路径必须是目录：{project}")
-    return root
-
-
-def is_git_project(path: Path) -> bool:
-    return path.is_dir() and (path / ".git").exists()
-
-
-def discover_git_projects(root: Path) -> tuple[list[Path], bool]:
-    projects: list[Path] = []
-    truncated = False
-    try:
-        entries = root.iterdir()
-        for index, child in enumerate(entries):
-            if index >= MAX_DIRECTORY_ENTRIES:
-                truncated = True
-                break
-            if child.is_symlink() or not child.is_dir():
-                continue
-            if is_git_project(child):
-                projects.append(child.resolve())
-                if len(projects) >= MAX_PROJECT_CANDIDATES:
-                    truncated = True
-                    break
-    except OSError as exc:
-        raise dispatch_config.ConfigError(f"无法扫描所选目录：{root}") from exc
-    projects.sort(key=lambda path: path.name.casefold())
-    return projects, truncated
-
-
-def choose_project_directory() -> str:
-    try:
-        import tkinter
-        from tkinter import filedialog
-
-        window = tkinter.Tk()
-        window.withdraw()
-        window.attributes("-topmost", True)
-        window.update()
-        try:
-            return filedialog.askdirectory(
-                parent=window,
-                title="选择项目或项目集合文件夹",
-                mustexist=True,
-            )
-        finally:
-            window.destroy()
-    except Exception as exc:
-        raise dispatch_config.ConfigError(
-            "无法打开系统文件夹选择器，请继续粘贴项目路径。"
-        ) from exc
-
-
-def project_picker_result(selected: str | None) -> dict[str, object]:
-    if not selected:
-        return {"cancelled": True}
-    root = canonical_project(selected)
-    assert root is not None
-    if is_git_project(root):
-        return {"cancelled": False, "project": str(root), "candidates": []}
-    candidates, truncated = discover_git_projects(root)
-    return {
-        "cancelled": False,
-        "project": "",
-        "selected": str(root),
-        "candidates": [str(path) for path in candidates],
-        "truncated": truncated,
-    }
 
 
 class ControlHandler(BaseHTTPRequestHandler):
@@ -130,33 +50,21 @@ class ControlHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/config" and self._authorized():
             try:
-                project = canonical_project(self._query().get("project", [None])[0])
-                config, source = dispatch_config.load(project)
+                config, source, route_errors = dispatch_config.load_for_control()
                 self._json(200, {
                     "config": config,
                     "source": source,
-                    "project": str(project) if project else "",
+                    "catalog_source": "ZCode",
+                    "route_errors": route_errors,
                 })
             except (dispatch_config.ConfigError, OSError) as exc:
                 self._json(400, {"error": str(exc)})
-            return
-        if parsed.path == "/api/default" and self._authorized():
-            self._json(200, {"config": dispatch_config.default_config(), "source": "default"})
             return
         self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
-        if not self._authorized():
-            self._json(404, {"error": "not found"})
-            return
-        if parsed.path == "/api/project-picker":
-            try:
-                self._json(200, project_picker_result(choose_project_directory()))
-            except (dispatch_config.ConfigError, OSError) as exc:
-                self._json(400, {"error": str(exc)})
-            return
-        if parsed.path != "/api/config":
+        if not self._authorized() or parsed.path != "/api/config":
             self._json(404, {"error": "not found"})
             return
         try:
@@ -166,18 +74,22 @@ class ControlHandler(BaseHTTPRequestHandler):
             if size < 2 or size > 256 * 1024:
                 raise dispatch_config.ConfigError("invalid request size")
             body = json.loads(self.rfile.read(size).decode("utf-8"))
-            destination = dispatch_config.save(
-                body["config"], scope=body["scope"], project_root=body.get("project")
-            )
+            if not isinstance(body, dict):
+                raise dispatch_config.ConfigError("JSON object required")
+            if body.get("scope") not in (None, "user"):
+                raise dispatch_config.ConfigError("only global configuration is supported")
+            destination = dispatch_config.save(body["config"])
             self._json(200, {"saved": str(destination)})
         except (KeyError, ValueError, OSError, UnicodeError, dispatch_config.ConfigError) as exc:
             self._json(400, {"error": str(exc)})
 
 
 def serve(project_root: str | Path | None = None, *, open_browser: bool = True) -> None:
+    """Serve global settings; project_root is a deprecated ignored argument."""
+    del project_root
     server = ThreadingHTTPServer(("127.0.0.1", 0), ControlHandler)
     server.token = secrets.token_urlsafe(24)
-    query = urllib.parse.urlencode({"token": server.token, "project": str(project_root or "")})
+    query = urllib.parse.urlencode({"token": server.token})
     url = f"http://127.0.0.1:{server.server_port}/?{query}"
     if open_browser:
         threading.Timer(0.2, lambda: webbrowser.open(url)).start()
@@ -186,8 +98,8 @@ def serve(project_root: str | Path | None = None, *, open_browser: bool = True) 
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Open the mb-dispatch configuration page")
-    parser.add_argument("--project-root", type=Path)
+    parser = argparse.ArgumentParser(description="Open the global mb-dispatch configuration page")
+    parser.add_argument("--project-root", type=Path, help="deprecated compatibility option; ignored")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args(argv)
     try:
