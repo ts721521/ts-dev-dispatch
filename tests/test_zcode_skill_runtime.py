@@ -403,7 +403,6 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
 
     def test_result_with_endpoint_metadata_is_rejected(self):
         secret_values = (
-            "https://must-not-leak.example/v1",
             "endpoint=https://must-not-leak.example",
             "apiKey=private-value",
             "token=private-value",
@@ -419,6 +418,18 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
                     }})
                 self.assertEqual(str(raised.exception), self.spawn.NATIVE_ERROR)
                 self.assertNotIn(secret, str(raised.exception))
+
+    def test_result_allows_ordinary_pr_and_test_urls(self):
+        result = {
+            "status": "complete",
+            "changed_files": ["safe.py"],
+            "verification": [
+                "PR: https://gitea.example/repo/pulls/42",
+                "report: https://ci.example/runs/7",
+            ],
+            "blockers": [],
+        }
+        self.assertEqual(self.spawn._result({"result": result}), result)
 
     def test_global_load_aligns_saved_routes_to_current_zcode_catalog(self):
         with tempfile.TemporaryDirectory() as raw:

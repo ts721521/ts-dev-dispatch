@@ -28,7 +28,7 @@ _SENSITIVE_RESULT_KEYS = {
     "headers", "authorization", "token", "credential", "credentials",
 }
 _SENSITIVE_RESULT_VALUE = re.compile(
-    r"https?://|(?:api[_-]?key|token|authorization|headers|base[_-]?url|endpoint)\s*[:=]",
+    r"(?:api[_-]?key|token|authorization|headers|base[_-]?url|endpoint)\s*[:=]",
     re.IGNORECASE,
 )
 class NativeDispatchError(RuntimeError):
