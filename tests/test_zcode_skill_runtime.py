@@ -503,10 +503,24 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
 
     def test_control_page_is_global_with_read_only_zcode_catalog(self):
         page = (SCRIPTS.parent / "assets" / "control.html").read_text(encoding="utf-8")
-        for element_id in ("reload", "save", "rolePrompts", "models", "routeWarning"):
+        for element_id in (
+            "reload", "save", "rolePrompts", "models", "routeWarning",
+            "aboutPlatform", "aboutSkill", "aboutScope", "aboutPath", "aboutRelated",
+            "currentMode",
+        ):
             self.assertIn(f'id="{element_id}"', page)
         self.assertIn("全局调度配置", page)
         self.assertIn("适用于所有项目", page)
+        self.assertIn("技能包", page)
+        self.assertIn("mb-dispatch（native）", page)
+        self.assertIn("mb-dispatch-any 是 Codex/.agents 通用调度技能", page)
+        self.assertIn("全局配置存储位置", page)
+        for label in (
+            "'A','按难度分配'", "'B','Flash 执行'", "'C','全员 Flash'",
+            "'D','纯 Flash（单模型）'",
+        ):
+            self.assertIn(label, page)
+        self.assertIn("'当前：'+active[0]+' · '+active[1]", page)
         self.assertIn("ZCode 模型库（只读）", page)
         self.assertIn("重新读取 ZCode 模型", page)
         self.assertIn("派单已阻断", page)
@@ -534,6 +548,15 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         self.assertEqual(response["status"], 200)
         self.assertEqual(response["payload"]["catalog_source"], "ZCode")
         self.assertEqual(response["payload"]["route_errors"], [])
+        self.assertEqual(response["payload"]["about"]["platform"], "ZCode")
+        self.assertEqual(response["payload"]["about"]["skill"], "mb-dispatch")
+        self.assertEqual(response["payload"]["about"]["variant"], "native")
+        self.assertEqual(response["payload"]["about"]["scope"], "全局唯一，适用于所有项目")
+        self.assertEqual(
+            Path(response["payload"]["about"]["config_path"]),
+            self.config.user_path(),
+        )
+        self.assertIn("Codex/.agents", response["payload"]["about"]["related_skill"])
         self.assertNotIn("project", response["payload"])
         load_config.assert_called_once_with()
 

@@ -20,10 +20,17 @@
     h2 { font-size:17px; }
     .subtitle,.hint,.meta { color:var(--muted); }
     .actions { display:flex; gap:8px; flex-wrap:wrap; }
-    .banner,.panel,.mode,.route { background:var(--card); border:1px solid var(--line); border-radius:13px; }
+    .identity,.banner,.panel,.mode,.route { background:var(--card); border:1px solid var(--line); border-radius:13px; }
+    .identity { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 20px; padding:16px; margin-bottom:12px; }
+    .identity-item { min-width:0; }
+    .identity-item strong,.identity-item span { display:block; }
+    .identity-item span { color:var(--muted); overflow-wrap:anywhere; }
+    .identity-note { grid-column:1/-1; padding-top:12px; border-top:1px solid var(--line); color:var(--muted); }
     .banner { display:flex; justify-content:space-between; gap:18px; padding:14px 16px; margin-bottom:24px; }
     .banner strong { display:block; }
     .badge { align-self:center; padding:4px 9px; border-radius:999px; background:var(--soft); color:var(--brand); white-space:nowrap; }
+    .banner-badges { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
+    .badge.current { background:var(--brand); color:#fff; font-weight:700; }
     .section-head { display:flex; justify-content:space-between; align-items:end; margin:22px 0 9px; gap:12px; }
     .modes { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
     .mode { text-align:left; padding:13px; }
@@ -52,7 +59,7 @@
     .toast { position:fixed; left:50%; bottom:22px; transform:translate(-50%,14px); opacity:0; pointer-events:none; background:#17212b; color:#fff; padding:9px 14px; border-radius:9px; transition:.18s; }
     .toast.show { opacity:1; transform:translate(-50%,0); }
     .toast.bad { background:#a52929; }
-    @media (max-width:760px) { .modes,.routes,.prompt-grid,.model-list { grid-template-columns:1fr; } header,.banner { align-items:flex-start; flex-direction:column; } .actions { width:100%; } .actions button { flex:1; } }
+    @media (max-width:760px) { .identity,.modes,.routes,.prompt-grid,.model-list { grid-template-columns:1fr; } .identity-note { grid-column:auto; } header,.banner { align-items:flex-start; flex-direction:column; } .banner-badges { justify-content:flex-start; } .actions { width:100%; } .actions button { flex:1; } }
   </style>
 </head>
 <body>
@@ -61,9 +68,16 @@
       <div><h1>全局调度配置</h1><p class="subtitle">适用于所有项目。这里只配置模式、角色模型顺序和角色提示词。</p></div>
       <div class="actions"><button id="reload">重新读取 ZCode 模型</button><button id="save" class="primary">保存全局配置</button></div>
     </header>
+    <section class="identity" aria-label="配置身份">
+      <div class="identity-item"><strong>平台</strong><span id="aboutPlatform">ZCode</span></div>
+      <div class="identity-item"><strong>技能包</strong><span id="aboutSkill">mb-dispatch（native）</span></div>
+      <div class="identity-item"><strong>配置范围</strong><span id="aboutScope">全局唯一，适用于所有项目</span></div>
+      <div class="identity-item"><strong>全局配置存储位置</strong><span id="aboutPath"></span></div>
+      <p id="aboutRelated" class="identity-note">mb-dispatch-any 是 Codex/.agents 通用调度技能，不是此 ZCode 配置页的运行包。</p>
+    </section>
     <section class="banner">
       <div><strong>配置范围：全局</strong><span class="meta">项目目录不会创建、读取或覆盖调度配置。</span></div>
-      <span id="source" class="badge"></span>
+      <div class="banner-badges"><span id="currentMode" class="badge current"></span><span id="source" class="badge"></span></div>
     </section>
     <div id="routeWarning" class="warning" role="alert"></div>
 
@@ -90,10 +104,10 @@
     const roles = ['coordinator','worker','complex','reviewer'];
     const roleNames = {coordinator:'协调',worker:'轻量任务',complex:'复杂任务',reviewer:'审查'};
     const modeMeta = {
-      tier:['按难度分配','快速任务优先 Flash，复杂任务和审查优先强模型'],
-      'flash-all':['执行全部 Flash','执行角色优先 Flash，协调和审查保持强模型'],
-      'flash-everything':['全部 Flash','所有角色都优先 Flash'],
-      'single-model':['单模型','所有角色使用同一个模型']
+      tier:['A','按难度分配','快速任务优先 Flash，复杂任务和审查优先强模型'],
+      'flash-all':['B','Flash 执行','执行角色优先 Flash，协调和审查保持强模型'],
+      'flash-everything':['C','全员 Flash','所有角色都优先 Flash'],
+      'single-model':['D','纯 Flash（单模型）','所有角色使用同一个模型']
     };
     const groupMeta = {
       tier:[['轻量任务',['worker']],['复杂任务',['complex']],['协调与审查',['coordinator','reviewer']]],
@@ -118,6 +132,12 @@
       const body=await response.json();
       if(!response.ok){ toast(body.error,true); return; }
       cfg=body.config;
+      const about=body.about||{};
+      el('aboutPlatform').textContent=about.platform||'ZCode';
+      el('aboutSkill').textContent=(about.skill||'mb-dispatch')+'（'+(about.variant||'native')+'）';
+      el('aboutScope').textContent=about.scope||'全局唯一，适用于所有项目';
+      el('aboutPath').textContent=about.config_path||'';
+      el('aboutRelated').textContent=about.related_skill||'mb-dispatch-any 是 Codex/.agents 通用调度技能，不是此 ZCode 配置页的运行包。';
       el('source').textContent=(body.source==='user'?'已保存全局配置':'尚未保存')+' · 模型来源 '+body.catalog_source;
       const stale=body.route_errors||[];
       el('routeWarning').textContent=stale.length?'以下已保存路线没有可用模型，派单已阻断。请逐项重新选择并保存：'+stale.join('、'):'';
@@ -128,7 +148,9 @@
     }
     function render(){ renderModes(); renderRoutes(); renderPrompts(); renderModels(); }
     function renderModes(){
-      el('modes').innerHTML=Object.entries(modeMeta).map(([id,meta])=>`<button class="mode ${id===cfg.active_mode?'active':''}" data-mode="${id}"><strong>${meta[0]}</strong><span>${meta[1]}</span></button>`).join('');
+      const active=modeMeta[cfg.active_mode];
+      el('currentMode').textContent='当前：'+active[0]+' · '+active[1];
+      el('modes').innerHTML=Object.entries(modeMeta).map(([id,meta])=>`<button class="mode ${id===cfg.active_mode?'active':''}" data-mode="${id}"><strong>${meta[0]} · ${meta[1]}</strong><span>${meta[2]}</span></button>`).join('');
     }
     function routeCard(group,index){
       const seq=sequence(group);
