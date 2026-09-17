@@ -150,8 +150,8 @@ Init 时确保工作区 `.gitignore` 含 `.cteam/`（已有则跳过）。默认
 }
 ```
 
-`phase`：`cteam-plan` \| `cteam-prd` \| `cteam-exec` \| `cteam-integrate` \| `cteam-verify` \| `cteam-fix` \| `done`  
-`status`：`running` \| `complete` \| `failed` \| `cancelled`  
+`phase`：`cteam-plan` \| `cteam-prd` \| `cteam-exec` \| `cteam-integrate` \| `cteam-verify` \| `cteam-fix` \| `done`
+`status`：`running` \| `complete` \| `failed` \| `cancelled`
 worker `status`：`pending` \| `running` \| `done` \| `failed` \| `skipped` \| `cancelled`
 
 终态：`status=complete|failed|cancelled` 且 `phase=done`（或保留最后阶段但 status 终态；**resume 仅当 `status=running`**）。
@@ -160,32 +160,32 @@ worker `status`：`pending` \| `running` \| `done` \| `failed` \| `skipped` \| `
 
 `complete` 前必须同时有：
 
-1. `verify.md` 且 `Gate: PASS`（CRITICAL/HIGH 清零）  
-2. `evidence/<stamp>.md`：命令+退出码、criteria 无 `pending`、审查链接、`authorized_actions` 核对  
+1. `verify.md` 且 `Gate: PASS`（CRITICAL/HIGH 清零）
+2. `evidence/<stamp>.md`：命令+退出码、criteria 无 `pending`、审查链接、`authorized_actions` 核对
 3. 无密钥原文（redact）；默认 evidence **不含** commit hash（除非已授权 `commit`）
 
 ## Lead workflow
 
 ### Fresh run
 
-1. **Parse** grammar → n/mode/workerType/task  
-2. **Init** — 写 state；gitignore `.cteam/`；TodoWrite（含未关闭 verify 项）  
-3. **Plan** — 文件级子任务 + ownership + parallel groups；handoff  
-4. **prd?** — 若需要  
-5. **Dry route** — 展示+写入；缺字段 stop  
-6. **Exec waves** — 每波并行 Task（prompts 自包含）；Collect → 更新 workers；失败分类（下表）  
-7. **Integrate?** — worktree 时合流（需授权）  
-8. **Verify** — **所有 mode**；优先 `multi-agent-review`；否则 prompts 三路；写 `verify.md`  
-9. **Fix?** — `phase=cteam-fix`，`fix_loop++`；累计 diff 不得超出 plan paths；回 verify  
+1. **Parse** grammar → n/mode/workerType/task
+2. **Init** — 写 state；gitignore `.cteam/`；TodoWrite（含未关闭 verify 项）
+3. **Plan** — 文件级子任务 + ownership + parallel groups；handoff
+4. **prd?** — 若需要
+5. **Dry route** — 展示+写入；缺字段 stop
+6. **Exec waves** — 每波并行 Task（prompts 自包含）；Collect → 更新 workers；失败分类（下表）
+7. **Integrate?** — worktree 时合流（需授权）
+8. **Verify** — **所有 mode**；优先 `multi-agent-review`；否则 prompts 三路；写 `verify.md`
+9. **Fix?** — `phase=cteam-fix`，`fix_loop++`；累计 diff 不得超出 plan paths；回 verify
 10. **Finish** — evidence + `phase=done`，`status=complete`；链 `[Name](agent-id)`
 
 ### Resume
 
 若 `state.json` 存在且 `active=true` 且 `status=running`：
 
-- **禁止**重写 Init/Plan/随机拆任务  
-- 读最新 handoff：优先 `handoffs/*-to-<phase>.md` 按 mtime  
-- 从当前 `phase` 续跑；exec 中只重派 `failed`/`pending`，`done` 跳过  
+- **禁止**重写 Init/Plan/随机拆任务
+- 读最新 handoff：优先 `handoffs/*-to-<phase>.md` 按 mtime
+- 从当前 `phase` 续跑；exec 中只重派 `failed`/`pending`，`done` 跳过
 - 禁止重写 Init/Plan/任务拆分；续跑中可更新 `workers`/`phase`/`dry_route.wave`；每次写盘 bump `updated_at`
 
 `status` 已是 `failed|cancelled|complete` → 不 resume，要求新任务或用户明确重开。
@@ -220,13 +220,13 @@ Cancel 后 **不得**把 in-flight 结果当完成物：`shared` 下对 cancel �
 
 ## Anti-patterns
 
-- 无视 parallel groups 一次并行全部  
-- worktree 未 integrate 就 verify/complete  
-- `cost` 跳过 `verify.md`  
-- dry_route 未写入就 Task  
-- worker prompt 依赖「见上文」  
-- 跳过 verify 宣称完成  
-- 本会话执行 `omc-teams` / tmux  
+- 无视 parallel groups 一次并行全部
+- worktree 未 integrate 就 verify/complete
+- `cost` 跳过 `verify.md`
+- dry_route 未写入就 Task
+- worker prompt 依赖「见上文」
+- 跳过 verify 宣称完成
+- 本会话执行 `omc-teams` / tmux
 
 ## Examples
 

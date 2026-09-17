@@ -100,8 +100,8 @@ Resume 选取：优先匹配 `*-to-<currentPhase>.md`，同前缀取最新 mtime
 
 ## Verify command policy
 
-允许：项目内 lint / typecheck / test / build（无部署副作用）。  
-禁止：外网任意脚本、破坏性删改、git 写、云部署、读 `.env*` / `*credential*` / `.ssh/` / 家目录密钥。  
+允许：项目内 lint / typecheck / test / build（无部署副作用）。
+禁止：外网任意脚本、破坏性删改、git 写、云部署、读 `.env*` / `*credential*` / `.ssh/` / 家目录密钥。
 不确定 → `needs-user-approval`，未批准不得跑。
 
 ## Secrets

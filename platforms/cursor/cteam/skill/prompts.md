@@ -124,8 +124,8 @@ Same as Executor; title `FIX: <defect>`; paste **structured** failing items from
 
 ### Fallback — 三路并行（balance/quality）
 
-1. Correctness — `Code Reviewer`  
-2. Security — `Security Engineer`（auth/crypto/upload/network **必开**；其它建议开）  
+1. Correctness — `Code Reviewer`
+2. Security — `Security Engineer`（auth/crypto/upload/network **必开**；其它建议开）
 3. Maintainability + tests — `Code Reviewer`
 
 #### Correctness
