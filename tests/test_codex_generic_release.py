@@ -21,6 +21,14 @@ deploy = load("codex_generic_deploy", ROOT / "tools/codex_generic_deploy.py")
 
 
 class CodexGenericReleaseTests(unittest.TestCase):
+    def test_catalog_binds_published_generic_release(self):
+        catalog = json.loads((ROOT / "platforms/codex/catalog.json").read_text(encoding="utf-8"))
+        release_path = ROOT / catalog["published_release"]
+        release = json.loads(release_path.read_text(encoding="utf-8"))
+        self.assertEqual(catalog["version"], release["version"])
+        self.assertEqual(catalog["generic_release"]["tree_sha256"], release["tree_sha256"])
+        self.assertEqual(catalog["generic_release"]["archive_sha256"], release["archive_sha256"])
+
     def test_d_mode_uses_one_flash_model_for_workers_and_reviewers(self):
         scripts = ROOT / "platforms/codex/mb-dispatch-any/source/pkg/mb-dispatch/scripts"
         sys.path.insert(0, str(scripts))
@@ -46,8 +54,8 @@ class CodexGenericReleaseTests(unittest.TestCase):
             temporary = Path(raw)
             first = temporary / "first.zip"
             second = temporary / "second.zip"
-            one = builder.build(ROOT, first, version="0.1.0-dev.1", source_commit=commit)
-            two = builder.build(ROOT, second, version="0.1.0-dev.1", source_commit=commit)
+            one = builder.build(ROOT, first, version="0.1.0-dev.2", source_commit=commit)
+            two = builder.build(ROOT, second, version="0.1.0-dev.2", source_commit=commit)
             self.assertEqual(first.read_bytes(), second.read_bytes())
             self.assertEqual(one["sha256"], two["sha256"])
 
@@ -57,16 +65,16 @@ class CodexGenericReleaseTests(unittest.TestCase):
             (legacy / "SKILL.md").write_text("legacy router", encoding="utf-8")
             (legacy / "pkg/mb-dispatch/SKILL.md").write_text("legacy payload", encoding="utf-8")
             result = deploy.install(first, str(one["sha256"]), codex_root)
-            self.assertEqual(result["version"], "0.1.0-dev.1")
+            self.assertEqual(result["version"], "0.1.0-dev.2")
             self.assertTrue((codex_root / "skills/mb-dispatch-any/RELEASE.json").is_file())
-            self.assertTrue((codex_root / "skill-releases/mb-dispatch-any/0.1.0-dev.1").is_dir())
+            self.assertTrue((codex_root / "skill-releases/mb-dispatch-any/0.1.0-dev.2").is_dir())
             self.assertTrue((codex_root / "skills/.mb-dispatch-any.backup/SKILL.md").is_file())
 
     def test_manifest_identifies_codex_generic_release(self):
         with tempfile.TemporaryDirectory() as raw:
             archive = Path(raw) / "release.zip"
             result = builder.build(
-                ROOT, archive, version="0.1.0-dev.1", source_commit="b" * 40
+                ROOT, archive, version="0.1.0-dev.2", source_commit="b" * 40
             )
             manifest, _ = builder.packaging.audit_zip(
                 archive.read_bytes(), hashlib.sha256(archive.read_bytes()).hexdigest()
