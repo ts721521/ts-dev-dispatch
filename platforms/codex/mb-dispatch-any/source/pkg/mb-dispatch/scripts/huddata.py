@@ -611,6 +611,8 @@ def provider_roster() -> list[dict]:
     """v2 config provider 段全名单（=模型设置同款，9 家；mtime 缓存）。
     每项 {key 原键, canon 规范键, has_key, base_url}——无 key 的 zai 系也列出（显示
     「未配置」而非隐藏，补充卡硬性要求）。"""
+    if quota_state.CODEX_BACKEND:
+        return []
     global _ROSTER_CACHE
     try:
         m = V2_CONFIG.stat().st_mtime
@@ -686,6 +688,8 @@ def scan_usage_log() -> dict:
     """最近 USAGE_MAX_FILES 份 v2 日志的 billing/balance 增量扫描（5min TTL）。
     增量：最末文件按 offset 续读；旧文件只全量扫一次（done 集）；日滚（文件名列表
     变化）整体重置。返回 {provider 规范键: {show_name: balance dict}}。"""
+    if quota_state.CODEX_BACKEND:
+        return {}
     now = time.time()
     c = _USAGE_CACHE
     if c["files"] is not None and now - c["ts"] < USAGE_TTL:
@@ -719,6 +723,8 @@ def scan_usage_log() -> dict:
 def plan_entitlement_status() -> dict:
     """coding-plan-cache entryStatus.items → {规范键: available|not_entitled|<reason>}
     （客户端 entitlement 状态，mtime 缓存；cache 无记录的键=无 entitlement 概念）。"""
+    if quota_state.CODEX_BACKEND:
+        return {}
     global _ENT_CACHE
     try:
         m = V2_PLAN_CACHE.stat().st_mtime
@@ -764,7 +770,7 @@ def quota_page_data() -> list[dict]:
         if t:
             k = quota_state.canon(v.get("provider", ""))
             runs_used[k] = runs_used.get(k, 0) + t
-    v2cfg = quota_state.load_v2_config()
+    v2cfg = {} if quota_state.CODEX_BACKEND else quota_state.load_v2_config()
     out = []
     for ck in quota_page_pools():
         ent = quota_state.entry(qst, ck)

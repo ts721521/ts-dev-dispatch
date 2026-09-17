@@ -20,8 +20,7 @@ import os
 import time
 from pathlib import Path
 
-WORKERS_ROOT = Path(r"C:\Github\mb-workers")
-MODE_FILE = WORKERS_ROOT / "_dispatch" / "dispatch-mode.json"
+MODE_FILE = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "dispatch-mode.json"
 MODES = ("tier", "flash-all", "flash-everything", "single-model")
 DEFAULT_MODE = "tier"
 NOTE_MAX = 40  # 横幅 note 截断长（防长 note 撑破 gate 行）
@@ -61,6 +60,7 @@ def set_mode(mode: str, note: str = "", path: Path | None = None,
     if cur["mode"] != mode:
         cfg["since"] = ts
         cfg["history"].append({"mode": mode, "since": ts, "note": cfg["note"]})
+    p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, p)

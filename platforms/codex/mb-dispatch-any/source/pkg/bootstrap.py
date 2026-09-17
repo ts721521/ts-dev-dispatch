@@ -119,54 +119,19 @@ def read_remote(repo_dir: Path) -> dict:
 
 
 def cmd_inspect(args) -> int:
-    rep: dict = {}
-    v = sys.version_info
-    rep["python"] = {"version": f"{v.major}.{v.minor}.{v.micro}", "ok": v >= (3, 10)}
-    rep["git"] = {"found": run(["git", "--version"]).returncode == 0}
-    rep["node"] = {"found": run(["node", "--version"]).returncode == 0}
-    rep["zcode_cjs"] = find_zcode_cjs()
-    v2 = Path.home() / ".zcode" / "v2" / "config.json"
-    rep["v2_config"] = {"path": str(v2), "exists": v2.is_file(),
-                        "provider_keys": read_provider_keys(v2) if v2.is_file() else []}
-    rep["repo_remote"] = read_remote(Path(args.repo_dir)) if args.repo_dir else {}
-    rep["workers_root_default"] = r"C:\Github\mb-workers"
-    warns = []
-    if not rep["python"]["ok"]:
-        warns.append("Python <3.10——需先升级")
-    if not rep["git"]["found"]:
-        warns.append("git 未安装/不在 PATH")
-    if not rep["node"]["found"]:
-        warns.append("node 未安装/不在 PATH（spawn 派单必需）")
-    if not rep["zcode_cjs"]["found"]:
-        warns.append("未找到 zcode.cjs——请用户在 ZCode 安装目录搜 zcode.cjs")
-    if rep["v2_config"]["exists"] and not rep["v2_config"]["provider_keys"]:
-        warns.append("v2 config provider 段未解析出池键——ZCode 里先配好模型供应商")
-    if not rep["v2_config"]["exists"]:
-        warns.append("未找到 ~/.zcode/v2/config.json——ZCode 装好并配过供应商后再来")
-    rep["warnings"] = warns
-
-    if args.json:
-        print(json.dumps(rep, ensure_ascii=False, indent=2))
-    else:
-        print("== 环境探测 ==")
-        print(f"  python      : {rep['python']['version']} {'OK' if rep['python']['ok'] else '✗ <3.10'}")
-        print(f"  git         : {'OK' if rep['git']['found'] else '✗ 缺失'}")
-        print(f"  node        : {'OK' if rep['node']['found'] else '✗ 缺失'}")
-        z = rep["zcode_cjs"]
-        print(f"  zcode.cjs   : {z['path'] if z['found'] else '✗ 未找到'}")
-        c = rep["v2_config"]
-        print(f"  v2 config   : {c['path']} {'OK' if c['exists'] else '✗ 不存在'}")
-        if c["provider_keys"]:
-            print(f"  供应商池键  : {', '.join(c['provider_keys'])}")
-        if rep["repo_remote"].get("url"):
-            rr = rep["repo_remote"]
-            print(f"  已有仓库远端: {rr['url']} → {rr['user']}/{rr['repo']} @ {rr['host']}")
-        for w in warns:
-            print(f"  [warn] {w}")
+    report = {
+        "platform": "codex",
+        "python": sys.version.split()[0],
+        "git": shutil.which("git"),
+        "codex": shutil.which("codex"),
+        "models_config": str(Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "dispatch.json"),
+        "workers_root_default": str(Path.home() / "mcw"),
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 
 
-# ---------- validate：配置校验（结构化 errs/warns，杜绝前缀白名单漂移） ----------
+# ---------- validate ----------
 def validate_site(site: dict, env: dict | None = None) -> tuple[list[str], list[str]]:
     """→ (硬错 errs, 软警 warns)。硬错阻断 deploy；软警仅提示。"""
     errs: list[str] = []
@@ -178,7 +143,13 @@ def validate_site(site: dict, env: dict | None = None) -> tuple[list[str], list[
             errs.append(f"缺必填字段: {k}")
 
     # 必填集随执行后端：zcode 才需要 ZCode 安装与 GLM 池；claude/manual 不依赖
-    _agent_cli = str(site.get("agent_cli") or "zcode").strip().lower()
+    _agent_cli = str(site.get("agent_cli") or "codex").strip().lower()
+    if _agent_cli != "codex":
+        errs.append("Codex 包仅支持 agent_cli=codex")
+        return errs, warns
+    if any(site.get(k) for k in ("zcode_cjs", "zcode_v2_config", "pools", "pools_flash", "model_flash", "model_strong")):
+        errs.append("Codex 项目配置不接受 ZCode/provider/model 字段；模型统一在 Codex dispatch.json 设置")
+        return errs, warns
     _required = ["gitea_base", "gitea_user", "repo_name"]
     if _agent_cli == "zcode":
         _required += ["zcode_cjs", "zcode_v2_config", "pools"]
@@ -206,8 +177,10 @@ def validate_site(site: dict, env: dict | None = None) -> tuple[list[str], list[
         errs.append(f"project_label 含引号/分号/括号/换行等非法字符: {v!r}")
 
     # --- 执行后端（zcode=GLM 池+node zcode.cjs；claude=Claude Code/Cowork 无头；manual=人工/Cowork 亲自）---
-    if _agent_cli not in ("zcode", "claude", "manual"):
+    if _agent_cli not in ("codex", "zcode", "claude", "manual"):
         errs.append(f"agent_cli 只能是 zcode | claude | manual: {_agent_cli!r}")
+    elif _agent_cli == "codex" and shutil.which("codex") is None:
+        warns.append("codex 命令不在 PATH；派单前需要可用的 Codex CLI")
     elif _agent_cli == "claude" and shutil.which("claude") is None:
         warns.append("agent_cli=claude 但 claude 命令不在 PATH——部署可继续，派单前需装好 Claude Code CLI 并登录")
 

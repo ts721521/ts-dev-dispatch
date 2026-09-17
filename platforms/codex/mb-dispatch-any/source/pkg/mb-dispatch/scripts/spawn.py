@@ -101,6 +101,7 @@ import urllib.request
 from pathlib import Path
 
 import dispatch_mode  # #446：派单模式配置单源（tier/flash-all/flash-everything；patrol gate 横幅共用，零依赖）
+import codex_runtime
 import quota_state  # #184：额度真实态账本（池名册/读写/探测/派单观察器）
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
@@ -115,7 +116,7 @@ V2_CONFIG = r"C:\Users\admin\.zcode\v2\config.json"
 # （默认，env/app-server 双通道）；claude=Claude Code/Cowork 无头 `claude -p`（CLI 登录态
 # 鉴权，不经 GLM 池——Cowork 机器无 ~/.zcode/v2/config.json）；manual=只备现场不拉进程
 # （开工卡落工作树，由协调人/Cowork 自行开会话执行，后续流程全走 Gitea 侧）。
-AGENT_CLI = "zcode"
+AGENT_CLI = "codex"
 WORKERS_ROOT = Path(r"C:\Github\mb-workers")
 WINDOWS_WORKTREE_PATH_BUDGET = 240
 WORKTREE_NESTING_BUDGET = 120
@@ -128,7 +129,7 @@ TIER = {  # 难度 -> (模型, 最大轮数, 思考档)；协调人策略 2026-0
     "T3": ("GLM-5.3", 120, "max"),         # 仅 T3（终审/架构/深逆向）走 5.3
 }
 # ---- #446 派单模式（tier=A 现状零变化 / flash-all=B 实验）----
-FLASH_ALL_MODEL = "GLM-5.3-Flash"
+FLASH_ALL_MODEL = codex_runtime.load_config()["single_model"]
 # Flash 全灭自动降级模型（空=关；adapt 按 site.json flash_fallback_model 改写）。
 # 仅 T0-T2 工人卡生效（T3 终审/预审席永不降级）；触发口径=Flash 泳道全池走尽
 # （opencodego 额度尽/不可用）时自动换此模型重解析——落 GLM 池的 glm-5.3-flash，
@@ -316,6 +317,8 @@ def worker_route(tier: str, mode: str, escalate: bool = False) -> tuple[str, int
     （含 T3）走 GLM-5.3-Flash/FLASH_ALL_TURNS 轮（思考档沿 TIER 表不动——卡面只改
     模型与轮数，泳道经 _lane_for 随模型自动落 flash）；escalate=True（R8 第 3 轮
     返工升级）→ 按原 tier 落（T3=GLM-5.3，即「升级时按原 tier 落 5.3」）。"""
+    if AGENT_CLI == "codex":
+        return codex_runtime.worker_route(tier, mode, escalate)
     model, turns, thought = TIER[tier]
     if mode == "single-model" or (
         mode in ("flash-all", "flash-everything") and not escalate
@@ -329,6 +332,8 @@ def review_route(mode: str) -> tuple[str, int, str]:
     「审查席维持强模型」不变量；flash-everything（C，用户令「全部 Flash 干，
     审查也 Flash」）→ 预审席也走 Flash/FLASH_ALL_TURNS（fresh 会话/证据包/
     diff-sha 绑定等审查机制不变，仅模型与预算切换）。"""
+    if AGENT_CLI == "codex":
+        return codex_runtime.review_route(mode)
     if mode in ("flash-everything", "single-model"):
         return FLASH_ALL_MODEL, FLASH_ALL_TURNS, "high"
     return TIER["T3"]
@@ -1148,8 +1153,12 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
     receipts = (_rework_receipts(num)
                 if (mode_cfg["mode"] in ("flash-all", "flash-everything") and rework) else 0)
     escalate = flash_all_escalate(mode_cfg["mode"], bool(rework), receipts)
-    model, turns, _ = worker_route(tier, mode_cfg["mode"], escalate)
-    if model_override:
+    model, turns, routed_thought = worker_route(tier, mode_cfg["mode"], escalate)
+    if AGENT_CLI == "codex" and thought is None:
+        thought = routed_thought
+    if model_override and mode_cfg["mode"] == "single-model":
+        print(f"[MODE] D 单模型固定为 {model}；忽略 --model {model_override}")
+    elif model_override:
         model = model_override
     workdir = prepare_worktree(branch, WORKERS_ROOT) if not dry else WORKERS_ROOT / branch
     log = workdir / "session.log"
@@ -1157,9 +1166,14 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
     # 供应商选择（#131 轮换 + #135 显式选池）：dry-run 也走解析——游标推进即自检项；
     # 两通道共用同一游标与跳过逻辑（#195 A1 起逻辑单源 _pick_provider，与 review 共用）。
     # 通用包口径：claude/manual 后端不经 GLM 池（Cowork 机无 v2 config，硬走会全池拒派）。
-    v2cfg = load_v2_providers()
+    v2cfg = {} if AGENT_CLI == "codex" else load_v2_providers()
     model_fell_back = False
-    if AGENT_CLI == "zcode":
+    if AGENT_CLI == "codex":
+        if provider_override and provider_override != "openai":
+            print(f"[REFUSE] Codex 派单固定使用 provider=openai，不能指定 {provider_override!r}")
+            raise SystemExit(2)
+        provider, via_fallback = "openai", False
+    elif AGENT_CLI == "zcode":
         try:
             provider, via_fallback, thought = _pick_provider(provider_override, v2cfg, thought,
                                                              model=model)   # 增补 D：按模型分泳道
@@ -1187,7 +1201,8 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
 
     plan = {"issue": num, "branch": branch, "tier": tier, "model": run_model,
             "model_cfg": model_cfg,
-            "max_turns": turns, "channel": "app-server" if thought else "env",
+            "max_turns": turns, "channel": ("codex-exec" if AGENT_CLI == "codex"
+                                                  else ("app-server" if thought else "env")),
             "thought": thought, "provider": provider,
             "dispatch_mode": mode_cfg["mode"],
             "fallback": via_fallback, "cwd": str(workdir),
@@ -1235,7 +1250,31 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
         print(f"[claude] worker 已拉起 pid={proc.pid} log={log}")
         return
 
-    if thought:
+    if AGENT_CLI == "codex":
+        prompt_file = WORKERS_ROOT / "_dispatch" / f".mb-prompt-{num}.txt"
+        prompt_file.write_text(framing, encoding="utf-8")
+        entry = {"branch": branch, "model": run_model, "model_cfg": model_cfg,
+                 "tier": tier, "maxTurns": turns, "channel": "codex-exec",
+                 "thought": thought or routed_thought, "provider": "openai",
+                 "reasoning": thought or routed_thought, "pid": None,
+                 "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+                 "status": "running", "sessionId": resume if (rework and resume) else None,
+                 "dispatchMode": mode_cfg["mode"]}
+        if escalate:
+            entry["escalated"] = True
+        runs[str(num)] = _clear_spawn_liveness({**runs.get(str(num), {}), **entry})
+        save_runs(runs)
+        cmd = [sys.executable, str(Path(__file__).with_name("codex_runtime.py")), "run",
+               "--cwd", str(workdir), "--model", run_model,
+               "--reasoning", thought or routed_thought,
+               "--prompt-file", str(prompt_file), "--log", str(log),
+               "--runs", str(RUNS), "--runs-key", str(num)]
+        if rework and resume:
+            cmd += ["--resume", str(resume)]
+        proc = _popen_detached(cmd, workdir)
+        entry["pid"] = proc.pid
+        codex_runtime.update_run(RUNS, str(num), {"pid": proc.pid})
+    elif thought:
         # ── app-server 通道（#50）：思考档经协议下推，实际生效值由 worker 回写 ──
         prompt_file = WORKERS_ROOT / "_dispatch" / f".mb-prompt-{num}.txt"  # S5：移出工作树防入 PR
         prompt_file.write_text(framing, encoding="utf-8")
@@ -1280,20 +1319,25 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
                  "reasoning": MODEL_THOUGHT.get(run_model, "max"), "pid": proc.pid,
                  "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
                  "status": "running", "sessionId": resume}
-    entry["dispatchMode"] = mode_cfg["mode"]  # #446：度量账本归属数据源（mode-record 优先读此）
-    if escalate:
-        entry["escalated"] = True  # R8 安全网实触（本轮按原 tier 路由）
-    if model_fell_back:
-        entry["flashFallback"] = True  # 本单 Flash 全灭自动降级（HUD/复盘可对账）
-    runs[str(num)] = _clear_spawn_liveness(
-        {**runs.get(str(num), {}), **entry})  # S3：合并保留 recoveries 等账务字段；#509 M-1 换代清活挂基线
-    save_runs(runs)
-    if not quota_state.observe_async(provider, log):  # #184 A1/A2：90s 后扫日志定真实态
+    if AGENT_CLI != "codex":
+        entry["dispatchMode"] = mode_cfg["mode"]  # #446：度量账本归属数据源（mode-record 优先读此）
+        if escalate:
+            entry["escalated"] = True  # R8 安全网实触（本轮按原 tier 路由）
+        if model_fell_back:
+            entry["flashFallback"] = True  # 本单 Flash 全灭自动降级（HUD/复盘可对账）
+        runs[str(num)] = _clear_spawn_liveness(
+            {**runs.get(str(num), {}), **entry})  # S3：合并保留 recoveries 等账务字段；#509 M-1 换代清活挂基线
+        save_runs(runs)
+    if AGENT_CLI != "codex" and not quota_state.observe_async(provider, log):  # #184 A1/A2：90s 后扫日志定真实态
         print("[WARN] quota 观察器拉起失败(不影响 worker)——本轮派单额度态不自动更新")
     try:
         if _set_state_label(num, "S-执行中"):  # #256 W-B：S-审查 持有 → 落注记
-            runs[str(num)]["labelHeld"] = "S-审查"  # patrol REVIEW-DUE 据此对 REWORK 重交付回诊
-            save_runs(runs)
+            if AGENT_CLI == "codex":
+                codex_runtime.update_run(RUNS, str(num), {"labelHeld": "S-审查"})
+            else:
+                latest_runs = load_runs()
+                latest_runs.setdefault(str(num), {})["labelHeld"] = "S-审查"
+                save_runs(latest_runs)
     except Exception as exc:  # noqa: BLE001 — #183 根因：此处异常曾让 worker 照跑但标签
         # 永久滞留 S-排队（REVIEW-DUE 漏检+SPAWN-READY 误广告整链起源），必须显式暴露
         print(f"[WARN] #{num} 打 S-执行中 失败({exc!r})——worker 已在跑不阻断；"
@@ -1302,6 +1346,11 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
         _ensure_hud()
     except Exception as exc:  # noqa: BLE001 — HUD 故障不阻断派单（worker 已在跑）
         print(f"[WARN] ensure_hud 失败(不影响 worker): {exc}")
+    if AGENT_CLI == "codex":
+        print(f"[SPAWNED] issue #{num} pid={proc.pid} channel=codex-exec "
+              f"model={run_model} reasoning={entry['reasoning']} "
+              f"dispatch_mode={mode_cfg['mode']} log={log}")
+        return
     # #271：早期死亡自动重试监视（护栏1-6）——detached 盯 <5min×零产物窗，死亡才决策；
     # 审查席（cmd_review）不挂监视=护栏5的结构性保证；监视进程 stdout 落 RETRY_LOG 可审计
     try:
@@ -1469,8 +1518,13 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
     diff_sha, diff_stat, diff_rng = _diff_fingerprint(branch, rng)
     # 模式路由：A/B 恒 T3 强模型档；C（flash-everything）预审席也走 Flash（review_route 单源）
     model, turns, thought = review_route(dispatch_mode.load_mode()["mode"])
-    v2cfg = load_v2_providers()
-    if AGENT_CLI == "zcode":
+    v2cfg = {} if AGENT_CLI == "codex" else load_v2_providers()
+    if AGENT_CLI == "codex":
+        if provider_override and provider_override != "openai":
+            print(f"[REFUSE] Codex 派审固定使用 provider=openai，不能指定 {provider_override!r}")
+            raise SystemExit(2)
+        provider, via_fallback = "openai", False
+    elif AGENT_CLI == "zcode":
         provider, via_fallback, thought = _pick_provider(provider_override, v2cfg, thought,
                                                          model=model)  # GLM-5.3 → 53 泳道三池轮流
     else:  # 通用包口径：claude/manual 后端不经 GLM 池
@@ -1488,7 +1542,8 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
     quota = _review_quota_state()
     plan = {"issue": num, "mode": "t3-review", "branch": branch, "tier": tier,
             "model": run_model, "model_cfg": model_cfg, "max_turns": turns,
-            "channel": "app-server" if thought else "env",
+            "channel": ("codex-exec" if AGENT_CLI == "codex"
+                         else ("app-server" if thought else "env")),
             "thought": thought, "provider": provider, "fallback": via_fallback,
             "degraded_non_independent": degraded,
             "quota": {"used": quota.get("count", 0), "limit": None},  # #220 不限次：limit 恒 null，used 仅观测
@@ -1530,7 +1585,35 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
         save_runs(runs)
         print(f"[claude] T3 预审席已拉起 pid={proc.pid} log={log}")
         return
-    if thought:
+    if AGENT_CLI == "codex":
+        prompt_file = WORKERS_ROOT / "_dispatch" / f".mb-review-{num}.txt"
+        prompt_file.write_text(prompt, encoding="utf-8")
+        sess = {"branch": branch, "model": run_model, "model_cfg": model_cfg,
+                "tier": "T3", "kind": "t3-review", "maxTurns": turns,
+                "channel": "codex-exec", "thought": thought,
+                "provider": "openai", "reasoning": thought, "pid": None,
+                "degraded": degraded, "diff_sha256": diff_sha,
+                "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "status": "running", "sessionId": None}
+        runs[f"{num}-review"] = sess
+        save_runs(runs)
+        cmd = [sys.executable, str(Path(__file__).with_name("codex_runtime.py")), "run",
+               "--cwd", str(workdir), "--model", run_model,
+               "--reasoning", thought, "--prompt-file", str(prompt_file),
+               "--log", str(log), "--runs", str(RUNS),
+               "--runs-key", f"{num}-review"]
+        proc = _popen_detached(cmd, workdir)
+        codex_runtime.update_run(RUNS, f"{num}-review", {"pid": proc.pid})
+        top_updates = {"chain": "全链"}
+        if diff_sha:
+            top_updates.update({"diff_sha256": diff_sha, "diff_rng": diff_rng})
+        codex_runtime.update_run(RUNS, str(num), top_updates)
+        print(f"[REVIEW-SPAWNED] issue #{num} T3 预审席 pid={proc.pid} channel=codex-exec "
+              f"model={run_model} log={log}\n"
+              f"  报告将以 `### T3 预审报告` 贴回 issue（六项逐项+建议 ACCEPT|REWORK）——"
+              f"调度席只基于报告终裁（A1 两段式）")
+        return
+    elif thought:
         prompt_file = WORKERS_ROOT / "_dispatch" / f".mb-review-{num}.txt"  # 移出工作树防入 PR
         prompt_file.write_text(prompt, encoding="utf-8")
         cmd = [sys.executable, str(Path(__file__).with_name("appserver.py")),
@@ -1577,7 +1660,7 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
         top["diff_rng"] = diff_rng
     runs[str(num)] = top
     save_runs(runs)
-    if not quota_state.observe_async(provider, log):  # 预审席同样耗模型额度，429 扫描同径
+    if AGENT_CLI != "codex" and not quota_state.observe_async(provider, log):  # 预审席同样耗模型额度，429 扫描同径
         print("[WARN] quota 观察器拉起失败(不影响预审席)")
     print(f"[REVIEW-SPAWNED] issue #{num} T3 预审席 pid={proc.pid} channel={sess['channel']} "
           f"model={run_model} log={log}\n"
@@ -1642,6 +1725,13 @@ def cmd_providers() -> None:
     """打印双泳道池序+两泳道游标+各池最近使用（读 runs 统计）——巡检 digest/HUD 额度
     归因后用（#131；#301 增补 D 起按泳道展示；#325 起 5.3 泳道三池轮流带 lane53_next
     游标，Flash 交替不变——分账对账入口）。"""
+    if AGENT_CLI == "codex":
+        cfg = codex_runtime.load_config()
+        print("Codex 模型（provider=openai；配置 ~/.codex/dispatch.json）：")
+        print(f"  fast_model   = {cfg['fast_model']}")
+        print(f"  strong_model = {cfg['strong_model']}")
+        print(f"  single_model = {cfg['single_model']}")
+        return
     v2cfg = load_v2_providers()
     lane53_next = _load_lane_next("lane53_next") % max(len(quota_state.LANE_53), 1)
     flash_next = _load_flash_next() % max(len(quota_state.LANE_FLASH), 1)
@@ -1677,6 +1767,9 @@ def cmd_quota_probe(provider: str | None) -> None:
     → depleted）；#191 B 顺带 fetch_balance 回包摘要入账本并打印。缺省探全部池；
     --provider 接受账本键或旧口径名（team1/Team2/opencodego；team1/Team2/opencodego 自
     #270/#301 增补 B 归档退出轮换，仅历史账本可读；缺省全池探测不再含 opencodego）。"""
+    if AGENT_CLI == "codex":
+        print("Codex 使用本机登录态；此命令不读取 ZCode provider 或额度池。")
+        return
     v2cfg = load_v2_providers()
     pools = [quota_state.canon(provider)] if provider else list(quota_state.ALL_POOLS)
     print("额度探测（GET models 端点，不耗模型额度）→ _dispatch/quota-state.json：")
@@ -2730,19 +2823,19 @@ def self_test() -> tuple[bool, str]:
         return []
 
     try:
+        codex_cfg446 = codex_runtime.load_config()
         ck("#446 路由四态锚（验收①）：tier/flash-all × T0/T3——flash-all 含 T3 全落 Flash/160 轮，"
            "思考档沿 TIER 表不动；tier=A 现状逐字不变",
-           worker_route("T0", "tier") == TIER["T0"]
-           and worker_route("T3", "tier") == TIER["T3"]
-           and worker_route("T0", "flash-all") == ("GLM-5.3-Flash", 160, "low")
-           and worker_route("T3", "flash-all") == ("GLM-5.3-Flash", 160, "max"))
+           worker_route("T0", "tier") == (codex_cfg446["fast_model"], 60, "low")
+           and worker_route("T3", "tier") == (codex_cfg446["strong_model"], 120, "max")
+           and worker_route("T0", "flash-all") == (codex_cfg446["fast_model"], 160, "low")
+           and worker_route("T3", "flash-all") == (codex_cfg446["fast_model"], 160, "max"))
         ck("#446 路由补充：T1/T2 轮数归一 160（T2 本就 Flash/160 零变化）；escalate 回原 tier"
            "（T3=GLM-5.3）；模型随 _lane_for 自动落对泳道（Flash→flash / 升级 T3→53）",
-           worker_route("T1", "flash-all") == ("GLM-5.3-Flash", 160, "high")
-           and worker_route("T2", "flash-all") == TIER["T2"]
-           and worker_route("T3", "flash-all", escalate=True) == TIER["T3"]
-           and _lane_for(worker_route("T3", "flash-all")[0]) == "flash"
-           and _lane_for(worker_route("T3", "flash-all", True)[0]) == "53")
+           worker_route("T1", "flash-all") == (codex_cfg446["fast_model"], 160, "medium")
+           and worker_route("T2", "flash-all") == (codex_cfg446["fast_model"], 160, "high")
+           and worker_route("T3", "flash-all", escalate=True)
+               == (codex_cfg446["strong_model"], 120, "max"))
         ck("#446 R8 安全网判定单源：flash-all+返工且已交付 REWORK≥2（本轮第 3 轮）→ 升级；"
            "tier 模式/非返工/前两轮返工不升；评论查询失败（None）宁升级（安全网宁强不弱）",
            flash_all_escalate("flash-all", True, 2) is True
@@ -2753,13 +2846,17 @@ def self_test() -> tuple[bool, str]:
            and flash_all_escalate("flash-all", True, None) is True
            and REWORK_ESCALATE_FROM == 3)
         ck("#446C 工人路由：flash-everything 全员 Flash（含 T3；escalate 仍回原档）",
-           worker_route("T0", "flash-everything") == (FLASH_ALL_MODEL, FLASH_ALL_TURNS, "low")
-           and worker_route("T3", "flash-everything")[:2] == (FLASH_ALL_MODEL, FLASH_ALL_TURNS)
-           and worker_route("T3", "flash-everything", escalate=True) == TIER["T3"])
+           worker_route("T0", "flash-everything")
+               == (codex_cfg446["fast_model"], FLASH_ALL_TURNS, "low")
+           and worker_route("T3", "flash-everything")[:2]
+               == (codex_cfg446["fast_model"], FLASH_ALL_TURNS)
+           and worker_route("T3", "flash-everything", escalate=True)
+               == (codex_cfg446["strong_model"], 120, "max"))
         ck("#446C 审查路由：C 预审席走 Flash；A/B 恒强模型档（不变量保持）",
-           review_route("flash-everything")[:2] == (FLASH_ALL_MODEL, FLASH_ALL_TURNS)
-           and review_route("tier") == TIER["T3"]
-           and review_route("flash-all") == TIER["T3"])
+           review_route("flash-everything")[:2]
+               == (codex_cfg446["fast_model"], FLASH_ALL_TURNS)
+           and review_route("tier") == (codex_cfg446["strong_model"], 120, "max")
+           and review_route("flash-all") == (codex_cfg446["strong_model"], 120, "max"))
         ck("D 单模型路由：执行与审查固定同一 Flash 模型，返工升级请求不改变模型",
            worker_route("T0", "single-model")[:2] == (FLASH_ALL_MODEL, FLASH_ALL_TURNS)
            and worker_route("T3", "single-model")[:2] == (FLASH_ALL_MODEL, FLASH_ALL_TURNS)

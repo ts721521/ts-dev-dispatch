@@ -1,0 +1,67 @@
+"""Codex project generation must work without any ZCode installation/configuration."""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SOURCE = Path(__file__).resolve().parents[1] / "platforms/codex/mb-dispatch-any/source"
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class CodexProjectTests(unittest.TestCase):
+    def test_generate_project_without_provider_config(self):
+        init = load("codex_init_test", SOURCE / "anyinit.py")
+        sys.path.insert(0, str(SOURCE / "pkg"))
+        import bootstrap
+        try:
+            with tempfile.TemporaryDirectory() as raw:
+                temp = Path(raw)
+                # Keep the generated Windows root inside the existing 240-character budget.
+                repo = temp / "r"
+                repo.mkdir()
+                subprocess.run(["git", "init", "-q", str(repo)], check=True)
+                subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                                "https://example.invalid/team/demo.git"], check=True)
+                (repo / ".mb-dispatch.json").write_text(
+                    '{"model_flash":"deepseek-flash","pools":["zcode-pool"]}', encoding="utf-8"
+                )
+                with patch.object(init, "WORKERS_HOME", temp / "w"), \
+                     patch.object(init, "MACHINE_OVERRIDES", temp / "site.json"), \
+                     patch.object(bootstrap, "step_labels", return_value=("OK", "offline")), \
+                     patch.object(bootstrap, "step_scaffold", return_value=("OK", "offline")):
+                    site = init.derive_site(repo)
+                    self.assertEqual(site["agent_cli"], "codex")
+                    self.assertFalse({"pools", "zcode_cjs", "zcode_v2_config", "model_flash"} & site.keys())
+                    # Use a short root so this test measures backend adaptation, not username length.
+                    site["workers_root"] = str(temp / "w")
+                    self.assertEqual(init.ensure(site), 0)
+                    scripts = temp / "w/skill/mb-dispatch/scripts"
+                    generated = (scripts / "spawn.py").read_text(encoding="utf-8")
+                    self.assertIn('AGENT_CLI = "codex"', generated)
+                    self.assertTrue((scripts / "codex_runtime.py").is_file())
+                    manifest = json.loads((temp / "w/_dispatch/site-manifest.json").read_text())
+                    self.assertEqual(manifest["repo_local_path"], str(repo))
+        finally:
+            sys.path.remove(str(SOURCE / "pkg"))
+
+    def test_mode_persists_under_codex_home(self):
+        with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ, {"CODEX_HOME": raw}):
+            mode = load("codex_mode_test", SOURCE / "pkg/mb-dispatch/scripts/dispatch_mode.py")
+            mode.set_mode("single-model")
+            self.assertEqual(mode.MODE_FILE, Path(raw) / "dispatch-mode.json")
+            self.assertEqual(mode.load_mode()["mode"], "single-model")
+
+
+if __name__ == "__main__":
+    unittest.main()

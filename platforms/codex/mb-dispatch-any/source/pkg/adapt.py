@@ -146,11 +146,13 @@ def build_rules(site: dict) -> list[tuple[str, str, str]]:
 
     rules: list[tuple[str, str, str]] = []
     # 执行后端（Cowork 支持）：claude 后端把技能根从 .agents 连坐改到 .claude（发现路径差异）
-    agent_cli = str(site.get("agent_cli") or "zcode").strip().lower()
+    agent_cli = str(site.get("agent_cli") or "codex").strip().lower()
+    if agent_cli != "codex":
+        raise SystemExit("Codex 包仅支持 agent_cli=codex")
     if agent_cli == "claude":
         rules.append(("SKILL-ROOT", ".agents/skills", ".claude/skills"))
         rules.append(("SKILL-ROOT-W", ".agents\\skills", ".claude\\skills"))
-    elif agent_cli not in ("zcode", "manual"):
+    elif agent_cli not in ("codex", "zcode", "manual"):
         raise SystemExit(f"[adapt] agent_cli 只能是 zcode | claude | manual: {agent_cli!r}")
     if agent_cli in ("claude", "manual"):
         rules.append(("AGENT-CLI", 'AGENT_CLI = "zcode"', f'AGENT_CLI = "{agent_cli}"'))
@@ -207,7 +209,7 @@ def build_rules(site: dict) -> list[tuple[str, str, str]]:
     # （审查 L/M：只写正斜杠形态时适配后 cmd 指向不存在的 repo\.venv，节拍器整链死）。
     # 路径规则按技能**根**改写（覆盖 scripts 段与 meta_review_template 等全部子路径）。
     if site.get("staged_skill"):
-        if agent_cli != "zcode":
+        if agent_cli not in ("codex", "zcode"):
             raise SystemExit("[adapt] staged_skill 部署只支持 agent_cli=zcode（claude 后端技能落"
                              "仓库 .claude\\skills，与「技能在工人根」假设互斥）——审查 Q-1")
         _skill = str(site.get("skill_name") or "").strip()
