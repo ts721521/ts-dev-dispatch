@@ -133,7 +133,7 @@ def post_status(api: API, sha: str, state: str, description: str) -> dict:
 
 def run_local_checks(base: str) -> None:
     commands = [
-        [sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+        [sys.executable, "-B", "-m", "unittest", "discover", "-v"],
         ["ruff", "check", "src", "tools", "tests"],
         [
             sys.executable,

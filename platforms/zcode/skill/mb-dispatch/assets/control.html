@@ -1,15 +1,19 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="linear">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MB Dispatch 全局配置</title>
   <style>
-    :root { color-scheme: light; --bg:#f4f6f8; --card:#fff; --line:#dfe4ea; --ink:#18212b; --muted:#66727f; --brand:#1769aa; --soft:#eaf3fb; }
+    :root { color-scheme:light; --bg:#f4f6f8; --card:#fff; --line:#dfe4ea; --ink:#18212b; --muted:#66727f; --brand:#1769aa; --soft:#eaf3fb; }
+    html[data-theme="linear"] { color-scheme:dark; --bg:#0b0f17; --card:#121824; --line:#2a3445; --ink:#f1f5f9; --muted:#94a3b8; --brand:#6366f1; --soft:#202744; }
+    html[data-theme="enterprise"] { color-scheme:light; --bg:#f8fafc; --card:#fff; --line:#e2e8f0; --ink:#0f172a; --muted:#64748b; --brand:#2563eb; --soft:#eff6ff; }
+    html[data-theme="cyberpunk"] { color-scheme:dark; --bg:#06090e; --card:#0d1520; --line:#155e75; --ink:#ecfeff; --muted:#7dd3fc; --brand:#06b6d4; --soft:#0b3441; }
+    html[data-theme="nordic"] { color-scheme:light; --bg:#f7f5f0; --card:#fff; --line:#e7e2d7; --ink:#292d32; --muted:#737880; --brand:#2e6955; --soft:#eaf3ee; }
     * { box-sizing:border-box; }
     body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif; }
     button,select,textarea { font:inherit; }
-    button,select { min-height:38px; border:1px solid var(--line); border-radius:9px; background:#fff; color:var(--ink); }
+    button,select { min-height:38px; border:1px solid var(--line); border-radius:9px; background:var(--card); color:var(--ink); }
     button { cursor:pointer; padding:0 14px; }
     button:hover { border-color:#9ebbd1; }
     button.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
@@ -19,7 +23,10 @@
     h1 { font-size:24px; }
     h2 { font-size:17px; }
     .subtitle,.hint,.meta { color:var(--muted); }
-    .actions { display:flex; gap:8px; flex-wrap:wrap; }
+    .actions,.theme-switcher { display:flex; gap:8px; flex-wrap:wrap; }
+    .theme-switcher { padding-right:8px; margin-right:2px; border-right:1px solid var(--line); }
+    .theme-button { min-height:34px; padding:0 10px; background:var(--card); }
+    .theme-button.active { border-color:var(--brand); color:var(--brand); box-shadow:0 0 0 1px var(--brand) inset; }
     .identity,.banner,.panel,.mode,.route { background:var(--card); border:1px solid var(--line); border-radius:13px; }
     .identity { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 20px; padding:16px; margin-bottom:12px; }
     .identity-item { min-width:0; }
@@ -66,7 +73,15 @@
   <main>
     <header>
       <div><h1>全局调度配置</h1><p class="subtitle">适用于所有项目。这里只配置模式、角色模型顺序和角色提示词。</p></div>
-      <div class="actions"><button id="reload">重新读取 ZCode 模型</button><button id="save" class="primary">保存全局配置</button></div>
+            <div class="actions">
+        <div class="theme-switcher" aria-label="界面主题">
+          <button type="button" class="theme-button active" data-theme-target="linear">极客暗色</button>
+          <button type="button" class="theme-button" data-theme-target="enterprise">企业简约</button>
+          <button type="button" class="theme-button" data-theme-target="cyberpunk">赛博终端</button>
+          <button type="button" class="theme-button" data-theme-target="nordic">北欧纸墨</button>
+        </div>
+        <button id="reload">重新读取 ZCode 模型</button><button id="save" class="primary">保存全局配置</button>
+      </div>
     </header>
     <section class="identity" aria-label="配置身份">
       <div class="identity-item"><strong>平台</strong><span id="aboutPlatform">ZCode</span></div>
@@ -101,6 +116,17 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script>
     const token = new URLSearchParams(location.search).get('token');
+    function setTheme(theme){
+      const allowed=['linear','enterprise','cyberpunk','nordic'];
+      const selected=allowed.includes(theme)?theme:'linear';
+      document.documentElement.dataset.theme=selected;
+      try { localStorage.setItem('mb-dispatch-theme',selected); } catch (_) {}
+      document.querySelectorAll('[data-theme-target]').forEach(button=>button.classList.toggle('active',button.dataset.themeTarget===selected));
+    }
+    let savedTheme='linear';
+    try { savedTheme=localStorage.getItem('mb-dispatch-theme')||'linear'; } catch (_) {}
+    setTheme(savedTheme);
+    document.querySelectorAll('[data-theme-target]').forEach(button=>button.addEventListener('click',()=>setTheme(button.dataset.themeTarget)));
     const roles = ['coordinator','worker','complex','reviewer'];
     const roleNames = {coordinator:'协调',worker:'轻量任务',complex:'复杂任务',reviewer:'审查'};
     const modeMeta = {
