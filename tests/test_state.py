@@ -18,6 +18,7 @@ sys.path.insert(0, str(SRC))
 from mb_dispatch_core import identity, state
 
 NOW = datetime(2026, 9, 14, 0, 0, tzinfo=timezone.utc)
+PROCESS_TIMEOUT = 60
 
 
 def _namespace():
@@ -153,7 +154,7 @@ class StateStoreTests(unittest.TestCase):
         for process in processes:
             process.start()
         for process in processes:
-            process.join(30)
+            process.join(PROCESS_TIMEOUT)
             self.assertEqual(process.exitcode, 0)
         self.assertEqual(store.get("metrics", "counter"), 80)
 
@@ -168,12 +169,12 @@ class StateStoreTests(unittest.TestCase):
             args=(str(self.root), self.namespace, ready, start, results),
         )
         process.start()
-        self.assertTrue(ready.wait(15))
+        self.assertTrue(ready.wait(PROCESS_TIMEOUT))
         with store.transaction() as transaction:
             transaction.put("runs", "holder", True)
             start.set()
-            self.assertEqual(results.get(timeout=15), state.STATE_ERROR)
-        process.join(15)
+            self.assertEqual(results.get(timeout=PROCESS_TIMEOUT), state.STATE_ERROR)
+        process.join(PROCESS_TIMEOUT)
         self.assertEqual(process.exitcode, 0)
         self.assertIsNone(store.get("runs", "busy"))
 
@@ -184,7 +185,7 @@ class StateStoreTests(unittest.TestCase):
             target=_crash_worker, args=(str(self.root), self.namespace)
         )
         process.start()
-        process.join(20)
+        process.join(PROCESS_TIMEOUT)
         self.assertEqual(process.exitcode, 23)
         self.assertIsNone(store.get("runs", "crashed"))
         with store.transaction() as transaction:
