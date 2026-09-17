@@ -467,9 +467,12 @@ class PackagingTests(unittest.TestCase):
                 payload_root=native_payload, project_root=project,
             )
 
-    def test_codex_and_unqualified_manifests_are_rejected(self):
+    def test_codex_is_qualified_and_unknown_or_unqualified_manifests_are_rejected(self):
         manifest = self.manifest()
-        for platform in ("codex", None, ""):
+        codex = dict(manifest)
+        codex["platform"] = "codex"
+        self.assertEqual(packaging._validate_manifest(codex)["platform"], "codex")
+        for platform in ("unknown", None, ""):
             changed = dict(manifest)
             if platform is None:
                 changed.pop("platform")

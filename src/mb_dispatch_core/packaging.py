@@ -395,7 +395,7 @@ def _validate_manifest(manifest: Any) -> dict[str, Any]:
         raise PackagingError()
     if type(manifest["schema"]) is not int or manifest["schema"] != 1:
         raise PackagingError()
-    if manifest["platform"] != "zcode" or manifest["variant"] not in {"native", "generic"}:
+    if manifest["platform"] not in {"zcode", "codex"} or manifest["variant"] not in {"native", "generic"}:
         raise PackagingError()
     if not isinstance(manifest["source_commit"], str) or not COMMIT_RE.fullmatch(
         manifest["source_commit"]
@@ -426,12 +426,13 @@ def _validate_manifest(manifest: Any) -> dict[str, Any]:
 
 
 def build_manifest(
-    source: Path, *, variant: str, source_commit: str, version: str, _hook: Any = None
+    source: Path, *, variant: str, source_commit: str, version: str,
+    platform: str = "zcode", _hook: Any = None
 ) -> dict[str, Any]:
     files, _ = _source_inventory(source, retain=False, _hook=_hook)
     manifest = {
         "schema": 1,
-        "platform": "zcode",
+        "platform": platform,
         "variant": variant,
         "source_commit": source_commit,
         "tree_sha256": _tree_sha256(files),
@@ -883,6 +884,8 @@ def validate_discovery_layout(
     project_root: Path | None = None,
 ) -> dict[str, Any]:
     manifest = _validate_manifest(manifest)
+    if manifest["platform"] != "zcode":
+        raise PackagingError()
     scan_root = _validate_absolute_path(scan_root)
     payload_root = _validate_absolute_path(payload_root)
     scan_roots = [_validate_absolute_path(path) for path in scan_roots]
