@@ -284,7 +284,7 @@ class NativeCandidateTests(unittest.TestCase):
         actual_paths = {
             path.relative_to(OVERLAY).as_posix()
             for path in OVERLAY.rglob("*")
-            if path.is_file()
+            if path.is_file() and "__pycache__" not in path.parts
         }
         self.assertEqual(actual_paths, set(resolved))
         self.assertEqual(actual_paths, set(inventory))
@@ -767,7 +767,7 @@ class NativeCandidateTests(unittest.TestCase):
         from tools import source_audit
 
         for path in OVERLAY.rglob("*"):
-            if not path.is_file():
+            if not path.is_file() or "__pycache__" in path.parts:
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
             self.assertFalse(
@@ -778,7 +778,7 @@ class NativeCandidateTests(unittest.TestCase):
             {
                 path.relative_to(OVERLAY).as_posix(): path.read_bytes()
                 for path in OVERLAY.rglob("*")
-                if path.is_file()
+                if path.is_file() and "__pycache__" not in path.parts
             }
         )
         self.assertEqual(findings, [])

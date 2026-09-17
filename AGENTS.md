@@ -1,49 +1,40 @@
-# Repository operating contract
+# Repository contract
 
-This repository maintains the `mb-dispatch` skill independently from any product repository.
+This repository maintains `mb-dispatch` separately from product repositories.
 
-## Authority
+## Essential boundaries
 
-- The user has superseded the exclusive-owner model. Any AI authenticated to the private Gitea repository and recording its real, non-empty thread provenance may claim, implement, review, append evidence, reopen, or complete an existing maintenance issue.
-- No principal, main AI, task, or conversation has exclusive maintenance authority. Historical events keep the former owner thread `01a09ac1-5286-77e0-bf98-6e802392de19` and predecessor `01a0530a-57c7-7782-b0f9-ed12254b2b78` only as immutable provenance.
-- A status change requires an append-only authenticated event, exact ordered coverage of every immutable acceptance criterion, evidence for each result, and no pending criterion or blocker for closure.
-- New scope, issues, milestones, release promotion, deployment, and live changes remain separately gated; permission to maintain existing issues does not grant those actions.
-- The private Gitea issue tracker is the source of truth. [governance/remote-index.json](governance/remote-index.json) maps remote identifiers but must not become a second writable tracker.
-- Shared account credentials cannot enforce AI identity. These rules are governance controls, not an identity ACL.
+- Keep ZCode and Codex source, install roots, and runtime state separate. A ZCode change must never write Codex's `.agents` tree.
+- Do not read or stage credentials, real session databases, private logs, or unrelated product configuration.
+- Preserve `0.2.0-dev.0` and source freezes as historical evidence. New work uses the maintained source tree and must not duplicate those freezes.
+- Live external mutation requires a clear user request. Once requested, ordinary build, install, smoke, and reversible rollback steps do not require additional approval artifacts.
+- Use short-lived `codex/*` branches and `tools/gitea_pr_flow.py` for repository changes.
 
-## Scope and safety
+## Anti-overengineering contract
 
-- This repository governs both ZCode-hosted and Codex-hosted native and generic/router variants. Existing issues 001–009 remain ZCode-only. Codex starts with C001–C003 and separate milestones C0–C1. Read [docs/SCOPE.md](docs/SCOPE.md) and [platforms/README.md](platforms/README.md) before source or release work.
-- Host platform (`ZCode` or `Codex`) and distribution style (`native` or `generic/router`) are independent. Running maintenance from Codex does not classify the target source as a Codex skill.
-- Every work item must have exactly one platform label, `platform:zcode` or `platform:codex`. Never mix platform acceptance, status, or evidence in one issue.
-- Do not read real ZCode configuration, logs, session databases, or credentials.
-- Do not stop, start, install, upgrade, repair, bootstrap, or enable any live ZCode or patrol task unless a later, explicitly authorized activation plan requires it.
-- Do not call the legacy `anyinit ensure`, patrol, spawn, bootstrap, or deploy commands while maintaining this baseline.
-- Do not modify the ModelBridge product repository, its Git metadata, worktrees, issues, or OMX state.
-- The exact canonical ZIP and byte-preserving originals stay in `.local-only/`. The private repository contains audited source-only freezes of the generic ZIP members including its payload, two installed router files, the installed-payload overrides `hud.py` and `huddata.py`, and the native skill. The manifest reconstructs the captured installed tree from the ZIP by deleting its four absent documents, applying the two overrides, adding the two router files, and verifying every result hash. The installed package is not duplicated file-for-file. These freezes may include non-secret machine paths or vendor constants needed for faithful evidence. Treat every freeze as legacy source, not a candidate, fix, or safe stable release.
-- A freeze binds only the recorded capture time. Live sources drifted after the current capture; the historical snapshot remains internally consistent, while current-live verification exits non-zero. Issue 001 must reconcile the drift before later baseline work claims current equivalence.
-- The historical 56-source set has unproven host attribution. Do not infer ZCode ownership from `.agents` paths, descriptors, or matching names. Issue 001 must prove actual ZCode load paths, invocation entry points, indirection/shared directories, and resolved hashes and record the Codex separation boundary; C001 independently owns detailed Codex attribution. Evidence from one does not satisfy the other. Until both relevant platform gates pass, downstream skill modification for that platform is blocked.
-- If ZCode and Codex share a file or directory, create platform-specific candidate and deployment isolation before editing. Never modify a shared live file in place or allow ZCode maintenance to affect Codex.
-- Do not infer that Codex inherits any ZCode defect, behavior, fix, or release evidence. Cross-platform reuse requires explicit compatibility verification and a pinned version; it must not auto-update or overwrite the other platform.
-- Repository initialization does not authorize live scope checks. In a future authorized 001 or C001 turn, safe read-only access to non-secret paths, entry points, link metadata, and source bytes for hashing is allowed; never modify an active skill file, configuration, task, session, process, or shared path, and never read secrets. Record every fact that cannot be safely proven as `pending`.
-- Never promote legacy evidence as a generic release without a fresh secret, machine-constant, package-safety, and provenance audit.
-- Never stage credentials. Use the Git credential helper only in memory and never print its output.
-- Do not add a license or claim open-source rights without confirmed authority.
+- Start with the smallest user-visible workflow that can succeed. Do not design a release platform, policy engine, state machine, router, or compatibility layer for a local skill unless the requested behavior demonstrably needs it.
+- Maintain one human-edited source tree. Generate packages and manifests on demand; do not commit copied baselines, candidate trees, or ZIPs unless the user specifically requests those artifacts.
+- A control must mitigate a concrete failure at the boundary where it can occur. Do not duplicate user authorization with a self-generated approval file or compile governance prose into a permanent runtime lock.
+- Installation checks are limited to integrity, safe paths, platform isolation, atomic replacement, rollback, discovery, and one functional smoke. Validate optional provider, resume, HUD, patrol, or task capabilities only when that feature is invoked.
+- Test observable behavior, not scaffolding or blocked code. Run the smallest suite that proves the affected user journey. Full-suite, cross-platform, exhaustive crash, and migration testing belongs only to changes that touch those risks or to an explicitly requested stable release.
+- Before adding a second implementation path, an orchestration layer, more than 20 tests for one user journey, or more than 1,000 handwritten lines for one feature, write down the smaller alternative and choose it unless a concrete requirement rules it out.
+- Delete unreachable implementations and stale promises. Never implement and extensively test an operation that the public interface unconditionally rejects.
+- Stop when the requested outcome works and proportional checks pass. Record optional hardening as follow-up scope instead of expanding the current task.
 
-## Development flow
+## Cleanup workflow
 
-- `main` contains reviewed governance and releasable baselines. Use short-lived `codex/*` branches, submit every change through `tools/gitea_pr_flow.py`, and let Gitea merge only after the protected checks pass. Any authenticated AI may use this flow; it is not bound to a principal AI, task, thread, or conversation.
-- After a PR merges, run `python tools/gitea_pr_flow.py prune-worktrees` from the clean primary `main` checkout. Completion requires removing every unlocked, clean `codex/*` worktree whose PR is closed and whose exact HEAD is an ancestor of `origin/main`, deleting its unchanged local branch ref, and pruning stale worktree metadata. Dirty, locked, open-PR, unmerged, detached, and non-`codex/*` worktrees must remain untouched and be reported.
-- Use Codex native agents for authorized offline implementation and review work. Do not use the disabled legacy spawn, patrol, bootstrap, deployment, or live ZCode task paths. Preserve any independent-review separation required by an issue's acceptance criteria.
-- Keep source, tests, review evidence, package manifests, and release metadata tied to exact commits and tree hashes.
-- Name the host platform explicitly in candidate trees, packages, tags, manifests, installation targets, pointers, state namespaces, and discovery tests.
-- Versioning, packaging, installation, acceptance, promotion, and rollback are independent per platform.
-- A non-empty implementation must contain real code changes and tests; documentation-only shells do not qualify.
-- Preserve original evidence byte-for-byte in local-only storage. Put discoverable skills only in intentional source or release paths; tracked raw payload members use names such as `SKILL.template.md` to prevent accidental discovery.
-- Follow [CONTRIBUTING.md](CONTRIBUTING.md), [docs/PLAN.md](docs/PLAN.md), and [docs/RELEASE.md](docs/RELEASE.md).
+For cleanup or refactoring:
 
-## Issue event integrity
+1. Name the user-visible behaviors that must remain.
+2. Run or add narrow regression tests for those behaviors.
+3. Delete dead code, duplication, and misplaced gates one category at a time.
+4. Run targeted tests and lint after each material pass.
+5. Report deleted code, retained safety boundaries, verification, and remaining functional gaps.
 
-Maintenance issue updates use append-only events with `seq`, `prevhash`, `eventhash`, authenticated Gitea `actor`, and real `thread_id` provenance. The initial `prevhash` is 64 zeroes and each later value links to the preceding `eventhash`; after the permission transition, `predecessor_thread_id` links to the preceding event's thread. Never rewrite prior events.
+Prefer deletion and existing utilities over new abstractions or dependencies.
 
-[`tools/gitea_governance.py`](tools/gitea_governance.py) provides read-only `inspect` and `verify`, plus guarded existing-issue authorization, evidence, and status-audit commands. Writes require Gitea authentication and a real non-empty `CODEX_THREAD_ID`; the tool matches every event actor to its comment author and validates the complete chain. This is evidence, not a cryptographic AI identity or shared-account ACL. See [the all-AI permission model](docs/governance/ALL-AI-PERMISSION-MODEL.md).
+<!-- WORKTREE-CLEANUP:START -->
+## Merged worktree cleanup
+
+After a PR or branch is confirmed merged, preserve required evidence and immediately close out its temporary Git worktree. Remove only the exact non-primary, non-current path when it is clean, unlocked, has no active task, and its `HEAD` is verified reachable from the target branch. Use `git worktree remove <exact-path>` without `--force`, then `git worktree prune`, and delete the merged local branch with `git branch -d`. Never use `git clean`, raw recursive directory deletion, or forced worktree or branch removal. Report `cleanup=removed(<exact-path>)`; otherwise retain it and report `cleanup=retained(<exact-path>: <reason>)`.
+<!-- WORKTREE-CLEANUP:END -->

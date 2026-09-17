@@ -1,5 +1,11 @@
 # Approved mb-dispatch maintenance plan
 
+> The numbered plan below is historical evidence for the 0.2.0-dev.0
+> investigation, not the active release workflow. New ZCode work uses the single
+> source, native-only build, atomic install, and proportional checks in
+> [RELEASE.md](RELEASE.md). Former pointer, task, capability-matrix, generic
+> candidate, and approval gates must not be reintroduced without a concrete need.
+
 Status: plan approved by transferred architecture and code review summaries. Isolated offline implementation and testing for ZCode issues 002–009 are authorized; release acceptance, promotion, and live activation are not. See [reviews/PLAN-REVIEW.md](reviews/PLAN-REVIEW.md) and the [offline-development authorization](reviews/OFFLINE-DEVELOPMENT-PROPOSAL.md).
 
 Completion update (2026-09-14): all ZCode issues 001–009 and Codex issues C001–C003 are closed with exact append-only acceptance audits. The checklist below preserves the approved work definition; current status comes from Gitea and `python tools/gitea_governance.py verify`. The reviewed `zcode-v0.2.0-dev.0` artifacts remain development candidates with release acceptance, deployment, promotion, and live execution blocked.
@@ -16,7 +22,7 @@ Original inputs are read-only evidence. Exact byte-preserving snapshots and the 
 
 Freeze identity is capture-time identity. The historical snapshot produced during initialization is internally consistent, while later live sources may differ. Issue 001 closed after a real resolver observation bound the current controlled-profile sources and all installed-delta dispositions without converting the historical snapshot into a current-live equivalence claim.
 
-The accepted ZCode resolver observation proves the selected loading paths, scope, junction identity, and source hashes for its controlled profile; C001–C003 independently record the Codex boundary. `.agents` placement or matching skill names alone remain insufficient proof. The offline candidates derive from immutable, hash-pinned observed inputs. The live-acceptance gate still requires independently verified deployment destinations, macOS real-machine behavior, a local fake-provider canary, and explicit authorization before release acceptance, promotion, or deployment. No shared or live file may be changed.
+The accepted ZCode resolver observation proves the selected loading paths, scope, junction identity, and source hashes for its controlled profile; C001–C003 independently record the Codex boundary. `.agents` placement or matching skill names alone remain insufficient proof. The offline candidates derive from immutable, hash-pinned observed inputs. The live-acceptance gate still requires independently verified deployment destinations, a local fake-provider canary, target-OS validation, and explicit authorization before release acceptance, promotion, or deployment. Real macOS behavior gates macOS-targeted releases, not the separately declared Windows-only release. No shared file may be changed; live changes require the separate authorization and staged rollback protocol.
 
 The private Gitea issue tracker is the maintenance source of truth. [../governance/remote-index.json](../governance/remote-index.json) maps remote identifiers; initialization state is historical and current state must be read back. Local documents do not maintain an independent mutable status ledger. Any authenticated AI with real thread provenance may change an existing issue only through the append-only evidence and exact-acceptance protocol. New scope or issues, milestones, releases, promotion, deployment, and live changes remain separately gated.
 

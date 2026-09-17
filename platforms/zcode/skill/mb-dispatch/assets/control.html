@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="linear">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MB Dispatch 全局配置</title>
+  <style>
+    :root { color-scheme:light; --bg:#f4f6f8; --card:#fff; --line:#dfe4ea; --ink:#18212b; --muted:#66727f; --brand:#1769aa; --soft:#eaf3fb; }
+    html[data-theme="linear"] { color-scheme:dark; --bg:#0b0f17; --card:#121824; --line:#2a3445; --ink:#f1f5f9; --muted:#94a3b8; --brand:#6366f1; --soft:#202744; }
+    html[data-theme="enterprise"] { color-scheme:light; --bg:#f8fafc; --card:#fff; --line:#e2e8f0; --ink:#0f172a; --muted:#64748b; --brand:#2563eb; --soft:#eff6ff; }
+    html[data-theme="cyberpunk"] { color-scheme:dark; --bg:#06090e; --card:#0d1520; --line:#155e75; --ink:#ecfeff; --muted:#7dd3fc; --brand:#06b6d4; --soft:#0b3441; }
+    html[data-theme="nordic"] { color-scheme:light; --bg:#f7f5f0; --card:#fff; --line:#e7e2d7; --ink:#292d32; --muted:#737880; --brand:#2e6955; --soft:#eaf3ee; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif; }
+    button,select,textarea { font:inherit; }
+    button,select { min-height:38px; border:1px solid var(--line); border-radius:9px; background:var(--card); color:var(--ink); }
+    button { cursor:pointer; padding:0 14px; }
+    button:hover { border-color:#9ebbd1; }
+    button.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
+    main { width:min(1120px,calc(100% - 28px)); margin:24px auto 56px; }
+    header { display:flex; justify-content:space-between; gap:18px; align-items:center; margin-bottom:16px; }
+    h1,h2,p { margin:0; }
+    h1 { font-size:24px; }
+    h2 { font-size:17px; }
+    .subtitle,.hint,.meta { color:var(--muted); }
+    .actions,.theme-switcher { display:flex; gap:8px; flex-wrap:wrap; }
+    .theme-switcher { padding-right:8px; margin-right:2px; border-right:1px solid var(--line); }
+    .theme-button { min-height:34px; padding:0 10px; background:var(--card); }
+    .theme-button.active { border-color:var(--brand); color:var(--brand); box-shadow:0 0 0 1px var(--brand) inset; }
+    .identity,.banner,.panel,.mode,.route { background:var(--card); border:1px solid var(--line); border-radius:13px; }
+    .identity { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 20px; padding:16px; margin-bottom:12px; }
+    .identity-item { min-width:0; }
+    .identity-item strong,.identity-item span { display:block; }
+    .identity-item span { color:var(--muted); overflow-wrap:anywhere; }
+    .identity-note { grid-column:1/-1; padding-top:12px; border-top:1px solid var(--line); color:var(--muted); }
+    .banner { display:flex; justify-content:space-between; gap:18px; padding:14px 16px; margin-bottom:24px; }
+    .banner strong { display:block; }
+    .badge { align-self:center; padding:4px 9px; border-radius:999px; background:var(--soft); color:var(--brand); white-space:nowrap; }
+    .banner-badges { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
+    .badge.current { background:var(--brand); color:#fff; font-weight:700; }
+    .section-head { display:flex; justify-content:space-between; align-items:end; margin:22px 0 9px; gap:12px; }
+    .modes { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
+    .mode { text-align:left; padding:13px; }
+    .mode strong,.mode span { display:block; }
+    .mode span { color:var(--muted); font-size:12px; margin-top:3px; }
+    .mode.active { border-color:var(--brand); background:var(--soft); box-shadow:0 0 0 1px var(--brand) inset; }
+    .routes { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+    .route { padding:13px; min-width:0; }
+    .route-head { display:flex; justify-content:space-between; margin-bottom:10px; }
+    .chain { display:flex; flex-direction:column; gap:6px; margin-bottom:8px; }
+    .chip { display:flex; align-items:center; gap:8px; min-width:0; padding:8px 9px; border:1px solid var(--line); border-radius:8px; background:#fafbfc; }
+    .chip span:nth-child(2) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+    .chip button { min-height:24px; padding:0 7px; border:0; background:transparent; }
+    .route select { width:100%; padding:0 8px; }
+    .panel { padding:16px; margin-top:16px; }
+    .prompt-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:12px; margin-top:12px; }
+    label { display:block; font-weight:650; margin-bottom:5px; }
+    textarea { width:100%; min-height:108px; resize:vertical; padding:10px; border:1px solid var(--line); border-radius:9px; }
+    .model-list { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; margin-top:12px; }
+    .model { padding:10px 12px; border:1px solid var(--line); border-radius:9px; min-width:0; }
+    .model strong,.model span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .model span { color:var(--muted); font-size:12px; }
+    .save-state { min-height:20px; color:var(--muted); margin-top:8px; text-align:right; }
+    .warning { display:none; margin:-12px 0 20px; padding:10px 12px; border:1px solid #d9962f; border-radius:9px; background:#fff7e8; color:#7a4800; }
+    .warning.show { display:block; }
+    .toast { position:fixed; left:50%; bottom:22px; transform:translate(-50%,14px); opacity:0; pointer-events:none; background:#17212b; color:#fff; padding:9px 14px; border-radius:9px; transition:.18s; }
+    .toast.show { opacity:1; transform:translate(-50%,0); }
+    .toast.bad { background:#a52929; }
+    @media (max-width:760px) { .identity,.modes,.routes,.prompt-grid,.model-list { grid-template-columns:1fr; } .identity-note { grid-column:auto; } header,.banner { align-items:flex-start; flex-direction:column; } .banner-badges { justify-content:flex-start; } .actions { width:100%; } .actions button { flex:1; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div><h1>全局调度配置</h1><p class="subtitle">适用于所有项目。这里只配置模式、角色模型顺序和角色提示词。</p></div>
+            <div class="actions">
+        <div class="theme-switcher" aria-label="界面主题">
+          <button type="button" class="theme-button active" data-theme-target="linear">极客暗色</button>
+          <button type="button" class="theme-button" data-theme-target="enterprise">企业简约</button>
+          <button type="button" class="theme-button" data-theme-target="cyberpunk">赛博终端</button>
+          <button type="button" class="theme-button" data-theme-target="nordic">北欧纸墨</button>
+        </div>
+        <button id="reload">重新读取 ZCode 模型</button><button id="save" class="primary">保存全局配置</button>
+      </div>
+    </header>
+    <section class="identity" aria-label="配置身份">
+      <div class="identity-item"><strong>平台</strong><span id="aboutPlatform">ZCode</span></div>
+      <div class="identity-item"><strong>技能包</strong><span id="aboutSkill">mb-dispatch（native）</span></div>
+      <div class="identity-item"><strong>配置范围</strong><span id="aboutScope">全局唯一，适用于所有项目</span></div>
+      <div class="identity-item"><strong>全局配置存储位置</strong><span id="aboutPath"></span></div>
+      <p id="aboutRelated" class="identity-note">mb-dispatch-any 是 Codex/.agents 通用调度技能，不是此 ZCode 配置页的运行包。</p>
+    </section>
+    <section class="banner">
+      <div><strong>配置范围：全局</strong><span class="meta">项目目录不会创建、读取或覆盖调度配置。</span></div>
+      <div class="banner-badges"><span id="currentMode" class="badge current" role="status" aria-live="polite"></span><span id="source" class="badge"></span></div>
+    </section>
+    <div id="routeWarning" class="warning" role="alert"></div>
+
+    <div class="section-head"><div><h2>工作模式</h2><p class="hint">只影响之后启动的任务。</p></div></div>
+    <section id="modes" class="modes" aria-label="工作模式选择"></section>
+
+    <div class="section-head"><div><h2>角色模型顺序</h2><p class="hint">从上到下依次尝试；ZCode 新增模型会出现在候选中，但不会自动改变已保存路线。</p></div></div>
+    <section id="routes" class="routes"></section>
+
+    <section class="panel">
+      <h2>角色提示词</h2><p class="hint">四个角色定义全局复用。</p>
+      <div id="rolePrompts" class="prompt-grid"></div>
+    </section>
+
+    <section class="panel">
+      <div class="section-head"><div><h2>ZCode 模型库（只读）</h2><p class="hint">直接读取 ZCode；连接地址、密钥、请求头和令牌不会显示或保存到调度配置。</p></div><span id="modelCount" class="badge"></span></div>
+      <div id="models" class="model-list"></div>
+    </section>
+    <div id="saveState" class="save-state" role="status" aria-live="polite"></div>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script>
+    const token = new URLSearchParams(location.search).get('token');
+    function setTheme(theme){
+      const allowed=['linear','enterprise','cyberpunk','nordic'];
+      const selected=allowed.includes(theme)?theme:'linear';
+      document.documentElement.dataset.theme=selected;
+      try { localStorage.setItem('mb-dispatch-theme',selected); } catch (_) {}
+      document.querySelectorAll('[data-theme-target]').forEach(button=>button.classList.toggle('active',button.dataset.themeTarget===selected));
+    }
+    let savedTheme='linear';
+    try { savedTheme=localStorage.getItem('mb-dispatch-theme')||'linear'; } catch (_) {}
+    setTheme(savedTheme);
+    document.querySelectorAll('[data-theme-target]').forEach(button=>button.addEventListener('click',()=>setTheme(button.dataset.themeTarget)));
+    const roles = ['coordinator','worker','complex','reviewer'];
+    const roleNames = {coordinator:'协调',worker:'轻量任务',complex:'复杂任务',reviewer:'审查'};
+    const modeMeta = {
+      tier:['A','按难度分配','快速任务优先 Flash，复杂任务和审查优先强模型'],
+      'flash-all':['B','Flash 执行','执行角色优先 Flash，协调和审查保持强模型'],
+      'flash-everything':['C','全员 Flash','所有角色都优先 Flash'],
+      'single-model':['D','纯 Flash（单模型）','所有角色使用同一个模型']
+    };
+    const groupMeta = {
+      tier:[['轻量任务',['worker']],['复杂任务',['complex']],['协调与审查',['coordinator','reviewer']]],
+      'flash-all':[['执行',['worker','complex']],['协调与审查',['coordinator','reviewer']]],
+      'flash-everything':[['所有角色',roles]],
+      'single-model':[['统一模型',roles]]
+    };
+    let cfg, drag = null, timer;
+    const el = id => document.getElementById(id);
+    const esc = value => String(value).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    const model = id => cfg.models.find(item=>item.id===id);
+    const isFlash = item => item && (String(item.label).toLowerCase().includes('flash')||String(item.model).toLowerCase().includes('flash'));
+    const same = (a,b) => a.length===b.length && a.every((item,index)=>item===b[index]);
+
+    function toast(text,bad=false){ clearTimeout(timer); el('toast').textContent=text; el('toast').className='toast show'+(bad?' bad':''); timer=setTimeout(()=>el('toast').className='toast',2800); }
+    function dirty(){ el('saveState').textContent='未保存'; }
+    function groups(){ return groupMeta[cfg.active_mode].flatMap(([label,rs])=>{ const first=cfg.modes[cfg.active_mode].roles[rs[0]]; return rs.every(role=>same(first,cfg.modes[cfg.active_mode].roles[role]))?[[label,rs]]:rs.map(role=>[roleNames[role],[role]]); }); }
+    function sequence(group){ return cfg.modes[cfg.active_mode].roles[group[1][0]]; }
+    function setSequence(group,value){ const clean=[...new Set(value)]; group[1].forEach(role=>cfg.modes[cfg.active_mode].roles[role]=[...clean]); }
+
+    async function load(showToast=false){
+      const response=await fetch('/api/config?token='+encodeURIComponent(token));
+      const body=await response.json();
+      if(!response.ok){ toast(body.error,true); return; }
+      cfg=body.config;
+      const about=body.about||{};
+      el('aboutPlatform').textContent=about.platform||'ZCode';
+      el('aboutSkill').textContent=(about.skill||'mb-dispatch')+'（'+(about.variant||'native')+'）';
+      el('aboutScope').textContent=about.scope||'全局唯一，适用于所有项目';
+      el('aboutPath').textContent=about.config_path||'';
+      el('aboutRelated').textContent=about.related_skill||'mb-dispatch-any 是 Codex/.agents 通用调度技能，不是此 ZCode 配置页的运行包。';
+      el('source').textContent=(body.source==='user'?'已保存全局配置':'尚未保存')+' · 模型来源 '+body.catalog_source;
+      const stale=body.route_errors||[];
+      el('routeWarning').textContent=stale.length?'以下已保存路线没有可用模型，派单已阻断。请逐项重新选择并保存：'+stale.join('、'):'';
+      el('routeWarning').className='warning'+(stale.length?' show':'');
+      el('saveState').textContent='';
+      render();
+      if(showToast) toast('已重新读取 ZCode 模型');
+    }
+    function render(){ renderModes(); renderRoutes(); renderPrompts(); renderModels(); }
+    function renderModes(){
+      const active=modeMeta[cfg.active_mode];
+      const selected=cfg.active_mode==='single-model'?model(cfg.modes['single-model'].roles.coordinator[0]):null;
+      el('currentMode').textContent=cfg.active_mode==='single-model'?'当前：D · 纯 Flash · '+(selected?.label||'未选择'):('当前：'+active[0]+' · '+active[1]);
+      el('modes').innerHTML=Object.entries(modeMeta).map(([id,meta])=>`<button class="mode ${id===cfg.active_mode?'active':''}" data-mode="${id}" aria-pressed="${id===cfg.active_mode}"><strong>${meta[0]} · ${meta[1]}</strong><span>${meta[2]}</span></button>`).join('');
+    }
+    function routeCard(group,index){
+      const seq=sequence(group);
+      if(cfg.active_mode==='single-model'){
+        const options=cfg.models.filter(isFlash).map(item=>`<option value="${esc(item.id)}" ${item.id===seq[0]?'selected':''}>${esc(item.label)}</option>`).join('');
+        return `<article class="route"><div class="route-head"><strong>${group[0]}</strong></div><select data-single>${options}</select></article>`;
+      }
+      const chips=seq.map((id,i)=>`<div class="chip" draggable="true" tabindex="0" data-index="${i}"><span>⠿</span><span>${esc(model(id)?.label||id)}</span>${seq.length>1?`<button data-remove="${i}" aria-label="移除">×</button>`:''}</div>`).join('');
+      const options=cfg.models.filter(item=>!seq.includes(item.id)).map(item=>`<option value="${esc(item.id)}">${esc(item.label)}</option>`).join('');
+      return `<article class="route"><div class="route-head"><strong>${group[0]}</strong><span class="hint">上方优先</span></div><div class="chain" data-group="${index}">${chips}</div><select data-add="${index}"><option value="">＋ 添加候选模型</option>${options}</select></article>`;
+    }
+    function renderRoutes(){ const current=groups(); el('routes').innerHTML=current.map(routeCard).join(''); }
+    function renderPrompts(){ el('rolePrompts').innerHTML=roles.map(role=>`<div><label for="prompt-${role}">${roleNames[role]}</label><textarea id="prompt-${role}" data-role-prompt="${role}">${esc(cfg.role_prompts[role])}</textarea></div>`).join(''); }
+    function renderModels(){ el('modelCount').textContent=cfg.models.length+' 个'; el('models').innerHTML=cfg.models.map(item=>`<div class="model"><strong>${esc(item.label)}</strong><span>${esc(item.provider_label)} · ${esc(item.model)}</span></div>`).join(''); }
+
+    el('modes').onclick=event=>{ const button=event.target.closest('[data-mode]'); if(!button||button.dataset.mode===cfg.active_mode)return; cfg.active_mode=button.dataset.mode; dirty(); renderModes(); renderRoutes(); };
+    el('routes').onchange=event=>{
+      if(event.target.dataset.single!==undefined){ roles.forEach(role=>cfg.modes['single-model'].roles[role]=[event.target.value]); dirty(); renderModes(); renderRoutes(); return; }
+      if(event.target.dataset.add===undefined||!event.target.value)return;
+      const group=groups()[+event.target.dataset.add]; setSequence(group,[...sequence(group),event.target.value]); dirty(); renderRoutes();
+    };
+    el('routes').onclick=event=>{ if(event.target.dataset.remove===undefined)return; const route=event.target.closest('.route'); const group=groups()[[...el('routes').children].indexOf(route)]; const next=[...sequence(group)]; next.splice(+event.target.dataset.remove,1); if(!next.length){toast('至少保留一个候选模型',true);return;} setSequence(group,next); dirty(); renderRoutes(); };
+    el('routes').ondragstart=event=>{ const chip=event.target.closest('.chip'); if(chip)drag={group:+chip.parentElement.dataset.group,index:+chip.dataset.index}; };
+    el('routes').ondragover=event=>event.preventDefault();
+    el('routes').ondrop=event=>{ event.preventDefault(); const chain=event.target.closest('.chain'); if(!drag||!chain||+chain.dataset.group!==drag.group)return; const target=event.target.closest('.chip'); const next=[...sequence(groups()[drag.group])]; const item=next.splice(drag.index,1)[0]; next.splice(target?+target.dataset.index:next.length,0,item); setSequence(groups()[drag.group],next); drag=null; dirty(); renderRoutes(); };
+    el('rolePrompts').oninput=event=>{ const role=event.target.dataset.rolePrompt; if(role){cfg.role_prompts[role]=event.target.value;dirty();} };
+    el('reload').onclick=()=>load(true);
+    el('save').onclick=async()=>{ const response=await fetch('/api/config?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({config:cfg})}); const body=await response.json(); if(!response.ok){toast(body.error,true);return;} el('source').textContent='已保存全局配置 · 模型来源 ZCode'; el('routeWarning').className='warning'; el('routeWarning').textContent=''; el('saveState').textContent='已保存 · 全局'; toast('全局配置已保存'); };
+    load();
+  </script>
+</body>
+</html>
