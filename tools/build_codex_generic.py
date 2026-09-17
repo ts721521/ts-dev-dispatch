@@ -11,9 +11,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from mb_dispatch_core import packaging
+import codex_release_packaging as packaging
 
 
 def build(repo: Path, output: Path, *, version: str, source_commit: str) -> dict[str, object]:
