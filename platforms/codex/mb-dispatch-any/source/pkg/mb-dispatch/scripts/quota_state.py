@@ -48,12 +48,12 @@
 patrol gate（QUOTA-DEPLETED 报警）/housekeep（半窗恢复探测）。
 """
 import json
-import os
 import re
 import ssl
 import subprocess
 import sys
 import time
+import os
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -141,10 +141,14 @@ def pool_tooltip(pool: str) -> str:
 # spawn._pool_opts 委托此处。先试原键再试 builtin: 前缀；opencodego 已退场归档
 # （canon 把其 UUID 键归一到归档键，v2 config 无对应凭据键→不可用，增补 B）。
 V2_CONFIG_PATH = r"C:\Users\admin\.zcode\v2\config.json"
+# Codex 版不读取 ZCode provider/额度配置；额度由 Codex 自己的运行界面提供。
+CODEX_BACKEND = True
 
 
 def load_v2_config() -> dict:
     """读 v2 config provider 段（池名→凭据 options）；损坏/缺失返回 {}。"""
+    if CODEX_BACKEND:
+        return {}
     try:
         return json.loads(Path(V2_CONFIG_PATH).read_text(encoding="utf-8")).get("provider", {}) or {}
     except (OSError, ValueError):
@@ -574,6 +578,9 @@ def fetch_balance(provider: str, v2cfg: dict | None = None,
     start-plan→_start_plan_balance（失败回退客户端日志源）。其余池按 baseURL
     归入 bigmodel 族（team1/team2 同端点实测 200）。"""
     key = canon(provider)
+    if CODEX_BACKEND:
+        return {"pool": key, "ts": _ts(), "kind": "unsupported",
+                "note": "Codex 后端不读取 ZCode 额度；请在 Codex 查看额度"}
     now = time.time()
     hit = _BAL_CACHE.get(key)
     if not force and hit and now - hit[0] < BALANCE_TTL:
@@ -634,6 +641,8 @@ def refresh_balances(pools: list[str] | None = None, v2cfg: dict | None = None,
     """#191 B：轮询刷新（HUD 45s poll 线程/spawn quota-probe 调）——逐池
     fetch_balance+record_balance。返回人读动作行（状态被余额证据改写的池才出行，
     零变化零噪音）。本函数做网络 IO：只允许后台线程调。"""
+    if CODEX_BACKEND:
+        return ["BALANCE unavailable（Codex 后端请在 Codex 查看额度）"]
     lines = []
     for p in (pools if pools is not None else GLM_POOLS):
         try:

@@ -510,10 +510,8 @@ def ensure_hud() -> None:
 
 
 def _peak_now() -> bool:
-    cst = timezone(timedelta(hours=8))
-    now = datetime.now(cst)
-    # #284：与 patrol.PEAK_HOURS 同一窗口常量的复制（13:30-18:00），改窗两处同步
-    return now.weekday() < 5 and (13, 30) <= (now.hour, now.minute) < (18, 0)
+    # Codex 不使用 ZCode 的工作日计费峰时规则。
+    return False
 
 
 def hb_alert(snap) -> bool:

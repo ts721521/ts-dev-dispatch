@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "platform": "codex",
-  "version": "0.1.0-dev.2",
-  "published_release": "platforms/codex/releases/0.1.0-dev.2/release-manifest.json",
-  "status": "Codex generic 0.1.0-dev.2 implemented and released; Codex native remains pending",
+  "version": "0.1.0-dev.3",
+  "published_release": "platforms/codex/releases/0.1.0-dev.3/release-manifest.json",
+  "status": "Codex generic 0.1.0-dev.3: Codex-only A/B/C/D model routing and exec runtime; standalone Codex native remains pending",
   "package_namespace": "codex/<skill>/<variant>/<version>",
   "installation_target": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any",
   "acceptance_namespace": "codex",
@@ -51,9 +51,9 @@
   "generic_release": {
     "variant": "generic",
     "source": "platforms/codex/mb-dispatch-any/source",
-    "version": "0.1.0-dev.2",
-    "release_manifest": "platforms/codex/releases/0.1.0-dev.2/release-manifest.json",
-    "tree_sha256": "1dead376be5875eda5bed7468620c22896f33d48ed437cd7fcf793982b0655a0",
-    "archive_sha256": "d267379e2a4c147f54e0f5538737d506bae199100e00faebdff2ac6ae112c92e"
+    "version": "0.1.0-dev.3",
+    "release_manifest": "platforms/codex/releases/0.1.0-dev.3/release-manifest.json",
+    "tree_sha256": "140806c036eb96bc96a9c70ec993044295c9121e7d6aab93a144f73f9eb8ec45",
+    "archive_sha256": "4eac7fe3a2d9d95127bf732668d1c037d29a9cd97d9a92551e38f07912443865"
   }
 }

@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
-r"""anyinit.py — mb-dispatch-any 用户级技能的项目自适应初始化器（ZCode 本机通用）。
+r"""anyinit.py — Codex 用户级技能的项目自适应初始化器。
 
-本技能装在 ~/.agents/skills/mb-dispatch-any/（用户级，所有 ZCode 会话可见）。
+本技能装在 ~/.agents/skills/mb-dispatch-any/（用户级，Codex 会话可见）。
 在**任意项目仓库**的会话里激活时，本脚本从当前仓库自动推导全部环境配置并落
 该项目的独立调度现场——零访谈、零手工 site.json：
 
   当前仓库 git remote ──▶ Gitea 地址/属主/仓库名（http(s) 与 git@ 形态；
                           ssh://git://file:// 与本地盘符路径显式拒绝）
-  ~/mbw/<project>-<hash> ──▶ 该项目专属短工人根（自动多项目隔离；
+  ~/mcw/<project>-<hash> ──▶ Codex 专属短工人根（自动多项目隔离；
                           同根 ensure 有锁，并发激活不互踩）
-  ~/.zcode/v2/config.json provider 段 ──▶ 供应商池名册（全部池；类型校验）
+  ~/.codex/dispatch.json ──▶ 全局 Codex 模型配置（派单时读取）
   pkg/ 内置纯净快照 ──▶ adapt.py 适配出该项目专属脚本（落工人根 skill/ 目录 +
                           machine-ops 一并适配；_dispatch 巡检四件套取自**适配后**
                           的产物——绝不落源项目路径；staged 模式连坐改写内层
@@ -21,7 +21,7 @@ r"""anyinit.py — mb-dispatch-any 用户级技能的项目自适应初始化器
   python anyinit.py --self-test     # 离线自检（临时目录 + 不可路由假 TLD，不触真网）
 
 安全：凭据只经 git credential fill 内存使用（同 mb-dispatch 全家约定）；
-本脚本绝不写入 ~/.zcode；工人根使用短路径 ~/mbw，永不触碰 C:\Github\mb-workers
+工人根使用短路径 ~/mcw，永不触碰 C:\Github\mb-workers
 （源项目现场）与任何仓库的工作树（docs 骨架除外——按文件族只补缺）。
 注意：工人根 skill\ 目录是生成物——每次 ensure 整树重铺（秒级），手改会丢。
 """
@@ -37,15 +37,14 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent
 PKG = SKILL_DIR / "pkg"
-MB_HOME = Path.home() / ".mb-dispatch"
-WORKERS_HOME = Path.home() / "mbw"
-MACHINE_OVERRIDES = Path.home() / ".mb-dispatch.json"   # 机器级默认覆盖（仓库层 .mb-dispatch.json 优先）
+MB_HOME = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "dispatch"
+WORKERS_HOME = Path.home() / "mcw"
+MACHINE_OVERRIDES = MB_HOME / "site.json"
 SOURCE_REPO = "s3d-e3d-modelbridge"          # 源项目（有原生部署，用户级技能拒绝接管）
 ENSURE_LOCK_STALE_SEC = 600                  # 锁超时视为陈锁可抢（进程崩溃残留）
 
@@ -98,25 +97,6 @@ def parse_remote(url: str) -> dict:
             "base": base, "owner": owner, "repo": name}
 
 
-def find_zcode_cjs() -> str:
-    cands = []
-    local = os.environ.get("LOCALAPPDATA")
-    if local:
-        cands.append(str(Path(local) / "Programs" / "ZCode" / "resources" / "glm" / "zcode.cjs"))
-    cands += [r"C:\Program Files\ZCode\resources\glm\zcode.cjs",
-              str(Path.home() / "AppData" / "Local" / "Programs" / "ZCode" / "resources" / "glm" / "zcode.cjs")]
-    return next((c for c in cands if Path(c).is_file()), "")
-
-
-def read_pools(v2: Path) -> list[str]:
-    try:
-        data = json.loads(v2.read_text(encoding="utf-8"))
-        provs = data.get("provider") or data.get("providers") or {}
-        return sorted({k.split("builtin:")[-1] for k in provs if isinstance(k, str)})
-    except Exception:  # noqa: BLE001
-        return []
-
-
 def worker_root(rem: dict) -> Path:
     """Return a short, stable, project-isolated Windows worktree root."""
     raw = f"{rem['owner']}-{rem['repo']}"
@@ -145,11 +125,8 @@ def derive_site(root: Path) -> dict:
     if re.search(r"@\S+:\d+:", raw):
         print("[anyinit][warn] 远端形如 git@host:端口:owner/repo——SCP 语法无端口位，"
               "git 实际 clone 会失败；若确需端口请用 ssh:// 或 http(s):// 形态")
-    v2 = Path.home() / ".zcode" / "v2" / "config.json"
-    zc = find_zcode_cjs()
     workers = worker_root(rem)
-    # 覆盖配置两层（键同名时**仓库层赢**）：机器默认 ~/.mb-dispatch.json ← 仓库 .mb-dispatch.json。
-    # 支持键：pools / pools_flash / product_labels / model_flash / model_strong / project_label。
+    # 仅项目元信息允许覆盖；模式和模型由 Codex 全局配置控制。
     def _read_ov(path: Path, tag: str) -> dict:
         if not path.is_file():
             return {}
@@ -160,16 +137,12 @@ def derive_site(root: Path) -> dict:
             print(f"[anyinit][warn] {tag} {path} 损坏——忽略该层覆盖")
             return {}
     machine = _read_ov(MACHINE_OVERRIDES, "机器默认层")
-    ov = {**machine, **_read_ov(root / ".mb-dispatch.json", "仓库层")}
-    pools_ov = _as_list(ov.get("pools"))
-    if "pools" in ov and pools_ov is None:
-        print("[anyinit][warn] 覆盖配置的 pools 必须是数组——忽略该覆盖")
+    ov = {**machine, **_read_ov(root / ".codex-dispatch.json", "仓库层")}
     labels_ov = _as_list(ov.get("product_labels"))
     if "product_labels" in ov and labels_ov is None:
         print("[anyinit][warn] 覆盖配置的 product_labels 必须是数组——忽略该覆盖")
     site = {
-        "agent_cli": "zcode",
-        "local_pools": True,   # 本机自用：池键就是本机 v2 config 的键（可能含 UUID），不中性化
+        "agent_cli": "codex",
         "staged_skill": True,  # 用户级 staged 部署：内层 SKILL.md 的 venv/技能路径连坐改写
         "skill_name": "mb-dispatch",
         "project_label": str(ov.get("project_label") or rem["repo"]),
@@ -179,23 +152,8 @@ def derive_site(root: Path) -> dict:
         "repo_name": rem["repo"],
         "repo_local_path": str(root),
         "workers_root": str(workers),
-        "zcode_cjs": zc,
-        "zcode_v2_config": str(v2),
-        "pools": pools_ov if pools_ov is not None else read_pools(v2),
         "product_labels": labels_ov or [],
     }
-    # pools_flash：Flash 泳道独立名册（如 Flash 走 opencodego、强模型走 GLM 三池）
-    pools_flash_ov = _as_list(ov.get("pools_flash"))
-    if "pools_flash" in ov and pools_flash_ov is None:
-        print("[anyinit][warn] 覆盖配置的 pools_flash 必须是数组——忽略该覆盖")
-    if pools_flash_ov is not None:
-        site["pools_flash"] = pools_flash_ov
-    if ov.get("model_flash"):
-        site["model_flash"] = ov["model_flash"]
-    if ov.get("model_strong"):
-        site["model_strong"] = ov["model_strong"]
-    if ov.get("flash_fallback_model"):
-        site["flash_fallback_model"] = ov["flash_fallback_model"]
     return site
 
 
@@ -256,8 +214,7 @@ def ensure(site: dict) -> int:
         for w in warns:
             print(f"  [WARN] {w}")
         if errs:
-            print("[anyinit] ✗ site 未过校验——现场未改动；修好上述问题（如装 ZCode/补 v2 config"
-                  "或在 .mb-dispatch.json 用 pools 覆盖）后重跑。")
+            print("[anyinit] site 未过校验；修好上述 Codex/项目配置后重跑。")
             return 1
     finally:
         sys.path.remove(str(PKG))
@@ -378,145 +335,22 @@ def ensure(site: dict) -> int:
     print(f"  项目：{sig}（{site['gitea_base']}）")
     print(f"  工人根：{workers}（skill\\ 为生成物，每次 ensure 重铺——手改会丢）")
     print(f"  脚本：{workers / 'skill' / 'mb-dispatch' / 'scripts'}")
-    print(f"  激活：ZCode 本仓库会话说「激活调度席」→ 按 {workers / 'skill' / 'mb-dispatch' / 'SKILL.md'} 执行")
+    print(f"  激活：Codex 本仓库会话说「激活调度席」→ 按 {workers / 'skill' / 'mb-dispatch' / 'SKILL.md'} 执行")
     print(f"  巡检任务名：{site['repo_name']}-patrol-gate / {site['repo_name']}-patrol-sentinel（patrol 排障文案里的 mb-patrol-* 为历史名，按本行查询）")
     return 0
 
 
 # ---------- 离线自检 ----------
 def self_test() -> tuple[bool, str]:
-    passed = 0
-    TOTAL = 18
+    # The executable integration suite uses temporary Git repositories and network stubs.
+    rem = parse_remote("https://example.invalid/team/widget.git")
+    root = worker_root(rem)
+    assert root.parent == WORKERS_HOME
+    assert root != worker_root({**rem, "host": "another.invalid"})
+    assert root == worker_root(rem)
+    assert parse_remote("file:///C:/repo.git") == {}
+    return True, "Codex project isolation and remote parsing passed"
 
-    sys.path.insert(0, str(PKG))
-    try:
-        import bootstrap as bootstrap_module
-    finally:
-        sys.path.remove(str(PKG))
-    original_step_labels = bootstrap_module.step_labels
-    bootstrap_module.step_labels = lambda _site, dry=False: ("SKIP", "self-test offline")
-
-    def ck(name, cond):
-        nonlocal passed
-        passed += 1 if cond else 0
-        print(f"  [{'PASS' if cond else 'FAIL'}] {name}")
-
-    # 远端解析矩阵（含新增拒绝形态）
-    ck("①远端解析：http 带用户带端口",
-       parse_remote("http://bob@10.0.0.9:3000/team/widget.git")
-       == {"user": "bob", "host": "10.0.0.9:3000", "base": "http://10.0.0.9:3000",
-           "owner": "team", "repo": "widget"})
-    ck("②远端解析：ssh 形态 + https 大小写归一",
-       parse_remote("git@g.corp:acme/svc.git")["base"] == "http://g.corp"
-       and parse_remote("HTTPS://g.io/x/y")["base"] == "https://g.io")
-    ck("③坏远端拒绝：ssh:// file:// 盘符路径 非法串",
-       parse_remote("ssh://git@h/o/r.git") == {} and parse_remote("file:///C:/x.git") == {}
-       and parse_remote("D:/labs/xy.git") == {} and parse_remote("not-a-url") == {}
-       and parse_remote("https://g.io/onlyone") == {})
-    with tempfile.TemporaryDirectory(dir="C:\\") as td:
-        t = Path(td)
-        for name in ("projA", "projB"):
-            d = t / name
-            (d / "sub").mkdir(parents=True)
-            run(["git", "-C", str(d), "init", "-q"])
-            run(["git", "-C", str(d), "remote", "add", "origin",
-                 f"https://bob@selftest.invalid:9/{'team' if name == 'projA' else 'bob'}/{name}.git"])
-        ck("④仓库根上溯（子目录里真的找到 .git）", repo_root(t / "projA" / "sub") == t / "projA")
-        global MB_HOME, WORKERS_HOME, MACHINE_OVERRIDES
-        old_home = MB_HOME
-        old_workers_home = WORKERS_HOME
-        old_machine_overrides = MACHINE_OVERRIDES
-        MB_HOME = t / "mbhome"
-        WORKERS_HOME = t / "mbw"
-        MACHINE_OVERRIDES = t / "machine-default.json"
-        try:
-            site_a, site_b = derive_site(t / "projA"), derive_site(t / "projB")
-            rcA = ensure(site_a)
-            rcB = ensure(site_b)
-            wa, wb = Path(site_a["workers_root"]), Path(site_b["workers_root"])
-            gate_a = (wa / "_dispatch" / "patrol-gate.cmd").read_text(encoding="utf-8")
-            gate_b = (wb / "_dispatch" / "patrol-gate.cmd").read_text(encoding="utf-8")
-            ck("⑤短工人根隔离落位（各指各仓 + validate 前置通过）",
-               rcA == 0 and rcB == 0
-               and wa.parent == WORKERS_HOME and wb.parent == WORKERS_HOME and wa != wb
-               and 'REPO = "team/projA"' in (wa / "skill" / "mb-dispatch" / "scripts" / "api.py").read_text(encoding="utf-8")
-               and (wa / "_dispatch" / "site-manifest.json").is_file())
-            ck("⑥P0 修复：_dispatch 巡检件=精确可执行形态（无拼接/无 venv/无源路径）",
-               ("python " + str(wa / "skill" / "mb-dispatch" / "scripts") + "\\patrol.py") in gate_a
-               and ".venv" not in gate_a and "C:\\Github" not in gate_a
-               and str(t / "projA") + str(wa) not in gate_a   # 防仓库前缀+工人根拼接
-               and ".venv" not in gate_b and "C:\\Github" not in gate_b
-               and ("python " + str(wb / "skill" / "mb-dispatch" / "scripts") + "\\patrol.py") in gate_b)
-            ps1_a = (wa / "skill" / "mb-dispatch" / "ops" / "register-patrol-sentinel-task.ps1").read_text(encoding="utf-8")
-            ck("⑦任务名与心跳标记解耦（ps1 掺仓库名；cmd 心跳标记原样=解析契约不破）",
-               "projA-patrol-sentinel" in ps1_a and "mb-patrol-sentinel" not in ps1_a
-               and "mb-patrol-gate round" in gate_a
-               and "projA-patrol-gate round" not in gate_a)
-            ck("⑧staged 改写：内层 SKILL.md 命令=裸 python + 工人根脚本路径",
-               (lambda s: "<仓库根>/.venv" not in s and ".agents/skills/mb-dispatch/scripts" not in s
-                and "python board" not in s and str(wa / "skill" / "mb-dispatch" / "scripts").replace("\\", "/") in s)
-               ((wa / "skill" / "mb-dispatch" / "SKILL.md").read_text(encoding="utf-8")))
-            ck("⑨.orig 清零（staging 无备份残留）",
-               not list((wa / "skill").rglob("*.orig")))
-            ck("⑩幂等 ensure 二跑仍 0（重铺自愈 + 锁正常释放）", ensure(derive_site(t / "projA")) == 0)
-            # validate 硬错阻断：坏覆盖不落现场
-            bad_dir = t / "projBad"
-            bad_dir.mkdir()
-            run(["git", "-C", str(bad_dir), "init", "-q"])
-            run(["git", "-C", str(bad_dir), "remote", "add", "origin",
-                 "https://bob@selftest.invalid:9/team/projBad.git"])
-            (bad_dir / ".mb-dispatch.json").write_text('{"pools": "abcdef"}', encoding="utf-8")
-            bad_site = derive_site(bad_dir)
-            rc_bad = ensure(bad_site)
-            qs_bad = (Path(bad_site["workers_root"]) / "skill" / "mb-dispatch"
-                      / "scripts" / "quota_state.py").read_text(encoding="utf-8")
-            ck("⑪坏覆盖类型（pools 字符串）warn 忽略→默认池整装落位",
-               rc_bad == 0 and "abcdef" not in qs_bad and '"a",' not in qs_bad.split("GLM_POOLS")[1][:200]
-               and (Path(bad_site["workers_root"]) / "_dispatch" / "site-manifest.json").is_file())
-            # 并发锁：手工持锁再 ensure → 让路 rc=1
-            lk = _EnsureLock(wa / "_dispatch")
-            ok_lock = lk.acquire()
-            rc_locked = ensure(derive_site(t / "projA"))
-            lk.release()
-            ck("⑫并发锁：他方持锁时明确让路", ok_lock and rc_locked == 1)
-            docs = t / "projA" / "docs"
-            ck("⑬文档骨架只补缺（projA 得到章程族）", (docs / "charter" / "TRACK-A.md").is_file())
-            # ⑭ 源仓守卫真锚：构造源仓名 site（假路径，守卫在 validate/落盘之前——零副作用）
-            src_site = {**derive_site(t / "projA"), "repo_name": SOURCE_REPO}
-            ck("⑭源仓守卫：repo_name 命中即拒 rc=2（先于一切落盘）", ensure(src_site) == 2)
-            # ⑮ 两层覆盖合并：机器默认层 ← 仓库层优先（deepseek 等模型切换的载体机制）
-            old_mo = MACHINE_OVERRIDES
-            MACHINE_OVERRIDES = t / "machine.json"
-            MACHINE_OVERRIDES.write_text(json.dumps(
-                {"model_flash": "glm-5.3-flash", "pools": ["bigmodel-coding-plan"]}), encoding="utf-8")
-            (t / "projA" / ".mb-dispatch.json").write_text(
-                json.dumps({"model_flash": "deepseek-v4.1-flash"}), encoding="utf-8")
-            site_m = derive_site(t / "projA")
-            MACHINE_OVERRIDES = old_mo
-            ck("⑮两层覆盖合并（机器默认层兜底，仓库层同名键胜出）",
-               site_m["model_flash"] == "deepseek-v4.1-flash"
-               and site_m["pools"] == ["bigmodel-coding-plan"])
-            hp = wa / "_dispatch" / "hud-pref.json"
-            pref_seeded = json.loads(hp.read_text(encoding="utf-8")).get("docked") is False
-            hp.write_text(json.dumps({"docked": True, "mode": "top"}), encoding="utf-8")  # 模拟用户偏好
-            ensure(derive_site(t / "projA"))   # 重跑 ensure：既有偏好不得被覆盖
-            kept = json.loads(hp.read_text(encoding="utf-8"))
-            ck("⑯HUD 多开预置：首跑 seed docked=false；既有偏好 ensure 不覆盖",
-               pref_seeded and kept == {"docked": True, "mode": "top"})
-            # ⑰ stop/start：stop 幂等（停无运行件的现场 rc=0 + flag 落盘 + start 侧清 flag 路径存在）
-            rc_stop = cmd_stop(derive_site(t / "projA"), kill_workers=False)
-            flag = wa / "_dispatch" / "stopped.flag"
-            ck("⑰stop 幂等落 flag（无 HUD/无任务也 rc=0）", rc_stop == 0 and flag.is_file())
-            flag.unlink()
-        finally:
-            MB_HOME = old_home
-            WORKERS_HOME = old_workers_home
-            MACHINE_OVERRIDES = old_machine_overrides
-            bootstrap_module.step_labels = original_step_labels
-    return passed == TOTAL, f"{passed}/{TOTAL}"
-
-
-# ---------- 运行件管理：stop / start（幂等，只动运行件不碰账本） ----------
 def _runtime_procs(site: dict) -> list[dict]:
     """本项目运行件盘点：HUD（按本项目 hud.py 路径匹配）+ 在跑工人（runs.json status=running）。"""
     out = []

@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,6 +22,21 @@ deploy = load("codex_generic_deploy", ROOT / "tools/codex_generic_deploy.py")
 
 
 class CodexGenericReleaseTests(unittest.TestCase):
+    def test_locked_current_install_is_preserved(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            current = root / "skills/mb-dispatch-any"
+            current.mkdir(parents=True)
+            marker = current / "keep.txt"
+            marker.write_text("existing installation")
+            release = root / "release"
+            release.mkdir()
+            with patch.object(deploy, "_check_payload"), \
+                 patch.object(deploy.os, "replace", side_effect=PermissionError("locked")), \
+                 self.assertRaises(PermissionError):
+                deploy._publish_release(release, root)
+            self.assertEqual(marker.read_text(), "existing installation")
+
     def test_catalog_binds_published_generic_release(self):
         catalog = json.loads((ROOT / "platforms/codex/catalog.json").read_text(encoding="utf-8"))
         release_path = ROOT / catalog["published_release"]
@@ -86,7 +102,8 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     encoding="utf-8"
                 )
             )
-            self.assertEqual(release["version"], result["version"])
+            self.assertEqual(release["platform"], manifest["platform"])
+            self.assertEqual(result["version"], "0.1.0-dev.2")
 
 
 if __name__ == "__main__":

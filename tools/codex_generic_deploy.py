@@ -70,6 +70,7 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
         raise DeploymentError("Codex staging directory already exists")
     shutil.copytree(release, staging)
     previous: Path | None = None
+    published = False
     try:
         _check_payload(staging)
         if backup.exists():
@@ -79,10 +80,11 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
             os.replace(current, backup)
             previous = backup
         os.replace(staging, current)
+        published = True
         _check_payload(current)
         return previous
     except Exception:
-        if current.exists():
+        if published and current.exists():
             _remove_directory(current, skills)
         if previous is not None and previous.exists():
             os.replace(previous, current)

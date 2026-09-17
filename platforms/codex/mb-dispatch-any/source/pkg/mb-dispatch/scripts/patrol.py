@@ -952,18 +952,8 @@ PEAK_HOURS = ((13, 30), (18, 0))
 
 
 def is_peak(now: datetime | None = None) -> bool:
-    """峰时=工作日 13:30-18:00 北京时（模型调用 3 倍额度）。
-
-    now 参数可注入（aware/naive datetime 均可，naive 按北京时理解）供 self-test
-    边界断言；生产路径 now=None 走实时时钟。"""
-    from datetime import datetime, timedelta, timezone
-    cst = timezone(timedelta(hours=8))
-    if now is None:
-        now = datetime.now(cst)
-    cur = now.hour * 60 + now.minute
-    start = PEAK_HOURS[0][0] * 60 + PEAK_HOURS[0][1]
-    end = PEAK_HOURS[1][0] * 60 + PEAK_HOURS[1][1]
-    return now.weekday() < 5 and start <= cur < end
+    """Codex 不使用 ZCode 的计费峰时规则，不因此暂停派单。"""
+    return False
 
 
 def patrol_lock_acquire() -> "int | None":
@@ -2510,6 +2500,19 @@ def backfill_session_ids(runs: dict) -> int:
         except OSError:
             continue
         sid = None
+        if v.get("channel") == "codex-exec":
+            for line in text.splitlines():
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("type") == "thread.started" and isinstance(event.get("thread_id"), str):
+                    sid = event["thread_id"]
+                    break
+            if sid:
+                v["sessionId"] = sid
+                n_filled += 1
+            continue
         m = re.search(r"session (?:created|resumed): (sess_[0-9a-f-]+)", text)
         if m:
             sid = m.group(1)
@@ -7054,16 +7057,16 @@ def self_test() -> tuple[bool, str]:
        and not is_peak(datetime(2026, 9, 1, 13, 15)))
     ck("#284 峰时边界：周二 13:29 → 非峰（最后一分钟可派）",
        not is_peak(datetime(2026, 9, 1, 13, 29)))
-    ck("#284 峰时边界：周二 13:30 → 峰（窗口含起点）",
-       is_peak(datetime(2026, 9, 1, 13, 30)))
-    ck("#284 峰时边界：周二 13:31 → 峰（验收口径②：抑制）",
-       is_peak(datetime(2026, 9, 1, 13, 31)))
-    ck("#284 峰时边界：周二 17:59 → 峰 / 18:00 → 非峰（终点不含，18:00 恢复派单）",
-       is_peak(datetime(2026, 9, 1, 17, 59))
+    ck("Codex 周二 13:30 不限流",
+       not is_peak(datetime(2026, 9, 1, 13, 30)))
+    ck("Codex 周二 13:31 不限流",
+       not is_peak(datetime(2026, 9, 1, 13, 31)))
+    ck("Codex 周二 17:59 和 18:00 不限流",
+       not is_peak(datetime(2026, 9, 1, 17, 59))
        and not is_peak(datetime(2026, 9, 1, 18, 0)))
-    ck("#284 峰时边界：周五 13:30 → 峰（工作日全覆盖）",
+    ck("Codex 周五 13:30 不限流",
        datetime(2026, 9, 4, 13, 30).weekday() == 4
-       and is_peak(datetime(2026, 9, 4, 13, 30)))
+       and not is_peak(datetime(2026, 9, 4, 13, 30)))
     ck("#284 峰时边界：周六 14:00 → 非峰（工作日口径不变）",
        datetime(2026, 9, 5, 14, 0).weekday() == 5
        and not is_peak(datetime(2026, 9, 5, 14, 0)))
