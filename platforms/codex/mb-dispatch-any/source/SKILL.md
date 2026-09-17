@@ -37,6 +37,7 @@ python "$USERPROFILE/.agents/skills/mb-dispatch-any/anyinit.py" ensure
    `<工人根>\skill\mb-dispatch\scripts\`——**照抄能跑**，无需再替换前缀。
    首跑 `board` 若报凭据错（StopIteration）——先对该仓库 `git pull` 一次让凭据入库；
    报连接错——核对 Gitea 地址可达性。
+   安装树内 `pkg\mb-dispatch` 是模板，绝不直接从该目录运行调度命令；所有运行命令必须使用 `ensure` 输出的项目专属脚本目录。
 
 3. **命令前缀**：全部工具脚本在 `<工人根>\skill\mb-dispatch\scripts\`（api/patrol/spawn/
    hud/precheck/gc…，纯标准库——直接 `python` 跑，不需要 venv）。
