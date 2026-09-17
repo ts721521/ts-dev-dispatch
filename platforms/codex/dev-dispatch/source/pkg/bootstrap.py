@@ -178,7 +178,7 @@ def validate_site(site: dict, env: dict | None = None) -> tuple[list[str], list[
 
     # --- 执行后端（zcode=GLM 池+node zcode.cjs；claude=Claude Code/Cowork 无头；manual=人工/Cowork 亲自）---
     if _agent_cli not in ("codex", "zcode", "claude", "manual"):
-        errs.append(f"agent_cli 只能是 zcode | claude | manual: {_agent_cli!r}")
+        errs.append(f"Codex 通用包仅支持 agent_cli=codex: {_agent_cli!r}")
     elif _agent_cli == "codex" and shutil.which("codex") is None:
         warns.append("codex 命令不在 PATH；派单前需要可用的 Codex CLI")
     elif _agent_cli == "claude" and shutil.which("claude") is None:
@@ -540,7 +540,7 @@ def cmd_deploy(args) -> int:
     _root = ".claude" if str(site.get("agent_cli") or "zcode").strip().lower() == "claude" else ".agents"
     print(f"  1. git add {_root}/skills/{skill_dir} 并提交推送（技能随仓库分发）")
     print("  2. （可选）注册巡检节拍器：见 DEPLOY-GENERIC.md 第五节 7")
-    print("  3. 激活：ZCode 打开仓库会话说「激活调度席」；联网验证跑 api.py board")
+    print("  3. 激活：在 Codex 项目会话使用 dev-dispatch；联网验证跑 api.py board")
     print("  4. 换 site.json 重配：直接重跑 deploy（自动从原始快照重适配）；旧部署清理见 DEPLOY-GENERIC.md 第十节")
     return 1 if hard_fail else 0
 

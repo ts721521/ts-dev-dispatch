@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "platform": "codex",
-  "version": "0.1.0-dev.3",
-  "published_release": "platforms/codex/releases/0.1.0-dev.3/release-manifest.json",
-  "status": "Codex generic 0.1.0-dev.3: Codex-only A/B/C/D model routing and exec runtime; standalone Codex native remains pending",
+  "version": "0.1.0-dev.4",
+  "published_release": "platforms/codex/releases/0.1.0-dev.4/release-manifest.json",
+  "status": "dev-dispatch: universal Codex project entry including ModelBridge; project-specific mb-dispatch preserved",
   "package_namespace": "codex/<skill>/<variant>/<version>",
-  "installation_target": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any",
+  "installation_target": "C:\\Users\\admin\\.agents\\skills\\dev-dispatch",
   "acceptance_namespace": "codex",
   "automatic_cross_platform_update": false,
   "improvement_plan": {
@@ -22,6 +22,14 @@
     "evidence_sha256": "944ff3ffb58eb022bfad6535e4afdaedc11dbe1f876d69e351f23df14377a1a9"
   },
   "skills": [
+    {
+      "name": "dev-dispatch",
+      "variant": "generic",
+      "source": "platforms/codex/dev-dispatch/source",
+      "loader_path": "C:\\Users\\admin\\.agents\\skills\\dev-dispatch\\SKILL.md"
+    }
+  ],
+  "historical_skills_c001": [
     {
       "name": "mb-dispatch",
       "variant": "generic payload",
@@ -50,10 +58,10 @@
   "gate_issue": "future owner-created implementation work after separate user authorization",
   "generic_release": {
     "variant": "generic",
-    "source": "platforms/codex/mb-dispatch-any/source",
-    "version": "0.1.0-dev.3",
-    "release_manifest": "platforms/codex/releases/0.1.0-dev.3/release-manifest.json",
-    "tree_sha256": "140806c036eb96bc96a9c70ec993044295c9121e7d6aab93a144f73f9eb8ec45",
-    "archive_sha256": "4eac7fe3a2d9d95127bf732668d1c037d29a9cd97d9a92551e38f07912443865"
+    "source": "platforms/codex/dev-dispatch/source",
+    "version": "0.1.0-dev.4",
+    "release_manifest": "platforms/codex/releases/0.1.0-dev.4/release-manifest.json",
+    "tree_sha256": "7eea167430ad4e462cb9ab6b14dd9980025840940596de60147897d6482a9857",
+    "archive_sha256": "57045743c781f8d076c27fb4edde3fabcb0f443c9cb64a905e55baeb64bf9543"
   }
 }

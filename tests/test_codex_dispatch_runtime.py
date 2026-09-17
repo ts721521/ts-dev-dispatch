@@ -9,7 +9,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_PATH = (
-    ROOT / "platforms/codex/mb-dispatch-any/source/pkg/mb-dispatch/scripts/codex_runtime.py"
+    ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts/codex_runtime.py"
 )
 
 

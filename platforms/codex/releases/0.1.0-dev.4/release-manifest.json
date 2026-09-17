@@ -1,0 +1,15 @@
+{
+  "platform": "codex",
+  "variant": "generic",
+  "skill": "dev-dispatch",
+  "version": "0.1.0-dev.4",
+  "source_commit": "fc83ddf1e2c5f710a211cef471e2d94cd1bed606",
+  "tree_sha256": "7eea167430ad4e462cb9ab6b14dd9980025840940596de60147897d6482a9857",
+  "archive": "dev-dispatch-codex-0.1.0-dev.4.zip",
+  "archive_sha256": "57045743c781f8d076c27fb4edde3fabcb0f443c9cb64a905e55baeb64bf9543",
+  "archive_size": 535120,
+  "source": "platforms/codex/dev-dispatch/source",
+  "live_target": "%USERPROFILE%\\.agents\\skills\\dev-dispatch",
+  "release_store": "%USERPROFILE%\\.agents\\skill-releases\\dev-dispatch\\0.1.0-dev.4",
+  "replaces": "Codex generic mb-dispatch-any; project-specific mb-dispatch is preserved"
+}

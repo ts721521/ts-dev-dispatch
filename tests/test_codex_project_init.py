@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-SOURCE = Path(__file__).resolve().parents[1] / "platforms/codex/mb-dispatch-any/source"
+SOURCE = Path(__file__).resolve().parents[1] / "platforms/codex/dev-dispatch/source"
 
 
 def load(name, path):
@@ -21,6 +21,11 @@ def load(name, path):
 
 class CodexProjectTests(unittest.TestCase):
     def test_generate_project_without_provider_config(self):
+        for project in ("demo", "s3d-e3d-modelbridge"):
+            with self.subTest(project=project):
+                self._check_generate(project)
+
+    def _check_generate(self, project):
         init = load("codex_init_test", SOURCE / "anyinit.py")
         sys.path.insert(0, str(SOURCE / "pkg"))
         import bootstrap
@@ -32,7 +37,10 @@ class CodexProjectTests(unittest.TestCase):
                 repo.mkdir()
                 subprocess.run(["git", "init", "-q", str(repo)], check=True)
                 subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
-                                "https://example.invalid/team/demo.git"], check=True)
+                                f"https://example.invalid/team/{project}.git"], check=True)
+                dedicated = repo / ".agents/skills/mb-dispatch/SKILL.md"
+                dedicated.parent.mkdir(parents=True)
+                dedicated.write_text("project-specific skill: preserve", encoding="utf-8")
                 (repo / ".mb-dispatch.json").write_text(
                     '{"model_flash":"deepseek-flash","pools":["zcode-pool"]}', encoding="utf-8"
                 )
@@ -50,6 +58,9 @@ class CodexProjectTests(unittest.TestCase):
                     generated = (scripts / "spawn.py").read_text(encoding="utf-8")
                     self.assertIn('AGENT_CLI = "codex"', generated)
                     self.assertTrue((scripts / "codex_runtime.py").is_file())
+                    self.assertTrue((scripts.parent / "WORKFLOW.md").is_file())
+                    self.assertFalse((scripts.parent / "SKILL.md").exists())
+                    self.assertEqual(dedicated.read_text(), "project-specific skill: preserve")
                     manifest = json.loads((temp / "w/_dispatch/site-manifest.json").read_text())
                     self.assertEqual(manifest["repo_local_path"], str(repo))
         finally:

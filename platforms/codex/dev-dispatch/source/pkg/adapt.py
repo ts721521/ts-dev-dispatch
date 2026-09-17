@@ -153,7 +153,7 @@ def build_rules(site: dict) -> list[tuple[str, str, str]]:
         rules.append(("SKILL-ROOT", ".agents/skills", ".claude/skills"))
         rules.append(("SKILL-ROOT-W", ".agents\\skills", ".claude\\skills"))
     elif agent_cli not in ("codex", "zcode", "manual"):
-        raise SystemExit(f"[adapt] agent_cli 只能是 zcode | claude | manual: {agent_cli!r}")
+        raise SystemExit(f"[adapt] Codex 通用包仅支持 agent_cli=codex: {agent_cli!r}")
     if agent_cli in ("claude", "manual"):
         rules.append(("AGENT-CLI", 'AGENT_CLI = "zcode"', f'AGENT_CLI = "{agent_cli}"'))
     # 通用化改写（与源项目解耦）：技能目录名 / schtasks 任务前缀 / HUD 互斥体 / 项目显示名
