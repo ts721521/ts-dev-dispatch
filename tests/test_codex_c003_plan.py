@@ -26,10 +26,11 @@ class CodexC003PlanTests(unittest.TestCase):
             catalog["improvement_plan"]["sha256"],
             hashlib.sha256(PLAN_PATH.read_bytes()).hexdigest(),
         )
-        self.assertEqual(catalog["version"], "0.1.0-dev.2")
+        release = json.loads((ROOT / catalog["published_release"]).read_text(encoding="utf-8"))
+        self.assertEqual(catalog["version"], release["version"])
         self.assertEqual(
             catalog["published_release"],
-            "platforms/codex/releases/0.1.0-dev.2/release-manifest.json",
+            f"platforms/codex/releases/{release['version']}/release-manifest.json",
         )
         self.assertTrue(catalog["improvement_plan"]["implementation_authorized"])
         self.assertTrue(catalog["improvement_plan"]["release_authorized"])
