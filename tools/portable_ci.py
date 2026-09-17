@@ -19,6 +19,8 @@ LOCAL_ONLY_TEST_MODULES = frozenset(
         "test_activation",
         "test_activation_macos",
         "test_activation_windows",
+        "test_codex_dispatch_runtime",
+        "test_codex_project_init",
         "test_provider_routing",
         "test_state",
         "test_zcode_candidate_build",
