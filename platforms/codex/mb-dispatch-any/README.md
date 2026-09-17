@@ -5,7 +5,7 @@ This directory contains the maintained Codex router and its contained generic
 
 - Platform: `codex`
 - Variant: `generic`
-- Current version: `0.1.0-dev.1`
+- Current version: `0.1.0-dev.2`
 - Human-edited source: `source/`
 - Live target: `%USERPROFILE%\.agents\skills\mb-dispatch-any`
 - Immutable release store: `%USERPROFILE%\.agents\skill-releases\mb-dispatch-any\<version>`

@@ -1,6 +1,6 @@
 {
   "platform": "codex",
   "variant": "generic",
-  "version": "0.1.0-dev.1",
+  "version": "0.1.0-dev.2",
   "unit": "mb-dispatch-any router plus contained mb-dispatch payload"
 }
