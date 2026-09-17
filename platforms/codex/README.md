@@ -3,7 +3,7 @@
 This is the governance root for Codex-hosted variants. It does not inherit ZCode findings. Codex work items use label `platform:codex`.
 
 - [Native `mb-dispatch`](mb-dispatch/README.md)
-- [Generic/router `mb-dispatch-any`](mb-dispatch-any/README.md)
+- [Universal `dev-dispatch`](dev-dispatch/README.md)
 
 Initial plan:
 
@@ -14,7 +14,7 @@ Initial plan:
 C001 recorded two Codex runtime catalog entries in one generic router/payload tree.
 After explicit implementation authorization, the generic router and contained
 payload are now maintained together under
-[`mb-dispatch-any/source`](mb-dispatch-any/source) and released independently
+[`dev-dispatch/source`](dev-dispatch/source) and released independently
 from ZCode. The Codex native variant remains pending.
 
 C002 independently accepted the bounded inventory and recorded four Codex

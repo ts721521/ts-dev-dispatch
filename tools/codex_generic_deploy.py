@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install or roll back a versioned Codex mb-dispatch-any release."""
+"""Install or roll back a versioned Codex dev-dispatch release."""
 
 from __future__ import annotations
 
@@ -19,6 +19,10 @@ import codex_release_packaging as packaging
 
 class DeploymentError(RuntimeError):
     pass
+
+
+SKILL_NAME = "dev-dispatch"
+LEGACY_SKILL_NAME = "mb-dispatch-any"
 
 
 def _reject_link(path: Path) -> None:
@@ -41,8 +45,8 @@ def _remove_directory(path: Path, parent: Path) -> None:
 def _check_payload(root: Path) -> None:
     if not (root / "SKILL.md").is_file():
         raise DeploymentError("router descriptor missing")
-    if not (root / "pkg/mb-dispatch/SKILL.md").is_file():
-        raise DeploymentError("contained payload descriptor missing")
+    if not (root / "pkg/mb-dispatch/WORKFLOW.md").is_file():
+        raise DeploymentError("contained workflow missing")
     for relative in (
         "anyinit.py",
         "pkg/mb-dispatch/scripts/dispatch_mode.py",
@@ -61,9 +65,9 @@ def _manifest_from_release(root: Path) -> dict[str, object]:
 
 def _publish_release(release: Path, codex_root: Path) -> Path | None:
     skills = codex_root / "skills"
-    current = skills / "mb-dispatch-any"
-    staging = skills / ".mb-dispatch-any.new"
-    backup = skills / ".mb-dispatch-any.backup"
+    current = skills / SKILL_NAME
+    staging = skills / f".{SKILL_NAME}.new"
+    backup = skills / f".{SKILL_NAME}.backup"
     for path in (skills, release):
         _reject_link(path)
     if staging.exists():
@@ -93,14 +97,57 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
         raise
 
 
+def _retire_legacy_generic(codex_root: Path) -> dict[str, object]:
+    """Move only a positively identified old Codex generic entry out of discovery."""
+    legacy = codex_root / "skills" / LEGACY_SKILL_NAME
+    if not legacy.exists() and not legacy.is_symlink():
+        return {"status": "absent", "path": None}
+    try:
+        _reject_link(legacy)
+        manifest = _manifest_from_release(legacy)
+    except (DeploymentError, OSError, ValueError, TypeError):
+        return {"status": "retained-unknown", "path": str(legacy)}
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("platform") != "codex"
+        or manifest.get("variant") != "generic"
+        or not isinstance(manifest.get("version"), str)
+        or packaging.VERSION_RE.fullmatch(manifest["version"]) is None
+    ):
+        return {"status": "retained-unknown", "path": str(legacy)}
+
+    version = manifest["version"]
+    release_root = codex_root / "skill-releases"
+    release_root.mkdir(parents=True, exist_ok=True)
+    _reject_link(release_root)
+    retired_store = release_root / LEGACY_SKILL_NAME
+    retired_store.mkdir(parents=True, exist_ok=True)
+    _reject_link(retired_store)
+    target = retired_store / f"retired-{version}"
+    suffix = 1
+    while target.exists() or target.is_symlink():
+        target = retired_store / f"retired-{version}-{suffix}"
+        suffix += 1
+    if target.parent != retired_store:
+        return {"status": "retained-unknown", "path": str(legacy)}
+    try:
+        os.replace(legacy, target)
+    except OSError:
+        return {"status": "retained-move-failed", "path": str(legacy)}
+    return {"status": "retired", "path": str(target)}
+
+
 def install(archive: Path, sha256: str, codex_root: Path) -> dict[str, object]:
     codex_root = codex_root.resolve()
     skills = codex_root / "skills"
-    store = codex_root / "skill-releases" / "mb-dispatch-any"
+    release_root = codex_root / "skill-releases"
+    store = release_root / SKILL_NAME
     skills.mkdir(parents=True, exist_ok=True)
-    store.mkdir(parents=True, exist_ok=True)
-    for path in (codex_root, skills, store):
+    release_root.mkdir(parents=True, exist_ok=True)
+    for path in (codex_root, skills, release_root):
         _reject_link(path)
+    store.mkdir(parents=True, exist_ok=True)
+    _reject_link(store)
     raw = archive.read_bytes()
     manifest, _ = packaging.audit_zip(raw, sha256)
     if manifest["platform"] != "codex" or manifest["variant"] != "generic":
@@ -121,19 +168,21 @@ def install(archive: Path, sha256: str, codex_root: Path) -> dict[str, object]:
         _check_payload(extracted)
         os.replace(extracted, release)
     previous = _publish_release(release, codex_root)
+    retired = _retire_legacy_generic(codex_root)
     return {
         "version": version,
         "tree_sha256": manifest["tree_sha256"],
         "archive_sha256": hashlib.sha256(raw).hexdigest(),
-        "directory": str(skills / "mb-dispatch-any"),
+        "directory": str(skills / SKILL_NAME),
         "release": str(release),
         "backup": str(previous) if previous else None,
+        "legacy": retired,
     }
 
 
 def rollback(codex_root: Path, version: str) -> dict[str, object]:
     codex_root = codex_root.resolve()
-    release = codex_root / "skill-releases" / "mb-dispatch-any" / version
+    release = codex_root / "skill-releases" / SKILL_NAME / version
     if not release.is_dir():
         raise DeploymentError("requested rollback release is unavailable")
     manifest = _manifest_from_release(release)
@@ -143,7 +192,7 @@ def rollback(codex_root: Path, version: str) -> dict[str, object]:
     return {
         "version": version,
         "tree_sha256": manifest["tree_sha256"],
-        "directory": str(codex_root / "skills" / "mb-dispatch-any"),
+        "directory": str(codex_root / "skills" / SKILL_NAME),
         "backup": str(previous) if previous else None,
     }
 

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 r"""anyinit.py — Codex 用户级技能的项目自适应初始化器。
 
-本技能装在 ~/.agents/skills/mb-dispatch-any/（用户级，Codex 会话可见）。
+本技能装在 ~/.agents/skills/dev-dispatch/（用户级，Codex 会话可见）。
 在**任意项目仓库**的会话里激活时，本脚本从当前仓库自动推导全部环境配置并落
 该项目的独立调度现场——零访谈、零手工 site.json：
 
@@ -45,7 +45,6 @@ PKG = SKILL_DIR / "pkg"
 MB_HOME = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "dispatch"
 WORKERS_HOME = Path.home() / "mcw"
 MACHINE_OVERRIDES = MB_HOME / "site.json"
-SOURCE_REPO = "s3d-e3d-modelbridge"          # 源项目（有原生部署，用户级技能拒绝接管）
 ENSURE_LOCK_STALE_SEC = 600                  # 锁超时视为陈锁可抢（进程崩溃残留）
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
@@ -199,11 +198,6 @@ def ensure(site: dict) -> int:
     manifest = disp / "site-manifest.json"
     sig = f"{site['gitea_user']}/{site['repo_name']}"
 
-    if site["repo_name"] == SOURCE_REPO:
-        print(f"[anyinit] 这是源项目 {sig}——它有仓库内原生部署（.agents/skills/mb-dispatch），"
-              "在该仓库请直接用原生技能；用户级技能不接管，防双现场。")
-        return 2
-
     # 0) 先过 validate（硬错即拒，不动现场）——复用包内 bootstrap 的机器校验
     sys.path.insert(0, str(PKG))
     try:
@@ -320,7 +314,7 @@ def ensure(site: dict) -> int:
             "repo": sig, "gitea_base": site["gitea_base"],
             "repo_local_path": str(root), "skill_name": "mb-dispatch",
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "tool": "mb-dispatch-any(user-level)"}, ensure_ascii=False, indent=2),
+            "tool": "dev-dispatch(user-level)"}, ensure_ascii=False, indent=2),
             encoding="utf-8")
     except (OSError, shutil.Error) as exc:
         with contextlib.suppress(OSError):
@@ -335,7 +329,7 @@ def ensure(site: dict) -> int:
     print(f"  项目：{sig}（{site['gitea_base']}）")
     print(f"  工人根：{workers}（skill\\ 为生成物，每次 ensure 重铺——手改会丢）")
     print(f"  脚本：{workers / 'skill' / 'mb-dispatch' / 'scripts'}")
-    print(f"  激活：Codex 本仓库会话说「激活调度席」→ 按 {workers / 'skill' / 'mb-dispatch' / 'SKILL.md'} 执行")
+    print(f"  激活：Codex 本仓库会话说「激活调度席」→ 按 {workers / 'skill' / 'mb-dispatch' / 'WORKFLOW.md'} 执行")
     print(f"  巡检任务名：{site['repo_name']}-patrol-gate / {site['repo_name']}-patrol-sentinel（patrol 排障文案里的 mb-patrol-* 为历史名，按本行查询）")
     return 0
 
@@ -439,7 +433,7 @@ def cmd_start(site: dict) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="mb-dispatch-any 项目自适应初始化器")
+    ap = argparse.ArgumentParser(description="dev-dispatch 项目自适应初始化器")
     ap.add_argument("cmd", nargs="?", choices=("ensure", "status", "stop", "start"),
                     help="ensure=初始化/校验现场；status=只读状态；stop=停运行件（保账本）；start=恢复运行")
     ap.add_argument("--kill-workers", action="store_true",
@@ -461,13 +455,8 @@ def main() -> int:
         mf = w / "_dispatch" / "site-manifest.json"
         print(json.dumps({**site, "现场存在": mf.is_file(), "工人根": str(w)},
                          ensure_ascii=False, indent=2))
-        if site["repo_name"] == SOURCE_REPO:
-            print("[anyinit] 这是源项目仓库——ensure 会拒绝接管（该仓用原生技能），status 仅展示推导。")
         return 0
     if args.cmd in ("stop", "start"):
-        if site["repo_name"] == SOURCE_REPO:
-            print("[anyinit] 源项目仓库不接管（stop/start 请用原生部署自己的流程）。")
-            return 2
         if not (Path(site["workers_root"]) / "_dispatch" / "site-manifest.json").is_file():
             print(f"[anyinit] 该项目尚未初始化（无现场）——先跑 ensure。")
             return 1

@@ -1,19 +1,19 @@
 ---
-name: mb-dispatch-any
-description: 在 Codex 中跨项目接续工单、派单、审查、合并和清理。使用 Codex 模型与执行通道；源项目 s3d-e3d-modelbridge 的专属调度现场除外。
+name: dev-dispatch
+description: 在 Codex 中为当前 Git 项目接续工单、派单、独立审查、合并和清理。通用开发调度，使用 Codex 模型，支持包括 ModelBridge 在内的项目。
 metadata:
   platform: codex
-  version: 0.1.0-dev.3
+  version: 0.1.0-dev.4
 ---
 
-# Codex 通用调度
+# dev-dispatch 通用开发调度
 
 本技能只启动 Codex，模型和登录态由 Codex 提供。不得读取 ZCode 配置、调用 ZCode CLI 或把供应商池作为 Codex 的模型来源。
 
 在目标仓库运行本技能目录内的初始化器：
 python <本技能目录>/anyinit.py ensure
 
-读取输出的项目名、仓库路径和脚本目录，再读取 <工人根>/skill/mb-dispatch/SKILL.md。模板目录不是可执行的项目现场。
+读取输出的项目名、仓库路径和脚本目录，再读取 <工人根>/skill/mb-dispatch/WORKFLOW.md。内部工作说明不是第二个技能入口，模板目录不是可执行的项目现场。
 工人根为 ~/mcw/<project>-<hash>，与其他平台隔离。已有现场和未完成分支保持原样；首次切换平台先核查 Gitea 工单和已有分支，避免重复派工。
 
 模型配置：~/.codex/dispatch.json。
@@ -42,4 +42,6 @@ python <本技能目录>/anyinit.py ensure
 
 工单不绑定主对话或某个 AI。新会话先读取 Gitea 工单、评论、分支和项目账本后再接续。收口只清理已验证合并、干净、无活跃任务的临时工作树，使用 git worktree remove 和 git branch -d，不强删。
 
-源项目 s3d-e3d-modelbridge 现有专属现场不自动接管；在 Codex 中不得因此调用该仓旧的 ZCode 启动器，应使用 Codex 原生子 agent 执行明确的任务边界。
+所有项目均使用上述入口，包括 s3d-e3d-modelbridge。项目知识库、构建、真机验收等特殊要求读取项目 AGENTS.md 和相关文档，不把项目专属规则复制成通用限制。
+
+mb-dispatch 名称留给 ModelBridge 原有项目专属技能；dev-dispatch 不调用或覆盖它，也不导入它的模型、运行状态或巡检任务。已有专属任务仍按原状态接续，新派工前核对工单和分支，避免重复执行。旧 mb-dispatch-any 已由本入口接替。

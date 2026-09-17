@@ -1,4 +1,9 @@
-# Codex native mb-dispatch
+# ModelBridge-specific mb-dispatch (historical Codex placeholder)
+
+The `mb-dispatch` name is reserved for the ModelBridge project's own workflow.
+Universal Codex development now uses [dev-dispatch](../dev-dispatch/README.md),
+including when working on ModelBridge. It does not take over the project's
+existing private runtime. This directory does not create a second installed skill.
 
 Governance placeholder for the Codex-hosted native style.
 

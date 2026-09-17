@@ -5,7 +5,7 @@
   "published_release": "platforms/codex/releases/0.1.0-dev.3/release-manifest.json",
   "status": "Codex generic 0.1.0-dev.3: Codex-only A/B/C/D model routing and exec runtime; standalone Codex native remains pending",
   "package_namespace": "codex/<skill>/<variant>/<version>",
-  "installation_target": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any",
+  "installation_target": "C:\\Users\\admin\\.agents\\skills\\dev-dispatch",
   "acceptance_namespace": "codex",
   "automatic_cross_platform_update": false,
   "improvement_plan": {
@@ -22,6 +22,14 @@
     "evidence_sha256": "944ff3ffb58eb022bfad6535e4afdaedc11dbe1f876d69e351f23df14377a1a9"
   },
   "skills": [
+    {
+      "name": "dev-dispatch",
+      "variant": "generic",
+      "source": "platforms/codex/dev-dispatch/source",
+      "loader_path": "C:\\Users\\admin\\.agents\\skills\\dev-dispatch\\SKILL.md"
+    }
+  ],
+  "historical_skills_c001": [
     {
       "name": "mb-dispatch",
       "variant": "generic payload",
@@ -50,7 +58,7 @@
   "gate_issue": "future owner-created implementation work after separate user authorization",
   "generic_release": {
     "variant": "generic",
-    "source": "platforms/codex/mb-dispatch-any/source",
+    "source": "platforms/codex/dev-dispatch/source",
     "version": "0.1.0-dev.3",
     "release_manifest": "platforms/codex/releases/0.1.0-dev.3/release-manifest.json",
     "tree_sha256": "140806c036eb96bc96a9c70ec993044295c9121e7d6aab93a144f73f9eb8ec45",

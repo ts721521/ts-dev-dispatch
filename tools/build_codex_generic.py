@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the maintained Codex mb-dispatch-any router and payload."""
+"""Build the maintained Codex dev-dispatch router and payload."""
 
 from __future__ import annotations
 
@@ -18,11 +18,11 @@ import codex_release_packaging as packaging
 
 def build(repo: Path, output: Path, *, version: str, source_commit: str) -> dict[str, object]:
     repo = repo.resolve(strict=True)
-    source = repo / "platforms/codex/mb-dispatch-any/source"
+    source = repo / "platforms/codex/dev-dispatch/source"
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="codex-generic-build-", dir=output.parent) as raw_stage:
-        staged = Path(raw_stage) / "mb-dispatch-any"
+        staged = Path(raw_stage) / "dev-dispatch"
         shutil.copytree(
             source,
             staged,

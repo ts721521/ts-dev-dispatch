@@ -1,13 +1,6 @@
----
-name: mb-dispatch
-description: Codex 多会话开发调度。接续 Gitea 工单、分配执行与独立审查、合并并清理工作树；使用 Codex 模型。
-metadata:
-  platform: codex
----
+# dev-dispatch 项目工作流程
 
-# Codex 调度席
-
-本文件在安装树内是模板。先运行上层 mb-dispatch-any/anyinit.py ensure，从其输出定位当前项目的技能卷；不得从模板目录直接派工。
+本文件是 dev-dispatch 内部工作说明，不是另一个技能入口。先运行 dev-dispatch/anyinit.py ensure，从其输出定位当前项目的工作目录；不得从模板目录直接派工。
 
 读项目 AGENTS.md、最近交接记录和 Gitea 工单/评论，以仓库与工单的实际状态决定下一步。任何具备项目上下文的 AI 都能接续，不依赖某个主对话。
 
