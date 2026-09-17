@@ -1,5 +1,12 @@
 # Changelog
 
+## Codex generic 0.1.0-dev.2
+
+- Import `mb-dispatch-any` and its contained payload as one maintained Codex source tree.
+- Add D `single-model` mode, keeping workers and reviewers on one configured Flash model.
+- Add reproducible Codex package manifests and versioned atomic install/rollback tooling.
+- State explicitly that work items can move between AI sessions and are not bound to a main conversation or model.
+
 All notable changes follow this file. Versions follow Semantic Versioning; pre-1.0 versions may change incompatible maintenance internals, but every release must still pass the documented gates.
 
 ## [Unreleased]

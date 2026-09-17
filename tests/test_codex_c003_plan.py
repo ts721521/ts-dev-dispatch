@@ -26,8 +26,13 @@ class CodexC003PlanTests(unittest.TestCase):
             catalog["improvement_plan"]["sha256"],
             hashlib.sha256(PLAN_PATH.read_bytes()).hexdigest(),
         )
-        self.assertIsNone(catalog["version"])
-        self.assertIsNone(catalog["published_release"])
+        self.assertEqual(catalog["version"], "0.1.0-dev.2")
+        self.assertEqual(
+            catalog["published_release"],
+            "platforms/codex/releases/0.1.0-dev.2/release-manifest.json",
+        )
+        self.assertTrue(catalog["improvement_plan"]["implementation_authorized"])
+        self.assertTrue(catalog["improvement_plan"]["release_authorized"])
 
     def test_every_review_finding_has_priority_control_and_acceptance(self):
         findings = {finding["id"]: finding for finding in self.plan["findings"]}

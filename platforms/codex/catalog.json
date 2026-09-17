@@ -1,19 +1,19 @@
 {
   "schema_version": 1,
   "platform": "codex",
-  "version": null,
-  "published_release": null,
-  "status": "C001 inventory and C002 independent review accepted; C003 plan complete; implementation blocked; no release",
+  "version": "0.1.0-dev.2",
+  "published_release": "platforms/codex/releases/0.1.0-dev.2/release-manifest.json",
+  "status": "Codex generic 0.1.0-dev.2 implemented and released; Codex native remains pending",
   "package_namespace": "codex/<skill>/<variant>/<version>",
-  "installation_target": null,
+  "installation_target": "C:\\Users\\admin\\.agents\\skills\\mb-dispatch-any",
   "acceptance_namespace": "codex",
   "automatic_cross_platform_update": false,
   "improvement_plan": {
     "issue": "C003",
     "path": "platforms/codex/improvement-plan.json",
     "sha256": "cedc0f31f5e42720decdbe731b9a114b290afa52255b74fc801fda431a22813e",
-    "implementation_authorized": false,
-    "release_authorized": false
+    "implementation_authorized": true,
+    "release_authorized": true
   },
   "observation": {
     "issue": "C001",
@@ -47,5 +47,13 @@
       "comparison_tree_sha256": "605dc34320611f0fd84f8b89c98bd77ccc8d122fe46f7b87c4e58d07e7a7d1d9"
     }
   ],
-  "gate_issue": "future owner-created implementation work after separate user authorization"
+  "gate_issue": "future owner-created implementation work after separate user authorization",
+  "generic_release": {
+    "variant": "generic",
+    "source": "platforms/codex/mb-dispatch-any/source",
+    "version": "0.1.0-dev.2",
+    "release_manifest": "platforms/codex/releases/0.1.0-dev.2/release-manifest.json",
+    "tree_sha256": "1dead376be5875eda5bed7468620c22896f33d48ed437cd7fcf793982b0655a0",
+    "archive_sha256": "d267379e2a4c147f54e0f5538737d506bae199100e00faebdff2ac6ae112c92e"
+  }
 }

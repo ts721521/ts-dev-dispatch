@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -17,12 +18,43 @@ import dispatch_config
 from mb_dispatch_core import provider_routing
 
 NATIVE_ERROR = "native dispatch operation failed"
+WORKER_COMMAND_ERROR = (
+    "worker command is invalid: use a non-empty JSON string array in "
+    "--worker-argv-json or MB_DISPATCH_WORKER_ARGV_JSON"
+)
+BRIDGE_ERROR_PREFIX = "zcode worker bridge error: "
+BRIDGE_ENV_ALLOWLIST = (
+    "PATH",
+    "SystemRoot",
+    "WINDIR",
+    "COMSPEC",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ZCODE_CLI_PATH",
+)
+WORKTREE_PATH_LIMIT = 240
+WORKTREE_PATH_ERROR = (
+    "worktree path is too long; use a shorter --worktrees-root or branch"
+)
+WORKER_OUTPUT_FORMAT_HINT = (
+    "最终汇报使用普通 Markdown 和 Unicode 空格；不要使用 HTML 实体，如 &#x20;。"
+)
 _BRANCH = re.compile(r"t(?P<issue>[1-9][0-9]*)-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 _SITE_KEY = re.compile(r"[0-9a-f]{64}\Z")
 _DECLARATION = re.compile(
     r"(?:^|\s)分支\s+(?:`(?P<quoted>[^`]*)`|(?P<plain>[^\s；;，,。]+))"
 )
 _RESULT_STATUSES = {"complete", "blocked", "changes-requested", "comment"}
+_SENSITIVE_RESULT_KEYS = {
+    "api", "apikey", "apiurl", "baseurl", "endpoint", "endpointurl",
+    "headers", "authorization", "token", "credential", "credentials",
+}
+_SENSITIVE_RESULT_VALUE = re.compile(
+    r"(?:api[_-]?key|token|authorization|headers|base[_-]?url|endpoint)\s*[:=]",
+    re.IGNORECASE,
+)
 class NativeDispatchError(RuntimeError):
     def __init__(self) -> None:
         super().__init__(NATIVE_ERROR)
@@ -30,6 +62,36 @@ class NativeDispatchError(RuntimeError):
 
 class BranchSpecError(NativeDispatchError):
     """A declared native branch is ambiguous or malformed."""
+
+
+class WorktreePathError(NativeDispatchError):
+    """The selected root and branch exceed the conservative Windows budget."""
+
+    def __init__(self) -> None:
+        RuntimeError.__init__(self, WORKTREE_PATH_ERROR)
+
+
+class WorkerCommandError(NativeDispatchError):
+    def __init__(self) -> None:
+        RuntimeError.__init__(self, WORKER_COMMAND_ERROR)
+
+
+def _worker_env(
+    input_json: str, *, default_bridge: bool, site_key: str | None = None
+) -> dict[str, str]:
+    if not default_bridge:
+        environment = {
+            **os.environ,
+            "MB_DISPATCH_PLATFORM": "zcode",
+            "MB_DISPATCH_INPUT_JSON": input_json,
+        }
+        if site_key is not None:
+            environment["MB_DISPATCH_SITE_KEY"] = site_key
+        return environment
+    return {
+        **{name: os.environ[name] for name in BRIDGE_ENV_ALLOWLIST if name in os.environ},
+        "MB_DISPATCH_INPUT_JSON": input_json,
+    }
 
 
 def _task_input(raw: str) -> tuple[dict, str]:
@@ -68,9 +130,23 @@ def _result(reported: dict) -> dict:
             not isinstance(result.get(field), list)
             for field in ("changed_files", "verification", "blockers")
         )
+        or _contains_sensitive_data(result)
     ):
         raise NativeDispatchError() from None
     return result
+
+
+def _contains_sensitive_data(value: object) -> bool:
+    if isinstance(value, dict):
+        return any(
+            isinstance(key, str)
+            and re.sub(r"[^a-z0-9]", "", key.casefold()) in _SENSITIVE_RESULT_KEYS
+            or _contains_sensitive_data(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return any(_contains_sensitive_data(item) for item in value)
+    return isinstance(value, str) and _SENSITIVE_RESULT_VALUE.search(value) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +226,31 @@ def worktree_dirname(branch: str) -> str:
     return branch
 
 
+def project_key(repository_root: str | Path) -> str:
+    repository = Path(repository_root)
+    if not repository.is_absolute():
+        raise NativeDispatchError() from None
+    basename = repository.name.casefold()
+    slug = re.sub(r"[^a-z0-9]+", "-", basename).strip("-") or "repo"
+    identity = os.path.normcase(str(repository.resolve(strict=False))).casefold()
+    suffix = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:8]
+    return f"{slug[:15].rstrip('-') or 'repo'}-{suffix}"
+
+
+def default_worktrees_root(repository_root: str | Path) -> Path:
+    return Path.home() / "mbw" / project_key(repository_root)
+
+
+def selected_worktrees_root(
+    worktrees_root: str | Path | None, repository_root: str | Path
+) -> Path:
+    return (
+        default_worktrees_root(repository_root)
+        if worktrees_root is None
+        else Path(worktrees_root)
+    )
+
+
 def worktree_path(worktrees_root: str | Path, spec: BranchSpec) -> Path:
     root = Path(worktrees_root)
     if not root.is_absolute() or not isinstance(spec, BranchSpec):
@@ -157,6 +258,8 @@ def worktree_path(worktrees_root: str | Path, spec: BranchSpec) -> Path:
     candidate = root / spec.worktree_name
     if candidate.parent != root:
         raise NativeDispatchError() from None
+    if len(str(candidate)) > WORKTREE_PATH_LIMIT:
+        raise WorktreePathError() from None
     return candidate
 
 
@@ -172,8 +275,10 @@ def _git_value(path: Path, *arguments: str) -> str:
 def verified_worktree(
     worktrees_root: str | Path, spec: BranchSpec, repository_root: str | Path
 ) -> Path:
-    root = Path(worktrees_root).resolve(strict=True)
-    candidate = worktree_path(root, spec).resolve(strict=True)
+    raw_root = Path(worktrees_root)
+    raw_candidate = worktree_path(raw_root, spec)
+    root = raw_root.resolve(strict=True)
+    candidate = raw_candidate.resolve(strict=True)
     repository = Path(repository_root).resolve(strict=True)
     try:
         if (
@@ -258,7 +363,7 @@ def dispatch(
         [provider_routing.AttemptSpec, LaunchContext], provider_routing.AttemptResult
     ],
     *,
-    worktrees_root: str | Path,
+    worktrees_root: str | Path | None = None,
     issue_number: int,
     site_key: str,
     skill_root: str | Path,
@@ -272,7 +377,8 @@ def dispatch(
     if not callable(launcher):
         raise NativeDispatchError() from None
     spec = BranchSpec(issue_number, branch_from_body(issue_body, issue_number))
-    path = verified_worktree(worktrees_root, spec, repository_root)
+    root = selected_worktrees_root(worktrees_root, repository_root)
+    path = verified_worktree(root, spec, repository_root)
     context = LaunchContext("zcode", site_key, path, Path(skill_root))
     try:
         decision = (
@@ -302,19 +408,30 @@ def main(argv: list[str] | None = None) -> int:
     )
     launch.add_argument("issue", type=int)
     launch.add_argument("--branch", required=True)
-    launch.add_argument("--worktrees-root", type=Path, required=True)
+    launch.add_argument(
+        "--worktrees-root",
+        type=Path,
+        help=(
+            "existing worktree parent; defaults to "
+            "<user-home>\\mbw\\<short-project-key>"
+        ),
+    )
     launch.add_argument("--repository-root", type=Path, required=True)
     launch.add_argument("--site-key", required=True)
     for name in ("provider", "model", "api", "reasoning-effort", "service-tier"):
         launch.add_argument(f"--{name}")
     launch.add_argument("--from-config", action="store_true")
-    launch.add_argument("--project-root", type=Path)
+    launch.add_argument(
+        "--project-root", type=Path,
+        help="deprecated compatibility option; global configuration is always used",
+    )
     launch.add_argument("--task-json", required=True)
     launch.add_argument(
         "--worker-argv-json",
         help=(
-            "JSON string array for the worker command. Defaults to "
-            "MB_DISPATCH_WORKER_ARGV_JSON; one of them is required. The worker's "
+            "JSON string array for a custom worker command. Defaults to "
+            "MB_DISPATCH_WORKER_ARGV_JSON, then the bundled ZCode app-server "
+            "bridge. The worker's "
             "last stdout line must be JSON containing session_id, result and the "
             "five requested provider fields."
         ),
@@ -323,10 +440,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         task, role = _task_input(args.task_json)
         spec = BranchSpec(args.issue, args.branch)
-        cwd = verified_worktree(args.worktrees_root, spec, args.repository_root)
+        root = selected_worktrees_root(args.worktrees_root, args.repository_root)
+        cwd = verified_worktree(root, spec, args.repository_root)
         names = ("provider", "model", "api", "reasoning_effort", "service_tier")
+        safe_names = ("provider", "model", "reasoning_effort", "service_tier")
         explicit = {name: getattr(args, name) for name in names}
-        config, _source = dispatch_config.load(args.project_root or args.repository_root)
+        config, _source = dispatch_config.load()
         if args.from_config:
             if any(explicit.values()):
                 raise NativeDispatchError()
@@ -334,21 +453,53 @@ def main(argv: list[str] | None = None) -> int:
             if not candidates:
                 raise NativeDispatchError()
             selected = candidates[0]
-            expected = {name: selected[name] for name in names}
+            expected = {name: selected[name] for name in safe_names}
         else:
             if any(value is None for value in explicit.values()):
                 raise NativeDispatchError()
             expected = explicit
-        raw = args.worker_argv_json or os.environ.get(
-            "MB_DISPATCH_WORKER_ARGV_JSON", ""
+        safe_route = {name: expected[name] for name in safe_names}
+        raw = (
+            args.worker_argv_json
+            if args.worker_argv_json is not None
+            else os.environ.get("MB_DISPATCH_WORKER_ARGV_JSON")
         )
-        worker_argv = json.loads(raw)
-        if (
-            not isinstance(worker_argv, list)
-            or not worker_argv
-            or any(not isinstance(item, str) or not item for item in worker_argv)
-        ):
-            raise NativeDispatchError()
+        using_default_bridge = raw is None
+        if using_default_bridge:
+            bridge = Path(__file__).with_name("zcode_worker_bridge.py")
+            if not bridge.is_file():
+                raise WorkerCommandError()
+            worker_argv = [sys.executable, str(bridge)]
+        else:
+            try:
+                worker_argv = json.loads(raw)
+            except (TypeError, json.JSONDecodeError):
+                raise WorkerCommandError() from None
+            if (
+                not isinstance(worker_argv, list)
+                or not worker_argv
+                or any(not isinstance(item, str) or not item for item in worker_argv)
+            ):
+                raise WorkerCommandError()
+        worker_input = json.dumps(
+            {
+                "task": task,
+                "role_prompt": "\n\n".join(
+                    part
+                    for part in (
+                        dispatch_config.resolve_prompt(config, role),
+                        WORKER_OUTPUT_FORMAT_HINT
+                        if role in {"worker", "complex"}
+                        else "",
+                    )
+                    if part
+                ),
+                "route": safe_route,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
         completed = subprocess.run(
             tuple(worker_argv),
             cwd=cwd,
@@ -356,17 +507,11 @@ def main(argv: list[str] | None = None) -> int:
             capture_output=True,
             check=False,
             timeout=3600,
-            env={
-                **os.environ,
-                "MB_DISPATCH_PLATFORM": "zcode",
-                "MB_DISPATCH_SITE_KEY": args.site_key,
-                "MB_DISPATCH_INPUT_JSON": json.dumps(
-                    {"task": task, "role_prompt": dispatch_config.resolve_prompt(config, role)},
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ),
-            },
+            env=_worker_env(
+                worker_input,
+                default_bridge=using_default_bridge,
+                site_key=args.site_key,
+            ),
         )
         reported = (
             json.loads(completed.stdout.splitlines()[-1])
@@ -377,8 +522,21 @@ def main(argv: list[str] | None = None) -> int:
             completed.returncode != 0
             or not isinstance(reported, dict)
             or not isinstance(reported.get("session_id"), str)
-            or any(reported.get(name) != value for name, value in expected.items())
+            or any(
+                reported.get(name) != expected[name]
+                for name in safe_names
+            )
+            or (
+                not using_default_bridge
+                and "api" in expected
+                and reported.get("api") != expected["api"]
+            )
         ):
+            if using_default_bridge:
+                safe_error = completed.stderr.strip()
+                if safe_error.startswith(BRIDGE_ERROR_PREFIX):
+                    print(safe_error.splitlines()[0], file=sys.stderr)
+                    return 2
             raise NativeDispatchError()
         result = _result(reported)
         print(
@@ -389,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
                     "worktree": str(cwd),
                     "role": role,
                     "session_id": reported["session_id"],
-                    "actual": expected,
+                    "actual": safe_route,
                     "result": result,
                 },
                 sort_keys=True,
@@ -397,6 +555,12 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
+    except WorktreePathError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except WorkerCommandError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     except Exception:  # noqa: BLE001 - CLI boundary emits one fixed error
         print(NATIVE_ERROR, file=sys.stderr)
         return 2
