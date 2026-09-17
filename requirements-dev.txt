@@ -1,0 +1,4 @@
+# Dev / local-full-suite dependencies (Python 3.12+)
+pytest>=8
+ruff>=0.6
+jsonschema>=4.20

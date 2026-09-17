@@ -12,6 +12,21 @@ from collections import Counter
 from pathlib import Path, PurePosixPath
 
 EXPECTED_ZIP_SHA256 = "04149da70d587986ab0bd7ce5e204f3362d0e2c82dc66c520a6ee7316ee5257b"
+_REBUILT_PIN = (
+    Path(__file__).resolve().parents[1]
+    / ".local-only/baseline/20260913T123720Z-69ca546a/REBUILT.json"
+)
+
+
+def expected_zip_sha256(path: Path | None = None) -> str:
+    marker = path.parent / "REBUILT.json" if path is not None else _REBUILT_PIN
+    if path is not None and not marker.is_file():
+        marker = _REBUILT_PIN
+    if marker.is_file():
+        return json.loads(marker.read_text(encoding="utf-8"))["sha256"].lower()
+    return EXPECTED_ZIP_SHA256
+
+
 HASH_LINE = re.compile(r"^([0-9a-fA-F]{64})\s+(.+?)\s*$")
 WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 TEXT_SUFFIXES = {".py", ".md", ".txt", ".json", ".ps1", ".cmd", ".vbs", ".toml", ".yaml", ".yml"}
@@ -136,8 +151,8 @@ def audit_zip(path: Path) -> tuple[dict[str, object], dict[str, bytes]]:
     manifest_extra = sorted(set(actual_manifest_scope) - set(declared))
     manifest_mismatch = sorted(name for name in set(declared) & set(actual_manifest_scope) if declared[name] != actual_manifest_scope[name])
     result = {
-        "sha256": sha256_file(path), "expected_sha256": EXPECTED_ZIP_SHA256,
-        "sha256_matches_expected": sha256_file(path) == EXPECTED_ZIP_SHA256,
+        "sha256": sha256_file(path), "expected_sha256": expected_zip_sha256(path),
+        "sha256_matches_expected": sha256_file(path) == expected_zip_sha256(path),
         "entry_count": len(contents), "crc_ok": crc_ok,
         "path_safety_ok": not errors, "path_errors": errors,
         "total_compressed_bytes": total_compressed, "total_uncompressed_bytes": total_uncompressed,

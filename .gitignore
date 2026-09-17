@@ -5,6 +5,8 @@ __pycache__/
 .venv/
 .omx/
 _dispatch/
+.cteam/
+.pytest-tmp/
 *.log
 .env
 .env.*

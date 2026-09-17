@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -16,6 +17,12 @@ from typing import Any
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).parent))
 import validate_zcode_migration_proposal as proposal
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+STATE_DB_FIXTURE = REPO_ROOT / "tests/fixtures/rehearsal-non-secret-state.sqlite"
+STATE_DB_INCOMPATIBLE_FIXTURE = (
+    REPO_ROOT / "tests/fixtures/rehearsal-non-secret-state-incompatible.sqlite"
+)
 
 SCENARIOS = (
     "success",
@@ -573,19 +580,16 @@ def _make_snapshot(root: Path, request: dict[str, Any], fault: str) -> dict[str,
         if fixture["category"] == "non_secret_state_and_schema":
             state = _contained(snapshot_root, fixture["path"])
             state.parent.mkdir(parents=True, exist_ok=True)
-            db = sqlite3.connect(state)
-            db.execute("CREATE TABLE metadata(schema_version INTEGER,marker TEXT)")
-            db.execute(
-                "INSERT INTO metadata VALUES(?,?)",
-                (
-                    request["snapshot"]["schema_version"]
-                    if fault != "incompatible"
-                    else 999,
-                    "non-empty",
-                ),
+            # Copy a checked-in SQLite blob so macOS/Windows share identical
+            # snapshot hashes (live sqlite3.create produces platform-local bytes).
+            source = (
+                STATE_DB_INCOMPATIBLE_FIXTURE
+                if fault == "incompatible"
+                else STATE_DB_FIXTURE
             )
-            db.commit()
-            db.close()
+            if not source.is_file():
+                raise proposal.ProposalError("snapshot state fixture missing")
+            shutil.copyfile(source, state)
             asset = {
                 "path": fixture["path"],
                 "sha256": proposal.file_sha(state),

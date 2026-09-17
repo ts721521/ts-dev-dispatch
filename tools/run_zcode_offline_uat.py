@@ -269,15 +269,25 @@ def _tree(files: dict[str, dict[str, Any]]) -> str:
 
 
 def _archive(root: Path, target: Path) -> str:
+    # Case-fold sort matches the Windows-built release archives (case-insensitive
+    # path order). Plain sorted() on macOS puts "SKILL.md" before "meta_...".
+    files = sorted(
+        (
+            path
+            for path in root.rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts
+        ),
+        key=lambda path: path.relative_to(root).as_posix().casefold(),
+    )
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for path in sorted(root.rglob("*")):
-            if path.is_file() and "__pycache__" not in path.parts:
-                info = zipfile.ZipInfo(
-                    path.relative_to(root).as_posix(), (1980, 1, 1, 0, 0, 0)
-                )
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = 0o100644 << 16
-                archive.writestr(info, path.read_bytes())
+        for path in files:
+            info = zipfile.ZipInfo(
+                path.relative_to(root).as_posix(), (1980, 1, 1, 0, 0, 0)
+            )
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 0  # match historical Windows-built archives
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, path.read_bytes())
     return _file_sha(target)
 
 

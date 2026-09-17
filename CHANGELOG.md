@@ -11,6 +11,26 @@ All notable changes follow this file. Versions follow Semantic Versioning; pre-1
 
 ## [Unreleased]
 
+### Added
+
+- Cursor host platform skeleton at `platforms/cursor/` with skill **`cteam`**
+  (Cursor Agent team orchestrator). Explicitly separate from ZCode/Codex
+  `mb-dispatch` tracks; conceptual affinity only (lanes, dry_route, evidence).
+
+### Changed
+
+- `cteam` 0.1.1: multi-agent review fixes — exec waves + integrate, mandatory
+  verify/dry_route, authorized_actions, prompt injection hierarchy, evidence
+  redaction, self-test checklist, catalog version/install metadata.
+- macOS/Linux dev bootstrap: `.python-version`, `requirements-dev.txt`,
+  `tools/bootstrap_dev_env.sh`, `tools/with_dev_python.sh` (Python ≥3.12 venv).
+- Local canonical ZIP materialization from `sources/legacy` when the historical
+  Windows capture is absent (`tools/materialize_canonical_zip.py`, pytest
+  `conftest.py`, rebuilt-pin aware zip verification).
+- macOS full-suite fixes: sibling TMPDIR outside the repo (avoids `/private`
+  and in-repo scratch), casefold ZIP ordering for release archive rebuilds,
+  and checked-in SQLite fixtures for Issue 009 rehearsal snapshot hashes.
+
 - Replaced exclusive owner/task binding with authenticated-AI maintenance of existing issues while preserving immutable acceptance, evidence, event-chain, release, deployment, and live-change gates.
 
 ### Changed

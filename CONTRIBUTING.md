@@ -7,6 +7,24 @@ This repository accepts evidence, implementation proposals, tests, reviews, and 
 1. Read [AGENTS.md](AGENTS.md), [docs/SCOPE.md](docs/SCOPE.md), [docs/PLAN.md](docs/PLAN.md), and the linked remote issue.
 2. Confirm the issue is open and that its prerequisites are satisfied.
 3. Work on a short-lived `codex/*` branch and keep the change within the assigned acceptance criteria. Submit it with `python tools/gitea_pr_flow.py submit`; direct pushes to `main` are blocked. After merge, return to the clean primary `main` checkout and run `python tools/gitea_pr_flow.py prune-worktrees` so merged local worktrees and their branch refs do not consume space.
+
+On macOS, do **not** use `/usr/bin/python3` (often 3.9). Bootstrap a 3.12+ venv first:
+
+```bash
+bash tools/bootstrap_dev_env.sh
+source .venv/bin/activate
+export PYTHONPATH=src TMPDIR="${TMPDIR:-/tmp}"
+# or one-shot:
+./tools/with_dev_python.sh python tools/gitea_pr_flow.py submit --head codex/example --title "..." --body-file .local-only/pr-body.md
+```
+
+Full suite needs the canonical ZIP under
+`.local-only/baseline/20260913T123720Z-69ca546a/`. On developer machines without
+the historical Windows capture, `tools/materialize_canonical_zip.py` rebuilds a
+deterministic ZIP from tracked `sources/legacy` members (same file digests;
+outer ZIP digest differs and is marked via `REBUILT.json`). Always export
+`TMPDIR` to the sibling directory `../.mb-dispatch-pytest-tmp` (outside the
+repo; not macOS `/private/var/folders`) via `./tools/with_dev_python.sh`.
 4. Do not install or activate the skill, modify a live ZCode environment, or write to ModelBridge product state.
 
 The nine existing work items are ZCode-hosted skill work only. Codex work uses C001–C003 and must not be added to a ZCode issue even when names or source files appear identical. Native/generic style does not imply host platform. Every issue requires exactly one `platform:zcode` or `platform:codex` label. Issue 001 proves ZCode attribution and the separation boundary; C001 independently proves Codex attribution. Do not modify a platform's skill source until its own evidence gate passes.
