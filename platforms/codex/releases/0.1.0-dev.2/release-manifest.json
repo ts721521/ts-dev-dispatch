@@ -1,0 +1,13 @@
+{
+  "platform": "codex",
+  "variant": "generic",
+  "version": "0.1.0-dev.2",
+  "source_commit": "8716cf70f515b036992c9797b66b5722cc91a1f0",
+  "tree_sha256": "1dead376be5875eda5bed7468620c22896f33d48ed437cd7fcf793982b0655a0",
+  "archive": "mb-dispatch-any-generic-0.1.0-dev.2.zip",
+  "archive_sha256": "d267379e2a4c147f54e0f5538737d506bae199100e00faebdff2ac6ae112c92e",
+  "archive_size": 544886,
+  "source": "platforms/codex/mb-dispatch-any/source",
+  "live_target": "%USERPROFILE%\\.agents\\skills\\mb-dispatch-any",
+  "release_store": "%USERPROFILE%\\.agents\\skill-releases\\mb-dispatch-any\\0.1.0-dev.2"
+}

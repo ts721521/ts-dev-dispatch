@@ -37,6 +37,7 @@ LOCAL_ONLY_TEST_MODULES = frozenset(
 PORTABLE_TEST_MODULES = (
     "test_alignment_plan",
     "test_codex_c003_plan",
+    "test_codex_generic_release",
     "test_codex_source_inventory",
     "test_gitea_pr_flow",
     "test_identity",
@@ -115,17 +116,25 @@ def main() -> None:
         "--base", help="Git ref used for committed diff whitespace checks"
     )
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument(
+        "--skip-tests",
+        action="store_true",
+        help="skip portable unit tests when a broader suite already ran on this HEAD",
+    )
     args = parser.parse_args()
     assert Path.cwd().resolve() == ROOT, "run from the repository root"
     compiled = all(
         compileall.compile_dir(ROOT / name, quiet=1)
         for name in ("src", "tools", "tests")
     )
-    tests_passed = run_tests(verbosity=1 if args.quiet else 2)
+    tests_passed = True if args.skip_tests else run_tests(
+        verbosity=1 if args.quiet else 2
+    )
     governance_passed = run_governance_selftest()
     diff_passed = run_diff_check(args.base)
+    tests_result = "skipped-after-full-suite" if args.skip_tests else str(tests_passed)
     print(
-        f"portable CI: compile={compiled} tests={tests_passed} "
+        f"portable CI: compile={compiled} tests={tests_result} "
         f"governance={governance_passed} diff={diff_passed}; "
         "local-only modules=" + ",".join(sorted(LOCAL_ONLY_TEST_MODULES))
     )

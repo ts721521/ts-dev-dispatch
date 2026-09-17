@@ -1,16 +1,29 @@
-# Codex generic mb-dispatch-any
+# Codex generic `mb-dispatch-any`
 
-Governance placeholder for the Codex-hosted generic/router style.
+This directory contains the maintained Codex router and its contained generic
+`mb-dispatch` payload as one release and rollback unit.
 
-- Platform label: `platform:codex`
-- Style: `generic/router`
-- Work items: C001 → C002 → C003
-- Source attribution: observed Codex runtime catalog entry at the C001 timestamp
-- Relationship: contains the observed generic `mb-dispatch` payload entry
-- C001 evidence: [Codex observation](../../../docs/evidence/CODEX-C001.md)
-- Implementation/release status: none
-- Planned release namespace: `codex/mb-dispatch-any/generic/<semver>`
-- Planned install unit: one immutable router-plus-payload tree
-- Plan: [C003 machine-readable plan](../improvement-plan.json)
+- Platform: `codex`
+- Variant: `generic`
+- Current version: `0.1.0-dev.2`
+- Human-edited source: `source/`
+- Live target: `%USERPROFILE%\.agents\skills\mb-dispatch-any`
+- Immutable release store: `%USERPROFILE%\.agents\skill-releases\mb-dispatch-any\<version>`
 
-No `SKILL.md`, payload, source, installer, activation, or live configuration is present here. It does not inherit the ZCode router or payload contract without independent Codex loading and compatibility evidence.
+The release supports four routing modes:
+
+| Mode | Behavior |
+| --- | --- |
+| A `tier` | Use the configured tier table. |
+| B `flash-all` | Workers use Flash; review remains on the strong model. |
+| C `flash-everything` | Workers and review use Flash; repeated worker rework may escalate. |
+| D `single-model` | Workers and review stay on the same configured Flash model, including rework. |
+
+Modes change model routing only. Work items remain role based and can be resumed
+by any AI session that can read the issue, branch, and dispatcher ledger.
+
+Build a reproducible package with `tools/build_codex_generic.py`. Install or
+roll back an exact package with `tools/codex_generic_deploy.py`. Installation
+keeps the router and contained payload together, verifies the external archive
+digest, stores the immutable release, atomically replaces the live tree, and
+restores the previous tree if the functional smoke fails.
