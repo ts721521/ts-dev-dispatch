@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 import secrets
+import tempfile
 import threading
 import urllib.parse
 import webbrowser
@@ -93,7 +95,8 @@ def _preview(config: dict, mode: str) -> str:
 
 
 def render_page(config: dict, mode: str, token: str, message: str = "",
-                persisted_mode: str | None = None) -> bytes:
+                persisted_mode: str | None = None, *, reset_all: bool = False,
+                draft_error: bool = False) -> bytes:
     persisted_mode = persisted_mode or mode
     rules = _mode_rules(config, mode)
     recommendations = _recommendations(config, mode)
@@ -119,7 +122,7 @@ def render_page(config: dict, mode: str, token: str, message: str = "",
         f'<option value="{item}"{" selected" if item == mode else ""}>'
         f'{html.escape(MODE_LABELS[item])}</option>' for item in codex_runtime.MODES
     )
-    notice = f'<p class="notice">{html.escape(message)}</p>' if message else ""
+    notice = f'<p class="notice{" error" if draft_error else ""}">{html.escape(message)}</p>' if message else ""
     page = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -137,7 +140,7 @@ button{{background:#1677ff;color:white;border:0;padding:10px 24px;cursor:pointer
 <p class="muted">全局配置：{html.escape(str(codex_runtime.config_path()))} · 不按项目覆盖</p>
 {notice}
 <form method="post" action="/save?token={html.escape(token)}">
-<input type="hidden" name="reset_all" value="0">
+<input type="hidden" name="reset_all" value="{int(reset_all)}">
 <section><h2>工作模式</h2>
 <p class="muted">当前已保存：{html.escape(MODE_LABELS[persisted_mode])}</p>
 <label>编辑模式（保存后设为当前）<select name="active_mode" id="active-mode">{mode_options}</select></label></section>
@@ -159,7 +162,7 @@ let initialMode = modeSelect.value;
 const roles = {json.dumps(codex_runtime.ROLES)};
 const defaults = {json.dumps(codex_runtime.validate_config({}))};
 const status = document.getElementById('draft-status');
-let dirty = false;
+let dirty = {str(draft_error).lower()};
 let previewRequest = 0;
 async function refreshPreview() {{
   const request = ++previewRequest;
@@ -274,6 +277,42 @@ def _parse_changes(form: dict[str, list[str]], current: dict) -> tuple[str, dict
     return mode, changes
 
 
+def _save_configuration(changes: dict, mode: str) -> None:
+    """Restore both preference files if an ordinary save fails; not a crash transaction."""
+    previous = {}
+    for path in (codex_runtime.config_path(), dispatch_mode.MODE_FILE):
+        try:
+            previous[path] = path.read_bytes()
+        except FileNotFoundError:
+            previous[path] = None
+    try:
+        codex_runtime.save_config(changes)
+        dispatch_mode.set_mode(mode, note="config-ui")
+    except (OSError, ValueError) as exc:
+        failures = []
+        for path, data in previous.items():
+            temporary = None
+            try:
+                if data is None:
+                    path.unlink(missing_ok=True)
+                elif not path.exists() or path.read_bytes() != data:
+                    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+                        temporary = stream.name
+                        stream.write(data)
+                    os.replace(temporary, path)
+            except OSError:
+                failures.append(path.name)
+            finally:
+                if temporary and os.path.exists(temporary):
+                    try:
+                        os.unlink(temporary)
+                    except OSError:
+                        failures.append(path.name + "（临时文件）")
+        if failures:
+            raise OSError(f"{exc}；原配置恢复未完成：{', '.join(failures)}，请检查文件权限") from exc
+        raise
+
+
 class ConfigHandler(BaseHTTPRequestHandler):
     server_version = "CodexDispatchConfig/1"
 
@@ -308,10 +347,11 @@ class ConfigHandler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.FORBIDDEN, b"forbidden")
             return
         try:
-            cfg = codex_runtime.load_config()
+            with self.server.config_lock:  # type: ignore[attr-defined]
+                cfg = codex_runtime.load_config()
+                persisted = dispatch_mode.load_mode()["mode"]
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             requested = query.get("mode", [""])[0]
-            persisted = dispatch_mode.load_mode()["mode"]
             mode = requested if requested in codex_runtime.MODES else persisted
             message = "已保存并全局生效" if query.get("saved") == ["1"] else ""
             self._send(HTTPStatus.OK, render_page(
@@ -325,26 +365,35 @@ class ConfigHandler(BaseHTTPRequestHandler):
         if path not in ("/save", "/preview") or not self._authorized():
             self._send(HTTPStatus.FORBIDDEN, b"forbidden")
             return
+        draft = None
+        reset_all = False
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if size <= 0 or size > 64 * 1024:
                 raise ValueError("请求大小无效")
             form = urllib.parse.parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True)
-            current = codex_runtime.load_config()
-            mode, changes = _parse_changes(form, current)
-            if path == "/preview":
+            with self.server.config_lock:  # type: ignore[attr-defined]
+                current = codex_runtime.load_config()
+                mode, changes = _parse_changes(form, current)
                 draft = {**current, **changes}
+                reset_all = form.get("reset_all") == ["1"]
+                if path == "/save":
+                    _save_configuration(changes, mode)
+            if path == "/preview":
                 body = json.dumps({"rows": _preview(draft, mode), "recommendations": _recommendations(draft, mode)})
                 self._send(HTTPStatus.OK, body.encode("utf-8"), "application/json; charset=utf-8")
                 return
-            codex_runtime.save_config(changes)
-            dispatch_mode.set_mode(mode, note="config-ui")
             self._redirect(mode)
         except (UnicodeError, OSError, ValueError, codex_runtime.ConfigError) as exc:
             try:
-                cfg = codex_runtime.load_config()
-                mode = dispatch_mode.load_mode()["mode"]
-                body = render_page(cfg, mode, self.server.token, f"保存失败：{exc}")  # type: ignore[attr-defined]
+                with self.server.config_lock:  # type: ignore[attr-defined]
+                    persisted = dispatch_mode.load_mode()["mode"]
+                    cfg = draft if draft is not None else codex_runtime.load_config()
+                body = render_page(
+                    cfg, mode if draft is not None else persisted, self.server.token,  # type: ignore[attr-defined]
+                    f"保存失败：{exc}" + ("。编辑草稿已保留，可重试。" if draft is not None else ""), persisted,
+                    reset_all=reset_all, draft_error=draft is not None,
+                )
             except (KeyError, OSError, ValueError):
                 body = html.escape(str(exc)).encode("utf-8")
             self._send(HTTPStatus.BAD_REQUEST, body)
@@ -353,6 +402,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
 def make_server(port: int = 0, token: str | None = None) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", port), ConfigHandler)
     server.token = token or secrets.token_urlsafe(24)  # type: ignore[attr-defined]
+    server.config_lock = threading.Lock()  # type: ignore[attr-defined]
     return server
 
 

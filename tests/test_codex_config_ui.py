@@ -176,6 +176,58 @@ class CodexConfigUiTests(unittest.TestCase):
         self.assertEqual(preview["recommendations"]["worker"]["model"], "ASTRA")
         self.assertFalse((Path(self.temp.name) / "dispatch.json").exists())
 
+    def test_failed_reset_restores_both_files_and_keeps_reset_draft_for_retry(self):
+        customized = self.valid_form("single-model")
+        customized["single_model"] = "gpt-6-astra"
+        customized["reviewer_reasoning"] = "max"
+        self.post(customized).read()
+        paths = [Path(self.temp.name) / name for name in ("dispatch.json", "dispatch-mode.json")]
+        before = [path.read_bytes() for path in paths]
+        defaults = {**self.valid_form("tier"), "reset_all": "1"}
+        with mock.patch.object(self.ui.dispatch_mode, "set_mode", side_effect=OSError("mode file locked")), \
+             self.assertRaises(urllib.error.HTTPError) as caught:
+            self.post(defaults)
+        body = caught.exception.read().decode("utf-8")
+        self.assertEqual(before, [path.read_bytes() for path in paths])
+        self.assertIn('name="reset_all" value="1"', body)
+        self.assertIn("let dirty = true;", body)
+        self.assertIn("当前已保存：D", body)
+        self.assertIn('<option value="tier" selected>', body)
+        self.post(defaults).read()
+        self.assertNotIn("single-model", self.ui.codex_runtime.load_config()["modes"])
+        for path in paths:
+            path.unlink()
+        with mock.patch.object(self.ui.dispatch_mode, "set_mode", side_effect=OSError("mode file locked")), \
+             self.assertRaises(urllib.error.HTTPError):
+            self.post(defaults)
+        self.assertTrue(all(not path.exists() for path in paths))
+
+    def test_failed_save_preserves_valid_mode_model_and_role_draft(self):
+        self.post(self.valid_form()).read()
+        draft = self.valid_form("flash-all")
+        draft["standard_model"] = "gpt-6-astra"
+        draft["worker_reasoning"] = "max"
+        with mock.patch.object(self.ui.codex_runtime, "save_config", side_effect=OSError("config locked")), \
+             self.assertRaises(urllib.error.HTTPError) as caught:
+            self.post(draft)
+        body = caught.exception.read().decode("utf-8")
+        self.assertIn('<option value="flash-all" selected>', body)
+        for field, value in (("standard_model", "gpt-6-astra"), ("worker_reasoning", "max")):
+            self.assertRegex(body, f'(?s)<select name="{field}">(?:(?!</select>).)*<option value="{value}" selected>')
+        self.assertIn("当前已保存：A", body)
+        self.assertIn("let dirty = true;", body)
+
+    def test_rollback_failure_is_reported_without_claiming_success(self):
+        self.post(self.valid_form()).read()
+        with mock.patch.object(self.ui.dispatch_mode, "set_mode", side_effect=OSError("mode locked")), \
+             mock.patch.object(self.ui.tempfile, "NamedTemporaryFile", side_effect=OSError("restore locked")), \
+             self.assertRaises(urllib.error.HTTPError) as caught:
+            self.post(self.valid_form("single-model"))
+        body = caught.exception.read().decode("utf-8")
+        self.assertIn("mode locked", body)
+        self.assertIn("原配置恢复未完成：dispatch.json", body)
+        self.assertNotIn("已保存并全局生效", body)
+
 
 if __name__ == "__main__":
     unittest.main()

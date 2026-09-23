@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,6 +20,40 @@ def load(name: str, path: Path):
 
 builder = load("build_codex_generic", ROOT / "tools/build_codex_generic.py")
 deploy = load("codex_generic_deploy", ROOT / "tools/codex_generic_deploy.py")
+
+
+def create_source_repo(root: Path) -> tuple[Path, str]:
+    repo = root / "repo"
+    source = repo / "platforms/codex/dev-dispatch/source"
+    scripts = source / "pkg/mb-dispatch/scripts"
+    scripts.mkdir(parents=True)
+    fixtures = {
+        "SKILL.md": "# Dev Dispatch\n",
+        "RELEASE.json": json.dumps({"platform": "codex", "variant": "generic"}),
+        "anyinit.py": "VALUE = 1\n",
+        "pkg/mb-dispatch/WORKFLOW.md": "# Workflow\n",
+        "pkg/mb-dispatch/scripts/dispatch_mode.py": "MODES = {'single-model'}\n",
+        "pkg/mb-dispatch/scripts/spawn.py": "def route():\n    return 'single-model'\n",
+    }
+    for relative, content in fixtures.items():
+        target = source / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(
+        [
+            "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "-q", "-m", "fixture",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    return repo, commit
 
 
 class CodexGenericReleaseTests(unittest.TestCase):
@@ -65,13 +100,13 @@ class CodexGenericReleaseTests(unittest.TestCase):
         self.assertFalse(spawn.flash_all_escalate("single-model", True, 2))
 
     def test_build_is_reproducible_and_install_is_atomic(self):
-        commit = "a" * 40
         with tempfile.TemporaryDirectory() as raw:
             temporary = Path(raw)
+            repo, commit = create_source_repo(temporary)
             first = temporary / "first.zip"
             second = temporary / "second.zip"
-            one = builder.build(ROOT, first, version="0.1.0-dev.4", source_commit=commit)
-            two = builder.build(ROOT, second, version="0.1.0-dev.4", source_commit=commit)
+            one = builder.build(repo, first, version="0.1.0-dev.4", source_commit=commit)
+            two = builder.build(repo, second, version="0.1.0-dev.4", source_commit=commit)
             self.assertEqual(first.read_bytes(), second.read_bytes())
             self.assertEqual(one["sha256"], two["sha256"])
 
@@ -115,9 +150,11 @@ class CodexGenericReleaseTests(unittest.TestCase):
 
     def test_manifest_identifies_codex_generic_release(self):
         with tempfile.TemporaryDirectory() as raw:
-            archive = Path(raw) / "release.zip"
+            temporary = Path(raw)
+            repo, commit = create_source_repo(temporary)
+            archive = temporary / "release.zip"
             result = builder.build(
-                ROOT, archive, version="0.1.0-dev.4", source_commit="b" * 40
+                repo, archive, version="0.1.0-dev.4", source_commit=commit
             )
             manifest, _ = builder.packaging.audit_zip(
                 archive.read_bytes(), hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -125,12 +162,42 @@ class CodexGenericReleaseTests(unittest.TestCase):
             self.assertEqual(manifest["platform"], "codex")
             self.assertEqual(manifest["variant"], "generic")
             release = json.loads(
-                (ROOT / "platforms/codex/dev-dispatch/source/RELEASE.json").read_text(
+                (repo / "platforms/codex/dev-dispatch/source/RELEASE.json").read_text(
                     encoding="utf-8"
                 )
             )
             self.assertEqual(release["platform"], manifest["platform"])
             self.assertEqual(result["version"], "0.1.0-dev.4")
+
+    def test_build_rejects_source_drift_but_ignores_unrelated_changes(self):
+        with tempfile.TemporaryDirectory() as raw:
+            temporary = Path(raw)
+            repo, commit = create_source_repo(temporary)
+            source = repo / "platforms/codex/dev-dispatch/source"
+            skill = source / "SKILL.md"
+            original = skill.read_text(encoding="utf-8")
+            skill.write_text("modified\n", encoding="utf-8")
+            with self.assertRaises(builder.packaging.PackagingError):
+                builder.build(repo, temporary / "modified.zip", version="1", source_commit=commit)
+            skill.write_text(original, encoding="utf-8")
+            (source / "extra.txt").write_text("untracked package file\n", encoding="utf-8")
+            with self.assertRaises(builder.packaging.PackagingError):
+                builder.build(repo, temporary / "extra.zip", version="1", source_commit=commit)
+            (source / "extra.txt").unlink()
+            (repo / "unrelated.txt").write_text("unrelated change\n", encoding="utf-8")
+            builder.build(repo, temporary / "valid.zip", version="1", source_commit=commit)
+
+    def test_build_rejects_missing_commit(self):
+        with tempfile.TemporaryDirectory() as raw:
+            temporary = Path(raw)
+            repo, _commit = create_source_repo(temporary)
+            with self.assertRaises(builder.packaging.PackagingError):
+                builder.build(
+                    repo,
+                    temporary / "missing.zip",
+                    version="1",
+                    source_commit="0" * 40,
+                )
 
 
 if __name__ == "__main__":

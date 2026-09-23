@@ -1,5 +1,11 @@
 # Changelog
 
+## Codex dev-dispatch 0.1.0-dev.7 — 2026-09-23
+
+- Restore both preference files after an ordinary save failure, retain valid mode/model/effort and reset-all drafts for retry, and report incomplete rollback explicitly.
+- Serialize UI load/save operations within the server. Preserve installed user preferences; no crash-transaction or cross-process locking claim.
+- Verify the staged release file set and bytes against the declared Git commit before packaging. Historical releases and ZCode remain unchanged.
+
 ## Codex generic 0.1.0-dev.2
 
 - Import `mb-dispatch-any` and its contained payload as one maintained Codex source tree.
