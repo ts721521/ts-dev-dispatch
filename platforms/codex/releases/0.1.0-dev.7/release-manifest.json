@@ -1,0 +1,16 @@
+{
+  "platform": "codex",
+  "variant": "generic",
+  "skill": "dev-dispatch",
+  "version": "0.1.0-dev.7",
+  "source_commit": "5c80e543c31512b8ad6f2a7f0c3dd2a5c20723fe",
+  "tree_sha256": "a9c4786b22a12f019758ccf0c22bc04cf54bc604b75657096d89a0d7f9eef41c",
+  "archive": "dev-dispatch-codex-0.1.0-dev.7.zip",
+  "archive_sha256": "4a18fd0249cab408ea6cb5964095ec5391fd0bd91518bdcc8e19376835b6ebe6",
+  "archive_size": 541916,
+  "source": "platforms/codex/dev-dispatch/source",
+  "live_target": "%USERPROFILE%\\.agents\\skills\\dev-dispatch",
+  "release_store": "%USERPROFILE%\\.agents\\skill-releases\\dev-dispatch\\0.1.0-dev.7",
+  "changes": "Restore ordinary failed saves, preserve retry drafts and validate staged package against its Git source commit",
+  "preserves": "Saved mode/model preferences unless explicitly saved, running tasks, historical versions, project-specific mb-dispatch and ZCode"
+}
