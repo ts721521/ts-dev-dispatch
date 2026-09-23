@@ -52,9 +52,9 @@ class CodexConfigUiTests(unittest.TestCase):
     def get(self, path="/"):
         return urllib.request.urlopen(f"{self.base}{path}?token=test-token", timeout=3)
 
-    def post(self, values):
+    def post(self, values, path="/save"):
         data = urllib.parse.urlencode(values).encode()
-        req = urllib.request.Request(f"{self.base}/save?token=test-token", data=data)
+        req = urllib.request.Request(f"{self.base}{path}?token=test-token", data=data)
         return urllib.request.urlopen(req, timeout=3)
 
     def valid_form(self, mode="tier"):
@@ -78,6 +78,11 @@ class CodexConfigUiTests(unittest.TestCase):
         self.assertIn("不能切换当前已经运行的 Codex 主会话", body)
         self.assertNotIn("轮次上限", body)
         self.assertEqual(body.count('<button type="submit">保存配置</button>'), 1)
+        self.assertIn('id="recommend">加载本模式推荐', body)
+        self.assertIn('id="defaults">恢复全部默认配置', body)
+        self.assertIn('推荐 · LUNA / SOL', body)
+        self.assertIn('推荐 · SOL / ASTRA', body)
+        self.assertNotIn('>自动</option>', body)
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(f"{self.base}/", timeout=3)
         self.assertEqual(caught.exception.code, 403)
@@ -121,6 +126,55 @@ class CodexConfigUiTests(unittest.TestCase):
         self.assertIn("独立审查 T3", body)
         self.assertNotIn("gpt-6-luna</td>", body)
         self.assertNotIn("gpt-6-astra</td>", body)
+
+    def test_recommended_draft_previews_without_writes_and_preserves_other_modes(self):
+        customized = self.valid_form("flash-all")
+        customized["worker_model"] = "gpt-6-astra"
+        self.post(customized).read()
+        self.post(self.valid_form("single-model")).read()
+        paths = [Path(self.temp.name) / name for name in ("dispatch.json", "dispatch-mode.json")]
+        before = [path.read_bytes() for path in paths]
+        recommendation = self.valid_form("flash-all")
+        preview = json.loads(self.post(recommendation, "/preview").read())
+        self.assertEqual(preview["recommendations"]["worker"]["model"], "LUNA")
+        self.assertIn("gpt-6-luna</td>", preview["rows"])
+        self.assertEqual(before, [path.read_bytes() for path in paths])
+        self.post(recommendation).read()
+        stored = json.loads(paths[0].read_text())
+        self.assertEqual(stored["modes"]["flash-all"]["worker"]["model"], "auto")
+        self.assertIn("single-model", stored["modes"])
+
+    def test_global_default_draft_resets_all_modes_only_after_save(self):
+        customized = self.valid_form("single-model")
+        customized["single_model"] = "gpt-6-astra"
+        customized["reviewer_reasoning"] = "max"
+        self.post(customized).read()
+        paths = [Path(self.temp.name) / name for name in ("dispatch.json", "dispatch-mode.json")]
+        before = [path.read_bytes() for path in paths]
+        defaults = {**self.valid_form("tier"), "reset_all": "1"}
+        self.post(defaults, "/preview").read()
+        self.assertEqual(before, [path.read_bytes() for path in paths])
+        self.post(defaults).read()
+        config = self.ui.codex_runtime.load_config()
+        self.assertEqual(config["single_model"], "gpt-6-sol")
+        self.assertNotIn("single-model", config["modes"])
+        self.assertEqual(self.ui.dispatch_mode.load_mode()["mode"], "tier")
+        factory = self.ui.codex_runtime.validate_config({})
+        for mode in self.ui.codex_runtime.MODES:
+            for role in self.ui.codex_runtime.ROLES:
+                for tier in ("T0", "T1", "T2", "T3"):
+                    self.assertEqual(self.ui.codex_runtime.role_route(role, mode, tier, config=config),
+                                     self.ui.codex_runtime.role_route(role, mode, tier, config=factory))
+
+    def test_live_preview_uses_draft_slots_overrides_and_single_model(self):
+        values = self.valid_form("single-model")
+        values["single_model"] = "gpt-6-astra"
+        values["reviewer_reasoning"] = "max"
+        preview = json.loads(self.post(values, "/preview").read())
+        self.assertNotIn("gpt-6-sol</td>", preview["rows"])
+        self.assertIn("max</td>", preview["rows"])
+        self.assertEqual(preview["recommendations"]["worker"]["model"], "ASTRA")
+        self.assertFalse((Path(self.temp.name) / "dispatch.json").exists())
 
 
 if __name__ == "__main__":

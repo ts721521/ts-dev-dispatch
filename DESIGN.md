@@ -2,8 +2,8 @@
 
 ## Source of truth
 - Status: Active
-- Last refreshed: 2026-09-15
-- Primary product surfaces: ZCode dispatcher configuration page
+- Last refreshed: 2026-09-23
+- Primary product surfaces: isolated ZCode and Codex dispatcher configuration pages
 - Evidence reviewed: `platforms/zcode/skill/mb-dispatch/assets/control.html`; CC-Switch provider presets, one-click switching, drag sorting, and minimal-intrusion guidance at https://github.com/Hortus-Edenensis/cc-switch
 
 ## Brand
@@ -61,6 +61,8 @@
 - Touch/hover differences: ordering is optimized for desktop drag; add/remove remains clickable.
 
 ## Interaction states
+- Codex global settings: automatic role options name the resolved GPT-6 models/efforts, not just “自动”. Route previews use the launcher's resolver and follow draft edits without saving or contacting providers.
+- Codex presets: “加载本模式推荐” clears only the edited mode's role overrides, preserving global model slots and other modes. “恢复全部默认配置” loads factory model slots and all four automatic modes into a draft, selects A, and explicitly warns about its wider scope. One primary Save applies either draft; opening/upgrading the page never resets saved choices.
 - Loading: short inline status.
 - Empty: built-in defaults always provide usable models.
 - Error: one concise toast; keep edits intact.

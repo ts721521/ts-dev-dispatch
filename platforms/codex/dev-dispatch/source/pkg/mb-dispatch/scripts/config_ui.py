@@ -35,8 +35,8 @@ TIER_FIELDS = (
 
 
 def _select(name: str, value: str, choices: tuple[str, ...], *, auto: bool = False,
-            disabled: bool = False) -> str:
-    pairs = [("auto", "自动")] if auto else []
+            disabled: bool = False, recommendation: str = "按任务难度") -> str:
+    pairs = [("auto", f"推荐 · {recommendation}")] if auto else []
     pairs.extend((choice, choice.removeprefix("gpt-6-").upper()) for choice in choices)
     rendered = "".join(
         f'<option value="{html.escape(raw)}"{" selected" if raw == value else ""}>'
@@ -50,6 +50,21 @@ def _mode_rules(config: dict, mode: str) -> dict:
     modes = config.get("modes") if isinstance(config.get("modes"), dict) else {}
     rules = modes.get(mode) if isinstance(modes.get(mode), dict) else {}
     return rules
+
+
+def _recommendations(config: dict, mode: str) -> dict:
+    # Resolve through the launcher, without freezing tier-dependent routes.
+    automatic = {**config, "modes": {}}
+    tiers_by_role = {"coordinator": ("T1",), "worker": ("T0", "T1", "T2"),
+                     "complex": ("T3",), "reviewer": ("T1", "T2", "T3")}
+    result = {}
+    for role, tiers in tiers_by_role.items():
+        routes = [codex_runtime.role_route(role, mode, tier=tier, config=automatic) for tier in tiers]
+        result[role] = {
+            "model": " / ".join(dict.fromkeys(route[0].removeprefix("gpt-6-").upper() for route in routes)),
+            "reasoning": " / ".join(dict.fromkeys(route[2].upper() for route in routes)),
+        }
+    return result
 
 
 def _preview(config: dict, mode: str) -> str:
@@ -81,6 +96,7 @@ def render_page(config: dict, mode: str, token: str, message: str = "",
                 persisted_mode: str | None = None) -> bytes:
     persisted_mode = persisted_mode or mode
     rules = _mode_rules(config, mode)
+    recommendations = _recommendations(config, mode)
     tier_controls = "".join(
         f'<label>{label}{_select(key, str(config[key]), codex_runtime.MODELS)}</label>'
         for key, label in TIER_FIELDS
@@ -94,9 +110,9 @@ def render_page(config: dict, mode: str, token: str, message: str = "",
         role_controls.append(
             '<div class="role">'
             f'<strong>{ROLE_LABELS.get(role, role)}</strong>'
-            f'<label>模型{_select(f"{role}_model", "auto" if pin else model, codex_runtime.MODELS, auto=True, disabled=pin)}</label>'
-            f'<label>思考强度{_select(f"{role}_reasoning", reasoning, codex_runtime.EFFORTS, auto=True)}</label>'
-            + ("<small>D 模式固定使用上方单模型</small>" if pin else "")
+            f'<label>模型{_select(f"{role}_model", "auto" if pin else model, codex_runtime.MODELS, auto=True, disabled=pin, recommendation=recommendations[role]["model"])}</label>'
+            f'<label>思考强度{_select(f"{role}_reasoning", reasoning, codex_runtime.EFFORTS, auto=True, recommendation=recommendations[role]["reasoning"])}</label>'
+            + f'<small class="single-hint"{"" if pin else " hidden"}>D 模式固定使用上方单模型</small>'
             + "</div>"
         )
     mode_options = "".join(
@@ -114,30 +130,93 @@ h1{{margin-bottom:4px}}.muted,small{{color:#777}}section{{border:1px solid #8886
 .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}}label{{display:grid;gap:5px}}
 select,button{{font:inherit;padding:8px;border-radius:7px;border:1px solid #888}}.role{{display:grid;gap:9px;border:1px solid #8884;padding:12px;border-radius:9px}}
 button{{background:#1677ff;color:white;border:0;padding:10px 24px;cursor:pointer}}table{{border-collapse:collapse;width:100%}}th,td{{padding:8px;border-bottom:1px solid #8884;text-align:left}}
+.secondary{{background:transparent;color:inherit;border:1px solid #8886;padding:8px 12px}}.actions{{display:flex;gap:12px;align-items:center;flex-wrap:wrap}}.role select{{width:100%;min-width:0}}.role{{min-width:0}}
 .notice{{background:#16853b22;border:1px solid #16853b66;padding:10px;border-radius:8px}}.error{{background:#b4231822;border-color:#b4231866}}
 </style></head><body>
 <h1>Codex · dev-dispatch</h1>
 <p class="muted">全局配置：{html.escape(str(codex_runtime.config_path()))} · 不按项目覆盖</p>
 {notice}
 <form method="post" action="/save?token={html.escape(token)}">
+<input type="hidden" name="reset_all" value="0">
 <section><h2>工作模式</h2>
 <p class="muted">当前已保存：{html.escape(MODE_LABELS[persisted_mode])}</p>
 <label>编辑模式（保存后设为当前）<select name="active_mode" id="active-mode">{mode_options}</select></label></section>
 <section><h2>模型分级</h2><div class="grid">{tier_controls}</div></section>
-<section><h2>本模式的角色设置</h2><div class="grid">{''.join(role_controls)}</div></section>
-<button type="submit">保存配置</button>
+<section><div class="actions"><h2>本模式的角色设置</h2><button class="secondary" type="button" id="recommend">加载本模式推荐</button></div>
+<p class="muted">未覆盖的角色自动采用推荐值；多个值按任务难度分配。此按钮仅清除本模式角色覆盖，沿用上方模型分级。</p>
+<div class="grid">{''.join(role_controls)}</div></section>
+<div class="actions"><button type="submit">保存配置</button><button class="secondary" type="button" id="defaults">恢复全部默认配置</button></div>
+<p id="draft-status" role="status" aria-live="polite" class="muted">修改先预览，点击保存才全局生效。</p>
 </form>
-<section><h2>已保存配置的实际路由预览</h2>
+<section><h2>当前编辑配置的路由预览</h2>
 <p class="muted">主协调模型只是推荐值，不能切换当前已经运行的 Codex 主会话。</p>
 <table><thead><tr><th>角色/难度</th><th>模型</th><th>思考</th></tr></thead>
-<tbody>{_preview(config, mode)}</tbody></table></section>
+<tbody id="route-preview">{_preview(config, mode)}</tbody></table></section>
 <script>
 const form = document.querySelector('form');
 const modeSelect = document.getElementById('active-mode');
-const initialMode = modeSelect.value;
+let initialMode = modeSelect.value;
+const roles = {json.dumps(codex_runtime.ROLES)};
+const defaults = {json.dumps(codex_runtime.validate_config({}))};
+const status = document.getElementById('draft-status');
 let dirty = false;
+let previewRequest = 0;
+async function refreshPreview() {{
+  const request = ++previewRequest;
+  try {{
+    const response = await fetch('/preview?token={html.escape(token)}', {{
+      method: 'POST', body: new URLSearchParams(new FormData(form))
+    }});
+    if (!response.ok) throw new Error('preview failed');
+    const data = await response.json();
+    if (request !== previewRequest) return;
+    document.getElementById('route-preview').innerHTML = data.rows;
+    roles.forEach(function (role) {{
+      ['model', 'reasoning'].forEach(function (kind) {{
+        form.elements[role + '_' + kind].querySelector('option[value="auto"]').textContent =
+          '推荐 · ' + data.recommendations[role][kind];
+      }});
+    }});
+  }} catch (error) {{
+    if (request === previewRequest) {{
+      document.getElementById('route-preview').textContent = '预览暂不可用';
+      status.textContent = '预览失败，修改尚未保存。请重新打开配置页。';
+    }}
+  }}
+}}
+function loadRecommended() {{
+  roles.forEach(function (role) {{
+    form.elements[role + '_model'].value = 'auto';
+    form.elements[role + '_reasoning'].value = 'auto';
+    form.elements[role + '_model'].disabled = modeSelect.value === 'single-model';
+  }});
+  document.querySelectorAll('.single-hint').forEach(function (hint) {{
+    hint.hidden = modeSelect.value !== 'single-model';
+  }});
+  dirty = true;
+  refreshPreview();
+}}
+document.getElementById('recommend').addEventListener('click', function () {{
+  loadRecommended();
+  status.textContent = form.elements.reset_all.value === '1'
+    ? '本模式已加载推荐；全部默认重置仍在草稿中，点击保存才生效。'
+    : '本模式已加载推荐角色分配；其他模式及模型分级不变。点击保存生效。';
+}});
+document.getElementById('defaults').addEventListener('click', function () {{
+  Object.keys(defaults).filter(key => key !== 'modes').forEach(function (key) {{
+    form.elements[key].value = defaults[key];
+  }});
+  form.elements.reset_all.value = '1';
+  modeSelect.value = initialMode = 'tier';
+  loadRecommended();
+  status.textContent = '全部默认配置已载入草稿，当前为 A 模式；点击保存才覆盖已保存配置。';
+}});
 form.querySelectorAll('select:not(#active-mode)').forEach(function (field) {{
-  field.addEventListener('change', function () {{ dirty = true; }});
+  field.addEventListener('change', function () {{
+    dirty = true;
+    status.textContent = '有未保存的修改，路由预览已跟随当前编辑。';
+    refreshPreview();
+  }});
 }});
 modeSelect.addEventListener('change', function () {{
   if (dirty && !confirm('切换会放弃尚未保存的修改，继续吗？')) {{
@@ -172,7 +251,10 @@ def _parse_changes(form: dict[str, list[str]], current: dict) -> tuple[str, dict
         if value not in codex_runtime.MODELS:
             raise ValueError(f"{key} 不是可用的 GPT-6 模型")
         changes[key] = value
-    existing_modes = current.get("modes") if isinstance(current.get("modes"), dict) else {}
+    reset_all = one("reset_all", "0")
+    if reset_all not in ("0", "1"):
+        raise ValueError("无效默认恢复选项")
+    existing_modes = current.get("modes") if isinstance(current.get("modes"), dict) and reset_all != "1" else {}
     modes = json.loads(json.dumps(existing_modes))
     selected = modes.get(mode) if isinstance(modes.get(mode), dict) else {}
     selected = dict(selected)
@@ -203,9 +285,9 @@ class ConfigHandler(BaseHTTPRequestHandler):
         token = query.get("token", [""])[0]
         return secrets.compare_digest(token, self.server.token)  # type: ignore[attr-defined]
 
-    def _send(self, status: HTTPStatus, body: bytes) -> None:
+    def _send(self, status: HTTPStatus, body: bytes, content_type: str = "text/html; charset=utf-8") -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -239,7 +321,8 @@ class ConfigHandler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.INTERNAL_SERVER_ERROR, html.escape(str(exc)).encode())
 
     def do_POST(self) -> None:
-        if urllib.parse.urlsplit(self.path).path != "/save" or not self._authorized():
+        path = urllib.parse.urlsplit(self.path).path
+        if path not in ("/save", "/preview") or not self._authorized():
             self._send(HTTPStatus.FORBIDDEN, b"forbidden")
             return
         try:
@@ -249,6 +332,11 @@ class ConfigHandler(BaseHTTPRequestHandler):
             form = urllib.parse.parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True)
             current = codex_runtime.load_config()
             mode, changes = _parse_changes(form, current)
+            if path == "/preview":
+                draft = {**current, **changes}
+                body = json.dumps({"rows": _preview(draft, mode), "recommendations": _recommendations(draft, mode)})
+                self._send(HTTPStatus.OK, body.encode("utf-8"), "application/json; charset=utf-8")
+                return
             codex_runtime.save_config(changes)
             dispatch_mode.set_mode(mode, note="config-ui")
             self._redirect(mode)
