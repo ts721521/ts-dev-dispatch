@@ -39,7 +39,9 @@ LOCAL_ONLY_TEST_MODULES = frozenset(
 PORTABLE_TEST_MODULES = (
     "test_alignment_plan",
     "test_codex_c003_plan",
+    "test_codex_config_ui",
     "test_codex_generic_release",
+    "test_codex_spawn_routing",
     "test_codex_source_inventory",
     "test_gitea_pr_flow",
     "test_identity",

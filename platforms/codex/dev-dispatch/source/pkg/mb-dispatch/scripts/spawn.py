@@ -1,93 +1,20 @@
-# -*- coding: utf-8 -*-
-"""spawn.py — 调度席执行席孵化器：按工单自动拉起 ZCode 无头会话（自动选模型/工作树/预算）。
+"""Codex 通用开发派单入口。
 
-用法：
-  python spawn.py <issue号>                    # 派单：备工作树 + 后台拉起执行席对话
-  python spawn.py <issue号> --thought auto     # 思考档走 app-server 协议通道（TIER 映射）
-  python spawn.py <issue号> --thought low|high|max   # 指定思考档（app-server 通道）
-  python spawn.py <issue号> --rework <文件>    # 返工：--resume 原会话 + 反馈要点
-  python spawn.py <issue号> --provider <池名>  # 显式选池：跳过轮换游标，仍校验可用性（#135）
-  python spawn.py <issue号> --provider bigmodel     # 点名 BM-API 池（#301 增补 D：跳过泳道直达）
-  python spawn.py <issue号> --dry-run          # 只打印派发计划不执行
-  python spawn.py status                       # 全部运行中会话状态
-  python spawn.py status <issue号>             # 单会话状态 + 日志尾部
-  python spawn.py providers                    # 池序+当前游标+各池最近使用（#131）
-  python spawn.py check-branch <issue号>       # #194：卡上分支 vs runs.branch 核对（不一致 exit 1）
-  python spawn.py --retry-watch --issue N --pid P --started-at "YYYY-MM-DD HH:MM:SS"
-                  --provider 池名 --workdir PATH --base-head SHA [--rework 1]
-                                               # #271：早期死亡自动重试监视进程——cmd_spawn
-                                               # 派单时自动 detached 拉起，勿手工调用
+常用命令：
+  python spawn.py <issue号> [--dry-run]
+  python spawn.py <issue号> --thought auto|low|medium|high|xhigh|max
+  python spawn.py <issue号> --escalate      # 仅已诊断为模型能力瓶颈时，A/B/C 升档
+  python spawn.py <issue号> --rework <文件>  # 续接原 Codex 会话处理审查反馈
   python spawn.py review <issue号> [--dry-run] [--rng A..B]
-                                               # #195 A1（E 卡重构）：派 T3 预审席（GLM-5.3
-                                               # fresh 会话，E1 全链审）；产物=机器可验证据包
-                                               # （锚点三件套+diff-sha256 绑定，E2），报告头
-                                               # `### T3 预审报告` 贴回 issue，调度席只终裁；
-                                               # E4 日配额拦截已解除（协调人 2026-08-31 令）——
-                                               # review-quota.json 仅按单观测计数（#220）；
-                                               # --rng 显式补丁区间（合入后自审：分支已删/refs
-                                               # 同指时绑已合提交区间，如 12e2074..47ed089）
-  python spawn.py --self-test                  # #197 B：号段校验/分支解析离线自检（不触网）
-  python spawn.py mode set tier|flash-all|flash-everything|single-model [--note 文本]
-                                               # #446：切派单模式（幂等；同模式重设只刷
-                                               # note 不动 since；异模式翻 since+记 history）
-  python spawn.py mode show                    # #446：看当前模式配置+[MODE] 横幅预览
-  python spawn.py mode-record <issue号>        # #446：为单号落/刷一行度量账（幂等 upsert）
-  python spawn.py mode-report                  # #446：模式对照报告（先自动回填 runs 缺账单）
+  python spawn.py mode set tier|flash-all|flash-everything|single-model
+  python spawn.py mode show
+  python spawn.py status [issue号]
+  python spawn.py --self-test
 
-派单模式（#446，协调人 2026-09-04 令「到底是按照难度分，还是活都 FLASH 干 5.3 审核——
-  做个切换功能，随时切换两种模式，每种模式运行一段时间验证哪种更优」）：
-  配置 _dispatch/dispatch-mode.json（读写单源=dispatch_mode.py，patrol gate 横幅共用；
-  文件缺失/损坏/非法值回退 tier=现状零变化）。
-  tier（A）=TIER 表现行不动；flash-all（B）=全部工人卡（含 T3）→ GLM-5.3-Flash 泳道
-  160 轮（思考档沿 TIER 表不动，_lane_for 自动落 Flash 泳道）；flash-everything（C）=B
-  + T3 预审席也走 Flash（cmd_review 经 review_route 路由：A/B 恒 T3 强模型，C 走
-  Flash/160——审查机制不变仅换模型与预算）；
-  single-model（D）=全部执行席与审查席始终使用 FLASH_ALL_MODEL，不触发强模型
-  返工升级，保证整条工单链使用同一个模型；模式切换只影响之后启动的任务。
-  既有「返工 ≤2 轮第 3 轮升级」规则（协议 R8，docs/dispatch/20260827-dispatch-protocol.md:54）
-  =B/C 模式安全网：升级轮按原 tier 落（T3=GLM-5.3），评论查询失败宁升级（宁强不弱）。
-  度量账本 _dispatch/mode-metrics.jsonl（每单一行，数据源=runs.json+issue 评论结构化
-  锚点+会话日志 429 扫描）；mode-report 自动回填 runs 缺账单（历史单按 history 归属，
-  实验前=tier A 基线），<10 单/模式标注「置信不足」。
-
-技术配方（2026-08-27 实测打通）：
-  env 通道：ZCODE_MODEL=<provider>/<model> + ZCODE_BASE_URL + ZCODE_API_KEY 逐进程注入；
-    node zcode.cjs --cwd <工作树> --prompt <工单卡> --json --mode yolo
-    返回 JSON 含 sessionId → 返工用 --resume <sessionId> 续同一会话。
-    ZCODE_BASE_URL 经 _chat_base 剥 /models 尾缀（列表端点≠chat base，404 实测）。
-    #359（2026-09-02 事故修复）：--json 的 stdout 全程静默、终局才落一个 JSON——
-    session.log 0 字节≠挂死（健康会话大半生 0 字节）；报错走 stderr 合流实时可见。
-    #474 元复盘补下半句（2026-09-05）：0 字节≠挂死 ≠ 挂死无从判——判据不看日志
-    体积，看产物与 CPU 增量：20min 无产物+CPU 增量近零=挂死须重启（patrol v3.45
-    M-1 LIVENESS 探针已成文该判据；#473 首席活挂 3h 实证「0 字节+pid 活」两态
-    在 #359 修复后仍会漏）。
-    分离式旗标 CREATE_NEW_PROCESS_GROUP|CREATE_NO_WINDOW（_detach_flags 单源）；
-    事故窗 env 会话同秒外部清杀复盘+四格对照矩阵见 experiments/t359-gov-spawn-matrix。
-    #301 增补 B：opencodego 池与 OPENCODEGO_MODEL_MAP 随 DeepSeek 备胎一并退场。
-  app-server 通道（#50 R-THINK-1）：node zcode.cjs app-server，stdio NDJSON 协议；
-    workspace/upsertModelProvider(openai-compatible /api/coding/paas/v4) →
-    session/create(model+thoughtLevel low/high/max) → send → turn.completed。
-    ⚠ 思考档只在 openai-compatible 格式 provider 上生效（anthropic 端点会静默丢弃
-    reasoningEffort，详见 appserver.py 头注）。
-早期死亡自动重试（#271，协调人 2026-09-01 令「重试要慎重，不要搞出重试风暴」）：
-  cmd_spawn 拉起 worker 后同步 detached 拉起监视进程（--retry-watch）：盯 <5min
-  （EARLY_DEATH_SECS）窗，pid 确认死（三态判定，查询失败≠死）且零产物（零评论/零
-  提交/零 push，任一不可判定按有产物处理不冒进）→ 六护栏决策后自动重试一次：
-  ①单票自动重试 ≤1 次；与 patrol recover（≤2）合计全生命周期拉起 ≤3 次；
-  ②死因池 unstable/depleted 在册 → 不自动重试（防同池连撞，留 patrol recover 换池）；
-  ③重试退避 ≥60s（退避后再查一道熔断）；④池级熔断：10min 滚动窗 ≥3 席死亡（含重试
-  失败）→ 30min 禁一切自动重试仅报警（_dispatch/spawn-breaker.json 落痕可审计，零凭据）；
-  ⑤审查席（t3-review）永不自动重试（审查链由调度席显式管理）；⑥每次重试/拒绝落一行账
-  _dispatch/spawn-retry.log（工单/原因/池/第几次）。分工红线：spawn 管秒级一次重试，
-  patrol 管 20 分钟级 recover——本特性零改动 patrol；rework 续跑会话（patrol recover
-  的产物）死亡也不入自动重试（续跑归 recover，且防丢审查反馈链）。
-  #351 M-A：死亡环豁免正常交付退出——交付退出≠死亡，窗内贴回执后退出不再入
-  spawn-death-ring.json（#320 12:50:51 实证：REWORK-1 回执 27s 后退出被记死亡环，
-  触发语「#320R2 早死」即此误记的下游误读；窗内 3 席快速交付可假触发 30min 熔断）。
-模型分级（按工单难度标签）：
-  T0/T1 → GLM-5.3-Flash   T2/T3 → GLM-5.3
-思考档分级（--thought auto，#50 起）：
-  T0→low  T1→high  T2/T3→max（实际生效值由 worker 回写 runs.json.thoughtLevel）
+Codex 固定使用 OpenAI provider。模型、角色与思考强度由 codex_runtime.py 和全局
+~/.codex/dispatch.json 路由；A=均衡分级，B=快速执行/重点审查，C=全快速/可显式
+升级，D=固定单模型。省略 --thought 与 --thought auto 完全相同。返工次数、网络错误、
+Git 或配置故障均不触发模型升级；D 永不换模型。审查使用独立新会话。
 """
 import json
 import os
@@ -100,8 +27,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-import dispatch_mode  # #446：派单模式配置单源（tier/flash-all/flash-everything；patrol gate 横幅共用，零依赖）
 import codex_runtime
+import dispatch_mode  # #446：派单模式配置单源（tier/flash-all/flash-everything；patrol gate 横幅共用，零依赖）
 import quota_state  # #184：额度真实态账本（池名册/读写/探测/派单观察器）
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
@@ -138,7 +65,7 @@ FLASH_FALLBACK_MODEL = ""  # B 模式全部工人卡（含 T3）统一模型（F
 FLASH_ALL_TURNS = 160              # B 模式统一预算（工单卡「160 轮」口径）
 REWORK_ESCALATE_FROM = 3           # 协议 R8（dispatch-protocol.md:54）：返工 ≤2 轮，第 3 轮升级
 MODE_METRICS = WORKERS_ROOT / "_dispatch" / "mode-metrics.jsonl"  # #446 度量账本（每单一行）
-THOUGHT_LEVELS = ("low", "high", "max")
+THOUGHT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 MODEL_THOUGHT = {"GLM-5.3": "max", "GLM-5.3-Flash": "max", "GLM-5.2": "无", "GLM-5-Turbo": "enabled"}
 
 # 供应商双泳道（#301 增补 D 2026-09-01 终版调度规则；#325 2026-09-02 协调人分账裁决
@@ -312,11 +239,10 @@ def _lane_for(model: str | None) -> str:
 
 
 def worker_route(tier: str, mode: str, escalate: bool = False) -> tuple[str, int, str]:
-    """#446 工人卡模式路由单源（cmd_spawn 专用）。返回 (model, max_turns, thought)：
-    tier（A 现状）→ TIER 表原样；flash-all（B）/flash-everything（C）→ 全部工人卡
-    （含 T3）走 GLM-5.3-Flash/FLASH_ALL_TURNS 轮（思考档沿 TIER 表不动——卡面只改
-    模型与轮数，泳道经 _lane_for 随模型自动落 flash）；escalate=True（R8 第 3 轮
-    返工升级）→ 按原 tier 落（T3=GLM-5.3，即「升级时按原 tier 落 5.3」）。"""
+    """返回执行角色的 ``(model, max_turns, effort)``。
+
+    Codex 路由由 codex_runtime 单源决定；``escalate=True`` 只表示调用方已经诊断出
+    模型能力瓶颈。其余分支保留历史后端兼容。"""
     if AGENT_CLI == "codex":
         return codex_runtime.worker_route(tier, mode, escalate)
     model, turns, thought = TIER[tier]
@@ -327,28 +253,30 @@ def worker_route(tier: str, mode: str, escalate: bool = False) -> tuple[str, int
     return model, turns, thought
 
 
-def review_route(mode: str) -> tuple[str, int, str]:
-    """T3 预审席模型路由（模式 C 增设）：tier/flash-all（A/B）恒 TIER["T3"]——
-    「审查席维持强模型」不变量；flash-everything（C，用户令「全部 Flash 干，
-    审查也 Flash」）→ 预审席也走 Flash/FLASH_ALL_TURNS（fresh 会话/证据包/
-    diff-sha 绑定等审查机制不变，仅模型与预算切换）。"""
+def review_route(mode: str, tier: str = "T1") -> tuple[str, int, str]:
+    """独立审查路由：A 按风险使用 Sol/Astra，B 默认 Sol high、T3 Astra，C 使用
+    Luna 且 T2+ high，D 固定所选单模型；审查始终使用 fresh 会话。"""
     if AGENT_CLI == "codex":
-        return codex_runtime.review_route(mode)
+        return codex_runtime.review_route(mode, tier)
     if mode in ("flash-everything", "single-model"):
         return FLASH_ALL_MODEL, FLASH_ALL_TURNS, "high"
     return TIER["T3"]
 
 
 def flash_all_escalate(eff_mode: str, rework: bool, receipts: int | None) -> bool:
-    """#446 R8 安全网判定单源（docs/dispatch/20260827-dispatch-protocol.md:54「同工单
-    返工 ≤2 轮，第 3 轮强制升级」）：flash-all/flash-everything（B/C）下返工派单且
-    已交付 REWORK 回执 ≥2（本轮=第 3 轮）→ 升级按原 tier 落（C 的例外口：工人第 3 轮
-    返工升级走强模型，防 Flash 死循环——审查席不受此影响仍按 review_route）。
-    receipts=None（评论查询失败）按升级处理——安全网宁强不弱。
-    tier 模式/非返工派单恒 False（现状零变化）。"""
+    """历史 ZCode B/C 的第三轮返工安全网；Codex 永远返回 False。
+
+    Codex 升档只能来自显式 ``--escalate``，因为返工次数和评论查询故障都不能证明
+    模型能力不足。保留此函数只为同一源码树中的非 Codex 后端兼容。"""
+    if AGENT_CLI == "codex":
+        # 返工次数不是能力诊断：可能来自需求变化、环境故障或审查口径变化。Codex
+        # 只响应操作员明确给出的 --escalate，不用次数推断并浪费更强模型。
+        return False
     if eff_mode not in ("flash-all", "flash-everything") or not rework:
         return False
-    return receipts is None or receipts + 1 >= REWORK_ESCALATE_FROM
+    if receipts is None:
+        return True
+    return receipts + 1 >= REWORK_ESCALATE_FROM
 
 
 def gitea(method: str, path: str, payload: dict | None = None) -> object:
@@ -1108,7 +1036,8 @@ def _clear_spawn_liveness(rec: dict) -> dict:
 
 
 def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str | None,
-              thought: str | None, provider_override: str | None) -> None:
+              thought: str | None, provider_override: str | None,
+              explicit_escalate: bool = False) -> None:
     # #289⑧：峰时停派守卫（红队#6 兜底）——gate 侧 #284 已抑制 SPAWN-READY 广告，
     # 手动派单/recover 重派不经 gate，spawn 侧最后一道闸。在跑单不受影响（只拒新派）；
     # patrol recover 撞峰被拒=spawn 失败不计数不置 running（下轮非峰时自然重试）。
@@ -1130,8 +1059,10 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
     labels = [lb["name"] if isinstance(lb, dict) else lb for lb in issue["labels"]]
     tier = next((t for t in ("T0", "T1", "T2", "T3") if t in labels), "T1")
     model, turns, tier_thought = TIER[tier]
+    # Codex 的 auto 与省略 --thought 必须同义，都使用当前模式路由出的 effort；不能泄漏
+    # 旧 ZCode TIER 表（例如 T1=high）。非 Codex 后端维持历史行为。
     if thought == "auto":
-        thought = tier_thought
+        thought = None if AGENT_CLI == "codex" else tier_thought
     branch = branch_from_body(issue["body"], num)
     if not branch.startswith(f"t{num}-"):  # #243 W-C：卡面分支号段≠工单号——
         # #194/#216 两例成族（卡面误写他单号段，误号工位 spawn 落地后才发现、
@@ -1145,21 +1076,30 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
               f"分支 `{branch}`）——请调度席改正工单卡分支行后重派")
         raise SystemExit(2)
     rework = Path(rework_file).read_text(encoding="utf-8") if rework_file else None
-    # #446 模式路由（工人卡专用；审查席 cmd_review 走 review_route：A/B 恒强模型、C 走 Flash）：
-    # tier（A）=TIER 表原样零变化；flash-all（B）=全部工人卡（含 T3）→ Flash 泳道
-    # 160 轮（思考档沿 TIER 表不动）；R8 安全网：B 下第 3 轮返工升级按原 tier 落
-    # （T3=GLM-5.3）。返工轮计数仅 B/C+返工时查（A 模式零额外网络）。
+    # Codex 模式路由：A 按难度，B/C 常态快速，D 固定单模型。只有显式
+    # --escalate 表示已诊断的模型能力瓶颈；Codex 不查询返工评论来推断升档。
     mode_cfg = dispatch_mode.load_mode()
     receipts = (_rework_receipts(num)
-                if (mode_cfg["mode"] in ("flash-all", "flash-everything") and rework) else 0)
-    escalate = flash_all_escalate(mode_cfg["mode"], bool(rework), receipts)
+                if (AGENT_CLI != "codex"
+                    and mode_cfg["mode"] in ("flash-all", "flash-everything")
+                    and rework) else 0)
+    repeated_rework_escalate = flash_all_escalate(
+        mode_cfg["mode"], bool(rework), receipts
+    )
+    if explicit_escalate and mode_cfg["mode"] == "single-model":
+        print("[MODE] D 单模型模式不自动换模型；忽略 --escalate，仅按任务难度调整思考强度")
+    escalate = repeated_rework_escalate or (
+        explicit_escalate and mode_cfg["mode"] != "single-model"
+    )
     model, turns, routed_thought = worker_route(tier, mode_cfg["mode"], escalate)
     if AGENT_CLI == "codex" and thought is None:
         thought = routed_thought
     if model_override and mode_cfg["mode"] == "single-model":
         print(f"[MODE] D 单模型固定为 {model}；忽略 --model {model_override}")
     elif model_override:
-        model = model_override
+        # 在创建工作树/启动进程之前拒绝非 GPT-6 Codex 覆盖，避免留下半成品现场。
+        model = codex_runtime.validate_model(model_override) \
+            if AGENT_CLI == "codex" else model_override
     workdir = prepare_worktree(branch, WORKERS_ROOT) if not dry else WORKERS_ROOT / branch
     log = workdir / "session.log"
 
@@ -1208,7 +1148,7 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
             "fallback": via_fallback, "cwd": str(workdir),
             "log": str(log), "rework": bool(rework)}
     if escalate:
-        plan["escalated"] = True  # #446 R8 安全网触发：本轮按原 tier 落（T3=GLM-5.3）
+        plan["escalated"] = True
     print(json.dumps(plan, ensure_ascii=False, indent=2))
     if dry:
         return
@@ -1322,7 +1262,7 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
     if AGENT_CLI != "codex":
         entry["dispatchMode"] = mode_cfg["mode"]  # #446：度量账本归属数据源（mode-record 优先读此）
         if escalate:
-            entry["escalated"] = True  # R8 安全网实触（本轮按原 tier 路由）
+            entry["escalated"] = True
         if model_fell_back:
             entry["flashFallback"] = True  # 本单 Flash 全灭自动降级（HUD/复盘可对账）
         runs[str(num)] = _clear_spawn_liveness(
@@ -1517,7 +1457,7 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
         raise SystemExit(2)
     diff_sha, diff_stat, diff_rng = _diff_fingerprint(branch, rng)
     # 模式路由：A/B 恒 T3 强模型档；C（flash-everything）预审席也走 Flash（review_route 单源）
-    model, turns, thought = review_route(dispatch_mode.load_mode()["mode"])
+    model, turns, thought = review_route(dispatch_mode.load_mode()["mode"], tier)
     v2cfg = {} if AGENT_CLI == "codex" else load_v2_providers()
     if AGENT_CLI == "codex":
         if provider_override and provider_override != "openai":
@@ -2824,56 +2764,60 @@ def self_test() -> tuple[bool, str]:
 
     try:
         codex_cfg446 = codex_runtime.load_config()
-        ck("#446 路由四态锚（验收①）：tier/flash-all × T0/T3——flash-all 含 T3 全落 Flash/160 轮，"
-           "思考档沿 TIER 表不动；tier=A 现状逐字不变",
+        ck("#446 Codex GPT-6 路由锚：A 按难度 Luna→Sol→Astra；B 工人常态 Luna",
            worker_route("T0", "tier") == (codex_cfg446["fast_model"], 60, "low")
-           and worker_route("T3", "tier") == (codex_cfg446["strong_model"], 120, "max")
-           and worker_route("T0", "flash-all") == (codex_cfg446["fast_model"], 160, "low")
-           and worker_route("T3", "flash-all") == (codex_cfg446["fast_model"], 160, "max"))
-        ck("#446 路由补充：T1/T2 轮数归一 160（T2 本就 Flash/160 零变化）；escalate 回原 tier"
-           "（T3=GLM-5.3）；模型随 _lane_for 自动落对泳道（Flash→flash / 升级 T3→53）",
-           worker_route("T1", "flash-all") == (codex_cfg446["fast_model"], 160, "medium")
-           and worker_route("T2", "flash-all") == (codex_cfg446["fast_model"], 160, "high")
+           and worker_route("T1", "tier") == (codex_cfg446["standard_model"], 100, "medium")
+           and worker_route("T2", "tier") == (codex_cfg446["standard_model"], 160, "high")
+           and worker_route("T3", "tier") == (codex_cfg446["strong_model"], 120, "high")
+           and worker_route("T0", "flash-all") == (codex_cfg446["fast_model"], 60, "low")
+           and worker_route("T3", "flash-all") == (codex_cfg446["fast_model"], 120, "medium"))
+        ck("#446 GPT-6 B 路由：普通任务 Luna；确诊能力瓶颈才显式升档",
+           worker_route("T1", "flash-all") == (codex_cfg446["fast_model"], 100, "medium")
+           and worker_route("T2", "flash-all") == (codex_cfg446["fast_model"], 160, "medium")
            and worker_route("T3", "flash-all", escalate=True)
-               == (codex_cfg446["strong_model"], 120, "max"))
-        ck("#446 R8 安全网判定单源：flash-all+返工且已交付 REWORK≥2（本轮第 3 轮）→ 升级；"
-           "tier 模式/非返工/前两轮返工不升；评论查询失败（None）宁升级（安全网宁强不弱）",
-           flash_all_escalate("flash-all", True, 2) is True
+               == (codex_cfg446["strong_model"], 120, "high"))
+        ck("#446 Codex 升档不按返工次数推断：已有多轮或评论查询失败均不升级",
+           flash_all_escalate("flash-all", True, 2) is False
            and flash_all_escalate("flash-all", True, 1) is False
            and flash_all_escalate("flash-all", True, 0) is False
            and flash_all_escalate("tier", True, 5) is False
            and flash_all_escalate("flash-all", False, 5) is False
-           and flash_all_escalate("flash-all", True, None) is True
+           and flash_all_escalate("flash-all", True, None) is False
            and REWORK_ESCALATE_FROM == 3)
-        ck("#446C 工人路由：flash-everything 全员 Flash（含 T3；escalate 仍回原档）",
+        ck("#446C 工人路由：常态全 Luna；确诊能力瓶颈可升 Astra",
            worker_route("T0", "flash-everything")
-               == (codex_cfg446["fast_model"], FLASH_ALL_TURNS, "low")
+               == (codex_cfg446["fast_model"], 60, "low")
            and worker_route("T3", "flash-everything")[:2]
-               == (codex_cfg446["fast_model"], FLASH_ALL_TURNS)
+               == (codex_cfg446["fast_model"], 120)
            and worker_route("T3", "flash-everything", escalate=True)
-               == (codex_cfg446["strong_model"], 120, "max"))
-        ck("#446C 审查路由：C 预审席走 Flash；A/B 恒强模型档（不变量保持）",
-           review_route("flash-everything")[:2]
-               == (codex_cfg446["fast_model"], FLASH_ALL_TURNS)
-           and review_route("tier") == (codex_cfg446["strong_model"], 120, "max")
-           and review_route("flash-all") == (codex_cfg446["strong_model"], 120, "max"))
-        ck("D 单模型路由：执行与审查固定同一 Flash 模型，返工升级请求不改变模型",
-           worker_route("T0", "single-model")[:2] == (FLASH_ALL_MODEL, FLASH_ALL_TURNS)
-           and worker_route("T3", "single-model")[:2] == (FLASH_ALL_MODEL, FLASH_ALL_TURNS)
+               == (codex_cfg446["strong_model"], 120, "high"))
+        ck("#446C 审查路由：C 走 Luna；A/B 按风险使用 Sol/Astra",
+           review_route("flash-everything", "T1")
+               == (codex_cfg446["fast_model"], 100, "medium")
+           and review_route("tier", "T1")
+               == (codex_cfg446["standard_model"], 100, "medium")
+           and review_route("tier", "T3")
+               == (codex_cfg446["strong_model"], 120, "high")
+           and review_route("flash-all", "T1")
+               == (codex_cfg446["standard_model"], 100, "high"))
+        ck("D 单模型路由：执行与审查固定 GPT-6 Sol；思考强度仍按风险分级",
+           worker_route("T0", "single-model") == (codex_cfg446["single_model"], 60, "low")
+           and worker_route("T3", "single-model") == (codex_cfg446["single_model"], 120, "high")
            and worker_route("T3", "single-model", escalate=True)[:2]
-               == (FLASH_ALL_MODEL, FLASH_ALL_TURNS)
-           and review_route("single-model")[:2] == (FLASH_ALL_MODEL, FLASH_ALL_TURNS)
+               == (codex_cfg446["single_model"], 120)
+           and review_route("single-model", "T3")[:2]
+               == (codex_cfg446["single_model"], 120)
            and flash_all_escalate("single-model", True, 2) is False)
-        ck("#446C R8 安全网在 C 同样生效（工人第 3 轮返工升级；审查席不受影响）",
-           flash_all_escalate("flash-everything", True, 2) is True
+        ck("#446C 同样只允许显式 --escalate，不按返工次数自动升级",
+           flash_all_escalate("flash-everything", True, 2) is False
            and flash_all_escalate("flash-everything", True, 0) is False)
         _src446c = Path(__file__).read_text(encoding="utf-8", errors="replace")
         _old446c = '== "flash-all" and rework) else ' + "0"   # 拼接防自指
-        ck("#446C R8 数据源连坐：采集条件覆盖 C（防判定函数扩了、数据源没扩的回归）",
-           'mode_cfg["mode"] in ("flash-all", "flash-everything") and rework' in _src446c
-           and _old446c not in _src446c)
-        ck("#446C 审查思考档锚：C 预审席 thought=high（防改档静默过）",
-           review_route("flash-everything")[2] == "high")
+        ck("#446C Codex 不查询返工评论推断升级（省远端请求并避免误升档）",
+           'AGENT_CLI != "codex"' in _src446c and _old446c not in _src446c)
+        ck("#446C 审查思考档锚：普通 C 审查 medium，T2+ 为 high",
+           review_route("flash-everything", "T1")[2] == "medium"
+           and review_route("flash-everything", "T2")[2] == "high")
         dispatch_mode.MODE_FILE.unlink(missing_ok=True)
         ck("#446 缺省回退①：文件缺失 → tier（现状零变化）",
            dispatch_mode.load_mode()["mode"] == "tier")
@@ -2924,16 +2868,15 @@ def self_test() -> tuple[bool, str]:
            and _dur_min({"spawn_ts": "2026-09-04 19:00:00",
                          "deliver_ts": "2026-09-04 20:00:00"}) == 60.0
            and _dur_min({"spawn_ts": "", "deliver_ts": ""}) is None)
-        ck("#446 hud_snap（REWORK-1 必修①）：HUD 模式行数据源与 banner 同一 load_mode 单源"
-           "——「按难度分（A）/Flash 全干（B）· 已跑 X.Xh」形态；未切离默认不带时长段",
+        ck("#446 hud_snap：HUD 模式行使用 A/B/C/D 新名称；未切离默认不带时长段",
            dispatch_mode.hud_snap({"mode": "flash-all", "since": "2026-09-04 19:00:00",
                                    "note": "", "history": []},
                                   now_ep=time.mktime(time.strptime(
                                       "2026-09-04 20:30:00", "%Y-%m-%d %H:%M:%S")))
            == {"mode": "flash-all", "since": "2026-09-04 19:00:00",
-               "label": "Flash 全干（B）· 已跑 1.5h"}
+               "label": "B · 快速执行/重点审查· 已跑 1.5h"}
            and dispatch_mode.hud_snap({"mode": "tier", "since": "", "note": "",
-                                       "history": []})["label"] == "按难度分（A）")
+                                       "history": []})["label"] == "A · 均衡分级")
         globals()["gitea"] = fake_gitea446
         log446 = tmp446 / "s4461.log"
         log446.write_text("HTTP/1.1 429 Too Many Requests\nretry after 429s\nreq id=14293",
@@ -3024,9 +2967,10 @@ def main() -> int:
             cfg = dispatch_mode.set_mode(sys.argv[3], note)
             print(f"[MODE] 当前模式：{cfg['mode']}（自 {cfg['since'] or '缺省，未切离默认'}）"
                   + (f" · {cfg['note']}" if cfg["note"] else ""))
-            print("即时生效（下次 spawn 起）；在途单不迁移；审查席 A/B 恒强模型、"
-                  "flash-everything（C）审查走 Flash 并保留返工升级、single-model（D）"
-                  "执行与审查固定为同一 Flash 模型；patrol gate [MODE] 横幅可见。"
+            print("即时生效（下次 spawn 起）；在途单不迁移；A 按难度使用 GPT-6 "
+                  "Luna/Sol/Astra，B 快速执行并重点审查，C 常态全 Luna 且仅显式 "
+                  "--escalate 升档，D 执行与审查固定同一 GPT-6 模型；patrol gate "
+                  "[MODE] 横幅可见。"
                   "验证哪种更优：spawn.py mode-report")
             return 0
         print(__doc__)
@@ -3083,7 +3027,7 @@ def main() -> int:
     provider = None
     if "--provider" in sys.argv:
         provider = sys.argv[sys.argv.index("--provider") + 1]
-    cmd_spawn(num, dry, rework, model, thought, provider)
+    cmd_spawn(num, dry, rework, model, thought, provider, "--escalate" in sys.argv)
     return 0
 
 
