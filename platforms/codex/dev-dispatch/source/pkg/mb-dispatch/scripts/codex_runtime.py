@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -18,10 +17,17 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-DEFAULT_MODEL = "gpt-5.6-sol"
-DEFAULT_FAST_MODEL = "gpt-5.6-luna"
+DEFAULT_MODEL = "gpt-6-sol"
+DEFAULT_FAST_MODEL = "gpt-6-luna"
 DEFAULT_STRONG_MODEL = "gpt-6-astra"
-CONFIG_KEYS = ("fast_model", "strong_model", "single_model")
+MODELS = (DEFAULT_FAST_MODEL, DEFAULT_MODEL, DEFAULT_STRONG_MODEL)
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MODES = ("tier", "flash-all", "flash-everything", "single-model")
+ROLES = ("coordinator", "worker", "complex", "reviewer")
+CONFIG_KEYS = ("fast_model", "standard_model", "strong_model", "single_model")
+LEGACY_MODELS = {"gpt-5.6-luna": DEFAULT_FAST_MODEL,
+                 "gpt-5.6-sol": DEFAULT_MODEL, "gpt-5.6-terra": DEFAULT_MODEL,
+                 "gpt-5.5": DEFAULT_MODEL}
 
 
 class ConfigError(ValueError):
@@ -38,66 +44,81 @@ def config_path() -> Path:
     return codex_home() / "dispatch.json"
 
 
-def _configured_default_model() -> str:
-    try:
-        text = (codex_home() / "config.toml").read_text(encoding="utf-8")
-    except OSError:
-        pass
-    else:
-        # Only the top-level model is relevant. Stop at the first TOML table so
-        # a profile's nested `model` cannot become the global default.
-        for line in text.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("["):
-                break
-            match = re.fullmatch(r'model\s*=\s*["\']([^"\']+)["\']\s*(?:#.*)?', stripped)
-            if match and match.group(1).strip():
-                return match.group(1).strip()
-    return DEFAULT_MODEL
-
-
 def validate_model(model: str) -> str:
     value = str(model or "").strip()
-    if not (value.startswith(("gpt-", "codex-")) or re.match(r"^o[1-9](?:[-.]|$)", value)):
-        raise ConfigError(f"非 Codex/OpenAI 模型 {value!r}；请配置 gpt-*、codex-* 或 o系列模型")
+    if value not in MODELS:
+        raise ConfigError(f"不支持的 Codex GPT-6 模型 {value!r}；可选 {', '.join(MODELS)}")
     return value
 
 
-def load_config(path: Path | None = None) -> dict[str, str]:
-    defaults = {
+def validate_config(raw: dict, *, migrate: bool = False) -> dict:
+    """One schema shared by CLI, configuration UI and actual dispatch."""
+    if not isinstance(raw, dict):
+        raise ConfigError("Codex 派单配置必须是 JSON 对象")
+    unknown = set(raw) - set(CONFIG_KEYS) - {"modes"}
+    if unknown:
+        raise ConfigError(f"未知配置项: {sorted(unknown)}")
+    cfg = {
         "fast_model": DEFAULT_FAST_MODEL,
+        "standard_model": DEFAULT_MODEL,
         "strong_model": DEFAULT_STRONG_MODEL,
-        "single_model": _configured_default_model(),
+        "single_model": DEFAULT_MODEL,
+        "modes": {},
     }
-    for key, value in defaults.items():
-        defaults[key] = validate_model(value)
+    def model_value(value):
+        if migrate and isinstance(value, str) and value in LEGACY_MODELS:
+            replacement = LEGACY_MODELS[value]
+            print(f"[Codex dispatch] 旧模型 {value} → {replacement}（保存后落盘）", file=sys.stderr)
+            value = replacement
+        return validate_model(value)
+
+    for key in CONFIG_KEYS:
+        if key in raw:
+            cfg[key] = model_value(raw[key])
+    modes = raw.get("modes", {})
+    if not isinstance(modes, dict) or set(modes) - set(MODES):
+        raise ConfigError("modes 必须是 A/B/C/D 模式标识的对象")
+    for mode, roles in modes.items():
+        if not isinstance(roles, dict) or set(roles) - set(ROLES):
+            raise ConfigError(f"{mode}: 未知角色或角色配置不是对象")
+        cfg["modes"][mode] = {}
+        for role, settings in roles.items():
+            if not isinstance(settings, dict) or set(settings) - {"model", "reasoning"}:
+                raise ConfigError(f"{mode}/{role}: 仅支持 model 和 reasoning")
+            model = settings.get("model", "auto")
+            effort = settings.get("reasoning", "auto")
+            if model != "auto":
+                model = model_value(model)
+            if effort not in ("auto", *EFFORTS):
+                raise ConfigError(f"{mode}/{role}: 不支持的思考强度 {effort!r}")
+            if mode == "single-model" and model not in ("auto", cfg["single_model"]):
+                raise ConfigError("D 模式的角色不能使用不同模型；请修改 single_model")
+            if mode == "single-model":
+                model = "auto"  # One pin only; later single_model edits update every role.
+            cfg["modes"][mode][role] = {"model": model, "reasoning": effort}
+    return cfg
+
+
+def load_config(path: Path | None = None) -> dict:
     target = path or config_path()
     try:
         text = target.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return defaults
+        return validate_config({})
     except OSError as exc:
         raise ConfigError(f"无法读取 Codex 派单配置 {target}: {exc}") from exc
     try:
         raw = json.loads(text)
     except ValueError as exc:
         raise ConfigError(f"Codex 派单配置 JSON 损坏 {target}: {exc}") from exc
-    if not isinstance(raw, dict):
-        raise ConfigError(f"Codex 派单配置必须是 JSON 对象: {target}")
-    for key in CONFIG_KEYS:
-        value = raw.get(key)
-        if value is not None:
-            defaults[key] = validate_model(value)
-    return defaults
+    return validate_config(raw, migrate=True)
 
 
-def save_config(changes: dict[str, str], path: Path | None = None) -> dict[str, str]:
+def save_config(changes: dict, path: Path | None = None) -> dict:
     target = path or config_path()
     cfg = load_config(target)
-    for key, value in changes.items():
-        if key not in CONFIG_KEYS:
-            raise ValueError(f"unsupported config key: {key}")
-        cfg[key] = validate_model(value)
+    cfg.update(changes)
+    cfg = validate_config(cfg)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -105,27 +126,59 @@ def save_config(changes: dict[str, str], path: Path | None = None) -> dict[str, 
     return cfg
 
 
+def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,
+               config: dict | None = None) -> tuple[str, int, str]:
+    """Resolve an actual child route, or a recommendation for the main coordinator.
+
+    No task is launched here. Escalation is a caller's diagnosis, not an automatic
+    reaction to a network error. D's model cannot be overridden or escalated.
+    """
+    if role not in ROLES or mode not in MODES or tier not in ("T0", "T1", "T2", "T3"):
+        raise ConfigError(f"非法角色/模式/难度: {role}/{mode}/{tier}")
+    cfg = load_config() if config is None else config
+    turns = {"T0": 60, "T1": 100, "T2": 160, "T3": 120}[tier]
+    effort = {"T0": "low", "T1": "medium", "T2": "high", "T3": "high"}[tier]
+    slot = "standard_model"
+    if role == "coordinator":
+        effort = "medium"
+        if mode == "flash-everything":
+            slot = "fast_model"
+    elif role == "reviewer":
+        effort = "high" if tier in ("T2", "T3") or mode == "flash-all" else "medium"
+        if mode == "flash-everything":
+            slot = "fast_model"
+        elif tier == "T3":
+            slot = "strong_model"
+    elif mode in ("flash-all", "flash-everything"):
+        slot = "fast_model"
+        effort = "low" if tier == "T0" else "medium"
+    elif role == "complex" or tier == "T3":
+        slot = "strong_model"
+        effort = "high"
+    elif tier == "T0":
+        slot = "fast_model"
+    override = cfg.get("modes", {}).get(mode, {}).get(role, {})
+    model = override.get("model", "auto")
+    model = cfg[slot] if model == "auto" else model
+    if mode == "single-model":
+        model = cfg["single_model"]
+    elif escalate:
+        # A diagnosed difficult task can skip cheap retries. Never downgrade a
+        # manually chosen stronger model, even if tier aliases were rearranged.
+        target = DEFAULT_STRONG_MODEL if tier in ("T2", "T3") or model == DEFAULT_MODEL else DEFAULT_MODEL
+        model = MODELS[max(MODELS.index(model), MODELS.index(target))]
+        effort = "high"
+    if override.get("reasoning", "auto") != "auto":
+        effort = override["reasoning"]
+    return validate_model(model), turns, effort
+
+
 def worker_route(tier: str, mode: str, escalate: bool = False) -> tuple[str, int, str]:
-    """Resolve A/B/C/D worker routing using Codex models only."""
-    cfg = load_config()
-    thought = {"T0": "low", "T1": "medium", "T2": "high", "T3": "max"}.get(tier, "medium")
-    turns = {"T0": 60, "T1": 100, "T2": 160, "T3": 120}.get(tier, 100)
-    if mode == "single-model":
-        return cfg["single_model"], 160, thought
-    if mode in ("flash-all", "flash-everything") and not escalate:
-        return cfg["fast_model"], 160, thought
-    model = cfg["fast_model"] if tier in ("T0", "T1") else cfg["strong_model"]
-    return model, turns, thought
+    return role_route("complex" if tier == "T3" else "worker", mode, tier, escalate)
 
 
-def review_route(mode: str) -> tuple[str, int, str]:
-    """Resolve reviewer routing; D stays on its one configured model."""
-    cfg = load_config()
-    if mode == "single-model":
-        return cfg["single_model"], 160, "high"
-    if mode == "flash-everything":
-        return cfg["fast_model"], 160, "high"
-    return cfg["strong_model"], 120, "max"
+def review_route(mode: str, tier: str = "T1") -> tuple[str, int, str]:
+    return role_route("reviewer", mode, tier)
 
 
 def codex_executable() -> str:
@@ -137,6 +190,8 @@ def codex_executable() -> str:
 
 def build_command(model: str, reasoning: str, resume: str | None = None) -> list[str]:
     model = validate_model(model)
+    if reasoning not in EFFORTS:
+        raise ConfigError(f"不支持的思考强度 {reasoning!r}")
     common = [
         "--json", "-m", model,
         "-c", f"model_reasoning_effort={reasoning}",
@@ -252,8 +307,13 @@ def _parser() -> argparse.ArgumentParser:
     config_sub.add_parser("show")
     setter = config_sub.add_parser("set")
     setter.add_argument("--fast-model")
+    setter.add_argument("--standard-model")
     setter.add_argument("--strong-model")
     setter.add_argument("--single-model")
+    setter.add_argument("--mode", choices=MODES)
+    setter.add_argument("--role", choices=ROLES)
+    setter.add_argument("--model", choices=("auto", *MODELS))
+    setter.add_argument("--reasoning", choices=("auto", *EFFORTS))
     run = sub.add_parser("run")
     run.add_argument("--prompt-file", type=Path, required=True)
     run.add_argument("--log", type=Path, required=True)
@@ -275,10 +335,21 @@ def main(argv: list[str] | None = None) -> int:
         changes = {
             key: value for key, value in {
                 "fast_model": args.fast_model,
+                "standard_model": args.standard_model,
                 "strong_model": args.strong_model,
                 "single_model": args.single_model,
             }.items() if value is not None
         }
+        if args.mode or args.role or args.model or args.reasoning:
+            if not (args.mode and args.role and (args.model or args.reasoning)):
+                raise ConfigError("角色配置需要 --mode --role 和 --model/--reasoning")
+            modes = load_config()["modes"]
+            role = modes.setdefault(args.mode, {}).setdefault(args.role, {})
+            if args.model:
+                role["model"] = args.model
+            if args.reasoning:
+                role["reasoning"] = args.reasoning
+            changes["modes"] = modes
         if not changes:
             print("config set requires at least one model option", file=sys.stderr)
             return 2

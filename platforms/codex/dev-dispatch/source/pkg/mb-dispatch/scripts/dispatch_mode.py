@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """dispatch_mode.py — 派单模式配置单源。
 
-支持 A/B/C/D 四种模式。D（single-model）把执行与审查固定到同一个 Flash
+支持 A/B/C/D 四种模式。D（single-model）把执行与审查固定到同一个 Codex
 模型；模式只改变模型路由，不改变工人、复杂工人和审查角色的职责。
 
 被 spawn.py（派单路由 + mode set/show 子命令 + 度量账本）与 patrol.py（gate 模式横幅）
@@ -101,9 +101,9 @@ def banner(cfg: dict | None = None, now_ep: float | None = None) -> str:
 
 
 # 模式→HUD/gate 中文短标（#446 REWORK-1 必修①增补原文口径：「按难度分（A）/Flash 全干（B）」）
-MODE_CN = {"tier": "按难度分（A）", "flash-all": "Flash 全干（B）",
-           "flash-everything": "Flash 全干含审查（C）",
-           "single-model": "纯 Flash 单模型（D）"}
+MODE_CN = {"tier": "A · 均衡分级", "flash-all": "B · 快速执行/重点审查",
+           "flash-everything": "C · 全快速/可升级",
+           "single-model": "D · 固定单模型"}
 
 
 def hud_snap(cfg: dict | None = None, now_ep: float | None = None) -> dict:

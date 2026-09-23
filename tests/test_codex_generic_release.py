@@ -45,7 +45,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
         self.assertEqual(catalog["generic_release"]["tree_sha256"], release["tree_sha256"])
         self.assertEqual(catalog["generic_release"]["archive_sha256"], release["archive_sha256"])
 
-    def test_d_mode_uses_one_flash_model_for_workers_and_reviewers(self):
+    def test_d_mode_uses_one_codex_model_for_workers_and_reviewers(self):
         scripts = ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
         sys.path.insert(0, str(scripts))
         try:
@@ -55,12 +55,12 @@ class CodexGenericReleaseTests(unittest.TestCase):
             sys.path.remove(str(scripts))
         self.assertIn("single-model", mode.MODES)
         self.assertEqual(
-            spawn.worker_route("T3", "single-model", escalate=True)[:2],
-            (spawn.FLASH_ALL_MODEL, spawn.FLASH_ALL_TURNS),
+            spawn.worker_route("T3", "single-model", escalate=True)[0],
+            spawn.codex_runtime.load_config()["single_model"],
         )
         self.assertEqual(
-            spawn.review_route("single-model")[:2],
-            (spawn.FLASH_ALL_MODEL, spawn.FLASH_ALL_TURNS),
+            spawn.review_route("single-model")[0],
+            spawn.codex_runtime.load_config()["single_model"],
         )
         self.assertFalse(spawn.flash_all_escalate("single-model", True, 2))
 
