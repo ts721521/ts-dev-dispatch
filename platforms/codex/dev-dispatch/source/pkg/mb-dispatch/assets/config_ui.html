@@ -145,9 +145,9 @@ async function perform(action){
   finally{busy=false;$('controls').disabled=$('current').disabled=false;updateModeControls();}
 }
 $('apply').addEventListener('click',()=>perform(async()=>{
-  collect();const result=await api('/api/apply',{id:selected,mode:draft.mode,config:draft.config});state=result.state;draft.dirty=false;
+  collect();const result=await api('/api/apply',{id:selected,mode:draft.mode,config:draft.config});state=result.state;
   if(selected!=='current')drafts.delete('current');renderState();$('personal').value=personal()?selected:'';
-  message('已应用到后续派单：'+state.active.name+'。当前已启动的任务保持原配置。');
+  message('已应用到后续派单：'+state.active.name+'。'+(draft.dirty?'方案库尚未保存这些编辑；可点击下方“保存”保留。':'当前已启动的任务保持原配置。'));
 }));
 $('save').addEventListener('click',()=>perform(async()=>{
   collect();const result=await api('/api/profiles',{id:personal()?selected:undefined,name:draft.editName.trim(),mode:draft.mode,config:draft.config});
