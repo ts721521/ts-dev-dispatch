@@ -24,6 +24,7 @@ T0=边界明确的机械小改，T1=普通开发，T2=跨模块或较高风险�
 - python spawn.py mode show / mode set tier|flash-all|flash-everything|single-model：全局模式。
 - python codex_runtime.py config show / config set --single-model <模型>：全局模型。
 - python config_ui.py：Codex 全局 A/B/C/D 推荐与个人方案、模型/思考强度/角色提示词编辑。保存只写方案库，应用才改变派单；重复打开复用本地服务。
+- D 编辑区可统一设置四个派单角色的思考强度，也可逐个微调；主会话的模型与思考强度仍由 Codex 任务设置决定。提示词留空使用推荐职责，升级不覆盖自定义文本。
 - python spawn.py <issue> --dry-run：检查项目、分支、角色、模型和 Codex 执行通道。
 - python spawn.py <issue>：启动 Codex 执行席；--rework <反馈文件>：按记录的 Codex thread ID 续跑。
 - python spawn.py <issue> --escalate：明确诊断能力不足后升级本次执行；D 不换模型。--thought auto 与不填写相同，支持显式 low/medium/high/xhigh/max。

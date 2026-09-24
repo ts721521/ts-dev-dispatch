@@ -13,6 +13,7 @@ select,input[type=text],textarea{width:100%;padding:9px 11px;border:1px solid #c
 summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left:12px}.editor-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:20px 0}.model-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:18px 0}.role-editor{padding:16px 0;border-top:1px solid var(--line)}.role-controls{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:12px 0}.role-editor details{margin-top:12px}.role-editor details summary{font-size:13px;font-weight:400;color:var(--blue)}.role-editor textarea{margin-top:10px}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:20px}.actions small{flex:1}.status{min-height:26px;font-size:13px;color:#245d42;margin:12px 0}.status.error{color:#a12525}.toolbar{display:flex;gap:14px;justify-content:flex-end;flex-wrap:wrap}.footnote{font-size:12px;color:var(--muted);margin:20px 0}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px}td,th{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line)}[hidden]{display:none!important}
 @media(max-width:760px){main{margin-top:22px;padding:0 16px 30px}.cards,.routes{grid-template-columns:repeat(2,1fr)}.model-grid{grid-template-columns:1fr}.selection,.active{align-items:flex-start}.selection h2{font-size:17px}header{gap:8px}h1{font-size:24px}.version{font-size:11px}.editor-grid,.role-controls{grid-template-columns:1fr}}
 .scheme-guide{border-top:1px solid var(--line);margin:20px 0 0;padding-top:16px;display:grid;grid-template-columns:84px minmax(0,1fr);gap:8px 12px;font-size:13px}.scheme-guide dt{font-weight:600}.scheme-guide dd{margin:0;color:var(--muted)}.guide-note{font-size:12px;color:var(--muted);margin:12px 0 0}
+.single-note{grid-column:1/-1;margin:-6px 0 0;font-size:12px;color:var(--muted)}
 </style></head><body><main>
 <header><div><p class="eyebrow">CODEX / DEV DISPATCH</p><h1>选择适合这次工作的方案</h1></div><span class="version" id="version"></span></header>
 <div class="active"><div><span class="badge">● 当前已启用 · 全局</span><strong id="active-name"></strong><p>用于后续派单；已启动的任务保持原配置。</p></div><button class="link" id="current">查看当前配置</button></div>
@@ -23,7 +24,7 @@ summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left
 <p class="status" id="status" role="status" aria-live="polite">选择方案后点击应用；展开下方可调整细节。</p>
 <details class="panel" id="editor"><summary>编辑方案 <small>模型、思考强度与角色提示词</small></summary>
 <div class="editor-grid"><label class="field">方案名称<input type="text" id="name" maxlength="60" autocomplete="off"></label><label class="field">调度方式<select id="mode"></select></label></div>
-<div class="model-grid" id="tiers"></div><label class="field" id="single-field" hidden>D 模式统一模型<select id="single-model"></select></label>
+<div class="model-grid" id="tiers"></div><div class="editor-grid" id="single-controls" hidden><label class="field">D 模式统一模型<select id="single-model"></select></label><label class="field">D 模式统一思考强度<select id="single-reasoning"></select></label><p class="single-note">同时设置四个派单角色；下方仍可逐个微调。当前主会话的模型和思考强度由 Codex 任务设置决定。</p></div>
 <div id="role-editors"></div><div class="actions"><button id="save">保存为我的方案</button><small>保存只更新方案库；点击上方“应用”才用于派单。</small></div>
 <div class="toolbar"><button class="link" id="copy" hidden>另存副本</button><button class="link" id="recommended">还原此方案的推荐配置</button><button class="link danger" id="delete" hidden>删除此方案</button></div>
 </details>
@@ -85,6 +86,8 @@ function createControls() {
     const select=document.createElement('select'); select.id=key; state.models.forEach(m=>option(select,m,shortModel(m))); field.append(select); $('tiers').append(field);
   });
   state.models.forEach(m=>option($('single-model'),m,shortModel(m)));
+  const mixed=document.createElement('option');mixed.value='mixed';mixed.textContent='各角色分别设置';mixed.disabled=true;$('single-reasoning').append(mixed);
+  option($('single-reasoning'),'auto','按角色 / 难度推荐');state.efforts.forEach(v=>option($('single-reasoning'),v,effortLabel[v]));
   for (const [role,label] of Object.entries(state.roles)) {
     const box=document.createElement('div'); box.className='role-editor';
     const title=document.createElement('h3'); title.textContent=label; box.append(title);
@@ -96,11 +99,16 @@ function createControls() {
       (kind==='model'?state.models:state.efforts).forEach(v=>option(select,v,kind==='model'?shortModel(v):effortLabel[v])); field.append(select);controls.append(field);
     }
     const details=document.createElement('details'), summary=document.createElement('summary'), text=document.createElement('textarea');
-    summary.textContent='查看或编辑角色提示词'; text.id=role+'-prompt'; text.maxLength=12000; text.setAttribute('aria-label',label+'角色提示词');
+    summary.textContent='查看或编辑角色提示词'; text.id=role+'-prompt'; text.maxLength=12000;text.placeholder='留空使用该角色推荐提示词';text.setAttribute('aria-label',label+'角色提示词');
     details.append(summary,text); box.append(controls,details); $('role-editors').append(box);
   }
-  $('editor').querySelectorAll('select,input,textarea').forEach(el=>el.addEventListener(el.tagName==='SELECT'?'change':'input',()=>{
-    collect(); draft.dirty=true; message('修改已保留在页面草稿中；可以保存为方案，也可以直接应用。');schedulePreview();
+  $('single-reasoning').addEventListener('change',()=>{
+    if($('single-reasoning').value==='mixed')return;
+    Object.keys(state.roles).forEach(role=>$(role+'-reasoning').value=$('single-reasoning').value);
+    collect();draft.dirty=true;message('统一思考强度已应用到四个派单角色；仍可在下方逐个微调。');schedulePreview();
+  });
+  $('editor').querySelectorAll('select:not(#single-reasoning),input,textarea').forEach(el=>el.addEventListener(el.tagName==='SELECT'?'change':'input',()=>{
+    collect(); draft.dirty=true; syncSingleReasoning();message('修改已保留在页面草稿中；可以保存为方案，也可以直接应用。');schedulePreview();
   }));
 }
 function choose(id) {
@@ -110,8 +118,13 @@ function choose(id) {
   message(draft.dirty?'已恢复这个方案尚未保存的草稿。':'已选中方案，点击应用才改变后续派单。'); schedulePreview();
 }
 function updateModeControls() {
-  const pin=draft.mode==='single-model'; $('tiers').hidden=pin; $('single-field').hidden=!pin;
+  const pin=draft.mode==='single-model'; $('tiers').hidden=pin; $('single-controls').hidden=!pin;
   Object.keys(state.roles).forEach(role=>{ $(role+'-model').disabled=pin; if(pin)$(role+'-model').value='auto'; });
+}
+function syncSingleReasoning() {
+  if(draft.mode!=='single-model')return;
+  const values=[...new Set(Object.keys(state.roles).map(role=>$(role+'-reasoning').value))];
+  $('single-reasoning').value=values.length===1?values[0]:'mixed';
 }
 function fill() {
   $('name').value=draft.editName; $('mode').value=draft.mode;
@@ -129,7 +142,7 @@ function fill() {
   $('personal').value=personal()?selected:'';
   document.querySelectorAll('[name=preset]').forEach(radio=>{radio.checked=radio.value===selected;});
   $('copy').hidden=$('delete').hidden=!personal(); $('save').textContent=personal()?'保存方案修改':'保存为我的方案';
-  updateModeControls();
+  updateModeControls();syncSingleReasoning();
 }
 function collect() {
   const oldMode=draft.mode, mode=$('mode').value; draft.editName=$('name').value;
@@ -143,7 +156,7 @@ function collect() {
     if(Object.keys(rule).length)rules[role]=rule;
   }
   if(Object.keys(rules).length)draft.config.modes[oldMode]=rules;else delete draft.config.modes[oldMode];
-  if(mode!==oldMode){draft.mode=mode;fill();}
+  if(mode!==oldMode){draft.mode=mode;fill();}else syncSingleReasoning();
 }
 async function api(path,data){
   const response=await fetch(path+'?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});

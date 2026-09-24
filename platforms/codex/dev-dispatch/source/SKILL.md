@@ -3,7 +3,7 @@ name: dev-dispatch
 description: 在 Codex 中为当前 Git 项目接续工单、派单、独立审查、合并和清理。通用开发调度，使用 Codex 模型，支持包括 ModelBridge 在内的项目。
 metadata:
   platform: codex
-  version: 0.1.0-dev.9
+  version: 0.1.0-dev.10
 ---
 
 # dev-dispatch 通用开发调度
@@ -31,7 +31,7 @@ python <本技能目录>/anyinit.py ensure
 这里的 flash 是旧模式标识，应称“快速模型”，不意味着 DeepSeek/GLM。
 表中模型均为 GPT-6；完整标识是 gpt-6-luna / gpt-6-sol / gpt-6-astra。A 是缺省推荐，保留用户已有模式选择。普通任务不自动用 max/ultra；xhigh/max 仅显式选择，不以拉满思考替代能力分级。
 单模型仍保留协调、执行、复杂任务和独立审查角色。审查使用新会话，不复用编写者上下文。
-主会话模型由 Codex 当前任务设置决定；脚本不能把已运行的主会话切换成另一模型。若 D 模式配置与主会话不同，应如实提示此差异。
+主会话模型和思考强度由 Codex 当前任务设置决定；脚本不能改变已运行的主会话设置。若 D 模式配置与主会话不同，应如实提示此差异。
 
 从输出的项目脚本目录使用：
 
@@ -44,6 +44,7 @@ python <本技能目录>/anyinit.py ensure
 
 无需为改模型重新生成项目技能。D 缺省固定 GPT-6 Sol，不继承主对话可能仍在使用的旧模型。旧 GPT-5.6 Luna/Sol/Terra、GPT-5.5 配置读取时明确提示对应 GPT-6 映射，保存后落盘；其他不支持的模型报错，不回退到旧模型或另一个平台。
 每个模式可调整 coordinator/worker/complex/reviewer 的模型和思考强度；auto 使用表中分级。T3 执行项使用 complex 配置，其他执行项用 worker；审查按被审工单难度路由。D 的角色只能改思考强度，模型由 single_model 统一指定。
+D 模式编辑区可一次设置四个派单角色的统一思考强度，或选择“按角色 / 难度推荐”；单独微调后显示“各角色分别设置”。这复用四个角色现有配置，不改变主会话，也不覆盖自定义提示词。提示词留空使用内置推荐职责；升级保留已有自定义文本。
 先看任务边界和风险：清晰的小修改直接做，不为凑角色拆出多 Agent；复杂任务直接选 T3，无需先让小模型失败。普通改动一次独立审查，返工只复核修改和受影响部分。已证明能力不足可加 --escalate；网络、Git、配置失败先解决对应问题，不触发模型升级。升级一次仍无实质进展时重新定位缺失证据或重新拆分任务，不循环盲试。
 项目元信息（例如 product_labels/project_label）可放在 ~/.codex/dispatch/site.json 或仓库 .codex-dispatch.json，它们不能覆盖全局模型选择。
 

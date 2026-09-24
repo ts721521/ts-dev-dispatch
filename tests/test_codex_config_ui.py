@@ -147,16 +147,23 @@ class CodexConfigUiTests(unittest.TestCase):
 
     def test_custom_prompt_round_trips_and_d_preview_uses_one_model(self):
         prompt = "只实现明确范围；完成后列出验证证据。"
+        roles = ("coordinator", "worker", "complex", "reviewer")
         config = self.factory(
             single_model="gpt-6-astra",
             modes={"single-model": {
-                "worker": {"model": "auto", "reasoning": "high", "prompt": prompt},
+                role: {
+                    "model": "auto",
+                    "reasoning": "high",
+                    **({"prompt": prompt} if role == "worker" else {}),
+                }
+                for role in roles
             }},
         )
         preview = self.post_json("/api/preview", {
             "mode": "single-model", "config": config,
         })
         self.assertEqual({row["model"] for row in preview["rows"]}, {"gpt-6-astra"})
+        self.assertEqual({row["reasoning"] for row in preview["rows"]}, {"high"})
         self.assertIn(
             {"role": "worker", "label": "执行", "difficulty": "简单",
              "model": "gpt-6-astra", "reasoning": "high"},
@@ -165,6 +172,12 @@ class CodexConfigUiTests(unittest.TestCase):
         saved = self.post_json("/api/profiles", {
             "name": "带提示词", "mode": "single-model", "config": config,
         })["profile"]
+        self.assertEqual(self.get_json("/api/state")["active"]["mode"], "tier")
+        for role in roles:
+            self.assertEqual(
+                saved["config"]["modes"]["single-model"][role]["reasoning"],
+                "high",
+            )
         self.post_json("/api/apply", {
             "id": saved["id"], "mode": saved["mode"], "config": saved["config"],
         })
