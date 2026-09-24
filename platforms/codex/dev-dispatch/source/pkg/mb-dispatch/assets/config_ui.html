@@ -12,12 +12,14 @@ fieldset{border:0;padding:0;margin:0;min-width:0}.cards{display:grid;grid-templa
 select,input[type=text],textarea{width:100%;padding:9px 11px;border:1px solid #c9d3e1;background:#fff;color:inherit;border-radius:7px}label.field{display:grid;gap:6px;font-size:13px;font-weight:500}textarea{resize:vertical;min-height:130px;font-size:13px;line-height:1.6;font-weight:400}section.panel,details.panel{background:white;border:1px solid var(--line);border-radius:12px;margin:18px 0;padding:22px}.selection{display:flex;justify-content:space-between;align-items:center;gap:18px}.selection h2{margin-bottom:0}.selection p{margin:3px 0 0;font-size:13px;color:var(--muted)}.routes{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:20px}.route{border-left:3px solid #dce7fc;padding-left:12px;font-size:13px}.route strong{display:block;margin:2px 0;font-size:14px}.route small{display:block;font-size:11px}
 summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left:12px}.editor-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:20px 0}.model-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:18px 0}.role-editor{padding:16px 0;border-top:1px solid var(--line)}.role-controls{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:12px 0}.role-editor details{margin-top:12px}.role-editor details summary{font-size:13px;font-weight:400;color:var(--blue)}.role-editor textarea{margin-top:10px}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:20px}.actions small{flex:1}.status{min-height:26px;font-size:13px;color:#245d42;margin:12px 0}.status.error{color:#a12525}.toolbar{display:flex;gap:14px;justify-content:flex-end;flex-wrap:wrap}.footnote{font-size:12px;color:var(--muted);margin:20px 0}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px}td,th{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line)}[hidden]{display:none!important}
 @media(max-width:760px){main{margin-top:22px;padding:0 16px 30px}.cards,.routes{grid-template-columns:repeat(2,1fr)}.model-grid{grid-template-columns:1fr}.selection,.active{align-items:flex-start}.selection h2{font-size:17px}header{gap:8px}h1{font-size:24px}.version{font-size:11px}.editor-grid,.role-controls{grid-template-columns:1fr}}
+.scheme-guide{border-top:1px solid var(--line);margin:20px 0 0;padding-top:16px;display:grid;grid-template-columns:84px minmax(0,1fr);gap:8px 12px;font-size:13px}.scheme-guide dt{font-weight:600}.scheme-guide dd{margin:0;color:var(--muted)}.guide-note{font-size:12px;color:var(--muted);margin:12px 0 0}
 </style></head><body><main>
 <header><div><p class="eyebrow">CODEX / DEV DISPATCH</p><h1>选择适合这次工作的方案</h1></div><span class="version" id="version"></span></header>
 <div class="active"><div><span class="badge">● 当前已启用 · 全局</span><strong id="active-name"></strong><p>用于后续派单；已启动的任务保持原配置。</p></div><button class="link" id="current">查看当前配置</button></div>
 <fieldset id="controls"><h2>推荐方案</h2><div class="cards" id="cards"></div>
 <div class="personal"><label for="personal">我的方案</label><select id="personal"><option value="">选择已保存的方案…</option></select></div>
-<section class="panel"><div class="selection"><div><h2 id="selected-name"></h2><p id="selected-description"></p></div><button class="primary" id="apply">应用此方案</button></div><div class="routes" id="routes"></div></section>
+<section class="panel"><div class="selection"><div><h2 id="selected-name"></h2><p id="selected-description"></p></div><button class="primary" id="apply">应用此方案</button></div><div class="routes" id="routes"></div>
+<dl class="scheme-guide" id="scheme-guide" aria-label="方案说明"><dt>适合任务</dt><dd id="guide-fit"></dd><dt>默认分工</dt><dd id="guide-team"></dd><dt>使用取舍</dt><dd id="guide-tradeoff"></dd></dl><p class="guide-note" id="guide-note"></p></section>
 <p class="status" id="status" role="status" aria-live="polite">选择方案后点击应用；展开下方可调整细节。</p>
 <details class="panel" id="editor"><summary>编辑方案 <small>模型、思考强度与角色提示词</small></summary>
 <div class="editor-grid"><label class="field">方案名称<input type="text" id="name" maxlength="60" autocomplete="off"></label><label class="field">调度方式<select id="mode"></select></label></div>
@@ -36,6 +38,28 @@ const token = new URLSearchParams(location.search).get('token');
 const drafts = new Map(); let selected = 'current', draft, previewRequest = 0, timer, busy = false;
 const shortModel = model => model.replace('gpt-6-', '').toUpperCase();
 const effortLabel = {auto:'推荐',low:'轻量',medium:'标准',high:'深入',xhigh:'更深入',max:'最大'};
+const modeGuides = {
+  tier: {
+    fit:'日常功能开发、常规修复，以及同时包含简单和复杂任务的项目；不确定选哪种时，先选 A。',
+    team:'协调由 SOL 档负责；简单执行用 LUNA，普通及较难执行用 SOL，复杂任务用 ASTRA。独立审查按任务难度使用 SOL 或 ASTRA。',
+    tradeoff:'质量与速度均衡，避免所有任务都使用最强模型。已知难题应直接按复杂任务分配，不必先让小模型试错。'
+  },
+  'flash-all': {
+    fit:'边界清楚的批量修改、常规实现，希望执行快一些，同时保留较强独立审查的任务。',
+    team:'执行和复杂任务角色默认使用 LUNA；协调用 SOL，独立审查用 SOL，复杂项审查用 ASTRA。',
+    tradeoff:'执行侧偏速度，审查侧保质量；深层问题可能需要返工。确认是模型能力不足后可明确升级，不会因网络或配置错误自动换模型。'
+  },
+  'flash-everything': {
+    fit:'低风险、验收明确的小任务、文档整理或快速试验；优先采用快速模型的工作。',
+    team:'协调、执行、复杂任务和独立审查默认都用 LUNA，仍保留各自职责，审查使用独立会话。',
+    tradeoff:'不等于取消审查，也不保证总耗时最短。遇到复杂根因或高风险改动，先评估是否切换 A；确认能力不足后才明确升级 SOL/ASTRA。'
+  },
+  'single-model': {
+    fit:'希望所有子任务固定使用同一个模型，或需要比较不同模型表现、统一配置的项目。',
+    team:'执行、复杂任务和独立审查使用你选定的同一模型，职责仍然分开；可按角色调整思考强度。当前主会话模型仍由 Codex 任务设置决定。',
+    tradeoff:'配置直接、模型一致，但单模型不等于单角色或取消独立审查。不自动换模型；能力不足时需要你调整模型或方案。'
+  }
+};
 function option(select, value, label) { const item = document.createElement('option'); item.value=value; item.textContent=label; select.append(item); }
 function personal(id=selected) { return state.profiles.some(p=>p.id===id && !p.builtin); }
 function message(text, error=false) { $('status').textContent=text; $('status').classList.toggle('error',error); }
@@ -99,6 +123,9 @@ function fill() {
     $(role+'-prompt').value=rule.prompt||state.prompts[role];
   }
   $('selected-name').textContent=draft.name; $('selected-description').textContent=state.descriptions[draft.mode];
+  const guide=modeGuides[draft.mode];
+  for(const key of ['fit','team','tradeoff'])$('guide-'+key).textContent=guide[key];
+  $('guide-note').textContent='基于 '+state.modes[draft.mode]+' 的默认策略说明；个人方案和自定义模型以本方案上方的实际分配为准。协调模型仅供主会话设置参考。';
   $('personal').value=personal()?selected:'';
   document.querySelectorAll('[name=preset]').forEach(radio=>{radio.checked=radio.value===selected;});
   $('copy').hidden=$('delete').hidden=!personal(); $('save').textContent=personal()?'保存方案修改':'保存为我的方案';

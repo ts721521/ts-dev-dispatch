@@ -62,6 +62,7 @@
 
 ## Interaction states
 - Codex everyday flow: open the desktop shortcut, see the active global strategy, select an A/B/C/D recommendation or a named personal scheme, then Apply. Advanced model/role/prompt fields and detailed difficulty routing stay collapsed initially.
+- Every Codex scheme explains suitable tasks, default role collaboration and quality/speed tradeoffs directly below its selection. Personal/current schemes inherit their selected mode's explanation, clearly marked as a default-strategy explanation; actual customized models are shown by the live routing preview. No additional dialog or button.
 - Codex schemes: built-in recommendations contain the complete factory model and reasoning configuration. Named schemes store a mode and validated configuration in the user's Codex home. Saving or editing a scheme never activates it; Apply alone changes future dispatch. Existing preferences are exposed as the current configuration and are not rewritten on opening/upgrading.
 - Codex editor: show the D model selector only for D; otherwise show model tiers in advanced settings. Roles include editable role instructions whose saved text is used by dispatch. The main coordinator's current host model cannot be changed here; explain that next to its controls. Switching schemes retains unsaved page drafts.
 - Codex reset: restore factory defaults into a draft with an explicit Apply; retain named personal schemes. Saving a named scheme and applying a scheme are distinct contextual actions, not duplicated global Save buttons.
