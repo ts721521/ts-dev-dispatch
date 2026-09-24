@@ -27,10 +27,16 @@ Historical evidence, plans and release manifests retain their original names.
 
 The Python standard-library localhost UI (`source/pkg/mb-dispatch/scripts/config_ui.py`)
 runs independently of the Codex window and uses a normal browser; it is not a bundled EXE.
-Automatic options show their recommended model/effort, and the preview follows draft edits.
-“加载本模式推荐” clears only that mode's role overrides, retaining the model slots.
-“恢复全部默认配置” loads factory model slots/all four automatic modes and selects A.
-Both require the single Save action; opening or upgrading never resets saved preferences.
+The first screen shows the active global scheme, A/B/C/D recommendations and one Apply
+action. Advanced model/effort/prompt controls are collapsed; route previews follow drafts.
+Save creates or updates a named personal scheme in `dispatch-presets.json`, without
+changing active dispatch. Apply alone changes future dispatch. Copy creates another
+personal scheme; deleting one never deletes the already-applied configuration.
+Recommendations restore complete factory model slots, role efforts and role prompts.
+Factory reset loads A into a draft and keeps personal schemes. Opening/upgrading never
+resets saved preferences. Repeated desktop launches reuse one localhost service per
+Codex home instead of starting more servers. After a skill upgrade, restart an already
+running configuration service once to load the updated Python code.
 
 ## Reuse on another machine
 
@@ -38,7 +44,8 @@ Install Python 3.11+, Git and Codex, then sign in to Codex on that machine. Use 
 repository's build/deploy tools and the versioned archive/hash in the catalog to install
 the **whole** skill (including `anyinit.py`, `pkg/**` and the UI) under that user's
 `.agents/skills/dev-dispatch`. Optionally transfer only `dispatch.json` and
-`dispatch-mode.json` into the destination Codex home; they contain model/mode preferences.
+`dispatch-mode.json` and `dispatch-presets.json` into the destination Codex home; they
+contain model/mode preferences and user-written role prompts, not login credentials.
 Do not copy the entire `.codex` tree, logins, sessions, logs or generated worker trees.
 Regenerate desktop shortcuts using that machine's Python and skill paths; the existing
 Windows `.lnk` is not portable. The stdlib UI is portable in design; this release is

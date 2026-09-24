@@ -10,6 +10,7 @@
 
 A 分级、B 快速执行/强审查、C 全快速但可返工升级、D 固定单模型。
 配置全局位于 Codex 目录的 dispatch.json 和 dispatch-mode.json，由脚本读取。D 的全部子任务和审查使用 single_model，禁止自动升级或通过 --model 偷换。主会话模型取决于 Codex 当前任务设置，脚本无法改变它；不把“子任务单模型”冒充“主会话也已切换”。
+每次开始调度，先读 mode show，再执行 python codex_runtime.py role-prompt --role coordinator --mode <当前模式> 并遵循输出职责。执行/复杂任务/审查的职责由 spawn 从同一配置加入任务卡；空提示词使用内置职责，不取代项目 AGENTS.md 或任务边界。
 
 模型默认使用 GPT-6：Luna 处理明确的小任务，Sol 承担日常开发，Astra 处理难题；不读取 .zcode，不调用 zcode.cjs，不使用 GLM 池轮换、峰时计费暂停或 ZCode 额度探测。D 缺省为 Sol，不继承主会话的旧模型。
 T0=边界明确的机械小改，T1=普通开发，T2=跨模块或较高风险，T3=复杂根因/架构/底层问题；不要为了节省单次用量把困难工作错分到低档。A 按难度分级；B/C 执行默认 Luna，已知能力瓶颈可 --escalate，不必先返工多轮。D 保持指定模型，能力不够时报告证据，不偷偷换模。
@@ -22,7 +23,7 @@ T0=边界明确的机械小改，T1=普通开发，T2=跨模块或较高风险�
 - python api.py board：读取看板；python api.py comments <issue>：读取进展。
 - python spawn.py mode show / mode set tier|flash-all|flash-everything|single-model：全局模式。
 - python codex_runtime.py config show / config set --single-model <模型>：全局模型。
-- python config_ui.py：Codex 全局 A/B/C/D 模型与思考强度编辑、实际路由预览。
+- python config_ui.py：Codex 全局 A/B/C/D 推荐与个人方案、模型/思考强度/角色提示词编辑。保存只写方案库，应用才改变派单；重复打开复用本地服务。
 - python spawn.py <issue> --dry-run：检查项目、分支、角色、模型和 Codex 执行通道。
 - python spawn.py <issue>：启动 Codex 执行席；--rework <反馈文件>：按记录的 Codex thread ID 续跑。
 - python spawn.py <issue> --escalate：明确诊断能力不足后升级本次执行；D 不换模型。--thought auto 与不填写相同，支持显式 low/medium/high/xhigh/max。

@@ -1,10 +1,16 @@
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,6 +26,32 @@ def load(name: str, path: Path):
 
 builder = load("build_codex_generic", ROOT / "tools/build_codex_generic.py")
 deploy = load("codex_generic_deploy", ROOT / "tools/codex_generic_deploy.py")
+SCRIPTS = ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
+
+
+def load_launcher():
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        return load("codex_config_launcher_test", SCRIPTS / "config_launcher.py")
+    finally:
+        sys.path.remove(str(SCRIPTS))
+
+
+class LauncherHandler(BaseHTTPRequestHandler):
+    def log_message(self, _format, *_args):
+        return
+
+    def do_GET(self):
+        launcher = self.server.launcher
+        expected = f"token={urllib.parse.quote(self.server.token)}"
+        if self.path.startswith("/health?") and expected in self.path:
+            body = json.dumps({"app": launcher.APP_ID}).encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_error(HTTPStatus.FORBIDDEN)
 
 
 def create_source_repo(root: Path) -> tuple[Path, str]:
@@ -57,6 +89,94 @@ def create_source_repo(root: Path) -> tuple[Path, str]:
 
 
 class CodexGenericReleaseTests(unittest.TestCase):
+    def test_config_launcher_reuses_concurrent_instance(self):
+        launcher = load_launcher()
+        with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ, {"CODEX_HOME": raw}):
+            servers = []
+            factory_started = threading.Event()
+            allow_factory = threading.Event()
+
+            def factory(*, port=0):
+                factory_started.set()
+                self.assertTrue(allow_factory.wait(2))
+                server = ThreadingHTTPServer(("127.0.0.1", port), LauncherHandler)
+                server.token = "shared-token"
+                server.launcher = launcher
+                servers.append(server)
+                return server
+
+            first_result = []
+            first = threading.Thread(
+                target=lambda: first_result.append(
+                    launcher.run(factory, open_browser=False)
+                ),
+                daemon=True,
+            )
+            first.start()
+            self.assertTrue(factory_started.wait(2))
+            record = Path(raw) / "config-ui-instance.json"
+            second_result = []
+            with patch.object(launcher.webbrowser, "open") as opened:
+                second = threading.Thread(
+                    target=lambda: second_result.append(
+                        launcher.run(factory, open_browser=True)
+                    ),
+                    daemon=True,
+                )
+                second.start()
+                time.sleep(0.05)
+                self.assertTrue(second.is_alive())
+                allow_factory.set()
+                second.join(2)
+            self.assertEqual(second_result, [0])
+            self.assertEqual(len(servers), 1)
+            opened.assert_called_once()
+            self.assertIn("127.0.0.1", opened.call_args.args[0])
+            self.assertIn("shared-token", opened.call_args.args[0])
+            servers[0].shutdown()
+            first.join(2)
+            self.assertEqual(first_result, [0])
+            self.assertFalse(record.exists())
+
+    def test_config_launcher_recovers_stale_record_when_lock_is_free(self):
+        launcher = load_launcher()
+        with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ, {"CODEX_HOME": raw}):
+            record = Path(raw) / "config-ui-instance.json"
+            record.write_text(
+                json.dumps({"app": launcher.APP_ID, "port": 9, "token": "stale"}),
+                encoding="utf-8",
+            )
+            servers = []
+
+            def factory(*, port=0):
+                server = ThreadingHTTPServer(("127.0.0.1", port), LauncherHandler)
+                server.token = "fresh-token"
+                server.launcher = launcher
+                servers.append(server)
+                return server
+
+            result = []
+            thread = threading.Thread(
+                target=lambda: result.append(launcher.run(factory, open_browser=False)),
+                daemon=True,
+            )
+            thread.start()
+            deadline = time.monotonic() + 2
+            current = None
+            while time.monotonic() < deadline:
+                try:
+                    current = json.loads(record.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    current = None
+                if current and current.get("token") == "fresh-token":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(current["token"], "fresh-token")
+            servers[0].shutdown()
+            thread.join(2)
+            self.assertEqual(result, [0])
+            self.assertFalse(record.exists())
+
     def test_locked_current_install_is_preserved(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)

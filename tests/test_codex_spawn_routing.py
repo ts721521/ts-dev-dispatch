@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -34,6 +35,13 @@ def printed_plan(output: str) -> dict:
 
 class CodexSpawnRoutingTests(unittest.TestCase):
     def setUp(self):
+        self.isolated_home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.isolated_home.cleanup)
+        self.env_patch = mock.patch.dict(
+            os.environ, {"CODEX_HOME": self.isolated_home.name}
+        )
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
         self.spawn = load_spawn()
         self.issue = {
             "state": "open",
@@ -121,6 +129,24 @@ class CodexSpawnRoutingTests(unittest.TestCase):
         self.assertIn("忽略 --escalate", output)
         self.assertIn("忽略 --model", output)
 
+    def test_custom_worker_and_complex_prompts_are_in_actual_spawn_framing(self):
+        self.spawn.codex_runtime.save_config({"modes": {"tier": {
+            "worker": {"prompt": "自定义执行职责"},
+            "complex": {"prompt": "自定义复杂职责"},
+        }}})
+        with mock.patch.object(self.spawn, "build_prompt", return_value="WORKCARD"):
+            worker, _ = self.spawn_dry()
+            self.issue["labels"] = [{"name": "T3"}]
+            complex_plan, _ = self.spawn_dry()
+        self.assertEqual(
+            worker["prompt_chars"],
+            len("## 角色职责\n自定义执行职责\n\nWORKCARD"),
+        )
+        self.assertEqual(
+            complex_plan["prompt_chars"],
+            len("## 角色职责\n自定义复杂职责\n\nWORKCARD"),
+        )
+
     def test_invalid_override_is_rejected_before_worktree_creation(self):
         with mock.patch.object(self.spawn, "is_peak", return_value=False), \
              mock.patch.object(self.spawn, "load_runs", return_value={}), \
@@ -155,6 +181,9 @@ class CodexSpawnRoutingTests(unittest.TestCase):
             calls.append((mode, tier))
             return "gpt-6-astra", 120, "high"
 
+        self.spawn.codex_runtime.save_config({"modes": {
+            "tier": {"reviewer": {"prompt": "自定义独立审查职责"}}
+        }})
         output = io.StringIO()
         with mock.patch.object(self.spawn, "load_runs",
                                return_value={"42": {"branch": "t42-gpt6-routing"}}), \
@@ -165,11 +194,16 @@ class CodexSpawnRoutingTests(unittest.TestCase):
              mock.patch.object(self.spawn.dispatch_mode, "load_mode",
                                return_value={"mode": "tier"}), \
              mock.patch.object(self.spawn, "review_route", side_effect=route), \
+             mock.patch.object(self.spawn, "build_review_prompt", return_value="REVIEWCARD"), \
              contextlib.redirect_stdout(output):
             self.spawn.cmd_review(42, True, None)
         plan = printed_plan(output.getvalue())
         self.assertEqual(calls, [("tier", "T3")])
         self.assertEqual((plan["model"], plan["thought"]), ("gpt-6-astra", "high"))
+        self.assertEqual(
+            plan["prompt_chars"],
+            len("## 角色职责\n自定义独立审查职责\n\nREVIEWCARD"),
+        )
 
     def test_supported_manual_effort_levels_include_medium_and_xhigh(self):
         self.assertEqual(

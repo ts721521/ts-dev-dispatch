@@ -2,6 +2,7 @@ import importlib.util
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_PATH = (
     ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts/codex_runtime.py"
 )
+PROFILES_PATH = RUNTIME_PATH.with_name("config_profiles.py")
 
 
 def load_runtime():
@@ -18,6 +20,22 @@ def load_runtime():
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
+    return module
+
+
+def load_profiles(runtime):
+    spec = importlib.util.spec_from_file_location("codex_dispatch_profiles_test", PROFILES_PATH)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    previous = sys.modules.get("codex_runtime")
+    sys.modules["codex_runtime"] = runtime
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        if previous is None:
+            sys.modules.pop("codex_runtime", None)
+        else:
+            sys.modules["codex_runtime"] = previous
     return module
 
 
@@ -32,6 +50,13 @@ class FakeProcess:
 
 class CodexDispatchRuntimeTests(unittest.TestCase):
     def setUp(self):
+        self.isolated_home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.isolated_home.cleanup)
+        self.env_patch = mock.patch.dict(
+            os.environ, {"CODEX_HOME": self.isolated_home.name}
+        )
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
         self.runtime = load_runtime()
 
     def test_config_is_gpt6_only_and_d_does_not_inherit_old_main_model(self):
@@ -104,6 +129,56 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             self.assertEqual(before, self.runtime.config_path().read_bytes())
             with self.assertRaises(self.runtime.ConfigError):
                 self.runtime.build_command("gpt-6-luna", "ultra")
+
+    def test_role_prompt_roundtrip_defaults_validation_and_cli(self):
+        custom = "先确认边界，再完成有界实现。"
+        modes = {"tier": {"worker": {"prompt": custom},
+                          "reviewer": {"prompt": "   "}}}
+        saved = self.runtime.save_config({"modes": modes})
+        self.assertEqual(saved["modes"]["tier"]["worker"]["prompt"], custom)
+        self.assertEqual(self.runtime.role_prompt("worker", "tier"), custom)
+        self.assertEqual(
+            self.runtime.role_prompt("reviewer", "tier"),
+            self.runtime.DEFAULT_ROLE_PROMPTS["reviewer"],
+        )
+        output = io.StringIO()
+        with mock.patch("sys.stdout", output):
+            self.assertEqual(
+                self.runtime.main(["role-prompt", "--role", "worker", "--mode", "tier"]),
+                0,
+            )
+        self.assertEqual(output.getvalue().strip(), custom)
+        with self.assertRaisesRegex(self.runtime.ConfigError, "最多 12000"):
+            self.runtime.validate_config({
+                "modes": {"tier": {"worker": {"prompt": "x" * 12001}}}
+            })
+
+    def test_personal_profile_save_does_not_activate_and_load_migrates_models(self):
+        profiles = load_profiles(self.runtime)
+        self.runtime.save_config({"single_model": "gpt-6-luna"})
+        active_before = self.runtime.config_path().read_bytes()
+        record = profiles.save_profile("日常开发", "tier", self.runtime.load_config())
+        self.assertEqual(self.runtime.config_path().read_bytes(), active_before)
+        library = profiles.profiles_path()
+        raw = json.loads(library.read_text(encoding="utf-8"))
+        raw[0]["config"]["fast_model"] = "gpt-5.6-luna"
+        library.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        loaded = profiles.load_profiles()
+        self.assertEqual(loaded[0]["id"], record["id"])
+        self.assertEqual(loaded[0]["config"]["fast_model"], "gpt-6-luna")
+        self.assertEqual(self.runtime.config_path().read_bytes(), active_before)
+
+    def test_personal_profile_rename_delete_and_unique_names(self):
+        profiles = load_profiles(self.runtime)
+        first = profiles.save_profile("项目甲", "tier", self.runtime.load_config())
+        renamed = profiles.save_profile(
+            "项目乙", "flash-all", self.runtime.load_config(), first["id"]
+        )
+        self.assertEqual((renamed["name"], renamed["mode"]), ("项目乙", "flash-all"))
+        with self.assertRaisesRegex(self.runtime.ConfigError, "名称已存在"):
+            profiles.save_profile("项目乙", "tier", self.runtime.load_config())
+        profiles.delete_profile(first["id"])
+        self.assertEqual(profiles.load_profiles(), [])
 
     def test_existing_model_config_migrates_without_rewriting_mode_or_main_config(self):
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, {"CODEX_HOME": raw}):

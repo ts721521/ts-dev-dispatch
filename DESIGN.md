@@ -2,7 +2,7 @@
 
 ## Source of truth
 - Status: Active
-- Last refreshed: 2026-09-23
+- Last refreshed: 2026-09-24
 - Primary product surfaces: isolated ZCode and Codex dispatcher configuration pages
 - Evidence reviewed: `platforms/zcode/skill/mb-dispatch/assets/control.html`; CC-Switch provider presets, one-click switching, drag sorting, and minimal-intrusion guidance at https://github.com/Hortus-Edenensis/cc-switch
 
@@ -18,7 +18,7 @@
 
 ## Personas and jobs
 - Primary personas: one developer tuning dispatch behavior across several projects.
-- User jobs: switch strategy, set enabled-model priority, reuse a default, and override one project.
+- User jobs: switch strategy, adjust roles/models, reuse recommendations, and save personal schemes. Codex model settings are global, not project overrides.
 - Key contexts of use: brief desktop configuration before starting work.
 
 ## Information architecture
@@ -61,8 +61,12 @@
 - Touch/hover differences: ordering is optimized for desktop drag; add/remove remains clickable.
 
 ## Interaction states
-- Codex global settings: automatic role options name the resolved GPT-6 models/efforts, not just “自动”. Route previews use the launcher's resolver and follow draft edits without saving or contacting providers.
-- Codex presets: “加载本模式推荐” clears only the edited mode's role overrides, preserving global model slots and other modes. “恢复全部默认配置” loads factory model slots and all four automatic modes into a draft, selects A, and explicitly warns about its wider scope. One primary Save applies either draft; opening/upgrading the page never resets saved choices.
+- Codex everyday flow: open the desktop shortcut, see the active global strategy, select an A/B/C/D recommendation or a named personal scheme, then Apply. Advanced model/role/prompt fields and detailed difficulty routing stay collapsed initially.
+- Codex schemes: built-in recommendations contain the complete factory model and reasoning configuration. Named schemes store a mode and validated configuration in the user's Codex home. Saving or editing a scheme never activates it; Apply alone changes future dispatch. Existing preferences are exposed as the current configuration and are not rewritten on opening/upgrading.
+- Codex editor: show the D model selector only for D; otherwise show model tiers in advanced settings. Roles include editable role instructions whose saved text is used by dispatch. The main coordinator's current host model cannot be changed here; explain that next to its controls. Switching schemes retains unsaved page drafts.
+- Codex reset: restore factory defaults into a draft with an explicit Apply; retain named personal schemes. Saving a named scheme and applying a scheme are distinct contextual actions, not duplicated global Save buttons.
+- Codex launch: the desktop shortcut starts the local service when needed and reopens the existing authenticated service on repeated launches. A small local instance record and OS file lock suffice; no daemon or background updater.
+- Codex route previews use the launcher's resolver, name the actual GPT-6 models/efforts, and follow draft edits without saving or contacting providers. Restoring recommendations replaces the whole scheme configuration, not merely role overrides.
 - Loading: short inline status.
 - Empty: built-in defaults always provide usable models.
 - Error: one concise toast; keep edits intact.

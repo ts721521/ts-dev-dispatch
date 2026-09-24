@@ -25,6 +25,13 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODES = ("tier", "flash-all", "flash-everything", "single-model")
 ROLES = ("coordinator", "worker", "complex", "reviewer")
 CONFIG_KEYS = ("fast_model", "standard_model", "strong_model", "single_model")
+MAX_ROLE_PROMPT_CHARS = 12000
+DEFAULT_ROLE_PROMPTS = {
+    "coordinator": "负责澄清目标、拆分任务、分配角色、汇总证据并决定下一步。",
+    "worker": "负责在限定范围内实现任务，保留现有行为，并用最小充分检查验证结果。",
+    "complex": "负责处理高复杂度实现与疑难问题，先确认根因和边界，再完成并验证修改。",
+    "reviewer": "负责独立审查实现与证据，指出具体缺陷、风险和可执行的修正要求。",
+}
 LEGACY_MODELS = {"gpt-5.6-luna": DEFAULT_FAST_MODEL,
                  "gpt-5.6-sol": DEFAULT_MODEL, "gpt-5.6-terra": DEFAULT_MODEL,
                  "gpt-5.5": DEFAULT_MODEL}
@@ -83,10 +90,17 @@ def validate_config(raw: dict, *, migrate: bool = False) -> dict:
             raise ConfigError(f"{mode}: 未知角色或角色配置不是对象")
         cfg["modes"][mode] = {}
         for role, settings in roles.items():
-            if not isinstance(settings, dict) or set(settings) - {"model", "reasoning"}:
-                raise ConfigError(f"{mode}/{role}: 仅支持 model 和 reasoning")
+            if not isinstance(settings, dict) or set(settings) - {"model", "reasoning", "prompt"}:
+                raise ConfigError(f"{mode}/{role}: 仅支持 model、reasoning 和 prompt")
             model = settings.get("model", "auto")
             effort = settings.get("reasoning", "auto")
+            prompt = settings.get("prompt", "")
+            if not isinstance(prompt, str):
+                raise ConfigError(f"{mode}/{role}: prompt 必须是字符串")
+            if len(prompt) > MAX_ROLE_PROMPT_CHARS:
+                raise ConfigError(
+                    f"{mode}/{role}: prompt 最多 {MAX_ROLE_PROMPT_CHARS} 个字符"
+                )
             if model != "auto":
                 model = model_value(model)
             if effort not in ("auto", *EFFORTS):
@@ -95,8 +109,20 @@ def validate_config(raw: dict, *, migrate: bool = False) -> dict:
                 raise ConfigError("D 模式的角色不能使用不同模型；请修改 single_model")
             if mode == "single-model":
                 model = "auto"  # One pin only; later single_model edits update every role.
-            cfg["modes"][mode][role] = {"model": model, "reasoning": effort}
+            normalized = {"model": model, "reasoning": effort}
+            if "prompt" in settings:
+                normalized["prompt"] = prompt
+            cfg["modes"][mode][role] = normalized
     return cfg
+
+
+def role_prompt(role: str, mode: str, config: dict | None = None) -> str:
+    """Return the saved role instruction, falling back to the factory wording."""
+    if role not in ROLES or mode not in MODES:
+        raise ConfigError(f"非法角色/模式: {role}/{mode}")
+    cfg = load_config() if config is None else validate_config(config)
+    prompt = cfg.get("modes", {}).get(mode, {}).get(role, {}).get("prompt", "")
+    return prompt if prompt.strip() else DEFAULT_ROLE_PROMPTS[role]
 
 
 def load_config(path: Path | None = None) -> dict:
@@ -314,6 +340,10 @@ def _parser() -> argparse.ArgumentParser:
     setter.add_argument("--role", choices=ROLES)
     setter.add_argument("--model", choices=("auto", *MODELS))
     setter.add_argument("--reasoning", choices=("auto", *EFFORTS))
+    setter.add_argument("--prompt")
+    role_prompt_cmd = sub.add_parser("role-prompt")
+    role_prompt_cmd.add_argument("--role", choices=ROLES, required=True)
+    role_prompt_cmd.add_argument("--mode", choices=MODES, required=True)
     run = sub.add_parser("run")
     run.add_argument("--prompt-file", type=Path, required=True)
     run.add_argument("--log", type=Path, required=True)
@@ -328,6 +358,9 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "role-prompt":
+        print(role_prompt(args.role, args.mode))
+        return 0
     if args.command == "config":
         if args.config_command == "show":
             print(json.dumps(load_config(), ensure_ascii=False, indent=2))
@@ -340,15 +373,20 @@ def main(argv: list[str] | None = None) -> int:
                 "single_model": args.single_model,
             }.items() if value is not None
         }
-        if args.mode or args.role or args.model or args.reasoning:
-            if not (args.mode and args.role and (args.model or args.reasoning)):
-                raise ConfigError("角色配置需要 --mode --role 和 --model/--reasoning")
+        if args.mode or args.role or args.model or args.reasoning or args.prompt is not None:
+            role_change = args.model or args.reasoning or args.prompt is not None
+            if not (args.mode and args.role and role_change):
+                raise ConfigError(
+                    "角色配置需要 --mode --role 和 --model/--reasoning/--prompt"
+                )
             modes = load_config()["modes"]
             role = modes.setdefault(args.mode, {}).setdefault(args.role, {})
             if args.model:
                 role["model"] = args.model
             if args.reasoning:
                 role["reasoning"] = args.reasoning
+            if args.prompt is not None:
+                role["prompt"] = args.prompt
             changes["modes"] = modes
         if not changes:
             print("config set requires at least one model option", file=sys.stderr)

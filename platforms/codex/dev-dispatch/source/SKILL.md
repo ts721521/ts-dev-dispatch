@@ -3,7 +3,7 @@ name: dev-dispatch
 description: 在 Codex 中为当前 Git 项目接续工单、派单、独立审查、合并和清理。通用开发调度，使用 Codex 模型，支持包括 ModelBridge 在内的项目。
 metadata:
   platform: codex
-  version: 0.1.0-dev.7
+  version: 0.1.0-dev.8
 ---
 
 # dev-dispatch 通用开发调度
@@ -18,6 +18,7 @@ python <本技能目录>/anyinit.py ensure
 
 模型配置：~/.codex/dispatch.json。
 模式配置：~/.codex/dispatch-mode.json。
+个人方案库：~/.codex/dispatch-presets.json。
 设置了 CODEX_HOME 时使用该目录。两份配置全局生效，不读取仓库内的模型或模式覆盖，不改变已启动的任务。
 
 | 模式 | 执行 | 协调/审查 | 返工升级 |
@@ -38,7 +39,8 @@ python <本技能目录>/anyinit.py ensure
 - python codex_runtime.py config show
 - python codex_runtime.py config set --fast-model gpt-6-luna --standard-model gpt-6-sol --strong-model gpt-6-astra --single-model gpt-6-sol
 - python codex_runtime.py config set --mode tier --role reviewer --model auto --reasoning high
-- python config_ui.py：打开 Codex 全局配置界面；角色直接显示推荐模型/思考强度，路由预览跟随草稿。加载本模式推荐只清除该模式角色覆盖；恢复全部默认会载入四模式和模型分级默认值并选择 A，点击保存才生效。
+- python config_ui.py：打开 Codex 全局方案界面；重复打开复用服务。选择 A/B/C/D 推荐或个人方案后点击“应用”才用于后续派单。编辑区默认折叠，支持命名、复制、删除方案及角色提示词；“保存”只写方案库，不激活。还原推荐/载入出厂默认先进入草稿，替换完整模型与角色配置，保留个人方案库。
+- 每次开始新调度，先用 python spawn.py mode show 读取当前模式，再用 python codex_runtime.py role-prompt --role coordinator --mode <当前模式> 读取并遵循协调角色职责；项目 AGENTS.md 和用户任务边界仍然有效。worker/complex/reviewer 的提示词由 spawn 自动加入任务卡，无需人工复制。
 
 无需为改模型重新生成项目技能。D 缺省固定 GPT-6 Sol，不继承主对话可能仍在使用的旧模型。旧 GPT-5.6 Luna/Sol/Terra、GPT-5.5 配置读取时明确提示对应 GPT-6 映射，保存后落盘；其他不支持的模型报错，不回退到旧模型或另一个平台。
 每个模式可调整 coordinator/worker/complex/reviewer 的模型和思考强度；auto 使用表中分级。T3 执行项使用 complex 配置，其他执行项用 worker；审查按被审工单难度路由。D 的角色只能改思考强度，模型由 single_model 统一指定。

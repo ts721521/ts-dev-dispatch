@@ -8,7 +8,6 @@ import tempfile
 import threading
 import unittest
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -20,9 +19,11 @@ SCRIPTS = ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
 def load_ui():
     sys.path.insert(0, str(SCRIPTS))
     try:
-        for name in ("codex_runtime", "dispatch_mode"):
+        for name in ("codex_runtime", "config_profiles", "dispatch_mode"):
             sys.modules.pop(name, None)
-        spec = importlib.util.spec_from_file_location("codex_config_ui_test", SCRIPTS / "config_ui.py")
+        spec = importlib.util.spec_from_file_location(
+            "codex_config_ui_test", SCRIPTS / "config_ui.py"
+        )
         module = importlib.util.module_from_spec(spec)
         assert spec.loader is not None
         spec.loader.exec_module(module)
@@ -49,184 +50,178 @@ class CodexConfigUiTests(unittest.TestCase):
         self.env.stop()
         self.temp.cleanup()
 
-    def get(self, path="/"):
-        return urllib.request.urlopen(f"{self.base}{path}?token=test-token", timeout=3)
+    def get_json(self, path):
+        with urllib.request.urlopen(
+            f"{self.base}{path}?token=test-token", timeout=3
+        ) as response:
+            return json.load(response)
 
-    def post(self, values, path="/save"):
-        data = urllib.parse.urlencode(values).encode()
-        req = urllib.request.Request(f"{self.base}{path}?token=test-token", data=data)
-        return urllib.request.urlopen(req, timeout=3)
+    def post_json(self, path, payload):
+        request = urllib.request.Request(
+            f"{self.base}{path}?token=test-token",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=3) as response:
+            return json.load(response)
 
-    def valid_form(self, mode="tier"):
-        values = {
-            "active_mode": mode,
-            "fast_model": "gpt-6-luna",
-            "standard_model": "gpt-6-sol",
-            "strong_model": "gpt-6-astra",
-            "single_model": "gpt-6-sol",
-        }
-        for role in self.ui.codex_runtime.ROLES:
-            values[f"{role}_model"] = "auto"
-            values[f"{role}_reasoning"] = "auto"
-        return values
+    def factory(self, **changes):
+        config = self.ui.codex_runtime.validate_config({})
+        config.update(changes)
+        return config
 
-    def test_page_is_global_codex_only_and_has_one_save_action(self):
-        body = self.get().read().decode("utf-8")
-        self.assertIn("Codex · dev-dispatch", body)
-        self.assertIn("不按项目覆盖", body)
-        self.assertIn("当前已保存：A · 均衡分级", body)
-        self.assertIn("不能切换当前已经运行的 Codex 主会话", body)
-        self.assertNotIn("轮次上限", body)
-        self.assertEqual(body.count('<button type="submit">保存配置</button>'), 1)
-        self.assertIn('id="recommend">加载本模式推荐', body)
-        self.assertIn('id="defaults">恢复全部默认配置', body)
-        self.assertIn('推荐 · LUNA / SOL', body)
-        self.assertIn('推荐 · SOL / ASTRA', body)
-        self.assertNotIn('>自动</option>', body)
+    def preference_paths(self):
+        home = Path(self.temp.name)
+        return home / "dispatch.json", home / "dispatch-mode.json"
+
+    def test_health_state_and_page_require_token_without_creating_preferences(self):
+        self.assertEqual(
+            self.get_json("/health"), {"app": "codex-dev-dispatch"}
+        )
+        state = self.get_json("/api/state")
+        self.assertEqual(state["active"]["mode"], "tier")
+        self.assertEqual([item["id"] for item in state["profiles"][:4]], [
+            "builtin:tier", "builtin:flash-all",
+            "builtin:flash-everything", "builtin:single-model",
+        ])
+        with urllib.request.urlopen(
+            f"{self.base}/?token=test-token", timeout=3
+        ) as response:
+            page = response.read().decode("utf-8")
+        self.assertIn("选择适合这次工作的方案", page)
+        self.assertTrue(all(not path.exists() for path in self.preference_paths()))
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(f"{self.base}/", timeout=3)
+            urllib.request.urlopen(f"{self.base}/api/state", timeout=3)
         self.assertEqual(caught.exception.code, 403)
 
-    def test_save_updates_active_mode_and_selected_role_rules(self):
-        values = self.valid_form("flash-all")
-        values["worker_model"] = "gpt-6-sol"
-        values["worker_reasoning"] = "high"
-        body = self.post(values).read().decode("utf-8")
-        self.assertIn("已保存并全局生效", body)
-        stored = json.loads((Path(self.temp.name) / "dispatch.json").read_text(encoding="utf-8"))
-        self.assertEqual(stored["modes"]["flash-all"]["worker"], {"model": "gpt-6-sol", "reasoning": "high"})
-        mode = json.loads((Path(self.temp.name) / "dispatch-mode.json").read_text(encoding="utf-8"))
-        self.assertEqual(mode["mode"], "flash-all")
+    def test_saving_and_editing_personal_profile_does_not_activate_until_apply(self):
+        first = self.factory(standard_model="gpt-6-astra")
+        saved = self.post_json("/api/profiles", {
+            "name": "我的后端方案", "mode": "flash-all", "config": first,
+        })["profile"]
+        config_path, mode_path = self.preference_paths()
+        self.assertFalse(config_path.exists())
+        self.assertFalse(mode_path.exists())
+        self.assertEqual(self.get_json("/api/state")["active"]["mode"], "tier")
 
-    def test_invalid_save_does_not_mutate_either_file(self):
-        self.post(self.valid_form("tier")).read()
-        config_path = Path(self.temp.name) / "dispatch.json"
-        mode_path = Path(self.temp.name) / "dispatch-mode.json"
-        before = (config_path.read_bytes(), mode_path.read_bytes())
-        values = self.valid_form("flash-all")
-        values["worker_model"] = "deepseek-flash"
+        applied = self.post_json("/api/apply", {
+            "id": saved["id"], "mode": saved["mode"], "config": saved["config"],
+        })["state"]
+        self.assertEqual(applied["active"]["id"], saved["id"])
+        self.assertEqual(applied["active"]["mode"], "flash-all")
+        active_bytes = (config_path.read_bytes(), mode_path.read_bytes())
+
+        edited = self.factory(strong_model="gpt-6-sol")
+        result = self.post_json("/api/profiles", {
+            "id": saved["id"], "name": "我的后端方案 2",
+            "mode": "single-model", "config": edited,
+        })
+        self.assertEqual(active_bytes, (config_path.read_bytes(), mode_path.read_bytes()))
+        self.assertEqual(result["state"]["active"]["name"], "我的当前配置")
+        self.assertEqual(result["state"]["active"]["mode"], "flash-all")
+        self.assertEqual(result["profile"]["name"], "我的后端方案 2")
+
+    def test_builtin_defaults_are_complete_and_restoring_them_keeps_personal_library(self):
+        saved = self.post_json("/api/profiles", {
+            "name": "保留的方案", "mode": "single-model",
+            "config": self.factory(single_model="gpt-6-astra"),
+        })["profile"]
+        self.post_json("/api/apply", {
+            "id": saved["id"], "mode": saved["mode"], "config": saved["config"],
+        })
+
+        state = self.get_json("/api/state")
+        builtins = [item for item in state["profiles"] if item.get("builtin")]
+        expected_slots = {
+            "fast_model", "standard_model", "strong_model", "single_model", "modes",
+        }
+        self.assertEqual(len(builtins), 4)
+        self.assertTrue(all(set(item["config"]) == expected_slots for item in builtins))
+        default = next(item for item in builtins if item["id"] == "builtin:tier")
+        restored = self.post_json("/api/apply", {
+            "id": default["id"], "mode": default["mode"], "config": default["config"],
+        })["state"]
+        self.assertEqual(restored["active"]["id"], "builtin:tier")
+        self.assertEqual(restored["active"]["config"], self.factory())
+        self.assertIn(saved["id"], {item["id"] for item in restored["profiles"]})
+
+    def test_custom_prompt_round_trips_and_d_preview_uses_one_model(self):
+        prompt = "只实现明确范围；完成后列出验证证据。"
+        config = self.factory(
+            single_model="gpt-6-astra",
+            modes={"single-model": {
+                "worker": {"model": "auto", "reasoning": "high", "prompt": prompt},
+            }},
+        )
+        preview = self.post_json("/api/preview", {
+            "mode": "single-model", "config": config,
+        })
+        self.assertEqual({row["model"] for row in preview["rows"]}, {"gpt-6-astra"})
+        self.assertIn(
+            {"role": "worker", "label": "执行", "difficulty": "简单",
+             "model": "gpt-6-astra", "reasoning": "high"},
+            preview["rows"],
+        )
+        saved = self.post_json("/api/profiles", {
+            "name": "带提示词", "mode": "single-model", "config": config,
+        })["profile"]
+        self.post_json("/api/apply", {
+            "id": saved["id"], "mode": saved["mode"], "config": saved["config"],
+        })
+        self.assertEqual(
+            self.ui.codex_runtime.role_prompt("worker", "single-model"), prompt
+        )
+
+    def test_invalid_request_does_not_write_any_configuration_file(self):
+        invalid = self.factory()
+        invalid["standard_model"] = "deepseek-flash"
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            self.post(values)
+            self.post_json("/api/apply", {
+                "id": "current", "mode": "tier", "config": invalid,
+            })
         self.assertEqual(caught.exception.code, 400)
-        self.assertEqual(before, (config_path.read_bytes(), mode_path.read_bytes()))
+        self.assertTrue(all(not path.exists() for path in self.preference_paths()))
+        self.assertFalse((Path(self.temp.name) / "dispatch-presets.json").exists())
 
-    def test_d_rejects_role_model_override_and_preview_stays_pinned(self):
-        values = self.valid_form("single-model")
-        values["worker_model"] = "gpt-6-astra"
-        with self.assertRaises(urllib.error.HTTPError) as caught:
-            self.post(values)
+    def test_failed_apply_restores_both_existing_preference_files(self):
+        initial = self.factory(fast_model="gpt-6-sol")
+        self.post_json("/api/apply", {
+            "id": "current", "mode": "flash-all", "config": initial,
+        })
+        paths = self.preference_paths()
+        before = tuple(path.read_bytes() for path in paths)
+        with mock.patch.object(
+            self.ui.dispatch_mode, "set_mode", side_effect=OSError("mode file locked")
+        ), self.assertRaises(urllib.error.HTTPError) as caught:
+            self.post_json("/api/apply", {
+                "id": "current", "mode": "single-model",
+                "config": self.factory(single_model="gpt-6-astra"),
+            })
         self.assertEqual(caught.exception.code, 400)
-        values["worker_model"] = "auto"
-        values["worker_reasoning"] = "high"
-        body = self.post(values).read().decode("utf-8")
-        self.assertIn("D 模式固定使用上方单模型", body)
-        self.assertIn("执行 T0", body)
-        self.assertIn("复杂任务 T3", body)
-        self.assertIn("独立审查 T1", body)
-        self.assertIn("独立审查 T3", body)
-        self.assertNotIn("gpt-6-luna</td>", body)
-        self.assertNotIn("gpt-6-astra</td>", body)
+        self.assertEqual(before, tuple(path.read_bytes() for path in paths))
 
-    def test_recommended_draft_previews_without_writes_and_preserves_other_modes(self):
-        customized = self.valid_form("flash-all")
-        customized["worker_model"] = "gpt-6-astra"
-        self.post(customized).read()
-        self.post(self.valid_form("single-model")).read()
-        paths = [Path(self.temp.name) / name for name in ("dispatch.json", "dispatch-mode.json")]
-        before = [path.read_bytes() for path in paths]
-        recommendation = self.valid_form("flash-all")
-        preview = json.loads(self.post(recommendation, "/preview").read())
-        self.assertEqual(preview["recommendations"]["worker"]["model"], "LUNA")
-        self.assertIn("gpt-6-luna</td>", preview["rows"])
-        self.assertEqual(before, [path.read_bytes() for path in paths])
-        self.post(recommendation).read()
-        stored = json.loads(paths[0].read_text())
-        self.assertEqual(stored["modes"]["flash-all"]["worker"]["model"], "auto")
-        self.assertIn("single-model", stored["modes"])
-
-    def test_global_default_draft_resets_all_modes_only_after_save(self):
-        customized = self.valid_form("single-model")
-        customized["single_model"] = "gpt-6-astra"
-        customized["reviewer_reasoning"] = "max"
-        self.post(customized).read()
-        paths = [Path(self.temp.name) / name for name in ("dispatch.json", "dispatch-mode.json")]
-        before = [path.read_bytes() for path in paths]
-        defaults = {**self.valid_form("tier"), "reset_all": "1"}
-        self.post(defaults, "/preview").read()
-        self.assertEqual(before, [path.read_bytes() for path in paths])
-        self.post(defaults).read()
-        config = self.ui.codex_runtime.load_config()
-        self.assertEqual(config["single_model"], "gpt-6-sol")
-        self.assertNotIn("single-model", config["modes"])
-        self.assertEqual(self.ui.dispatch_mode.load_mode()["mode"], "tier")
-        factory = self.ui.codex_runtime.validate_config({})
-        for mode in self.ui.codex_runtime.MODES:
-            for role in self.ui.codex_runtime.ROLES:
-                for tier in ("T0", "T1", "T2", "T3"):
-                    self.assertEqual(self.ui.codex_runtime.role_route(role, mode, tier, config=config),
-                                     self.ui.codex_runtime.role_route(role, mode, tier, config=factory))
-
-    def test_live_preview_uses_draft_slots_overrides_and_single_model(self):
-        values = self.valid_form("single-model")
-        values["single_model"] = "gpt-6-astra"
-        values["reviewer_reasoning"] = "max"
-        preview = json.loads(self.post(values, "/preview").read())
-        self.assertNotIn("gpt-6-sol</td>", preview["rows"])
-        self.assertIn("max</td>", preview["rows"])
-        self.assertEqual(preview["recommendations"]["worker"]["model"], "ASTRA")
-        self.assertFalse((Path(self.temp.name) / "dispatch.json").exists())
-
-    def test_failed_reset_restores_both_files_and_keeps_reset_draft_for_retry(self):
-        customized = self.valid_form("single-model")
-        customized["single_model"] = "gpt-6-astra"
-        customized["reviewer_reasoning"] = "max"
-        self.post(customized).read()
-        paths = [Path(self.temp.name) / name for name in ("dispatch.json", "dispatch-mode.json")]
-        before = [path.read_bytes() for path in paths]
-        defaults = {**self.valid_form("tier"), "reset_all": "1"}
-        with mock.patch.object(self.ui.dispatch_mode, "set_mode", side_effect=OSError("mode file locked")), \
-             self.assertRaises(urllib.error.HTTPError) as caught:
-            self.post(defaults)
-        body = caught.exception.read().decode("utf-8")
-        self.assertEqual(before, [path.read_bytes() for path in paths])
-        self.assertIn('name="reset_all" value="1"', body)
-        self.assertIn("let dirty = true;", body)
-        self.assertIn("当前已保存：D", body)
-        self.assertIn('<option value="tier" selected>', body)
-        self.post(defaults).read()
-        self.assertNotIn("single-model", self.ui.codex_runtime.load_config()["modes"])
-        for path in paths:
-            path.unlink()
-        with mock.patch.object(self.ui.dispatch_mode, "set_mode", side_effect=OSError("mode file locked")), \
-             self.assertRaises(urllib.error.HTTPError):
-            self.post(defaults)
+    def test_failed_first_apply_removes_partially_created_preferences(self):
+        paths = self.preference_paths()
+        with mock.patch.object(
+            self.ui.dispatch_mode, "set_mode", side_effect=OSError("mode file locked")
+        ), self.assertRaises(urllib.error.HTTPError):
+            self.post_json("/api/apply", {
+                "id": "current", "mode": "single-model", "config": self.factory(),
+            })
         self.assertTrue(all(not path.exists() for path in paths))
 
-    def test_failed_save_preserves_valid_mode_model_and_role_draft(self):
-        self.post(self.valid_form()).read()
-        draft = self.valid_form("flash-all")
-        draft["standard_model"] = "gpt-6-astra"
-        draft["worker_reasoning"] = "max"
-        with mock.patch.object(self.ui.codex_runtime, "save_config", side_effect=OSError("config locked")), \
-             self.assertRaises(urllib.error.HTTPError) as caught:
-            self.post(draft)
-        body = caught.exception.read().decode("utf-8")
-        self.assertIn('<option value="flash-all" selected>', body)
-        for field, value in (("standard_model", "gpt-6-astra"), ("worker_reasoning", "max")):
-            self.assertRegex(body, f'(?s)<select name="{field}">(?:(?!</select>).)*<option value="{value}" selected>')
-        self.assertIn("当前已保存：A", body)
-        self.assertIn("let dirty = true;", body)
-
-    def test_rollback_failure_is_reported_without_claiming_success(self):
-        self.post(self.valid_form()).read()
-        with mock.patch.object(self.ui.dispatch_mode, "set_mode", side_effect=OSError("mode locked")), \
-             mock.patch.object(self.ui.tempfile, "NamedTemporaryFile", side_effect=OSError("restore locked")), \
-             self.assertRaises(urllib.error.HTTPError) as caught:
-            self.post(self.valid_form("single-model"))
-        body = caught.exception.read().decode("utf-8")
-        self.assertIn("mode locked", body)
-        self.assertIn("原配置恢复未完成：dispatch.json", body)
-        self.assertNotIn("已保存并全局生效", body)
+    def test_saved_user_text_is_escaped_in_embedded_page_state(self):
+        unsafe = "</script><script>globalThis.pwned=true</script>&"
+        self.post_json("/api/profiles", {
+            "name": unsafe, "mode": "tier", "config": self.factory(),
+        })
+        with urllib.request.urlopen(
+            f"{self.base}/?token=test-token", timeout=3
+        ) as response:
+            page = response.read().decode("utf-8")
+        self.assertNotIn(unsafe, page)
+        self.assertIn("\\u003c/script\\u003e", page)
+        self.assertIn("\\u0026", page)
 
 
 if __name__ == "__main__":

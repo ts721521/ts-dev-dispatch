@@ -263,6 +263,14 @@ def review_route(mode: str, tier: str = "T1") -> tuple[str, int, str]:
     return TIER["T3"]
 
 
+def add_role_prompt(prompt: str, role: str, mode: str) -> str:
+    """Put the configured Codex role instruction before the existing work card."""
+    if AGENT_CLI != "codex":
+        return prompt
+    instruction = codex_runtime.role_prompt(role, mode)
+    return f"## 角色职责\n{instruction}\n\n{prompt}"
+
+
 def flash_all_escalate(eff_mode: str, rework: bool, receipts: int | None) -> bool:
     """历史 ZCode B/C 的第三轮返工安全网；Codex 永远返回 False。
 
@@ -1139,6 +1147,11 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
     run_model = model
     model_cfg = run_model   # 账本对账字段：v2 config 档位 id
 
+    framing = add_role_prompt(
+        build_prompt(issue, num, branch, turns, rework),
+        "complex" if tier == "T3" else "worker",
+        mode_cfg["mode"],
+    )
     plan = {"issue": num, "branch": branch, "tier": tier, "model": run_model,
             "model_cfg": model_cfg,
             "max_turns": turns, "channel": ("codex-exec" if AGENT_CLI == "codex"
@@ -1146,7 +1159,7 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
             "thought": thought, "provider": provider,
             "dispatch_mode": mode_cfg["mode"],
             "fallback": via_fallback, "cwd": str(workdir),
-            "log": str(log), "rework": bool(rework)}
+            "log": str(log), "rework": bool(rework), "prompt_chars": len(framing)}
     if escalate:
         plan["escalated"] = True
     print(json.dumps(plan, ensure_ascii=False, indent=2))
@@ -1158,8 +1171,6 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
                                ).stdout.strip()
     runs = load_runs()
     resume = runs.get(str(num), {}).get("sessionId")
-    framing = build_prompt(issue, num, branch, turns, rework)
-
     if AGENT_CLI == "manual":
         # 手动模式（Cowork/协调人亲自执行）：现场已备（工作树/分支/开工卡），不拉进程
         # 不写 runs（机器会话监控不适用）；完工 push 分支+贴三件套后流程全走 Gitea 侧。
@@ -1457,7 +1468,8 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
         raise SystemExit(2)
     diff_sha, diff_stat, diff_rng = _diff_fingerprint(branch, rng)
     # 模式路由：A/B 恒 T3 强模型档；C（flash-everything）预审席也走 Flash（review_route 单源）
-    model, turns, thought = review_route(dispatch_mode.load_mode()["mode"], tier)
+    mode = dispatch_mode.load_mode()["mode"]
+    model, turns, thought = review_route(mode, tier)
     v2cfg = {} if AGENT_CLI == "codex" else load_v2_providers()
     if AGENT_CLI == "codex":
         if provider_override and provider_override != "openai":
@@ -1476,9 +1488,12 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
     model_cfg = run_model
     workdir = WORKERS_ROOT / branch
     log = workdir / "review-session.log"  # 独立日志名——绝不覆盖工人 session.log
-    prompt = build_review_prompt(issue, num, branch, workdir, turns, receipt,
-                                 diff_sha=diff_sha, diff_stat=diff_stat,
-                                 degraded=degraded, diff_rng=diff_rng)
+    prompt = add_role_prompt(
+        build_review_prompt(issue, num, branch, workdir, turns, receipt,
+                            diff_sha=diff_sha, diff_stat=diff_stat,
+                            degraded=degraded, diff_rng=diff_rng),
+        "reviewer", mode,
+    )
     quota = _review_quota_state()
     plan = {"issue": num, "mode": "t3-review", "branch": branch, "tier": tier,
             "model": run_model, "model_cfg": model_cfg, "max_turns": turns,
