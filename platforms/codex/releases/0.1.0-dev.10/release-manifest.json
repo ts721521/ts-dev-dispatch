@@ -1,0 +1,16 @@
+{
+  "platform": "codex",
+  "variant": "generic",
+  "skill": "dev-dispatch",
+  "version": "0.1.0-dev.10",
+  "source_commit": "e6865b680f971f9cfdd1fcb9e9fccdaa892149a4",
+  "tree_sha256": "b7f79f0072059f1f49cb061f66c9d77b29dfc1245b2c1aa7d574b60d47174fa7",
+  "archive": "dev-dispatch-codex-0.1.0-dev.10.zip",
+  "archive_sha256": "dec3a957131c39ccecef6c4f3277267e5c6fd35ee571213efbf8e7f0b1793ced",
+  "archive_size": 555102,
+  "source": "platforms/codex/dev-dispatch/source",
+  "live_target": "%USERPROFILE%\\.agents\\skills\\dev-dispatch",
+  "release_store": "%USERPROFILE%\\.agents\\skill-releases\\dev-dispatch\\0.1.0-dev.10",
+  "changes": "Unified single-model reasoning effort and actionable knowledge-aware role defaults; preserve custom prompts",
+  "preserves": "Saved mode/model preferences unless explicitly saved, running tasks, historical versions, project-specific mb-dispatch and ZCode"
+}
