@@ -1,0 +1,16 @@
+{
+  "platform": "codex",
+  "variant": "generic",
+  "skill": "dev-dispatch",
+  "version": "0.1.0-dev.9",
+  "source_commit": "7713bbd8069050574dd4cc06fb3dc49638db537f",
+  "tree_sha256": "01fb5fbef076b3818a1c8a8d7355788332245bd1efb2fec2d970487f37edb73e",
+  "archive": "dev-dispatch-codex-0.1.0-dev.9.zip",
+  "archive_sha256": "493038e56a6ed46ebf1034269583d8376d977e11ab3c505a92f580782ff12872",
+  "archive_size": 552231,
+  "source": "platforms/codex/dev-dispatch/source",
+  "live_target": "%USERPROFILE%\\.agents\\skills\\dev-dispatch",
+  "release_store": "%USERPROFILE%\\.agents\\skill-releases\\dev-dispatch\\0.1.0-dev.9",
+  "changes": "Explain every scheme: suitable tasks, default collaboration, tradeoffs and custom-configuration scope",
+  "preserves": "Saved mode/model preferences unless explicitly saved, running tasks, historical versions, project-specific mb-dispatch and ZCode"
+}

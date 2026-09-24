@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "platform": "codex",
-  "version": "0.1.0-dev.8",
-  "published_release": "platforms/codex/releases/0.1.0-dev.8/release-manifest.json",
+  "version": "0.1.0-dev.9",
+  "published_release": "platforms/codex/releases/0.1.0-dev.9/release-manifest.json",
   "status": "dev-dispatch: global GPT-6 schemes, personal presets, role prompts and reusable desktop launch; project-specific mb-dispatch preserved",
   "package_namespace": "codex/<skill>/<variant>/<version>",
   "installation_target": "C:\\Users\\admin\\.agents\\skills\\dev-dispatch",
@@ -59,9 +59,9 @@
   "generic_release": {
     "variant": "generic",
     "source": "platforms/codex/dev-dispatch/source",
-    "version": "0.1.0-dev.8",
-    "release_manifest": "platforms/codex/releases/0.1.0-dev.8/release-manifest.json",
-    "tree_sha256": "c3928ff50c75c175c6aceb7d5e299dc9720b024b51d867481a530e8b72c4d733",
-    "archive_sha256": "4f9d9676b1068256b18c929a7c06e59ff330b004aed619c4f073e9375c152993"
+    "version": "0.1.0-dev.9",
+    "release_manifest": "platforms/codex/releases/0.1.0-dev.9/release-manifest.json",
+    "tree_sha256": "01fb5fbef076b3818a1c8a8d7355788332245bd1efb2fec2d970487f37edb73e",
+    "archive_sha256": "493038e56a6ed46ebf1034269583d8376d977e11ab3c505a92f580782ff12872"
   }
 }
