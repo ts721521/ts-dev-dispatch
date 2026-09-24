@@ -61,7 +61,7 @@
     "source": "platforms/codex/dev-dispatch/source",
     "version": "0.1.0-dev.8",
     "release_manifest": "platforms/codex/releases/0.1.0-dev.8/release-manifest.json",
-    "tree_sha256": "80fc5ba58ec80b723a0d20aa85c072a7b6d87ce237d94c68e56c8dfbf58a330e",
-    "archive_sha256": "b03c2507df10dd5fdd6bb372c38dbe13f05f66a91dd4a5535256556c5ffd3528"
+    "tree_sha256": "c3928ff50c75c175c6aceb7d5e299dc9720b024b51d867481a530e8b72c4d733",
+    "archive_sha256": "4f9d9676b1068256b18c929a7c06e59ff330b004aed619c4f073e9375c152993"
   }
 }
