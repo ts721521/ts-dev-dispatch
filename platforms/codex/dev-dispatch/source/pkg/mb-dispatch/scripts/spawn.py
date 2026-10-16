@@ -586,17 +586,16 @@ def strip_card_acceptance(body: str) -> str:
     return CARD_STRIP_RE.sub("", body or "").strip()
 
 
-def _pid_alive(pid, started_at: str | None = None) -> bool:
-    """#187 B1：double-spawn 守卫用存活判定（复用 patrol.pid_alive，含 PID 复用核验）。
-
-    语义收敛为 bool：True=确认活着（拒绝派单）；False/None/导入或查询异常一律放行
-    （fail-open——守卫只拦「确认在跑」，不因监控故障阻断正常派单）。
-    """
+def _pid_alive(pid, started_at: str | None = None) -> bool | None:
+    """Duplicate dispatch guard: unknown activity is not proof of a dead seat."""
+    if isinstance(pid, bool) or not str(pid).isdigit() or int(pid) <= 0:
+        return None
     try:
-        from patrol import pid_alive  # noqa: PLC0415 — 同目录延迟导入
-        return pid_alive(pid, started_at) is True
-    except Exception:  # noqa: BLE001 — 监控故障不阻断派单
-        return False
+        from patrol import pid_alive  # noqa: PLC0415 — same-directory delayed import
+        state = pid_alive(pid, started_at)
+        return state if isinstance(state, bool) else None
+    except Exception:  # noqa: BLE001 — retain unknown instead of spawning over it
+        return None
 
 
 # 分支行解析单源（#194）：派单（cmd_spawn）与核对（cmd_check_branch）共用同一正则，
@@ -1058,8 +1057,8 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
     # 就是同工作树双 worker+runs 覆盖（旧 pid 成孤儿）。patrol 侧排队过滤（A 项）之外
     # 的最后防线。确要重派：先清理/更正 runs 该条再 spawn。
     prev = (load_runs() or {}).get(str(num)) or {}
-    if prev.get("status") == "running" and _pid_alive(prev.get("pid"), prev.get("startedAt")):
-        print(f"[REFUSE] #{num} 已有在跑会话 pid={prev.get('pid')}（起={prev.get('startedAt')}）"
+    if prev.get("status") == "running" and _pid_alive(prev.get("pid"), prev.get("startedAt")) is not False:
+        print(f"[REFUSE] #{num} 已有在跑或状态未核实的会话 pid={prev.get('pid')}（起={prev.get('startedAt')}）"
               "——拒绝 double-spawn（#187 B1 守卫）；确要重派先清理 runs 该条")
         raise SystemExit(3)
     issue = gitea("GET", f"/repos/{REPO}/issues/{num}")
@@ -1114,7 +1113,7 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
     # 供应商选择（#131 轮换 + #135 显式选池）：dry-run 也走解析——游标推进即自检项；
     # 两通道共用同一游标与跳过逻辑（#195 A1 起逻辑单源 _pick_provider，与 review 共用）。
     # 通用包口径：claude/manual 后端不经 GLM 池（Cowork 机无 v2 config，硬走会全池拒派）。
-    v2cfg = {} if AGENT_CLI == "codex" else load_v2_providers()
+    v2cfg = load_v2_providers() if AGENT_CLI == "zcode" else {}
     model_fell_back = False
     if AGENT_CLI == "codex":
         if provider_override and provider_override != "openai":
@@ -1449,8 +1448,8 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
     （sessionId/turnStatus 是返工记忆链与 DEAD-CHECK 的判据，严禁覆盖）。"""
     runs = load_runs()
     rev = runs.get(f"{num}-review") or {}
-    if rev.get("status") == "running" and _pid_alive(rev.get("pid"), rev.get("startedAt")):
-        print(f"[REFUSE] #{num} 已有在跑 T3 预审席 pid={rev.get('pid')}"
+    if rev.get("status") == "running" and _pid_alive(rev.get("pid"), rev.get("startedAt")) is not False:
+        print(f"[REFUSE] #{num} 已有在跑或状态未核实的 T3 预审席 pid={rev.get('pid')}"
               f"（起={rev.get('startedAt')}）——拒绝重复派审；确要重派先清理 runs 该条")
         raise SystemExit(3)
     issue = gitea("GET", f"/repos/{REPO}/issues/{num}")
@@ -1470,7 +1469,7 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
     # 模式路由：A/B 恒 T3 强模型档；C（flash-everything）预审席也走 Flash（review_route 单源）
     mode = dispatch_mode.load_mode()["mode"]
     model, turns, thought = review_route(mode, tier)
-    v2cfg = {} if AGENT_CLI == "codex" else load_v2_providers()
+    v2cfg = load_v2_providers() if AGENT_CLI == "zcode" else {}
     if AGENT_CLI == "codex":
         if provider_override and provider_override != "openai":
             print(f"[REFUSE] Codex 派审固定使用 provider=openai，不能指定 {provider_override!r}")

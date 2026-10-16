@@ -103,6 +103,7 @@ import io
 import json
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -110,7 +111,7 @@ import tempfile
 import time
 import urllib.request
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 
@@ -501,20 +502,76 @@ def load_waivers(num: int, *, path: Path | None = None,
     return {k: v for k, v in raw.items() if _valid_waiver_entry(v)}
 
 
+def _plain_archive_path(path: Path) -> None:
+    for part in [*reversed(path.absolute().parents), path.absolute()]:
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ValueError("archive destination contains a link/reparse point")
+
+
+def _validated_archive_members(tf: tarfile.TarFile, dest: Path) -> list[tarfile.TarInfo]:
+    """Python 3.10-compatible preflight. No member is written until all pass.
+
+    This precheck channel supports regular files/directories only. Links are
+    refused explicitly, including internal links; the original repository stays
+    unchanged. This is not an atomic guarantee against a concurrent path swap.
+    """
+    _plain_archive_path(dest)
+    root = dest.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("archive destination must be an existing directory")
+    members = tf.getmembers()
+    seen = set()
+    paths = {}
+    kinds = {}
+    for member in members:
+        name = member.name
+        if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
+            raise ValueError("precheck archive channel does not support links/special members; original repository unchanged")
+        if (not name or "\\" in name or any(ord(c) < 32 or ord(c) == 127 for c in name)
+                or PurePosixPath(name).is_absolute() or PureWindowsPath(name).drive):
+            raise ValueError("invalid cross-platform archive member path")
+        if member.isdir() and name.endswith("/"):
+            name = name[:-1]
+        parts = name.split("/")
+        if any(not part or part in (".", "..") or part.endswith((".", " "))
+               or re.search(r'[:<>"|?*]', part)
+               or part.casefold() == ".git"
+               or re.fullmatch(r"(?i)(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", part)
+               for part in parts):
+            raise ValueError("unsafe/ambiguous archive member path")
+        key = "/".join(parts).casefold()
+        if key in seen:
+            raise ValueError("duplicate/case-conflicting archive member")
+        seen.add(key)
+        for index in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:index])
+            folded = prefix.casefold()
+            kind = "dir" if index < len(parts) or member.isdir() else "file"
+            if folded in paths and (paths[folded] != prefix or kinds[folded] != kind):
+                raise ValueError("archive file/directory prefix or case conflict")
+            paths[folded], kinds[folded] = prefix, kind
+        target = root.joinpath(*parts)
+        _plain_archive_path(target)
+        if not target.resolve(strict=False).is_relative_to(root):
+            raise ValueError("archive member escapes destination")
+        if target.exists() and (not member.isdir() or not target.is_dir()):
+            raise ValueError("archive member would replace an existing path")
+    return members
+
+
 def _extract_branch(anchor: Path, ref: str, dest: Path) -> None:
-    """git archive 导出分支树到 dest（不 checkout、不动锚点工作树；防路径逃逸）。
-    #607 M-1：archive 关 autocrlf smudge——缺省导出会被机器全局 autocrlf=true 改写
-    EOL（实测 LF blob 导出成 CRLF），归档树不再是分支树字节，M-1 的 HEAD blob 逐字节
-    等值即失真；关闭后 dest 内容=真分支 blob 字节（跨机器确定，self-test 锚验证）。"""
+    """Export exact branch bytes without checkout; reject the whole unsafe archive."""
     raw = subprocess.run(["git", "-C", str(anchor), "-c", "core.autocrlf=false",
                           "archive", "--format=tar", ref],
                          capture_output=True, timeout=300, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(raw)) as tf:
-        for m in tf.getmembers():
-            p = PurePosixPath(m.name)
-            if p.is_absolute() or ".." in p.parts:
-                continue
-            tf.extract(m, dest)
+        members = _validated_archive_members(tf, dest)
+        for member in members:
+            tf.extract(member, dest)
 
 
 def _make_indexable(extract: Path) -> None:

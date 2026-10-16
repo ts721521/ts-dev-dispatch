@@ -51,6 +51,7 @@ PORTABLE_TEST_MODULES = (
     "test_source_identity",
     "test_ts_public_identity",
     "test_dispatch_preservation",
+    "test_dispatch_boundaries",
     "test_zcode_lean_install",
     "test_zcode_skill_runtime",
 )
