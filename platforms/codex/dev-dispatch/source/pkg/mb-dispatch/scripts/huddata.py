@@ -178,7 +178,7 @@ def domain_of(labels) -> str:
     return "tool"
 
 _MT_CACHE: dict[str, tuple[float, object]] = {}
-_ALIVE_CACHE: dict[str, tuple[bool, float]] = {}
+_ALIVE_CACHE: dict[str, tuple[bool | None, float]] = {}
 _EXIT_CACHE: dict[str, tuple[float, float]] = {}   # branch -> (退席时刻, 采样时刻)
 
 
@@ -222,51 +222,45 @@ def load_usage_ledger() -> dict:
     return _cached_json(quota_usage.LEDGER)
 
 
-def pid_alive(pid) -> bool:
-    if not pid:
-        return False
-    key = str(pid)
-    now = time.time()
-    hit = _ALIVE_CACHE.get(key)
-    if hit and now - hit[1] < 5:
-        return hit[0]
-    try:
-        out = subprocess.run(
-            ["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True, timeout=5,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-        alive = key in out
-    except Exception:  # noqa: BLE001
-        alive = False
-    _ALIVE_CACHE[key] = (alive, now)
-    return alive
+def pid_alive(pid) -> bool | None:
+    """Only a successful, parseable process table establishes alive/dead."""
+    if (isinstance(pid, bool) or not str(pid).isascii() or not str(pid).isdigit()
+            or len(str(pid)) > 10 or not 0 < int(pid) <= 0xFFFFFFFF):
+        return None
+    key = str(int(pid))
+    refresh_alive_batch([int(pid)])
+    return _ALIVE_CACHE.get(key, (None, 0))[0]
 
 
 def refresh_alive_batch(pids) -> None:
-    """一次 tasklist 全量进程表批量刷新活性缓存（工单 #125 B：首采 44 pid 从
-    ~44 次 subprocess 降为 1 次，工人视图首帧可用地时间从 ~5s 缩到 <1s）。
-    失败时保留旧缓存（下轮再试），不误判死亡。"""
+    """Batch query; unknown replaces stale observations without asserting death."""
     now = time.time()
-    fresh = []
-    for p in pids:
-        if not p:
+    fresh = set()
+    for pid in pids:
+        if (isinstance(pid, bool) or not str(pid).isascii() or not str(pid).isdigit()
+            or len(str(pid)) > 10 or not 0 < int(pid) <= 0xFFFFFFFF):
             continue
-        key = str(p)
+        key = str(int(pid))
         hit = _ALIVE_CACHE.get(key)
         if not hit or now - hit[1] >= 5:
-            fresh.append(key)
+            fresh.add(key)
     if not fresh:
         return
+    alive_pids = None
     try:
         import csv
         import io
-        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True, timeout=10,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-        alive_pids = {r[1] for r in csv.reader(io.StringIO(out)) if len(r) > 1}
-    except Exception:  # noqa: BLE001
-        return
+        result = subprocess.run(["tasklist", "/FO", "CSV", "/NH"],
+                                capture_output=True, text=True, timeout=10,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        rows = list(csv.reader(io.StringIO(result.stdout)))
+        if (result.returncode == 0 and rows
+                and all(len(row) == 5 and row[1].isdigit() for row in rows)):
+            alive_pids = {str(int(row[1])) for row in rows}
+    except Exception:  # noqa: BLE001 — query failures are explicitly unknown
+        pass
     for key in fresh:
-        _ALIVE_CACHE[key] = (key in alive_pids, now)
+        _ALIVE_CACHE[key] = (None if alive_pids is None else key in alive_pids, now)
 
 
 def _exit_ep(branch: str, start_ep: float) -> float:
@@ -393,35 +387,57 @@ def _auth() -> str:
 
 
 PAGE_LIMIT = 50    # Gitea 单页条数（服务器默认上限口径）
-PAGE_SAFE = 10     # 分页保险上限（10 页=500 单，当前仓库 ~80 单余量充足）
+PAGE_SAFE = 10     # 最多10个数据页，另探测末空页；未结束则不完整失败
+
+
+def _issue_pages(endpoint: str, *, comments: bool = False) -> list[dict]:
+    """Require an explicit empty tail; a short page may be a server-side cap."""
+    rows, seen = [], set()
+    for page in range(1, PAGE_SAFE + 2):
+        join = "&" if "?" in endpoint else "?"
+        req = urllib.request.Request(
+            f"{API}{endpoint}{join}limit={PAGE_LIMIT}&page={page}")
+        req.add_header("Authorization", f"Basic {_auth()}")
+        batch = json.load(urllib.request.urlopen(req, timeout=8))
+        if not isinstance(batch, list):
+            raise ValueError("Unknown issue page shape")
+        if not batch:
+            return rows
+        if page > PAGE_SAFE or len(batch) > PAGE_LIMIT:
+            raise ValueError("Issue pagination is incomplete")
+        for row in batch:
+            if not isinstance(row, dict):
+                raise ValueError("Unknown issue row shape")
+            identity = row.get("id" if comments else "number")
+            if type(identity) is not int or identity <= 0 or identity in seen:
+                raise ValueError("Missing or duplicate issue identity")
+            if comments:
+                if not isinstance(row.get("body"), str):
+                    raise ValueError("Unknown comment body")
+            elif (not isinstance(row.get("title"), str)
+                  or row.get("state") not in ("open", "closed")
+                  or not isinstance(row.get("labels"), list)):
+                raise ValueError("Unknown issue fields")
+            seen.add(identity)
+            rows.append(row)
+    raise ValueError("Issue pagination is incomplete")
 
 
 def gitea_issues() -> tuple[dict, bool]:
-    """分页拉全部工单 → ({num: {state,title,closed}}, ok)。
-
-    调度席补充卡 #125（2026-08-29）：旧 limit=50 单窗使老单落窗外——已合计数封顶、
-    死 pid 老单查不到 state 被误计「待审」（协调人投诉的 15 个假待审根因之一）。
-    改 page=1..N（1 基）循环到不足整页即止，以 number 为键合并去重；
-    任一页失败整体返回 False（调用方保留旧数据，不半换）。
-    """
+    """Read a complete, bounded board; failed or incomplete reads keep the old board."""
     out: dict = {}
     try:
-        for page in range(1, PAGE_SAFE + 1):
-            req = urllib.request.Request(
-                f"{API}/issues?state=all&type=issues&limit={PAGE_LIMIT}&page={page}")
-            req.add_header("Authorization", f"Basic {_auth()}")
-            batch = json.load(urllib.request.urlopen(req, timeout=8))
-            for iss in batch:
-                labels = [lb["name"] if isinstance(lb, dict) else lb
-                          for lb in iss.get("labels", [])]
-                st = next((n for n in labels if n.startswith("S-")), "S-未标")
-                out[str(iss["number"])] = {"state": st, "title": iss["title"],
-                                           "closed": iss["state"] == "closed",
-                                           "dom": domain_of(labels)}
-            if len(batch) < PAGE_LIMIT:
-                break
+        for iss in _issue_pages("/issues?state=all&type=issues"):
+            labels = [lb["name"] if isinstance(lb, dict) else lb
+                      for lb in iss["labels"]]
+            if not all(isinstance(label, str) for label in labels):
+                raise ValueError("Unknown issue label")
+            st = next((n for n in labels if n.startswith("S-")), "S-未标")
+            out[str(iss["number"])] = {"state": st, "title": iss["title"],
+                                       "closed": iss["state"] == "closed",
+                                       "dom": domain_of(labels)}
         return out, True
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 — incomplete data must never replace the board
         return {}, False
 
 
@@ -468,27 +484,13 @@ DELIVERED_RE = re.compile(
 
 
 def issue_comment_facts(num: str) -> tuple[bool, bool]:
-    """单工单评论两事实一次取（#326 REWORK，poll_board 300s 扫描用）：
-    → (T3 证据包在册, 最新评论命中交付回执形)。评论升序分页到末页（>50 条时
-    首页末条≠最新），最新=末页末条；任一页失败 → (False, False)——查询失败按
-    「无证据」处理：徽标缺失只是少提示、交付态缺证回落既有分级（宁失联不假绿）。"""
+    """Only a complete comment stream can establish the latest delivery receipt."""
     try:
-        any_t3 = False
-        latest = ""
-        for page in range(1, PAGE_SAFE + 1):
-            req = urllib.request.Request(
-                f"{API}/issues/{num}/comments?limit={PAGE_LIMIT}&page={page}")
-            req.add_header("Authorization", f"Basic {_auth()}")
-            batch = json.load(urllib.request.urlopen(req, timeout=8))
-            for c in batch:
-                body = c.get("body") or ""
-                if body.startswith(T3_REPORT_HEAD):
-                    any_t3 = True
-                latest = body
-            if len(batch) < PAGE_LIMIT:
-                break
+        comments = _issue_pages(f"/issues/{num}/comments", comments=True)
+        any_t3 = any(c["body"].startswith(T3_REPORT_HEAD) for c in comments)
+        latest = comments[-1]["body"] if comments else ""
         return any_t3, bool(DELIVERED_RE.match(latest.lstrip()))
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 — failure follows the existing conservative contract
         return False, False
 
 
@@ -525,8 +527,12 @@ def review_badge(num: str, top: dict, rev: dict | None, has_report: bool,
     # 单参调用（issue #231 REWORK-1）：huddata.pid_alive 只收 pid——照抄 patrol 的
     # 双参形态曾致 poll_workers 在 S-审查+review running 时每轮 TypeError（被
     # _poll 静默吞 → workers 永不更新 → 画布冻结）
-    if rev and rev.get("status") == "running" \
-            and (alive_fn or pid_alive)(rev.get("pid")) is True:
+    probe = ((alive_fn or pid_alive)(rev.get("pid"))
+             if rev and rev.get("status") == "running" else False)
+    if probe is None:
+        detail = " · 证据包已贴" if has_report else ""
+        return "? 审查活性未核实" + detail, None
+    if probe is True:
         ts = parse_ts(rev.get("startedAt", ""))
         dur = f"·{dur_txt(max(0, (now if now is not None else time.time()) - ts))}" if ts else ""
         return f"🔬审中·{model_short(rev.get('model', '')) or '?'}{dur}", "running"
@@ -701,6 +707,9 @@ def scan_usage_log() -> dict:
     names = tuple(p.name for p in logs)
     if c["files"] != names:
         c["files"], c["offset"], c["data"], c["done"] = names, 0, {}, set()
+    if not logs:
+        c["ts"] = now
+        return c["data"]
     try:
         for p in logs[:-1]:
             if p.name not in c["done"]:
@@ -1142,9 +1151,11 @@ def selftest_delivered_receipt() -> tuple[bool, list[str]]:
         def _open(req, timeout=8):
             if pages is None:
                 raise OSError("network down")
-            p = pages[calls["n"]]
+            page = calls["n"]
+            p = pages[page] if page < len(pages) else []
             calls["n"] += 1
-            return _FakeResp(p)
+            return _FakeResp([{"id": page * 50 + i + 1, **row}
+                              for i, row in enumerate(p)])
 
         saved_auth, saved_open = _auth, urllib_request.urlopen
         _auth = lambda: "stub"  # noqa: E731 — 桩内不读凭据
@@ -1167,7 +1178,7 @@ def selftest_delivered_receipt() -> tuple[bool, list[str]]:
                            {"body": "⚡ HUD 催审"}]])[:2] == (False, False)))
     full = [{"body": f"评论 {i}"} for i in range(50)]
     ok.append(("F4 分页到末页取真最新（>50 条单）", run_facts(
-        [full, [{"body": "## 工单 #195 REWORK 回执"}]]) == (False, True, 2)))
+        [full, [{"body": "## 工单 #195 REWORK 回执"}]]) == (False, True, 3)))
     ok.append(("F5 拉取异常 → (False, False) 缺证回落不假绿",
                run_facts(None) == (False, False, 0)))
     return all(o for _, o in ok), [f"[{'PASS' if o else 'FAIL'}] {n}" for n, o in ok]
@@ -1408,12 +1419,12 @@ class Store:
             is_review = v.get("kind") == "t3-review"  # G 卡 2：T3 审查席（runs <n>-review 键）
             # 失联分级（工单 #172）：pid 死 + 工单 open + S-执行中 时按退席时刻
             # （session.log mtime，缺则 startedAt）分两档；查不到退席时刻保守判失联
-            exit_ep = 0.0 if alive else _exit_ep(branch, start_ep)
+            exit_ep = _exit_ep(branch, start_ep) if alive is False else 0.0
             if is_review:
                 # 审查席无工单态语义：running 即在岗，死=直接失联琥珀（G 卡 2 同工人）
-                exec_dead = not alive and status == "running"
+                exec_dead = alive is False and status == "running"
             else:
-                exec_dead = (not alive and not board.get("closed", False)
+                exec_dead = (alive is False and not board.get("closed", False)
                              and board.get("state") == "S-执行中")
             grace = bool(exec_dead and exit_ep
                          and (now - exit_ep) < LOST_GRACE_MIN * 60)
@@ -1422,7 +1433,7 @@ class Store:
             # 不进失联判定——真失联语义只留给「无回执+退席>超时」（S1 锚点口径）。
             # S-执行中 也入判据：回执已贴而标签翻转滞后的窗口恰是误报重灾区；
             # S-返工 REWORK-3 发现二补入（返工重交付回执，原状态门不放行=架空）
-            delivered = (not alive and not is_review
+            delivered = (alive is not True and not is_review
                          and not board.get("closed", False)
                          and board.get("state") in ("S-执行中", "S-返工", "S-审查")
                          and num in self._delivered)
@@ -1442,6 +1453,7 @@ class Store:
                 "thought": thought,
                 "channel": channel,
                 "alive": alive,
+                "probe_unknown": alive is None,
                 # grace：退席 <25min 的中性「退席」；lost：超时仍 S-执行中的真失联
                 # （已交付席不进失联：delivered 中性态优先，#326 REWORK）
                 "grace": grace,
@@ -1465,7 +1477,8 @@ class Store:
             })
         # 分区（#170）：已完结整体进折叠区（pid 复用误活不影响口径）；其余按在跑/失联待审
         active = [r for r in rows if r["alive"] and not r["finished"]]
-        wait = [r for r in rows if not r["alive"] and not r["finished"]]
+        unknown = [r for r in rows if r["alive"] is None and not r["finished"]]
+        wait = [r for r in rows if r["alive"] is False and not r["finished"]]
         wait.sort(key=lambda r: (-r["start_ep"], str(r["num"])))
         wait = wait[: self.WORKER_DEAD_CAP]
         active.sort(key=lambda r: (-r["start_ep"], str(r["num"])))
@@ -1485,7 +1498,7 @@ class Store:
             if key:
                 stat[key] += 1
         with self._lk:
-            self._workers = active + wait
+            self._workers = active + unknown + wait
             self._done_workers = done
             self._review_badges = badges
             self._review_stat = stat
@@ -1498,6 +1511,8 @@ class Store:
             summ = quota_usage.build_summary(force=force)
         except Exception:  # noqa: BLE001 — 聚合失败不杀 poll 线程，旧数据续用
             return
+        if summ.get("unsupported") is True:
+            summ = {**summ, "ok": False}  # replace stale measured data, never report zero as measured
         with self._lk:
             self._usage = summ
 
@@ -1527,7 +1542,7 @@ class Store:
             # 原字面 g == "exec" 在 exec_prod/exec_tool 下永假成死代码，板面死席
             # 恒绿脉冲）：组内死席——grace=灰退席；lost=琥珀失联
             # （含 S-返工 死席沿用琥珀：其本就不在巡检宽限语义内）
-            dead_exec = bool(w and not w["alive"]) and g in ("exec_prod", "exec_tool")
+            dead_exec = bool(w and w["alive"] is False) and g in ("exec_prod", "exec_tool")
             badge = self._review_badges.get(num, "")
             tks[g].append({
                 "num": num, "title": v.get("title", ""), "state": st,
@@ -1536,6 +1551,7 @@ class Store:
                 "chip_short": w["chip_short"] if w else "",
                 "tier": w["tier"] if w else "",
                 "worker_tip": w["worker_tip"] if w else "",
+                "probe_unknown": bool(w and w.get("probe_unknown")),
                 "grace": dead_exec and bool(w["grace"]),
                 "lost": dead_exec and not bool(w["grace"]),
                 # 已交付·待终裁（#326 REWORK）：最新评论=交付回执形的 open 单（板面
@@ -1553,6 +1569,8 @@ class Store:
             tks[g].sort(key=lambda t: int(t["num"]) if str(t["num"]).isdigit() else 10**9)
         self._tickets = tks
         self._counts = {g: len(tks[g]) for g in GROUPS}
+        self._counts["workers_unknown"] = sum(w.get("probe_unknown", False)
+                                              for w in self._workers)
         self._counts["decision"] = dec_n   # #267 🔔 计数载体（状态行/构成条/顶栏）
         if alive_n is not None:
             self._counts["workers_alive"] = alive_n
@@ -1786,6 +1804,8 @@ def selftest_cred_stall() -> tuple[bool, list[str]]:
             return False
 
     def _open(req, timeout=8):
+        if "page=1" not in req.full_url:
+            return _Resp([])
         return _Resp([{"number": 999, "state": "open", "title": "新数据（桩 Gitea）",
                        "labels": ["S-排队", "G-gov"]}])
 

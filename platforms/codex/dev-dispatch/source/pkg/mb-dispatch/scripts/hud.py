@@ -1205,6 +1205,14 @@ class Hud:
         内存副本（后台 poll 线程 5min TTL 聚合），渲染线程零盘 IO/零网络。
         标签全英文（REWORK-1 B 显示语言定稿）。"""
         u = self._snap.get("usage") or {}
+        if u.get("unsupported") is True:
+            self._t(SP3, y, "Usage N/A — unsupported", fill=C_MUTED, font=FT_SECT)
+            notes = u.get("notes") or ["Usage collection is unsupported for this backend"]
+            for note in notes:
+                y += 18
+                self._t(SP3, y, self._fit(str(note), SP3, self.W - SP3, FT_AUX),
+                        fill=C_MUTED, font=FT_AUX)
+            return y + 24
         today = u.get("today") or {}
         asof = f"as of {u['asOf'][11:16]}" if u.get("asOf") else ""
         # #455：标题摘要按 as of 实测宽截断（互不越界）
@@ -1247,9 +1255,11 @@ class Hud:
     @staticmethod
     def _exec_state(t) -> str:
         """执行行状态门（#326 REWORK-3 发现一）：delivered > lost > grace > alive
-        优先序唯一——板面执行卡/顶栏紧凑行 的 脉冲点/标题色/右标 三处共用本判据，
+        活性未知先显示未核实；已核实的板面执行卡/顶栏紧凑行三处共用本判据，
         矛盾输入（lost+delivered 并存）时 delivered 恒胜，杜绝「已交付」标签与
         琥珀失联同屏互斥。"""
+        if t.get("probe_unknown"):
+            return "unknown"
         if t.get("delivered"):
             return "delivered"
         if t["lost"]:
@@ -1281,7 +1291,9 @@ class Hud:
         col = C_AMBER if lost else C_TEXT
         kinds = ["issue"] + (["dir"] if t["dir"] else []) + (["log"] if t["log"] else [])
         icons_left = self.W - SP3 - 2 - 19 * len(kinds)     # 行尾图标区左缘
-        right = ("已交付·待终裁" if dlvd else "⚠ 工人失联" if lost
+        right = (("? 活性未核实" + (" · 已交付" if t.get("delivered") else ""))
+                 if state == "unknown" else
+                 "已交付·待终裁" if dlvd else "⚠ 工人失联" if lost
                  else "· 工人退席" if grace else "")
         # #455：标题像素预算=行宽-右徽标实测宽-`#N ↩`前缀实测宽-间距
         # （前缀进预算而非画后补截——双行续接语义不被误加省略号）
@@ -1300,7 +1312,10 @@ class Hud:
                 tags=(f"i{n}", f"r{n}"))
         if len(lines) > 1:
             self._t(30, y + 16, lines[1], fill=col, tags=(f"i{n}", f"r{n}"))
-        if dlvd:
+        if state == "unknown":
+            self._t(self.W - SP3, y, right, fill=C_MUTED, font=FT_AUX,
+                    anchor="e", tags=(f"i{n}", f"r{n}"))
+        elif dlvd:
             self._t(self.W - SP3, y, "已交付·待终裁", fill=C_BLUE, font=FT_AUX,
                     anchor="e", tags=(f"i{n}", f"r{n}"))
         elif lost:
@@ -1378,7 +1393,9 @@ class Hud:
         其余死席=灰 ✖ 时长。#455：右侧状态/时长实测宽先扣进主行像素预算，续写
         时长向左收缩不压主行；aux 行同走 _fit。"""
         n = w["num"]
-        if w["alive"]:
+        if w.get("probe_unknown"):
+            kind = "unknown"
+        elif w["alive"]:
             kind = "alive"
         elif w.get("delivered"):
             kind = "delivered"
@@ -1398,7 +1415,9 @@ class Hud:
         self._pulse_dot(14, y, kind, tag)
         pref = "🔬" if w.get("review") else ""  # G 卡 2（#195）：T3 审查席与干活席区分
         right = ""                               # 右侧状态/时长（#455 先实测预扣）
-        if kind == "alive":
+        if kind == "unknown":
+            right = "? 活性未核实" + (" · 已交付" if w.get("delivered") else "")
+        elif kind == "alive":
             right = dur_txt(w["dur"]) if w.get("review") else self._dur_str(n)
         elif kind == "delivered":
             right = "已交付·待终裁"
@@ -1508,7 +1527,9 @@ class Hud:
         col = C_AMBER if lost else (C_MUTED if grace else C_TEXT)
         kinds = ("issue", "dir") if t["dir"] else ("issue",)
         edge = self.W - SP3 - 19 * len(kinds) - SP2     # 右锚区右缘
-        right = ("已交付·待终裁" if dlvd else "⚠工人失联" if lost
+        right = (("? 活性未核实" + (" · 已交付" if t.get("delivered") else ""))
+                 if state == "unknown" else
+                 "已交付·待终裁" if dlvd else "⚠工人失联" if lost
                  else "·退席" if grace else "")
         chip = "" if (right or not t["chip"]) else f"{t['chip']} · "
         r_txt = right or (chip + self._dur_str(n) if chip else "")
@@ -1529,9 +1550,9 @@ class Hud:
         h2 = 14 * (len(lines) - 1)
         self._hover_row(SP2, y - 10, self.W - SP2, y + 10 + h2, f"r{n}")
         self._tip_bind(f"r{n}", f"#{n} {t['title']}")
-        mark = {"delivered": "●", "lost": "⚠", "grace": "·", "alive": "●"}[state]
+        mark = {"delivered": "●", "lost": "⚠", "grace": "·", "alive": "●", "unknown": "?"}[state]
         mark_col = C_BLUE if dlvd else (C_AMBER if lost
-                                        else (C_MUTED if grace else C_TEXT))
+                                        else (C_MUTED if grace or state == "unknown" else C_TEXT))
         self._t(12, y, mark, fill=mark_col, tags=(f"r{n}",))   # 12：同 _row_ticket（#455 Z 门）
         self._t(30, y, lines[0], fill=col,
                 tags=(f"i{n}", f"r{n}"))
@@ -1725,6 +1746,8 @@ class Hud:
         # ◌待审=S-审查 总数（待审+审核中，#326 拆组后保持旧口径不变）
         tail = (f"🔔待决{cnt['decision']}  ◌待审{cnt['review'] + cnt['review_live']}  "
                 f"◦排队{cnt['queue']}  ⛔阻塞{cnt['blocked']}  ✓已合{cnt['merged']}  ")
+        if cnt.get("workers_unknown"):
+            tail += f"?活性未核实{cnt['workers_unknown']}  "
         # #455：右侧状态簇（tail◀心跳◀同步时刻）自右缘按实测宽起排——tail_x=簇左缘
         # 动态得出（旧 tail_x=W-300 定宽，tail 与 sync/hb 在中宽窗口叠印根除）；
         # 簇放不下（窄窗）退化为 tail 就地截断，永不让 text 相互越界
@@ -1761,7 +1784,8 @@ class Hud:
                             right_edge=cx + 16 + self._w(iid) + SP2 + 19 * len(kinds))
             cx += 22 + self._w(iid) + SP3
         if not alive:
-            self._t(cx, 40, EMPTY_TXT["workers"], fill=C_MUTED, font=FT_AUX)
+            message = ("工人活性未核实" if cnt.get("workers_unknown") else EMPTY_TXT["workers"])
+            self._t(cx, 40, message, fill=C_MUTED, font=FT_AUX)
         tail_iid = self._t(tail_x, 40, tail, fill=C_MUTED, font=FT_AUX)
         self._t(tail_x + self._w(tail_iid), 40, hb_chip, fill=hb_col, font=FT_AUX)
         self._t(self.W - SP3, 40, snap["sync_t"], fill=C_MUTED, font=FT_AUX, anchor="e")
@@ -1796,9 +1820,11 @@ class Hud:
     # ── 主循环 / 窗口 ───────────────────────────────────────────────────
     def _sync_str(self) -> str:
         snap = self._snap
+        unknown = snap["counts"].get("workers_unknown", 0)
+        suffix = f" · {unknown}席活性未核实" if unknown else ""
         if not snap["board_ok"]:
-            return f"— 同步失败 {snap['sync_t']}（保留旧数据）—"
-        return f"— 同步 {snap['sync_t']} —"
+            return f"— 同步失败 {snap['sync_t']}（保留旧数据）{suffix}—"
+        return f"— 同步 {snap['sync_t']}{suffix} —"
 
     def _want_w(self) -> int:
         if self.mode == "top":
@@ -1815,7 +1841,8 @@ class Hud:
             "ok": snap["board_ok"], "c": snap["counts"],
             "t": {g: [(t["num"], t["title"], t["state"], t["chip"], t["chip_short"],
                        t["tier"], t.get("worker_tip", ""), t["lost"],
-                       t["grace"], t.get("delivered", False),
+                       t["grace"], t.get("delivered", False), t.get("probe_unknown", False),
+                       t.get("badge", ""), t.get("badge_warn", False),
                        t["dir"], t["log"], t.get("dom", "tool"))
                       for t in snap["tickets"][g]]
                   for g in GROUPS},
@@ -1835,7 +1862,9 @@ class Hud:
                         ("state", "round", "ver", "alert", "sentinel_red", "desk_red")),
             # #287：用量投影进 hash——日切换态+采集时刻+今日摘要（账本重建即全量重绘；
             # 数据源为 snapshot 内存副本，hash 构造零盘 IO）
-            "u": (snap.get("usage", {}).get("ok"), snap.get("usage", {}).get("asOf"),
+            "u": (snap.get("usage", {}).get("ok"),
+                  snap.get("usage", {}).get("unsupported"),
+                  snap.get("usage", {}).get("notes"), snap.get("usage", {}).get("asOf"),
                   self.usage_day,
                   (snap.get("usage", {}).get(self.usage_day) or {}).get("total"),
                   (snap.get("usage", {}).get(self.usage_day) or {}).get("calls"),
@@ -2010,7 +2039,8 @@ class Hud:
         就地重施 geometry（overrideredirect 窗 remap 后位置确定性复位）。决策走
         纯函数 host_follow_action（幂等——单步异常下一周期自愈重试）。"""
         if not self.docked:
-            return   # 自由悬浮：不随主窗最小化隐藏（多项目双 HUD 常驻各自半屏）
+            self.root.after(2000, self._follow_host)
+            return   # 自由悬浮不隐藏，但保留重新停靠后的跟随循环
         act = host_follow_action(self.host_want_hide, self.host_hidden)
         try:
             if act == "withdraw":
