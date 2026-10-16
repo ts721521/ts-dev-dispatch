@@ -25,9 +25,9 @@ NOW = datetime(2026, 9, 14, tzinfo=timezone.utc)
 
 _REPO_SRC = str(ROOT / "src")
 sys.path.insert(0, _REPO_SRC)
-from mb_dispatch_core import identity as _repo_identity
-from mb_dispatch_core import provider_routing as _repo_routing
-from mb_dispatch_core import state as _repo_state
+from mb_dispatch_core import identity as _repo_identity  # noqa: E402  # Import after local source-tree path bootstrap.
+from mb_dispatch_core import provider_routing as _repo_routing  # noqa: E402  # Import after local source-tree path bootstrap.
+from mb_dispatch_core import state as _repo_state  # noqa: E402  # Import after local source-tree path bootstrap.
 
 sys.path.remove(_REPO_SRC)
 

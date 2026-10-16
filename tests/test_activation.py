@@ -12,7 +12,7 @@ from unittest.mock import patch
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
-from mb_dispatch_core import activation, identity
+from mb_dispatch_core import activation, identity  # noqa: E402  # Import after local source-tree path bootstrap.
 
 NOW = datetime(2026, 9, 14, 1, 0, tzinfo=timezone.utc)
 OBSERVED_AT = "2026-09-14T01:00:00Z"

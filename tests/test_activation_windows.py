@@ -10,7 +10,7 @@ from unittest.mock import patch
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
-from mb_dispatch_core import _activation_windows as windows
+from mb_dispatch_core import _activation_windows as windows  # noqa: E402  # Import after local source-tree path bootstrap.
 
 
 @unittest.skipUnless(os.name == "nt", "Windows adapter tests")

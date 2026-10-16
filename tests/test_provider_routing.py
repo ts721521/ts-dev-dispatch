@@ -11,8 +11,8 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
-from mb_dispatch_core import identity, state
-from mb_dispatch_core import provider_routing as routing
+from mb_dispatch_core import identity, state  # noqa: E402  # Import after local source-tree path bootstrap.
+from mb_dispatch_core import provider_routing as routing  # noqa: E402  # Import after local source-tree path bootstrap.
 
 NOW = datetime(2026, 9, 14, 0, 0, tzinfo=timezone.utc)
 
