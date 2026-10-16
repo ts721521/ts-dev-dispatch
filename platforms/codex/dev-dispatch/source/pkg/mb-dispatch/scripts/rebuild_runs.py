@@ -114,8 +114,13 @@ def cmd_rebuild(write: bool) -> int:
         try:
             current = json.loads(RUNS.read_text(encoding="utf-8"))
         except ValueError:
-            print("[WARN] 现有 runs.json 不可解析——按空账本处理（原文件保留为 .bak）")
-            RUNS.rename(RUNS.with_suffix(".json.bak"))
+            print("[REFUSE] runs.json JSON 不可解析；原账本及备份均未改动。"
+                  "请先另存唯一私有备份，人工修复并验证 JSON 后重试 dry-run；不要删除原账。")
+            return 2
+        if not isinstance(current, dict):
+            print("[REFUSE] runs.json 顶层必须为对象；原账本及备份均未改动。"
+                  "请先另存唯一私有备份，人工修复并验证 JSON 后重试 dry-run；不要删除原账。")
+            return 2
     merged = dict(current)
     for num, entry in rebuilt.items():
         if num in current:

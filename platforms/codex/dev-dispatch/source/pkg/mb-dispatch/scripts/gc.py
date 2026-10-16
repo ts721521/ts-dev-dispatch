@@ -4,10 +4,11 @@
 回收规则（保守多层护栏，任一不满足即跳过）：
  1. 只处理 mb-workers/ 下 `t<数字>-` 命名目录（_dispatch/env-baselines 等永不触碰）；
  2. 对应 issue 必须 closed 且带 S-已合 或 S-废单 标签；
- 3. runs.json 中该 issue 若有存活进程（正在返工/执行）→ 跳过；
+ 3. runs.json 必须证明目录归属；关联 worker/reviewer PID 必须均可核实为不活跃；
  4. 工作树分支相对 origin/main 必须无未合并提交（防丢工作）；
  5. 距 issue 关单须 ≥ --min-age-hours（默认 2h，冷静期）；
- 6. 删除前把 session.log 尾部+commit 摘要留档到 _dispatch/gc-log/<issue>.md。
+ 6. 必须 clean（含未跟踪文件），fetch/status/归属失败均保留；执行前与归档后重核同一 HEAD/记录；
+ 7. 删除前把 session.log 尾部+commit 摘要留档到 _dispatch/gc-log/<issue>.md（不是完整备份）。
 
 另：报告已合入 main 的远端分支（仅报告不自动删——删远端分支属删除性操作，须协调人确认）。
 
@@ -17,6 +18,7 @@
   python gc.py --self-test               # #193 B2：删除范围护栏断言（不触网不删除）
 """
 import base64
+import csv
 import json
 import os
 import re
@@ -29,6 +31,7 @@ import time
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 
@@ -63,11 +66,22 @@ def load_runs() -> dict:
 
 
 def pid_alive(pid: int | None) -> bool:
-    if not pid:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        raise ValueError("PID 未知——保留目录")
+    cp = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                        capture_output=True, text=True, timeout=15)
+    if cp.returncode != 0:
+        raise ValueError("PID 查询失败——保留目录")
+    output = cp.stdout.strip()
+    if output in ("INFO: No tasks are running which match the specified criteria.",
+                  "信息: 没有运行的任务匹配指定标准。", "信息: 没有运行的任务匹配指定标准。 "):
         return False
-    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"],
-                         capture_output=True, text=True).stdout
-    return str(pid) in out
+    rows = list(csv.reader(output.splitlines()))
+    if not rows or any(len(row) < 2 or not row[1].isdigit() for row in rows):
+        raise ValueError("PID 查询结果未知——保留目录")
+    if any(int(row[1]) == pid for row in rows):
+        return True
+    raise ValueError("PID 查询未返回指定进程的明确状态——保留目录")
 
 
 def dir_size_mb(path: Path) -> float:
@@ -80,61 +94,144 @@ def hours_since(iso: str) -> float:
         dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
         return (datetime.now(timezone.utc) - dt).total_seconds() / 3600
     except ValueError:
-        return 1e9  # 解析失败视为"很久以前"由上层判断——保守起见给大值
+        raise ValueError("关单时间不可核实——保留目录")
+
+
+def _plain_path(path: Path) -> Path:
+    """Reject redirecting ancestors before resolve; no adoption of legacy paths."""
+    absolute = path.absolute()
+    for part in [*reversed(absolute.parents), absolute]:
+        st = part.lstat()
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
+            raise ValueError("路径含链接或 reparse point——保留目录")
+    return absolute.resolve(strict=True)
+
+
+def _git(d: Path, *args: str) -> str:
+    cp = subprocess.run(["git", "-C", str(d), *args], capture_output=True,
+                        text=True, encoding="utf-8", timeout=60)
+    if cp.returncode != 0:
+        # Do not expose stderr: a remote URL may embed credentials.
+        raise ValueError("Git 核验失败——保留目录")
+    return cp.stdout.strip()
+
+
+def _origin_matches(origin: str) -> bool:
+    expected = urlsplit(API)
+    if re.match(r"^[^/@:]+@[^/:]+:", origin):
+        host, path = origin.split("@", 1)[1].split(":", 1)
+        return host.lower() == expected.hostname and path.rstrip("/").removesuffix(".git") == REPO
+    parsed = urlsplit(origin)
+    if parsed.scheme not in ("http", "https", "ssh") or parsed.query or parsed.fragment:
+        return False
+    if parsed.hostname != expected.hostname:
+        return False
+    if parsed.scheme in ("http", "https") and parsed.port != expected.port:
+        return False
+    return parsed.path.strip("/").removesuffix(".git") == REPO
+
+
+def _record_paths(entry: dict) -> list[Path]:
+    paths = []
+    for field in ("worktree", "cwd", "log"):
+        if field in entry:
+            value = entry[field]
+            if not isinstance(value, str) or not value:
+                raise ValueError("账本路径未知——保留目录")
+            raw = Path(value)
+            if not raw.is_absolute():
+                raise ValueError("账本路径不是绝对路径——保留目录")
+            paths.append(raw.parent if field == "log" else raw)
+    return paths
+
+
+def _local_snapshot(d: Path, num: str) -> dict:
+    root = _plain_path(WORKERS_ROOT)
+    candidate = _plain_path(d)
+    if candidate.parent != root or candidate == root:
+        raise ValueError("目录不在受管根直属范围——保留目录")
+    gitdir = _plain_path(candidate / ".git")
+    if not gitdir.is_dir() or gitdir.parent != candidate:
+        raise ValueError("不是本工具的独立 clone——保留目录")
+    if _plain_path(Path(_git(candidate, "rev-parse", "--show-toplevel"))) != candidate:
+        raise ValueError("Git 根不符——保留目录")
+    if not _origin_matches(_git(candidate, "config", "--get", "remote.origin.url")):
+        raise ValueError("来源仓身份不符——保留目录")
+    if _git(candidate, "symbolic-ref", "--short", "HEAD") != d.name:
+        raise ValueError("分支与目录不符——保留目录")
+    runs = load_runs()
+    if not isinstance(runs, dict) or not isinstance(runs.get(num), dict):
+        raise ValueError("缺少原运行归属——保留目录")
+    related = {}
+    for key, entry in runs.items():
+        if not isinstance(entry, dict):
+            if key == num or key.startswith(num + "-"):
+                raise ValueError("关联运行记录不完整——保留目录")
+            continue
+        is_related = key == num or key.startswith(num + "-") or entry.get("branch") == d.name
+        paths = _record_paths(entry) if is_related else []
+        # Include records under other keys when their explicit path points here.
+        if not is_related:
+            for field in ("worktree", "cwd", "log"):
+                value = entry.get(field)
+                if isinstance(value, str) and value:
+                    raw = Path(value).parent if field == "log" else Path(value)
+                    if raw.is_absolute() and raw.absolute() == candidate:
+                        is_related = True
+                        paths = _record_paths(entry)
+                        break
+        if not is_related:
+            continue
+        if entry.get("branch") != d.name or not paths or any(_plain_path(p) != candidate for p in paths):
+            raise ValueError("关联运行路径/分支归属不符——保留目录")
+        if pid_alive(entry.get("pid")):
+            raise ValueError("关联 worker/reviewer 进程存活——保留目录")
+        related[key] = entry
+    head = _git(candidate, "rev-parse", "HEAD")
+    if not re.fullmatch(r"[0-9a-fA-F]{40,64}", head):
+        raise ValueError("HEAD 不可核实——保留目录")
+    if _git(candidate, "status", "--porcelain", "--untracked-files=all"):
+        raise ValueError("存在未提交或未跟踪工作——保留目录")
+    st, gst = candidate.stat(), gitdir.stat()
+    return {"path": str(candidate), "head": head, "branch": d.name,
+            "identity": (st.st_dev, st.st_ino, gst.st_dev, gst.st_ino),
+            "records": json.dumps(related, sort_keys=True, ensure_ascii=False)}
+
+
+def _assess_candidate(d: Path, num: str, min_age_hours: float) -> dict:
+    before = _local_snapshot(d, num)
+    iss = gitea("GET", f"/repos/{REPO}/issues/{num}")
+    labels = [lb["name"] if isinstance(lb, dict) else lb for lb in iss.get("labels", [])]
+    if iss.get("state") != "closed" or not any(x in labels for x in ("S-已合", "S-废单")):
+        raise ValueError("issue 未关或未标已合/废单")
+    if hours_since(iss.get("closed_at") or iss.get("updated_at", "")) < min_age_hours:
+        raise ValueError("关单冷静期未满")
+    _git(d, "fetch", "-q", "origin", "main")
+    counts = _git(d, "rev-list", "--left-right", "--cherry-pick", "--count", "origin/main...HEAD").split()
+    if len(counts) != 2 or not all(c.isdigit() for c in counts) or counts[1] != "0":
+        raise ValueError("存在未合入 main 的提交或合入证据未知")
+    after = _local_snapshot(d, num)
+    if before != after:
+        raise ValueError("核验期间工作目录/运行记录已变化——保留目录")
+    return after
 
 
 def assess(min_age_hours: float) -> list[dict]:
-    runs = load_runs()
-    rows: list[dict] = []
+    rows = []
+    _plain_path(WORKERS_ROOT)
     for d in sorted(WORKERS_ROOT.iterdir()):
         m = DIR_RE.match(d.name)
         if not (m and d.is_dir()):
             continue
-        num = m.group(1)
-        entry = runs.get(num, {})
-        row = {"dir": d.name, "issue": num, "mb": round(dir_size_mb(d), 1),
+        row = {"dir": d.name, "issue": m.group(1), "mb": 0,
                "reclaim": False, "reason": ""}
         try:
-            iss = gitea("GET", f"/repos/{REPO}/issues/{num}")
-            labels = [lb["name"] if isinstance(lb, dict) else lb for lb in iss.get("labels", [])]
-            done = iss.get("state") == "closed" and any(x in labels for x in ("S-已合", "S-废单"))
-            if not done:
-                row["reason"] = f"issue 未关或未标已合/废单（{iss.get('state')}/{'/'.join(labels)}）"
-            elif pid_alive(entry.get("pid")):
-                row["reason"] = "进程存活（执行/返工中）"
-            else:
-                git = lambda *a: subprocess.run(  # noqa: E731
-                    ["git", "-C", str(d), *a], capture_output=True, text=True, encoding="utf-8")
-                git("fetch", "-q", "origin", "main")
-                # 补丁等价判定：rebase 合并后原 commit SHA 不在 main 但补丁已在，
-                # 必须用 --cherry-pick 排除 patch-equivalent，否则误判"未合提交"
-                ahead = git("rev-list", "--left-right", "--cherry-pick", "--count",
-                            "origin/main...HEAD")
-                if ahead.returncode != 0:
-                    # G2 修复：git 校验不可用（残尸/损坏目录）降级为仅报告——
-                    # 无法排除"带未合工作且 .git 损坏"的场景，自动删除风险不可控
-                    row["reason"] = "git 校验不可用（目录损坏/残尸）——仅报告，人工 --force 处置"
-                else:
-                    # 输出 "L\tR"：R = HEAD 有而 main 无的提交数（已排除补丁等价）
-                    cnt = ahead.stdout.strip().split("\t")[-1] if "\t" in ahead.stdout.strip() else "?"
-                    if cnt not in ("0", ""):
-                        # 补丁等价在 rebase 上下文变化时失效（patch-id 漂移）。
-                        # 回退判据：本地领先提交的 subject 全部已存在于 origin/main → 语义已合。
-                        subs = git("log", "--format=%s", "origin/main..HEAD").stdout.splitlines()
-                        main_subs = set(git("log", "--format=%s", "-500", "origin/main").stdout.splitlines())
-                        if subs and all(s.strip() in main_subs for s in subs if s.strip()):
-                            cnt = "SUBJECT-MATCH"  # G2：仅报告，不自动放行（重名假阳性）
-                    if cnt != "0":
-                        row["reason"] = f"有 {cnt} 个未合入 main 的提交"
-                    else:
-                        age = hours_since(iss.get("closed_at") or iss.get("updated_at", ""))
-                        if age < min_age_hours:
-                            row["reason"] = f"冷静期未满（关单 {age:.1f}h < {min_age_hours}h）"
-                        else:
-                            row["reclaim"] = True
-                            row["reason"] = "可回收"
-        except Exception as exc:  # noqa: BLE001 — 单目录异常不阻断整体
-            row["reason"] = f"评估异常: {exc}"
+            row["snapshot"] = _assess_candidate(d, m.group(1), min_age_hours)
+            row["mb"] = round(dir_size_mb(d), 1)
+            row["reclaim"] = True
+            row["reason"] = "可回收"
+        except Exception:  # noqa: BLE001 — fail closed; never leak remote/config values
+            row["reason"] = "归属/状态/合入证据不可确认——保留目录"
         rows.append(row)
     return rows
 
@@ -247,11 +344,16 @@ def main() -> int:
             if r["reclaim"]:
                 d = WORKERS_ROOT / r["dir"]
                 try:
+                    fresh = _assess_candidate(d, r["issue"], min_age)
+                    if fresh != r["snapshot"]:
+                        raise ValueError("评估后 HEAD/运行归属变化")
                     archive_before_delete(d, r["issue"])
+                    if _local_snapshot(d, r["issue"]) != fresh:
+                        raise ValueError("归档后工作目录/运行归属变化")
                     shutil.rmtree(d, onerror=_force_rm)
                     print(f"[RECLAIMED] {r['dir']} ({r['mb']} MB)")
-                except Exception as exc:  # noqa: BLE001 — 单目录失败不中断整轮
-                    print(f"[SKIP] {r['dir']}: 删除中断({exc})，下轮 housekeep 自愈")
+                except Exception:  # noqa: BLE001 — 单目录失败不中断整轮
+                    print(f"[SKIP] {r['dir']}: 核验或删除未完成，保留待检查")
         print("回收完成")
     else:
         print("（status 模式，未删除；执行: gc.py run）")
