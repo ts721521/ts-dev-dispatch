@@ -197,7 +197,7 @@ def main() -> int:
         if skip:
             skip = False
             continue
-        if a in ("--trigger", "--trigger-file"):
+        if a in ("--trigger", "--trigger-file", "--suffix"):
             skip = True
             continue
         if a.startswith("--"):

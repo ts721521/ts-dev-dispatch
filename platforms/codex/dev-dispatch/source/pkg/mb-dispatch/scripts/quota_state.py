@@ -479,9 +479,15 @@ def probe_pool(pool: str, api_key: str, base_url: str, timeout: int = 15) -> str
                 verdict = "depleted"
             elif pct is not None:
                 verdict = "ok"
+            else:
+                verdict = "balance_unknown"
         elif bal.get("kind") == "auth_failed":
             verdict = "auth_failed"   # quota/limit 侧鉴权失败优先于连通性 ok
-        # kind=no_plan（team2 实测：该账号无 coding plan）——连接性 ok 维持，note 入 last_probe
+        elif bal.get("kind") != "no_plan":
+            # Models 200 proves connectivity, not remaining quota. Unknown
+            # balance must not clear earlier depleted evidence or its schedule.
+            verdict = "balance_unknown"
+        # Explicit no_plan retains the existing connectivity-only policy.
     record_probe(key, verdict, code, extra)
     return verdict
 

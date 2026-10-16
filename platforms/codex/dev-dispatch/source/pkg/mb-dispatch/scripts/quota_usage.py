@@ -131,6 +131,8 @@ def _config_names() -> dict:
     """v2 config provider name 字段名册（只读 name，绝不触碰 apiKey；mtime 缓存；
     已知笔误值不入册——见 _CONFIG_NAME_TYPO）。"""
     global _CONFIG_NAMES_CACHE
+    if getattr(quota_state, "CODEX_BACKEND", False):
+        return {}
     path = Path(quota_state.V2_CONFIG_PATH)
     try:
         m = path.stat().st_mtime
@@ -240,6 +242,10 @@ def _empty_bucket() -> dict:
 def build_ledger(db_path: Path | None = None, workers: Path | None = None,
                  runs_path: Path | None = None) -> dict:
     """全量重建聚合账本（幂等：同输入同输出；~0.3s/2.4 万行，TTL 内不重跑）。"""
+    if getattr(quota_state, "CODEX_BACKEND", False):
+        return {"version": 1, "generatedAt": "", "coverage": {},
+                "roles": list(ROLE_ORDER), "notes": ["Codex usage is unsupported here; no ZCode data read"],
+                "days": {}, "unsupported": True}
     db_path = db_path or DB_PATH
     workers = workers or WORKERS
     runs_path = runs_path or (workers / "_dispatch" / "runs.json")
@@ -395,7 +401,8 @@ def _summarize(ledger: dict) -> dict:
     yest = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
     last7 = sorted(d for d in days if d >= time.strftime(
         "%Y-%m-%d", time.localtime(time.time() - 6 * 86400)) and d != "unknown")
-    return {"ok": bool(days), "asOf": ledger.get("generatedAt", ""),
+    return {"ok": bool(days), "unsupported": bool(ledger.get("unsupported")),
+            "asOf": ledger.get("generatedAt", ""),
             "coverage": ledger.get("coverage", {}), "notes": ledger.get("notes", []),
             "today": _view(ledger, [today]), "yesterday": _view(ledger, [yest]),
             "last7": _view(ledger, last7), "last7Days": last7}
@@ -405,6 +412,8 @@ def build_summary(force: bool = False, db_path: Path | None = None,
                   workers: Path | None = None, ledger_path: Path | None = None) -> dict:
     """TTL 入口（后台线程专用）：账本 mtime 5min 内且 db 未更新 → 复用现账本；
     否则重建并原子落盘（tmp+rename），返回 HUD 投影。"""
+    if getattr(quota_state, "CODEX_BACKEND", False):
+        return _summarize(build_ledger())
     ledger_path = ledger_path or LEDGER
     db_path = db_path or DB_PATH
     try:
@@ -432,6 +441,11 @@ def build_summary(force: bool = False, db_path: Path | None = None,
 
 # ── self-test（工单验收门1：样例解析/聚合正确/增量幂等 ≥3 锚点，全程桩不触真实账本）──
 def selftest() -> tuple[bool, list[str]]:
+    if getattr(quota_state, "CODEX_BACKEND", False):
+        summary = build_summary()
+        supported_boundary = summary.get("unsupported") is True and summary.get("ok") is False and _config_names() == {}
+        return supported_boundary, ["[PASS] Codex usage is explicitly unsupported; ZCode fixtures/config are not read"
+                                    if supported_boundary else "[FAIL] Codex usage isolation contract"]
     ok: list[tuple[str, bool]] = []
     import shutil
     import tempfile
@@ -587,6 +601,9 @@ if __name__ == "__main__":
         print("\n".join(_lines))
         print("QUOTA USAGE SELFTEST:", "PASS" if _ok else "FAIL")
         sys.exit(0 if _ok else 1)
+    if getattr(quota_state, "CODEX_BACKEND", False):
+        print(json.dumps(build_summary(), ensure_ascii=False, indent=1))
+        sys.exit(0)
     if "--print" in sys.argv:
         cached = json.loads(LEDGER.read_text(encoding="utf-8"))
         print(json.dumps(_summarize(cached), ensure_ascii=False, indent=1)[:3000])

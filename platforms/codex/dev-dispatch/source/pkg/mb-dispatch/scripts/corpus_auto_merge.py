@@ -1,177 +1,26 @@
 # -*- coding: utf-8 -*-
-"""corpus_auto_merge.py — corpus sync/* 分支自动并入 main（stdlib-only，工单 #436）。
+"""Safely merge corpus sync branches in a retained, tool-owned standalone clone.
 
-协调人授权（2026-09-04，issue #436）：「你提交给知识库的分支给合并了。以后都自动
-合并进去」——corpus 策略从「仅同步分支」（R-CORPUS-1）升级为「同步分支+自动并入
-main」。母项目仓与 corpus 主工作树全程只读：fetch 允许（不动工作树），合并一律经
-临时克隆，完事即删。
+The main corpus working tree is never reset, cleaned or checked out. Existing
+unowned directories, dirty clones, unfinished Git operations, active tool locks
+and unintegrated local HEADs are retained and refused. Only the new-clone seam
+creates Git-private ownership; it never backfills old clones. Successful clones
+are retained too: this module provides no recursive cleanup or stale-lock repair.
 
-用法（解释器 Python≥3.11，需 tomllib）::
-
-    python corpus_auto_merge.py run              # 全流程：fetch→列未合→合并→校验→PR
-    python corpus_auto_merge.py run --dry-run    # 只 fetch+列清单，不合并不推送
-    python corpus_auto_merge.py drive --clone <dir> [--remote <url>]
-                                        # 对既有临时克隆跑合并核心（不推送；供
-                                        # #436 积压批次与自检复用同一套协议核心）
-    python corpus_auto_merge.py --self-test      # 离线自检（本地 fixture，不触网）
-
-流程（run）：
-  1. 本地 corpus 克隆（CORPUS_CLONE，主工作树脏、禁清禁切）fetch --prune 刷新；
-  2. 列远端未合 main 的 sync/* 分支，按（日期,票号）升序；空则幂等退出；
-  3. 临时克隆（复用上次残留以续跑；成功后删除）逐支先过 #480⑭ 预检门（畸形
-     删除支拦截跳过）再 ``merge --no-ff``；
-  4. 冲突协议（与 #436 积压批次同源，corpus _meta/git-workflow.md §3 落地）：
-     - 知识文件（*.md/*.toml）同路径版本更替：一侧 blob 出现在另一侧该路径的
-       提交历史（``git log --find-object``）= 快照携带被演进取代 → 取演进侧整版
-       （t264 先例：t260 分支携带旧研报 vs t264 本支 REWORK-1 勘误版）；
-     - 真分叉（双向均非祖先态）→ hunk 级 keep-both 双保留（同块去重）；
-     - 非 *.md/*.toml 冲突 / 解析失败 → fail-closed：merge --abort、保留现场日志、
-       非零退出——绝不含半合并状态静默继续，出错分支原样留在远端待人审。
-  5. 索引校验：knowledge.toml（含 _meta 快照）tomllib 全解析 + 批次改动面
-     ``git diff --check``（残留冲突标记即红）；
-  6. 先试直推 main（#480⑮，保护未放行被拒即回落）→ 推送合并分支 → Gitea API
-     建 PR（base=main，main 有分支保护，先例=PR #1
-     sync/merged-20260901 代合 v1.13）→ API 合并（Do=merge，405 按 mergeable
-     分诊退避，同 api.py #174 口径）→ 删合并分支；
-  7. 每步一行落 `_dispatch/corpus-merge.log`（零凭据：token 形态串一律脱敏）。
-
-#445 六缺陷加固（2026-09-04 12:31-13:1x 三次实跑全谱，#436 评论在案）：
-  ① 临时克隆 core.longpaths 双路必设（新建随 ``clone -c`` 注入+仓级持久化；复用
-     路径幂等补设），且克隆落短路径 C:/MBStage/corpus-auto-merge（避 Temp 长前缀
-     撞 MAX_PATH）+git 超时 600s→120s 快败快报+稀疏检出排除各平台 heavy 档案
-     目录（decompiled/docs-portal/install/pmllib——main 树 228,508 文件全量落盘
-     ~5min 必超 120s；合并通路只需知识文本物化）+E3D 反编译 LFS 对象跳 smudge
-     （GIT_LFS_SKIP_SMUDGE——19,880 对象逐个拉取即 13:29 checkout 挂死元凶）；
-  ② git 身份（user.name/email）双路必设：run 经 ensure_clone、drive 经
-     _set_identity（13:06:20 实录「Committer identity unknown」即 drive 漏设）；
-  ③ ensure_clone fetch 后以临时克隆新鲜引用复算待合清单，剔除旧账假性待合
-     （13:06 实录「29 支假待合」=对 fetch 前旧 main 复算所致）；
-  ④⑤ 启动自愈 selfheal 先行：清残留 index.lock→merge --abort 回滚残留合并态
-     （abort 失败机械清 MERGE_HEAD/MERGE_MSG/MERGE_MODE）→reset --hard 清脏树
-     （13:29 残留 0 字节 index.lock 致 13:46-14:43 连环撞锁实录的解毒剂）；
-  ⑥ 内容级幂等：合并提交对 HEAD 零改动（``diff-tree -r --quiet`` 空判）即回退
-     不入账——分支内容已含 main 但 tip 非祖先（force-push/异路合流）不再被
-     ``--no-merged`` 永久误列成空 PR（t433 实录）；全跳过时不推送不建 PR。
-  清理链换 shutil.rmtree（#436 T3 发现 1：Windows PATH 解析 GNU rmdir 删不掉
-  非空树，「稳态删除」不成立）。log 终端出口与文件出口同口径脱敏（T3 发现 5）。
-
-#465 M-1 PR 超时对账+孤儿自清（2026-09-05 28 窗实证：corpus 仓 PR 建成/合并 POST
-  连续 3 轮 60s 客户端超时（00:49/01:17 两轮自动+调度席 90s 亲试两败，#460 观察项在
-  案），而服务端实际全部建成——PR #9/#10 两个 open 孤儿 PR 在案；merged-auto 产物
-  分支反被下一轮列成待合输入，队列 1→3→4 自增殖）：
-  ⑧ api() 捕超时（TimeoutError/URLError-timeout）→ ApiTimeout；写 API 窗口
-     60s→API_TIMEOUT_S(240s)（服务端 mergeable 计算实测 >60s/>90s 两档都炸过）；
-  ⑨ 建 PR 超时/失败 → 对账 GET open PRs 按 head 名找回已建成 PR 续合（响应丢失
-     型成功不再 fail-closed）；合并 POST 超时/405 → 每轮先 GET 读态：merged=成功
-     收口、mergeable=False=确定性失败即停；
-  ⑩ 开机对账 reconcile_merged_auto_prs：远端 open 的 merged-auto 孤儿 PR 逐支
-     续合+删头分支（老号先合保内容序）；全部未续合→FailClosed 防增殖暂停 fresh
-     合并；run 总预算 RUN_BUDGET_S(1080s，patrol 1200s 子进程窗内留裕量)；
-  ⑪ merged-auto-* 产物分支永不作合并输入（unmerged_sync_branches 过滤，
-     cmd_run 落痕剔除清单）——队列自增殖根除；
-  ⑫ merge 非冲突失败（01:14 实录 transient「local changes would be overwritten」，
-     下轮自愈即过）→ selfheal（含 clean -fd 清未跟踪残留）后原地重试一次，仍败才
-     fail-closed；selfheal 增 clean -fd（reset --hard 只清 tracked，未跟踪残留
-     同样触发 merge 拒绝）。
-
-#474 M-3 同 PR 合并超时熔断（2026-09-05 29 窗实证：PR #9 的 merge POST 服务端
-  真挂起——#465⑨ 读态对账防得了「响应丢失型成功」，防不了「响应也丢、merge 也没
-  成」：00:48→07:28 每轮 housekeep 重烧 240s×6 空转 6.5h+，housekeep 整体被顶到
-  rc=143、gc 超时（05:35 实录），corpus 同步全堵六小时+）：
-  ⑬ mergeStall 账本段（同 corpus-merge-state.json）：同 PR 合并 POST 超时连计
-     ≥MERGE_STALL_CAP(3) → 置 until 冷却 MERGE_STALL_COOLDOWN_H(1h)+ESCALATION
-     升级行一次；冷却窗内该 PR 直接 FailClosed 快败快报（不再每轮烧满 API 窗），
-     冷却满清账放行试探一轮（再挂起须重满 CAP）；合并成功（含对账收口/人工合并
-     后对账见 merged）即清账。
-
-#448 M-2 连续失败退避+升级（2026-09-04 27 窗实证：sync/20260904-t433 合并六缺陷
-  未修期间 housekeep 每 ~20min 重试一轮，13:42→18:45 连续 11 轮 rc=1 fail-closed，
-  每轮空烧临时克隆 fetch/checkout（18:49 实录单轮 checkout 撞满 120s 超时），
-  无退避无升级，直到 #445 修复人工跑通——根因修复属 #445，本项堵「修好之前每
-  轮空烧+无人知晓」的机制洞）：
-  ⑦ 退避账本 `_dispatch/corpus-merge-state.json`（consecFails/lastFailTs/lastOkTs）：
-     连续失败 ≥BACKOFF_AFTER(3) 进入冷却 BACKOFF_COOLDOWN_H(1h)——期间 run 在
-     「待合 >0」前提下跳过临时克隆重试（待合 0 支与 --dry-run 不受影响，照常
-     幂等退出），冷却满每轮试探一次，仍败则冷却重启；成功（含幂等退出）即清零。
-  达阈值轮打 ESCALATION 升级行（落 log+stdout，patrol [WARN] 同轮可见），
-  之后每轮 skip 行落痕 [BACKOFF]，历史里可查不可疑。账本缺失/损坏=无失败
-  记忆（fail-open 宁重试不误退避）；人工立即重试可删状态文件。
-
-#465 M-2 TOML 降级带定位（2026-09-05 28 窗实证：knowledge.toml 基线 strict
-  解析失败每轮降级落痕（20:08/00:07/00:48/01:16 四轮）全部零定位——「内容
-  修复归 corpus 治理」但治理方拿不到可行动位置。现 _toml_err 返回解析器错误
-  原文（含 line/column），降级行形如「基线不过 strict TOML（Illegal character
-  '\\n' (at line 166, column 59)）」；真仓基线病灶已由此钉到 166:59 裸换行。
-
-#480 三件·重计算前置本地（2026-09-05 协调人令：「把一些需要大量计算的工作前置
-  到本地，减轻 Git 服务器的压力」——同日 t473 事故全谱：sync/20260905-t473 提交
-  42d227761 树仅 2 文件（相对其父 afb6ec820 误删 228,508 文件）→ 自动并入产生
-  deletions 46,281,969 / changed_files 228,511 病态 PR → NAS Gitea 千万行 diff
-  计算即「merge POST 240s×N 挂死」表象（#474 M-3 熔断止血）→ 整机失联重启。
-  服务器从未坏——是被喂了病态 diff。三件让病态 diff 根本不出本地）：
-  ⑭ 畸形分支本地预检门 precheck_branch（合并每支 sync/* 前必过）：对
-     merge-base..origin/<branch> 先 ``diff --name-status``（纯树比对零 blob 读，
-     228k 级删除也秒级）数删除文件数，> max(50, merge-base 树文件数的 1%) →
-     fail-closed 跳过该支+落痕「预检拦截」+不入 merged-auto；文件数过关才跑
-     ``--numstat`` 数删除行（病态支文件级已拦，blob 级重计算永不发生），>100k
-     同拦。拦截是跳支不是停跑——其余支照常合并，病态支原样留远端待人审；
-  ⑮ 直推 main 优先通道 push_direct_main：本地合并完成后先试
-     ``git push origin HEAD:main``——成功即零 PR 零服务端 diff/mergeable 重算
-     （PR 通道服务端必算 mergeable，228k 树即挂死表象源头）；被拒（main 分支
-     保护未放行）落痕「被拒→回落」走原 push_and_merge_pr，行为与旧通道完全
-     一致。白名单=corpus main 保护规则放行（Gitea UI，协调人域）——放行即
-     自动直推，放行/被拒双态自检锚在卷；
-  ⑯ 镜像推送侧树完整性自检＝tools/corpus_push_preflight.py（执行席推 sync/*
-     前跑）：分支树文件数对 origin/main 同口径比值 >0.95 才许推（防再产 2 文件
-     树——t473 形态在源头拦）；全程 git 只读命令零工作树触碰，自带 --self-test。
-
-#538 M-2 直推被拒记忆时间盒（2026-09-06 33 窗实证：白名单未放行期间每个待合
-  轮先白挨一次必拒 push 再回落——06:07:41/10:11:24 两轮「直推 main 被拒（rc=1）
-  ——回落」落痕在卷；保护存在时直推每轮必失败，属通道设计的可预期空烧）：
-  保护签名被拒（stderr 含 hook declined/protected）落 directPushRejTs 记忆进
-  退避账本（同 ⑦ 账本文件）——DIRECT_PUSH_RETRY_H(6h) 内 run 直接走 PR 通道
-  （落痕「跳过直推」），超窗自动恢复试探一轮（白名单放行后无需人工清状态，
-  最多延迟 6h 生效直推）；直推成功即清记忆。非保护签名（fetch first 等 main
-  已前进瞬态）不记忆，下一轮照旧重试。账本缺失/损坏 fail-open=无记忆照试。
-
-#551 M-A 直推被拒记忆被账本收口覆写根治（2026-09-06 34 窗实证：M-2 合入后
-  16:47→22:46 六次「直推 main 被拒——回落」零「跳过直推」落痕，directPushRejTs
-  从未活过一轮）——根因：cmd_run 以 run 起点载入的 st 调 _state_finish 整体覆写
-  账本，而 run 中段 push_direct_main 已另行 load→写 directPushRejTs→save，收口
-  旧字典一存记忆键即被抹（锚24 离线回归）。修法：_state_finish 改以盘上最新账本
-  为基线 load-modify-save，consecFails/lastFailTs/lastOkTs 三键仍以本轮出口态为准。
-
-#551 M-B CATALOG.md 同目标条目去重（2026-09-06 34 窗 t546 实录：REWORK 轮重建
-  同名 sync 分支（历史不含已合 blob）→ 全量重并真分叉 keep-both → 同一条目新旧
-  两版并存——corpus main CATALOG :471 旧版@5ed5f7c（携带已被 REWORK-1 勘正的
-  失实表述）+ :473 新版@1641b9e；同病 t521×3/t531/t536 在卷，实测 25 行 4 目标
-  7 行冗余）——merge_all 实质合并收尾扫 CATALOG.md，同名链接目标保留末次出现
-  （末次=最新勘正版），移除行落痕+amend 入合并提交；无冗余零动作幂等（锚25
-  离线复演 t546 几何全链）。
-
-#596 M-2 直推连拒指数退避（2026-09-11 38 窗实证：白名单自 09-05 起长期未放行，
-  #538 M-2 的固定 6h 记忆窗到期即恢复试探、被拒、再记 6h——全史 23 次「直推 main
-  被拒」落痕（09-05 17:50→09-11 08:07），放行前每窗必白挨一次必拒 push+[WARN]
-  rc=1 噪音；本窗 08:07:05 试探再拒即该形态）——directPushRejCount 计连拒次数，
-  记忆窗取 DIRECT_PUSH_BACKOFF_H 第 min(count, len) 档（6h→24h→72h 封顶）；
-  旧账无 count 形（仅 ts）按首拒 6h 档兼容，直推成功清 ts+count，非保护瞬态拒
-  既不记忆也不计数（#538 既有口径零变化）；PR 通道始终可用，白名单放行后最多
-  一个退避窗内恢复直推（锚26 离线回归）。
-
-幂等：已合分支被 ``branch -r --no-merged`` 排除；fetch 后复算（③）二次排除；
-内容已含被空判（⑥）三次排除；三轮过滤后全空即不推不 PR 幂等退出。
-patrol.py v3.42 housekeep 末尾以子进程调本脚本 run，[CORPUS] 行落痕。
-
-凭据经 git credential helper（远程 URL 只嵌用户名不嵌 token），密码绝不打印/落盘。
+Normal knowledge conflict resolution, branch preflight, protected-main fallback,
+API reconciliation and backoff remain. Local fixture self-tests do not access
+real credentials or services. Historical destructive selfheal behavior is retired.
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import uuid
+import urllib.parse
 import base64
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -450,39 +299,128 @@ def index_check(clone: Path, range_ref: str = "origin/main..HEAD") -> list[str]:
 
 # ---------------------------------------------------------------- 启动自愈与克隆就绪
 def selfheal(clone: Path) -> list[str]:
-    """启动自愈（#445④⑤，13:29 残留 0 字节 index.lock+残留合并态两代实录解毒）：
-    清残锁→merge --abort 回滚残留合并态（失败机械清场）→reset --hard 清脏树→
-    clean -fd 清未跟踪残留（#465⑫：reset --hard 只清 tracked，未跟踪文件同样
-    触发「would be overwritten by merge」拒绝）。
+    """Legacy entry: inspect only. Never discard an existing clone's state."""
+    _validate_owned_clone(clone, None)
+    return []
 
-    临时克隆为本脚本私产（固定路径、单写者），残锁按陈旧垃圾直接清；返回实际
-    修复动作行（无残留=空表，reset --hard/clean 照跑但不入账）。"""
-    acts: list[str] = []
-    residue = False
-    lock = clone / ".git" / "index.lock"
-    if lock.exists():
-        lock.unlink(missing_ok=True)
-        acts.append("清残留 index.lock")
-        residue = True
-    if (clone / ".git" / "MERGE_HEAD").exists():
-        git(clone, "merge", "--abort", check=False)
-        if (clone / ".git" / "MERGE_HEAD").exists():  # abort 被现场绊住→机械清场
-            for st in ("MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"):
-                (clone / ".git" / st).unlink(missing_ok=True)
-            acts.append("merge --abort 失败，机械清除合并态文件")
+
+def _plain_directory(path: Path) -> Path:
+    for part in [*reversed(path.absolute().parents), path.absolute()]:
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise FailClosed("clone path contains a link/reparse point; retained")
+    return path.resolve()
+
+
+def _remote_identity(remote: str) -> str:
+    parsed = urllib.parse.urlsplit(remote)
+    if parsed.scheme in ("http", "https", "ssh"):
+        return urllib.parse.urlunsplit((parsed.scheme.lower(),
+                                       (parsed.hostname or "").lower() + (":" + str(parsed.port) if parsed.port else ""),
+                                       parsed.path.rstrip("/").removesuffix(".git"), "", ""))
+    return str(Path(remote).resolve())
+
+
+def _clone_identity(clone: Path) -> dict:
+    clone = _plain_directory(clone)
+    current = Path.cwd().resolve()
+    source = CORPUS_CLONE.resolve()
+    if clone == source or clone in source.parents or current == clone or clone in current.parents:
+        raise FailClosed("source/current checkout or its ancestor retained")
+    private = clone / ".git"
+    if not private.is_dir() or private.is_symlink():
+        raise FailClosed("only a standalone owned clone may be reused; retained")
+    _plain_directory(private)
+    common = Path(git(clone, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()).resolve()
+    top = Path(git(clone, "rev-parse", "--show-toplevel").stdout.strip()).resolve()
+    if common != private.resolve() or top != clone or common == (source / ".git").resolve():
+        raise FailClosed("clone Git membership mismatch; retained")
+    branch = git(clone, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
+    if branch != "merge-work":
+        raise FailClosed("unexpected clone branch; retained")
+    remote = git(clone, "remote", "get-url", "origin").stdout.strip()
+    return {"path": str(clone), "git_dir": str(common), "remote": _remote_identity(remote), "branch": branch}
+
+
+def _write_new_clone_owner(clone: Path, remote: str) -> None:
+    identity = _clone_identity(clone)
+    if identity["remote"] != _remote_identity(remote):
+        raise FailClosed("new clone remote mismatch; retained without readiness")
+    owner = {"version": 1, "token": uuid.uuid4().hex, **identity,
+             "created_head": git(clone, "rev-parse", "--verify", "HEAD").stdout.strip()}
+    target = clone / ".git" / "corpus-auto-merge-owner.json"
+    with target.open("x", encoding="utf-8") as handle:
+        json.dump(owner, handle, sort_keys=True)
+    if json.loads(target.read_text(encoding="utf-8")) != owner:
+        raise FailClosed("new clone ownership readback failed; retained")
+
+
+def _validate_owned_clone(clone: Path, remote: str | None) -> dict:
+    identity = _clone_identity(clone)
+    target = clone / ".git" / "corpus-auto-merge-owner.json"
+    _plain_directory(target)
+    if not target.is_file() or target.is_symlink():
+        raise FailClosed("existing clone has no ownership proof; retained")
+    try:
+        owner = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise FailClosed("clone ownership unreadable; retained") from exc
+    if (not isinstance(owner, dict) or owner.get("version") != 1
+            or not re.fullmatch(r"[a-f0-9]{32}", str(owner.get("token", "")))
+            or not re.fullmatch(r"[a-f0-9]{40}", str(owner.get("created_head", "")))
+            or any(owner.get(key) != value for key, value in identity.items())
+            or (remote is not None and identity["remote"] != _remote_identity(remote))):
+        raise FailClosed("clone ownership/remote mismatch; retained")
+    for marker in ("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply"):
+        if (clone / ".git" / marker).exists():
+            raise FailClosed("clone has an active/unfinished Git operation; retained")
+    if git(clone, "status", "--porcelain", "--untracked-files=all", "--ignored").stdout.strip():
+        raise FailClosed("clone contains dirty/untracked/ignored data; retained")
+    return owner
+
+
+@contextmanager
+def _owned_clone(clone: Path, remote: str | None):
+    # OS lock excludes this tool's concurrent writers, not arbitrary editors.
+    _validate_owned_clone(clone, remote)
+    lock_path = clone / ".git" / "corpus-auto-merge.run-lock"
+    _plain_directory(lock_path)
+    with lock_path.open("a+b") as lock:
+        lock.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            try:
+                if lock.read(1) == b"":
+                    lock.write(b"0")
+                    lock.flush()
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise FailClosed("clone is active or lock status unknown; retained") from exc
         else:
-            acts.append("merge --abort 回滚残留合并态")
-        residue = True
-    st_out = git(clone, "status", "--porcelain", check=False).stdout
-    if st_out.strip():
-        residue = True
-    if any(ln.startswith("??") for ln in st_out.splitlines()):
-        git(clone, "clean", "-fdq", check=False)
-        acts.append("clean -fd 清未跟踪残留")
-    git(clone, "reset", "--hard", check=False)
-    if residue:
-        acts.append("reset --hard 清工作树")
-    return acts
+            import fcntl
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise FailClosed("clone is active or lock status unknown; retained") from exc
+        # Lock lifetime ends on close, including exceptional exits; never unlink.
+        _validate_owned_clone(clone, remote)
+        yield
+
+
+def _refresh_owned_clone(clone: Path, remote: str | None) -> None:
+    owner = _validate_owned_clone(clone, remote)
+    before = git(clone, "rev-parse", "--verify", "HEAD").stdout.strip()
+    git(clone, "fetch", "--prune", "origin")
+    integrated = git(clone, "merge-base", "--is-ancestor", "HEAD", "origin/main", check=False)
+    if integrated.returncode != 0:
+        raise FailClosed("clone HEAD is not proven integrated into fresh origin/main; retained")
+    if _validate_owned_clone(clone, remote) != owner or git(clone, "rev-parse", "--verify", "HEAD").stdout.strip() != before:
+        raise FailClosed("clone changed during refresh; retained")
+    git(clone, "merge", "--ff-only", "origin/main")
 
 
 def _set_identity(clone: Path) -> None:
@@ -504,55 +442,31 @@ def _apply_sparse(clone: Path) -> None:
 
 
 def ensure_clone(remote: str, clone: Path | None = None) -> Path:
-    """临时克隆就绪（#445 重排）：⑤自愈先行→复用/新建→①longpaths+稀疏→②身份→③fetch。
-
-    新建随 ``clone -c core.longpaths=true`` 注入+仓级持久化，复用路径幂等补设
-    （longpaths 只在仓级 config，残留克隆若缺则 checkout 长路径必炸）；fetch 放
-    checkout 之前，调用方以 fetch 后的新鲜引用复算待合（#445③）。"""
-    if clone is None:
-        clone = TEMP_CLONE
-    if (clone / ".git").exists():
-        for a in selfheal(clone):  # ⑤：残锁/残留合并态/脏树，清完再干活
-            log(f"自愈 {a}")
-        git(clone, "remote", "set-url", "origin", remote)
-        git(clone, "config", "core.longpaths", "true")  # ①：复用路径幂等补设
-        _apply_sparse(clone)  # ①：幂等（存量满树复用时先裁剪再 checkout）
-        git(clone, "fetch", "--prune", "origin")  # ③：fetch 先于待合复算与 checkout
-    else:
-        if clone.exists():  # 半拉子残树（clone 中途崩）——强删（T3 发现1：rmdir 不可用）
-            _force_rmtree(clone)
-        clone.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["git", "-c", "core.longpaths=true", "clone", "--no-checkout",
-                        remote, str(clone)],
-                       capture_output=True, text=True, check=True, timeout=GIT_TIMEOUT * 3,
-                       env={**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"})
-        git(clone, "config", "core.longpaths", "true")  # ①：仓级持久化（checkout 长路径必需）
-        _apply_sparse(clone)  # ①：先定稀疏再 checkout（228k 全量落盘必超 120s）
-        git(clone, "fetch", "--prune", "origin")
-    _set_identity(clone)  # ②：merge commit 必需
-    git(clone, "checkout", "-f", "-B", "merge-work", "origin/main")
+    """Create ownership only for a genuinely new clone; preserve old directories."""
+    clone = clone or TEMP_CLONE
+    _plain_directory(clone)
+    if clone.exists():
+        with _owned_clone(clone, remote):
+            _refresh_owned_clone(clone, remote)
+        return clone
+    # Never remove a partial/newly colliding directory on any failure.
+    clone.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "-c", "core.longpaths=true", "clone", "--no-checkout",
+                    remote, str(clone)], capture_output=True, text=True, check=True,
+                   timeout=GIT_TIMEOUT * 3, env={**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"})
+    git(clone, "config", "core.longpaths", "true")
+    _apply_sparse(clone)
+    _set_identity(clone)
+    git(clone, "checkout", "-b", "merge-work", "origin/main")
+    _write_new_clone_owner(clone, remote)
+    with _owned_clone(clone, remote):
+        _refresh_owned_clone(clone, remote)
     return clone
 
 
-def _force_rmtree(path: Path) -> None:
-    """强删树：git 对象文件只读（-r--r--r--），Windows 直删 PermissionError——
-    onerror chmod 后重删（#436 T3 发现1 第二形态；ignore_errors 会静默留残）。"""
-    def _force(func, p, _exc):
-        try:
-            os.chmod(p, stat.S_IWRITE)
-            func(p)
-        except OSError:
-            pass
-    try:
-        shutil.rmtree(path, onexc=_force)  # Python≥3.12
-    except TypeError:
-        shutil.rmtree(path, onerror=_force)  # Python 3.11
-
-
-def _cleanup_temp() -> None:
-    """成功收尾删临时树（稳态删除；只读对象也删得净——见 _force_rmtree）。"""
-    if TEMP_CLONE.exists():
-        _force_rmtree(TEMP_CLONE)
+def _cleanup_temp() -> str:
+    """Successful or failed clones are retained; this tool performs no tree GC."""
+    return f"clone retained: {TEMP_CLONE}"
 
 
 # ---------------------------------------------------------------- 畸形分支本地预检门（#480⑭）
@@ -629,6 +543,37 @@ def dedup_catalog(clone: Path) -> list[str]:
             f"（同名链接目标保留末次版本）: {', '.join(Path(t).name for t in targets)}"]
 
 
+def _merge_baseline(clone: Path) -> str:
+    for marker in ("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply"):
+        target = clone / ".git" / marker
+        _plain_directory(target)
+        if target.exists():
+            raise FailClosed("merge start has an active/unfinished Git operation; retained")
+    if git(clone, "status", "--porcelain", "--untracked-files=all", "--ignored").stdout.strip():
+        raise FailClosed("merge start is not clean; retained")
+    return git(clone, "rev-parse", "--verify", "HEAD").stdout.strip()
+
+
+def _owned_merge_state(clone: Path, baseline: str, expected: str) -> bool:
+    """Only our just-started merge may be committed or aborted; never repair drift."""
+    if git(clone, "rev-parse", "--verify", "HEAD").stdout.strip() != baseline:
+        raise FailClosed("HEAD changed after merge start; retained without abort")
+    marker = clone / ".git" / "MERGE_HEAD"
+    _plain_directory(marker)
+    if not marker.exists():
+        return False
+    target = git(clone, "rev-parse", "--verify", "MERGE_HEAD").stdout.strip()
+    if target != expected:
+        raise FailClosed("MERGE_HEAD belongs to another operation; retained without abort")
+    return True
+
+
+def _abort_owned_merge(clone: Path, baseline: str, expected: str) -> None:
+    if not _owned_merge_state(clone, baseline, expected):
+        raise FailClosed("our MERGE_HEAD is missing; retained without abort")
+    git(clone, "merge", "--abort")
+
+
 def merge_all(clone: Path, branches: list[str]) -> tuple[list[str], int]:
     """逐支 merge --no-ff；返回（落痕行, 实质合并数）。
 
@@ -649,29 +594,31 @@ def merge_all(clone: Path, branches: list[str]) -> tuple[list[str], int]:
             blocked.append(b)
             done.append(f"{b} 预检拦截（{detail}）——fail-closed 跳过，不入 merged-auto")
             continue
+        baseline = _merge_baseline(clone)
+        expected = git(clone, "rev-parse", "--verify", f"origin/{b}^{{commit}}").stdout.strip()
         msg = (f"merge: {b}——corpus 自动并入（冲突按 keep-both/演进更替机械消解）")
-        proc = git(clone, "merge", "--no-ff", "--no-edit", "-m", msg, f"origin/{b}", check=False)
+        proc = git(clone, "merge", "--no-ff", "--no-commit", "-m", msg, expected, check=False)
         if proc.returncode != 0:
             conflicted = [ln for ln in git(clone, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() if ln]
             if not conflicted:
-                # #465⑫：非冲突失败=现场脏（28 窗 01:14 实录 transient「local changes
-                # would be overwritten」，同一克隆下轮自愈即过）——自愈后原地重试一次，
-                # 仍非冲突失败才 fail-closed（确定性错误多烧一次自愈可忽略）
-                for a in selfheal(clone):
-                    log(f"合并重试前自愈 {a}")
-                proc = git(clone, "merge", "--no-ff", "--no-edit", "-m", msg, f"origin/{b}", check=False)
-                if proc.returncode != 0:
-                    conflicted = [ln for ln in
-                                  git(clone, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() if ln]
-                    if not conflicted:
-                        raise FailClosed(f"{b}: 合并失败且非冲突（{_TOKEN_RE.sub('<redacted>', proc.stderr[:200])}）")
+                raise FailClosed(f"{b}: merge failed without a conflict; clone retained, no destructive retry")
         if proc.returncode == 0:
-            # ⑥内容级幂等：合并提交对 HEAD 零改动=分支内容已含（tip 非祖先的误列），
-            # 回退空合并不入账——绝不为旧账制造空 PR/空推送
-            if git(clone, "diff-tree", "-r", "--quiet", "HEAD^1", "HEAD", check=False).returncode == 0:
-                git(clone, "reset", "--hard", "HEAD^1")
-                done.append(f"{b} 内容已含 main（tip 非祖先误列）——空判幂等跳过")
+            owns_merge = _owned_merge_state(clone, baseline, expected)
+            if not owns_merge:
+                if _merge_baseline(clone) != baseline:
+                    raise FailClosed("already-up-to-date result changed baseline; retained")
+                done.append(f"{b} already up to date——no MERGE_HEAD, no abort")
                 continue
+            staged = git(clone, "diff", "--cached", "--quiet", check=False)
+            if staged.returncode not in (0, 1):
+                raise FailClosed(f"{b}: staged tree could not be verified; retained")
+            if staged.returncode == 0:
+                _abort_owned_merge(clone, baseline, expected)
+                done.append(f"{b} 内容已含 main——empty merge aborted without resetting HEAD")
+                continue
+            if not _owned_merge_state(clone, baseline, expected):
+                raise FailClosed("our merge disappeared before commit; retained")
+            git(clone, "commit", "--no-edit")
             done.append(f"{b} 合并 OK")
             n_merged += 1
             continue
@@ -681,9 +628,11 @@ def merge_all(clone: Path, branches: list[str]) -> tuple[list[str], int]:
                 done.append(f"{b} 消解 {decision}")
             if git(clone, "diff", "--name-only", "--diff-filter=U").stdout.strip():
                 raise FailClosed(f"{b}: 消解后仍有未合路径——fail-closed")
+            if not _owned_merge_state(clone, baseline, expected):
+                raise FailClosed("our merge disappeared before conflict commit; retained")
             git(clone, "commit", "--no-edit")
         except FailClosed:
-            git(clone, "merge", "--abort", check=False)  # 现场回滚：绝不留半合并状态
+            _abort_owned_merge(clone, baseline, expected)
             raise
         done.append(f"{b} 合并 OK（含 {len(conflicted)} 处消解）")
         n_merged += 1
@@ -1050,34 +999,36 @@ def cmd_run(dry_run: bool) -> int:
                 f"下轮试探；人工立即重试可删 {STATE_PATH.name}")
             return 0
         clone = ensure_clone(CORPUS_URL)
-        fresh_pool = unmerged_sync_branches(clone, keep_artifacts=True)  # ③：ensure_clone 已 fetch
-        fresh = [b for b in fresh_pool if not MERGE_ARTIFACT_RE.match(b)]
-        stale = [b for b in pending if b not in fresh]
-        if stale:
-            log(f"③复算剔除 {len(stale)} 支旧账（临时克隆 fetch 后已非待合）: {', '.join(stale)}")
-        if not fresh:
-            log("fetch 后复算待合 0 支——幂等退出")
-            _cleanup_temp()
+        with _owned_clone(clone, CORPUS_URL):
+            _refresh_owned_clone(clone, CORPUS_URL)
+            fresh_pool = unmerged_sync_branches(clone, keep_artifacts=True)  # ③：ensure_clone 已 fetch
+            fresh = [b for b in fresh_pool if not MERGE_ARTIFACT_RE.match(b)]
+            stale = [b for b in pending if b not in fresh]
+            if stale:
+                log(f"③复算剔除 {len(stale)} 支旧账（临时克隆 fetch 后已非待合）: {', '.join(stale)}")
+            if not fresh:
+                log("fetch 后复算待合 0 支——幂等退出")
+                log(_cleanup_temp())
+                _state_finish(st, ok=True)
+                return 0
+            lines, n_merged = merge_all(clone, fresh)
+            for ln in lines:
+                log(ln)
+            if n_merged == 0:
+                log("实质合并 0 支（其余内容已含 main，⑥空判幂等）——不推不 PR 幂等退出")
+                log(_cleanup_temp())
+                _state_finish(st, ok=True)
+                return 0
+            for ln in index_check(clone):
+                log(ln)
+            url = push_main_then_pr(clone, n_merged)  # #480⑮：直推优先，被拒回落 PR
+            log(f"RUN DONE {url}")
+            log(_cleanup_temp())
             _state_finish(st, ok=True)
             return 0
-        lines, n_merged = merge_all(clone, fresh)
-        for ln in lines:
-            log(ln)
-        if n_merged == 0:
-            log("实质合并 0 支（其余内容已含 main，⑥空判幂等）——不推不 PR 幂等退出")
-            _cleanup_temp()
-            _state_finish(st, ok=True)
-            return 0
-        for ln in index_check(clone):
-            log(ln)
-        url = push_main_then_pr(clone, n_merged)  # #480⑮：直推优先，被拒回落 PR
-        log(f"RUN DONE {url}")
-        _cleanup_temp()
-        _state_finish(st, ok=True)
-        return 0
     except FailClosed as exc:
-        # fail-closed：临时树保留现场（含已合进度，供下轮续跑与人工排查）；
-        # 下轮 ensure_clone 的 selfheal 先行清场——残锁/合并态不再连环撞（#445④⑤）
+        # Preserve the tree/HEAD for manual recovery. Future reuse refuses
+        # unfinished, dirty or unintegrated state; it never resets the evidence.
         log(f"FAIL-CLOSED {exc}")
         _state_finish(st, ok=False)
         return 1
@@ -1096,21 +1047,18 @@ def cmd_run(dry_run: bool) -> int:
 def cmd_drive(clone: Path, remote: str | None) -> int:
     """对既有克隆跑合并核心（#436 积压批次；self-test 复用）。"""
     try:
-        for a in selfheal(clone):  # ⑤：drive 同病（13:06 实录撞残场）
-            log(f"drive 自愈 {a}")
-        if remote:
-            git(clone, "remote", "set-url", "origin", remote)
-            git(clone, "fetch", "--prune", "origin")
-        _set_identity(clone)  # ②：drive 路径身份（13:06:20 实录 identity unknown）
-        pending = unmerged_sync_branches(clone)
-        log(f"drive: 待合 {len(pending)} 支")
-        lines, n_merged = merge_all(clone, pending)
-        for ln in lines:
-            log(ln)
-        for ln in index_check(clone):
-            log(ln)
-        tip = git(clone, "rev-parse", "HEAD").stdout.strip()
-        log(f"DRIVE DONE 实质 {n_merged} 支 tip={tip}")
+        with _owned_clone(clone, remote):
+            _refresh_owned_clone(clone, remote)
+            _set_identity(clone)  # ②：drive 路径身份（13:06:20 实录 identity unknown）
+            pending = unmerged_sync_branches(clone)
+            log(f"drive: 待合 {len(pending)} 支")
+            lines, n_merged = merge_all(clone, pending)
+            for ln in lines:
+                log(ln)
+            for ln in index_check(clone):
+                log(ln)
+            tip = git(clone, "rev-parse", "HEAD").stdout.strip()
+            log(f"DRIVE DONE 实质 {n_merged} 支 tip={tip}")
     except FailClosed as exc:
         log(f"FAIL-CLOSED {exc}")
         return 1
@@ -1184,20 +1132,10 @@ def _fixture(tmp: Path) -> Path:
 
 
 def cmd_self_test() -> int:
-    """离线自检二十四锚：⓪排序 ①已合跳过 ②keep-both ②b演进更替 ③失败停住
-    （#445 六缺陷每缺陷一锚）④⑤残锁/合并态自愈 ①②longpaths+身份双路
-    ③fetch 后复算消假待合 ⑥内容已含空判幂等 ⑧只读对象稳态删除
-    ⑨#448 M-2 连败退避+达阈升级+成功清零+账本读回
-    ⑩#465 产物分支不入待合 ⑪建 PR 超时对账找回 ⑫合并超时读态重试
-    ⑬瞬时脏树自愈重试（未跟踪+已跟踪两形态）
-    ⑭#465 M-2 TOML 降级行携带解析器行/列定位（#471 rebase 两侧合并，
-    原 M-2 单侧锚10 顺延⑭避免与 M-1 ⑩撞号）
-    ⑮⑯#474 M-3 同 PR 合并 POST 超时熔断（满 CAP 落账+冷却窗快败+冷却满放行）
-    17-20 #480⑭ 预检门（畸形拦截/正常放行/阈值边界/删除行数拦截）
-    21-22 #480⑮ 直推 main 通道（放行直推零 API/被拒回落 PR fallback）；
-    23 #538 直推被拒记忆时间盒（窗内跳过/超窗试探再落记忆/瞬态拒不记忆）；
-    24 #551 M-A 收口 load-modify-save（不覆写 run 中段写入的 directPushRejTs）；
-    25 #551 M-B CATALOG 同目标条目去重（REWORK 重建同名支重并 keep-both 后保留末次）。"""
+    """Local Git fixtures cover normal knowledge merges, retention, preflight,
+    idempotence and API/backoff handling. API calls and credentials are fake;
+    dirty/active state and retained clone bytes must never be auto-discarded.
+    """
     ok = 0
     with tempfile.TemporaryDirectory(prefix="corpus-am-test-") as td:
         tmp = Path(td)
@@ -1262,20 +1200,30 @@ def cmd_self_test() -> int:
             subprocess.run(["git", "clone", "-q", "--no-local", str(origin), str(cl2)],
                            capture_output=True, text=True, check=True, timeout=120)
 
-            # 锚4（#445④⑤ 残锁自愈）：伪造残锁+残留合并态+脏树 → selfheal 清场，
-            # 后续 git 操作不再撞锁（13:29 残锁→13:46 起连环撞实录的解毒剂）
+            git(cl2, "config", "core.longpaths", "true")
+            _set_identity(cl2)
+            git(cl2, "checkout", "-b", "merge-work", "origin/main")
+            _write_new_clone_owner(cl2, str(origin))  # this self-test just created cl2
+
+            # Retention regression: legacy selfheal must not destroy dirty/active state.
             (cl2 / "tools" / "code.py").write_text("VALUE = 999\n", encoding="utf-8")
             (cl2 / ".git" / "index.lock").write_bytes(b"")
             (cl2 / ".git" / "MERGE_HEAD").write_text(
                 git(cl2, "rev-parse", "HEAD").stdout.strip(), encoding="utf-8")
-            acts = selfheal(cl2)
-            assert any("index.lock" in a for a in acts), f"残锁未清: {acts}"
-            assert any(("abort" in a or "合并态" in a) for a in acts), f"合并态未回滚: {acts}"
-            assert not (cl2 / ".git" / "index.lock").exists(), "index.lock 残留"
-            assert not (cl2 / ".git" / "MERGE_HEAD").exists(), "MERGE_HEAD 残留"
-            assert not git(cl2, "status", "--porcelain").stdout.strip(), "脏树未清"
+            try:
+                selfheal(cl2)
+                raise AssertionError("dirty/unfinished clone was not retained")
+            except FailClosed:
+                pass
+            assert (cl2 / ".git" / "index.lock").exists(), "existing lock deleted"
+            assert (cl2 / ".git" / "MERGE_HEAD").exists(), "merge marker deleted"
+            assert "999" in (cl2 / "tools/code.py").read_text(), "dirty content discarded"
+            # Explicitly reset this isolated fixture for later independent cases.
+            (cl2 / ".git" / "index.lock").unlink()
+            (cl2 / ".git" / "MERGE_HEAD").unlink()
+            git(cl2, "restore", "--", "tools/code.py")
             ok += 1
-            print(f"self-test 锚4 残锁/合并态/脏树自愈 PASS: {acts}")
+            print("self-test 锚4 dirty/active state retained PASS")
 
             # 锚5（#445①② longpaths 路径桩+身份双路）：裸克隆经 ensure_clone 后
             # 仓级必设（复用路径幂等补设；全新路径随 clone -c 注入）
@@ -1325,8 +1273,7 @@ def cmd_self_test() -> int:
             ok += 1
             print(f"self-test 锚7 内容已含误列幂等 PASS: {lines}")
 
-            # 锚8（#436 T3 发现1 第二形态×#445 稳态删除）：git 只读对象文件（-r--r--r--）
-            # 也删得净——实跑实录 21 个 .git/objects 只读残留致 ignore_errors 静默失败
+            # Retention regression: even a successful exit keeps read-only objects.
             fake = tmp / "temp-clone-stub"
             (fake / ".git" / "objects" / "ab").mkdir(parents=True)
             ro = fake / ".git" / "objects" / "ab" / "cdef"
@@ -1338,9 +1285,9 @@ def cmd_self_test() -> int:
                 _cleanup_temp()
             finally:
                 TEMP_CLONE = real_temp
-            assert not fake.exists(), "只读对象残留——稳态删除失败"
+            assert fake.exists() and ro.read_bytes() == b"x", "retained clone was deleted"
             ok += 1
-            print("self-test 锚8 只读对象稳态删除 PASS")
+            print("self-test 锚8 retained clone and read-only object preserved PASS")
 
             # 锚9（#448 M-2）：连败退避+达阈升级+成功清零+账本读回（真账本/真日志隔离到 fixture）
             real_state, real_log, real_ddir = STATE_PATH, LOG_PATH, DISPATCH_DIR
@@ -1479,15 +1426,29 @@ def cmd_self_test() -> int:
                 og("commit", "-q", "-m", "t108")
                 ensure_clone(str(origin), cl2)
                 (cl2 / "tools" / "t107.md").write_text("untracked residue\n", encoding="utf-8")
+                try:
+                    with _owned_clone(cl2, str(origin)):
+                        raise AssertionError("untracked data admitted")
+                except FailClosed:
+                    pass
+                assert (cl2 / "tools/t107.md").read_text() == "untracked residue\n"
+                (cl2 / "tools/t107.md").unlink()  # only this known fixture file
                 lines13, n13 = merge_all(cl2, ["sync/20260905-t107"])
                 assert n13 == 1 and any("合并 OK" in s for s in lines13), f"锚13a 未自愈重试: {lines13}"
                 assert (cl2 / "tools" / "t107.md").read_text(encoding="utf-8") == "# t107\n", "13a 内容异常"
                 (cl2 / "tools" / "code.py").write_text("VALUE = dirty\n", encoding="utf-8")
+                try:
+                    with _owned_clone(cl2, str(origin)):
+                        raise AssertionError("dirty data admitted")
+                except FailClosed:
+                    pass
+                assert "dirty" in (cl2 / "tools/code.py").read_text()
+                git(cl2, "restore", "--", "tools/code.py")
                 lines13, n13 = merge_all(cl2, ["sync/20260905-t108"])
                 assert n13 == 1 and any("合并 OK" in s for s in lines13), f"锚13b 未自愈重试: {lines13}"
                 assert "VALUE = 108" in (cl2 / "tools" / "code.py").read_text(encoding="utf-8"), "13b 内容异常"
                 ok += 1
-                print("self-test 锚13 瞬时脏树自愈重试 PASS")
+                print("self-test 锚13 dirty/untracked data refused before explicit fixture repair PASS")
 
                 # 锚14（#465 M-2，#471 rebase 自单侧锚10 顺延）：基线 strict TOML 失败
                 # →降级说明行携带解析器行/列定位
@@ -1630,6 +1591,11 @@ def cmd_self_test() -> int:
                 cl5 = tmp / "cl5"
                 subprocess.run(["git", "clone", "-q", "--no-local", str(origin3), str(cl5)],
                                capture_output=True, text=True, check=True, timeout=120)
+
+                git(cl5, "config", "core.longpaths", "true")
+                _set_identity(cl5)
+                git(cl5, "checkout", "-b", "merge-work", "origin/main")
+                _write_new_clone_owner(cl5, str(origin3))  # freshly created fixture
 
                 # 锚17：畸形拦截——删 100/121 文件（阈 50）→ 跳支不入账，HEAD 树零动
                 ensure_clone(str(origin3), cl5)
