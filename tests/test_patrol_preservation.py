@@ -178,17 +178,23 @@ class PatrolLabelTests(unittest.TestCase):
         return writes
 
     def test_paginated_target_preserves_current_nonstate_ids_without_catalog_membership(self):
-        first = [{"name": f"label-{i}", "id": i + 10} for i in range(100)]
-        self.assertEqual(self.run_labels([first, [{"name": "S-审查", "id": 2}]]),
-                         [{"labels": [501, 2]}])
+        for count in (100, 50):
+            first = [{"name": f"label-{i}", "id": i + 10} for i in range(count)]
+            with self.subTest(server_page_size=count):
+                self.assertEqual(self.run_labels([first, [{"name": "S-审查", "id": 2}], []]),
+                                 [{"labels": [501, 2]}])
 
     def test_missing_target_failed_page_or_unknown_label_shape_never_puts(self):
         first = [{"name": f"label-{i}", "id": i + 10} for i in range(100)]
         for pages, current in [([[]], None), ([first, OSError("fake outage")], None),
+                               ([first[:50], OSError("fake capped-page outage")], None),
+                               ([[{"name": "S-审查", "id": 2}], OSError("fake last-page outage")], None),
+                               ([first[:50], {"unknown": "shape"}], None),
+                               ([first[:50], first[:50]], None),
                                ([[{"name": "S-审查", "id": 2}]], [{"name": "user"}]),
                                ([[{"name": "S-审查", "id": True}]], None),
                                ([[{"name": "S-审查", "id": 2}]], ["user"]),
-                               ([[{"name": "S-审查", "id": 2}, {"name": "S-审查", "id": 3}]], None)]:
+                               ([[{"name": "S-审查", "id": 2}, {"name": "S-审查", "id": 3}], []], None)]:
             with self.subTest(pages=pages, current=current):
                 self.assertEqual(self.run_labels(pages, current), [])
 

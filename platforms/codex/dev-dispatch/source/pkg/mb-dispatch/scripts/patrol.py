@@ -2369,7 +2369,7 @@ def set_state_label(num: str, label_name: str) -> None:
             seen.add(label["id"])
             if label["name"] == label_name:
                 targets.append(label["id"])
-        if len(labels) < 100:
+        if not labels:  # Only an empty page proves completion; servers may cap page size.
             break
         page += 1
     if len(targets) != 1:
