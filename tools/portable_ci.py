@@ -49,6 +49,7 @@ PORTABLE_TEST_MODULES = (
     "test_packaging",
     "test_portable_ci",
     "test_source_identity",
+    "test_ts_public_identity",
     "test_zcode_lean_install",
     "test_zcode_skill_runtime",
 )
