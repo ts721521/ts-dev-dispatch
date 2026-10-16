@@ -209,6 +209,44 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 with self.assertRaises(self.runtime.ConfigError):
                     self.runtime.load_config()
 
+    def test_run_update_rejects_invalid_ledger_without_changing_original_or_backup(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            ledger = root / "runs.json"
+            backup = root / "runs.json.bak"
+            backup.write_bytes(b"existing-backup")
+            for content in (b"{broken", b"[]", b"null", b'"text"', b"\xff"):
+                with self.subTest(content=content):
+                    ledger.write_bytes(content)
+                    before = {p.name: p.read_bytes() for p in root.iterdir()}
+                    with self.assertRaisesRegex(RuntimeError, "ledger"):
+                        self.runtime.update_run(ledger, "42", {"status": "failed"})
+                    self.assertEqual(
+                        {p.name: p.read_bytes() for p in root.iterdir()}, before
+                    )
+
+    def test_run_update_rejects_read_error_without_treating_it_as_missing(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            ledger = root / "runs.json"
+            original = b'{"old":{"pid":17}}'
+            ledger.write_bytes(original)
+            with mock.patch.object(Path, "read_text", side_effect=PermissionError("synthetic")):
+                with self.assertRaisesRegex(RuntimeError, "ledger"):
+                    self.runtime.update_run(ledger, "42", {"status": "failed"})
+            self.assertEqual(ledger.read_bytes(), original)
+            self.assertEqual([p.name for p in root.iterdir()], ["runs.json"])
+
+    def test_run_update_creates_missing_ledger_and_preserves_other_valid_records(self):
+        with tempfile.TemporaryDirectory() as raw:
+            ledger = Path(raw) / "new-parent/runs.json"
+            self.runtime.update_run(ledger, "42", {"pid": 42, "status": "running"})
+            self.runtime.update_run(ledger, "43", {"pid": 43})
+            self.runtime.update_run(ledger, "42", {"status": "completed"})
+            self.assertEqual(json.loads(ledger.read_text(encoding="utf-8")), {
+                "42": {"pid": 42, "status": "completed"}, "43": {"pid": 43}
+            })
+
     def test_command_uses_stdin_safe_sandbox_and_openai_provider(self):
         command = self.runtime.build_command("gpt-6-sol", "high")
         self.assertEqual(Path(command[0]).name, "codex.exe" if os.name == "nt" else "codex")

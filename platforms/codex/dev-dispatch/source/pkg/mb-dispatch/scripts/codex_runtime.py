@@ -251,9 +251,13 @@ def build_command(model: str, reasoning: str, resume: str | None = None) -> list
 def _read_runs(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Cannot read runs ledger; original retained: {path}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Runs ledger must be an object; original retained: {path}")
+    return data
 
 
 def _wait_for_parent_run_entry(path: Path, key: str, timeout: float = 10.0) -> None:
@@ -268,8 +272,8 @@ def _wait_for_parent_run_entry(path: Path, key: str, timeout: float = 10.0) -> N
 
 
 def update_run(path: Path, key: str, updates: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     data = _read_runs(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     current = data.get(key)
     data[key] = {**(current if isinstance(current, dict) else {}), **updates}
     temp_name = ""
