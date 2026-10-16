@@ -440,6 +440,82 @@ class CorpusPreservationTests(unittest.TestCase):
         self.assertNotIn(("merge", "--abort"), trace)
         self.assertTrue(any("no MERGE_HEAD" in line for line in lines))
 
+    def test_conflict_resolution_checks_ownership_before_every_write(self):
+        baseline = "b" * 40
+        expected = "e" * 40
+        marker = self.clone / ".git/MERGE_HEAD"
+        for scenario in (
+            "foreign",
+            "head-drift",
+            "missing",
+            "unknown",
+            "changes-between",
+            "owned",
+        ):
+            trace = []
+            resolved = []
+            marker.write_text(expected + "\n")
+            self.env["_merge_baseline"] = lambda clone: baseline
+            self.env["precheck_branch"] = lambda *args: (True, "synthetic")
+
+            def fake_git(clone, *args, **kwargs):
+                trace.append(args)
+                if args[:2] == ("merge-base", "--is-ancestor"):
+                    return types.SimpleNamespace(returncode=1, stdout="")
+                if args == ("rev-parse", "--verify", "HEAD"):
+                    return types.SimpleNamespace(
+                        stdout="f" * 40 if scenario == "head-drift" else baseline
+                    )
+                if args == ("rev-parse", "--verify", "origin/sync/synthetic^{commit}"):
+                    return types.SimpleNamespace(stdout=expected)
+                if args[:1] == ("merge",) and "--no-commit" in args:
+                    if scenario == "missing":
+                        marker.unlink()
+                    return types.SimpleNamespace(
+                        returncode=1, stdout="", stderr="synthetic conflict"
+                    )
+                if args == ("diff", "--name-only", "--diff-filter=U"):
+                    return types.SimpleNamespace(
+                        stdout="" if len(resolved) == 2 else "a.md\nb.md\n"
+                    )
+                if args == ("rev-parse", "--verify", "MERGE_HEAD"):
+                    if scenario == "unknown":
+                        raise RuntimeError("synthetic marker query failure")
+                    foreign = scenario == "foreign" or (
+                        scenario == "changes-between" and bool(resolved)
+                    )
+                    return types.SimpleNamespace(
+                        stdout="a" * 40 if foreign else expected
+                    )
+                if args == ("commit", "--no-edit"):
+                    return types.SimpleNamespace(returncode=0, stdout="")
+                if args == ("merge", "--abort"):
+                    self.fail("uncertain/foreign conflict must never be aborted")
+                self.fail("unexpected synthetic Git call: " + repr(args))
+
+            self.env["git"] = fake_git
+            self.env["resolve_conflict"] = lambda clone, path, branch: (
+                resolved.append(path) or "synthetic resolution"
+            )
+            self.env["index_check"] = lambda *args: []
+            self.env["dedup_catalog"] = lambda *args: []
+            with self.subTest(scenario=scenario):
+                if scenario == "owned":
+                    _, count = self.env["merge_all"](self.clone, ["sync/synthetic"])
+                    self.assertEqual(count, 1)
+                    self.assertEqual(resolved, ["a.md", "b.md"])
+                    self.assertIn(("commit", "--no-edit"), trace)
+                else:
+                    with self.assertRaises((self.env["FailClosed"], RuntimeError)):
+                        self.env["merge_all"](self.clone, ["sync/synthetic"])
+                    self.assertEqual(
+                        resolved, ["a.md"] if scenario == "changes-between" else []
+                    )
+                    self.assertNotIn(("commit", "--no-edit"), trace)
+                    self.assertNotIn(("merge", "--abort"), trace)
+            if marker.exists():
+                marker.unlink()
+
     def test_normal_knowledge_merge_commits_and_empty_merge_preserves_head(self):
         self.g(self.source, "checkout", "-qb", "sync/new")
         (self.source / "report.md").write_bytes(b"report\n")

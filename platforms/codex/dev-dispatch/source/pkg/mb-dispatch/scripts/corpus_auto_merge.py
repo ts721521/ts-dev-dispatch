@@ -622,8 +622,12 @@ def merge_all(clone: Path, branches: list[str]) -> tuple[list[str], int]:
             done.append(f"{b} 合并 OK")
             n_merged += 1
             continue
+        if not _owned_merge_state(clone, baseline, expected):
+            raise FailClosed("our conflict merge is missing; retained without resolution")
         try:
             for p in conflicted:
+                if not _owned_merge_state(clone, baseline, expected):
+                    raise FailClosed("our merge disappeared before resolution; retained")
                 decision = resolve_conflict(clone, p, b)
                 done.append(f"{b} 消解 {decision}")
             if git(clone, "diff", "--name-only", "--diff-filter=U").stdout.strip():
