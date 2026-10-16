@@ -1,0 +1,4 @@
+# This tool has a necessary local-source path import and byte-exact historical
+# evidence bindings. Preserve those tool bytes; scope the exception to E402 here.
+[lint.extend-per-file-ignores]
+"tools/rehearse_zcode_migration.py" = ["E402"]

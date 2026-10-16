@@ -16,7 +16,7 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).parent))
-import validate_zcode_migration_proposal as proposal  # noqa: E402  # Import after local source-tree path bootstrap.
+import validate_zcode_migration_proposal as proposal
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STATE_DB_FIXTURE = REPO_ROOT / "tests/fixtures/rehearsal-non-secret-state.sqlite"
