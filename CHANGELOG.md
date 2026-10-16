@@ -1,5 +1,12 @@
 # Changelog
 
+## Codex dev-dispatch 0.1.0-dev.16 — 2026-10-16
+
+- Preserve existing corpus clones: no destructive selfheal or recursive cleanup. Only a new standalone clone gains ownership; reuse requires matching identity, an exclusive tool lock, clean state and a HEAD integrated into freshly fetched main. Empty merges can abort only this run's verified merge. Successful clones are retained too.
+- Preserve depletion and recovery scheduling when required quota evidence is unknown. Codex usage explicitly reports unsupported before ZCode configuration/database access; HUD displays N/A rather than zero usage. Keep ZCode data collection in its own source.
+- Parse documented meta-review suffix arguments correctly; represent unknown process probes visibly rather than as lost or live workers. Require explicit bounded pagination completion, handle an empty usage-log directory and retain the host-follow timer while undocked.
+- Add isolated regression modules to portable CI; preserve historical published dev.10 and installed consumers. Central tracking: #74–#81. No real sessions, providers, cleanup, product merge or GUI acceptance executed by this change.
+
 ## Codex dev-dispatch 0.1.0-dev.15 — 2026-10-16
 
 - Refuse recovery ledger writes after an unknown/missing ledger or target record; retain valid originals and require a successful backup before replacement. Valid first creation remains supported. No cross-writer transaction guarantee.
