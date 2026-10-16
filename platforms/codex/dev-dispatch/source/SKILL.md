@@ -1,12 +1,12 @@
 ---
-name: dev-dispatch
+name: ts-dev-dispatch
 description: 在 Codex 中为当前 Git 项目接续工单、派单、独立审查、合并和清理。通用开发调度，使用 Codex 模型，支持包括 ModelBridge 在内的项目。
 metadata:
   platform: codex
-  version: 0.1.0-dev.10
+  version: 0.1.0-dev.11
 ---
 
-# dev-dispatch 通用开发调度
+# TS-dev-dispatch 通用开发调度
 
 本技能只启动 Codex，模型和登录态由 Codex 提供。不得读取 ZCode 配置、调用 ZCode CLI 或把供应商池作为 Codex 的模型来源。
 

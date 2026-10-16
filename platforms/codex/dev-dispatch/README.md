@@ -1,12 +1,12 @@
-# Codex `dev-dispatch`
+# TS-dev-dispatch · Codex 调度
 
 One universal development-dispatch skill for Git projects, including ModelBridge.
 Project-specific build, knowledge-base and verification rules come from each project's AGENTS.md and documentation.
 
 - Source: `source/`
-- Public entry: `dev-dispatch`; replaces the generic `mb-dispatch-any` name.
+- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.11`.
 - Internal `pkg/mb-dispatch/WORKFLOW.md` is supporting documentation, not a second discoverable skill.
-- Live target: `%USERPROFILE%\.agents\skills\dev-dispatch`
+- Legacy compatibility install target: `%USERPROFILE%\.agents\skills\dev-dispatch`
 - Releases: `%USERPROFILE%\.agents\skill-releases\dev-dispatch\<version>`
 - Version and package hashes: [catalog](../catalog.json).
 
@@ -57,3 +57,9 @@ repository as the authoritative external source, pin immutable commits/releases 
 and distribute the full package. Do not fork a second UI/skill implementation into the
 center. Its external sync must preserve the complete payload before it can replace
 this repository's installer; registration alone is not a successful installation.
+
+## TS source identity
+
+This change renames the public source identity only. The maintained source path stays `platforms/codex/dev-dispatch/source`; internal `pkg/mb-dispatch` paths and project instance names are unchanged. The legacy installer continues to use its existing `dev-dispatch` install/release paths. Do not create a second scanned copy to rename an existing deployment. No user deployment is migrated or newly observed here.
+
+The catalog current source entry names `ts-dev-dispatch` and its source version. `loader_path` is null until separately verified deployment; `legacy_loader_path` records the previous compatibility path. The catalog top-level version, published release manifest, generic release hashes and historical observations still describe the existing `0.1.0-dev.10` publication. They are not evidence that the renamed source has been packaged, released or loaded.
