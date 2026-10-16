@@ -932,7 +932,7 @@ SNAPSHOTS = Path(r"C:\Github\mb-workers\_dispatch\snapshots")
 SNAPSHOT_FILES = ("runs.json", "patrol-history.jsonl", "quota-state.json",
                   "plan_status.json", "patrol-meta-last.txt", "patrol-decision.json",
                   "patrol-desk-ledger.json")
-                   # 末项 #267：决策限频小账本入快照（缺席自动跳过，尽力而为口径不变）
+                   # 末项 #267：决策限频小账本入快照（缺席留 PARTIAL，不发布完成快照/不淘汰旧备份）
                    # #289：巡检台限频账本入快照（红文件/心跳日志为可再生态不入——512KB×48 份过重）
 SNAPSHOT_KEEP = 48               # 滚动保留份数（48h @ 每小时 1 份）
 SNAPSHOT_MIN_INTERVAL = 3600.0   # 秒；距上份快照不足此间隔零噪音跳过
@@ -1315,25 +1315,58 @@ def pid_alive(pid, started_at: str | None = None) -> bool | None:
     return abs(created_ts - start_ts) <= 120
 
 
+def _validate_runs(runs: dict) -> dict:
+    """Reject unknown ledger shapes before any write or recovery action."""
+    if not isinstance(runs, dict) or any(
+            not isinstance(k, str) or not isinstance(v, dict) for k, v in runs.items()):
+        raise ValueError("runs ledger must map string keys to records")
+    return runs
+
+
+def _read_runs_strict(*, required: bool = False) -> dict:
+    try:
+        raw = RUNS.read_bytes()
+    except FileNotFoundError:
+        if required:
+            raise
+        return {}
+    return _validate_runs(json.loads(raw.decode("utf-8")))
+
+
 def load_runs() -> dict:
     try:
-        return json.loads(RUNS.read_text(encoding="utf-8"))
-    except Exception as exc:  # noqa: BLE001 — 半截 JSON 须显式报警而非静默空表
-        print(f"[WARN] runs.json 读取失败({exc})——监控本轮降级")
+        return _read_runs_strict(required=True)
+    except (OSError, ValueError) as exc:
+        print(f"[WARN] runs.json 读取失败({type(exc).__name__})——监控本轮降级")
         return {}
 
 
 def save_runs_atomic(runs: dict) -> None:
-    # #300 I-2：写前把当前版滚存 runs.json.bak（单代）——wipe/误写类事故（t295 v3.19
-    # I-3 桩实测生产账本两次被覆写）恢复点从「小时级快照」前移到「上一次写盘」。
-    if RUNS.exists():
-        try:
-            shutil.copy2(RUNS, RUNS.with_name(RUNS.name + ".bak"))
-        except OSError:
-            pass  # 备份失败不阻断写盘（尽力而为，快照仍是兜底）
-    tmp = RUNS.with_suffix(".tmp")
-    tmp.write_text(json.dumps(runs, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, RUNS)
+    """Preserve a valid original before replacement; no concurrent-update claim."""
+    _validate_runs(runs)
+    data = json.dumps(runs, ensure_ascii=False, indent=2).encode("utf-8")
+    try:
+        previous = RUNS.read_bytes()
+    except FileNotFoundError:
+        previous = None  # A legitimate first creation must not overwrite an older backup.
+    if previous is not None:
+        _validate_runs(json.loads(previous.decode("utf-8")))
+    pending = []
+    try:
+        if previous is not None:
+            with tempfile.NamedTemporaryFile(dir=RUNS.parent, prefix=".runs-backup-", delete=False) as f:
+                backup = Path(f.name)
+                pending.append(backup)
+                f.write(previous)
+            os.replace(backup, RUNS.with_name(RUNS.name + ".bak"))
+        with tempfile.NamedTemporaryFile(dir=RUNS.parent, prefix=".runs-write-", delete=False) as f:
+            target = Path(f.name)
+            pending.append(target)
+            f.write(data)
+        os.replace(target, RUNS)
+    finally:
+        for path in pending:
+            path.unlink(missing_ok=True)
 
 
 def _parse_iso(ts: str) -> float | None:
@@ -2306,17 +2339,42 @@ def detect_review_due(board: dict, runs: dict, *, comments_fetch=_fetch_last_com
     return due
 
 
-def set_state_label(num: str, state: str) -> None:
-    """整组重写 S-标签（保留非 S- 标签）；与 spawn._set_state_label 同语义，独立实现
-    以满足「spawn.py 零改动」约束。"""
-    labels = api("GET", f"/repos/{REPO}/labels?limit=100")
-    ids = {lb["name"]: lb["id"] for lb in labels}
-    cur = api("GET", f"/repos/{REPO}/issues/{num}")
-    names = [lb["name"] if isinstance(lb, dict) else lb for lb in cur["labels"]]
-    keep = [ids[n] for n in names if not n.startswith("S-") and n in ids]
-    if state in ids:
-        keep.append(ids[state])
-    api("PUT", f"/repos/{REPO}/issues/{num}/labels", {"labels": keep})
+def set_state_label(num: str, label_name: str) -> None:
+    """Keep issue-owned nonstate IDs; an incomplete catalog must never cause a PUT."""
+    issue = api("GET", f"/repos/{REPO}/issues/{num}")
+    current = issue.get("labels") if isinstance(issue, dict) else None
+    if not isinstance(current, list):
+        raise ValueError("unknown issue labels")
+    keep = []
+    for label in current:
+        if (not isinstance(label, dict) or not isinstance(label.get("name"), str)
+                or type(label.get("id")) is not int or label["id"] <= 0):
+            raise ValueError("unknown issue label identity")
+        if not label["name"].startswith("S-"):
+            keep.append(label["id"])
+    if not isinstance(label_name, str) or not label_name.startswith("S-"):
+        raise ValueError("a state label is required")
+    targets = []
+    seen = set()
+    page = 1
+    while True:
+        labels = api("GET", f"/repos/{REPO}/labels?limit=100&page={page}")
+        if not isinstance(labels, list):
+            raise ValueError("unknown repository labels")
+        for label in labels:
+            if (not isinstance(label, dict) or not isinstance(label.get("name"), str)
+                    or type(label.get("id")) is not int or label["id"] <= 0
+                    or label["id"] in seen):
+                raise ValueError("unknown or repeated repository label identity")
+            seen.add(label["id"])
+            if label["name"] == label_name:
+                targets.append(label["id"])
+        if len(labels) < 100:
+            break
+        page += 1
+    if len(targets) != 1:
+        raise ValueError("state label not uniquely resolved")
+    api("PUT", f"/repos/{REPO}/issues/{num}/labels", {"labels": keep + targets})
 
 
 # #195 A1：工单卡「元信息」节行首 T<N> 难度解析——近月工单普遍未挂 T 标签（实测
@@ -4259,21 +4317,22 @@ def quota_recover_probes(probe_fn=None, state=None, now=None,
 def snapshot_ledgers(now: float | None = None, src_dir: Path | None = None,
                      snap_dir: Path | None = None, keep: int = SNAPSHOT_KEEP,
                      min_interval: float = SNAPSHOT_MIN_INTERVAL) -> str:
-    """#193 B1：关键账本每小时快照（housekeep 顺带步骤）。
+    """Only a complete verified seven-ledger copy may trigger retention pruning.
 
-    把 _dispatch 顶层账本文件（SNAPSHOT_FILES，缺席者静默跳过）复制到
-    snapshots/<YYYYMMDD_HHMMSS>/，滚动保留 keep 份；距上份快照不足 min_interval
-    秒则零噪音跳过（返回空串）。上次快照时刻=目录名解析（无独立标记文件，
-    外来物/损坏名不参与计时，自愈）。now/src_dir/snap_dir/keep 可注入供自检。
-    只复制绝不动原账本；单文件复制失败不阻断其余（尽力而为口径同 housekeep 全节）。
+    Partial copies remain evidence and do not stop housekeep. The before/after
+    checks detect ordinary drift; this is not a cross-file atomic snapshot.
+    Historical timestamp directories are retained as historical evidence, not
+    retroactively certified as complete.
     """
     src = Path(src_dir) if src_dir else RUNS.parent
     dst = Path(snap_dir) if snap_dir else SNAPSHOTS
     ts = now if now is not None else time.time()
+    if keep < 1:
+        return "[SNAPSHOT PARTIAL] invalid retention count; no pruning"
     last = 0.0
     if dst.is_dir():
         for d in dst.iterdir():
-            if not _SNAPSHOT_DIR_RE.match(d.name):
+            if not d.is_dir() or not _SNAPSHOT_DIR_RE.match(d.name):
                 continue
             try:
                 last = max(last, datetime.strptime(d.name, "%Y%m%d_%H%M%S").timestamp())
@@ -4283,19 +4342,51 @@ def snapshot_ledgers(now: float | None = None, src_dir: Path | None = None,
         return ""
     stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(ts))
     target = dst / stamp
-    target.mkdir(parents=True, exist_ok=True)
-    n = 0
+    dst.mkdir(parents=True, exist_ok=True)
+    partial = Path(tempfile.mkdtemp(prefix=f".partial-{stamp}-", dir=dst))
+    originals = {}
+    failures = []
     for name in SNAPSHOT_FILES:
         f = src / name
-        if f.is_file():
-            shutil.copy2(f, target / name)  # copy2 留 mtime——恢复后时间线仍可读
-            n += 1
+        try:
+            before = f.stat()
+            raw = f.read_bytes()
+            if name == "runs.json":
+                _validate_runs(json.loads(raw.decode("utf-8")))
+            elif name.endswith(".json"):
+                json.loads(raw.decode("utf-8"))
+            elif name.endswith(".jsonl"):
+                for line in raw.decode("utf-8").splitlines():
+                    if line.strip():
+                        json.loads(line)
+            shutil.copy2(f, partial / name)
+            if (partial / name).read_bytes() != raw:
+                raise ValueError("copy mismatch")
+            originals[name] = (before, raw)
+        except (OSError, ValueError):
+            failures.append(name)
+    for name, (before, raw) in originals.items():
+        try:
+            after = (src / name).stat()
+            if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                    or (src / name).read_bytes() != raw):
+                failures.append(name)
+        except OSError:
+            failures.append(name)
+    if failures or len(originals) != len(SNAPSHOT_FILES) or not originals:
+        return f"[SNAPSHOT PARTIAL] {partial.name}: incomplete/changed ledger copy; no pruning"
+    if target.exists():
+        return f"[SNAPSHOT PARTIAL] {partial.name}: completion already exists; no pruning"
+    try:
+        os.rename(partial, target)
+    except OSError:
+        return f"[SNAPSHOT PARTIAL] {partial.name}: publication failed; no pruning"
     snaps = sorted((d for d in dst.iterdir()
-                    if d.is_dir() and _SNAPSHOT_DIR_RE.match(d.name)),
-                   key=lambda d: d.name)
+                    if d.is_dir() and _SNAPSHOT_DIR_RE.match(d.name)), key=lambda d: d.name)
     for d in snaps[:-keep] if len(snaps) > keep else []:
         shutil.rmtree(d, ignore_errors=True)
-    return f"[SNAPSHOT] 账本快照 → snapshots/{stamp}（{n} 个文件，滚动保留 {keep} 份）"
+    return f"[SNAPSHOT] 账本快照 → snapshots/{stamp}（{len(originals)} 个文件，滚动保留 {keep} 份）"
 
 
 VERSION_LAG_RE = re.compile(
@@ -4394,18 +4485,20 @@ def cmd_housekeep() -> None:
     except subprocess.TimeoutExpired:
         out.append("[WARN] gc 超时(300s)——本轮跳过回收")
     try:
-        res = subprocess.run(["git", "branch", "-r", "--merged", "origin/main"], cwd=MAIN_REPO,
-                             capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
-        merged = [b.split("/")[-1] for b in res.splitlines()
-                  if re.search(r"origin/t\d+-", b)]
-        if merged:
-            subprocess.run(["git", "push", "origin", "--delete", *merged], cwd=MAIN_REPO,
-                           capture_output=True, text=True, encoding="utf-8", timeout=60)
-            out.append(f"[BRANCH] 已删已合并远端分支: {', '.join(merged)}")
+        query = subprocess.run(["git", "branch", "-r", "--merged", "origin/main"], cwd=MAIN_REPO,
+                               capture_output=True, text=True, encoding="utf-8", timeout=60)
+        if query.returncode:
+            out.append("[WARN] 本地 tracking 分支查询失败——未清理远端分支")
         else:
-            out.append("[BRANCH] 无已合并分支待清")
+            merged = [b.strip()[len("origin/"):] for b in query.stdout.splitlines()
+                      if re.match(r"^origin/t\d+-", b.strip())]
+            if merged:
+                out.append("[BRANCH] 本地 tracking 合入候选（未刷新/未核验远端当前 tip；仅报告，不自动删除）: "
+                           + ", ".join(merged))
+            else:
+                out.append("[BRANCH] 无本地 tracking 合入候选（未核验远端）")
     except subprocess.TimeoutExpired:
-        out.append("[WARN] 分支清理超时——跳过")
+        out.append("[WARN] 分支候选查询超时——未清理远端分支")
     try:  # #321 M-3：改进分支合并部署积压在带报警（W2 三连窗实证）
         out.extend(version_lag_lines())
     except Exception as exc:  # noqa: BLE001 — 报警失败不阻断其余清扫
@@ -4466,7 +4559,11 @@ def _dispatcher_pause_active(num, started_at: str | None) -> str | None:
 
 def cmd_recover(execute: bool) -> None:
     board = board_state()
-    runs = load_runs()
+    try:
+        runs = _read_runs_strict(required=True)
+    except (OSError, ValueError) as exc:
+        print(f"[WARN] recover ledger unavailable ({type(exc).__name__}); no recovery attempted")
+        return
     for n, v in runs.items():
         info = board.get(n, {})
         if not info or info.get("closed"):
@@ -4547,23 +4644,29 @@ def cmd_recover(execute: bool) -> None:
             # #405 M-1：失败原因落账（runs 三键）——gate DEAD-CHECK 行据此改携真实
             # 状态（改前「spawn 失败(rc=4)：」空因只在 heartbeat，gate/history 双盲，
             # #400 11 连拒 4h 实证）；成功续跑即清除（下方 success 路径 pop）
-            runs = load_runs()
-            v = runs.get(n, v)
-            v["recoverFailStreak"] = int(v.get("recoverFailStreak") or 0) + 1
-            v["recoverFailAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            v["recoverFailNote"] = _fail
-            runs[n] = v
-            save_runs_atomic(runs)
+            try:
+                runs = _read_runs_strict(required=True)
+                v = runs[n]  # Missing target is unknown, never revive an old snapshot.
+                v["recoverFailStreak"] = int(v.get("recoverFailStreak") or 0) + 1
+                v["recoverFailAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                v["recoverFailNote"] = _fail
+                save_runs_atomic(runs)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                print(f"[WARN] #{n}: spawn failure known but ledger not updated ({type(exc).__name__}); manual check required")
+                continue
             print(f"  -> spawn 失败(rc={getattr(ret, 'returncode', 'timeout')})：{_fail}"
                   "，不计数不置 running（已落账，gate DEAD-CHECK 行同步状态）")
             continue
-        runs = load_runs()  # P2：重读拿 spawn 写入的新 pid，绝不覆盖（v1 在此丢新 pid）
-        v = runs.get(n, v)
-        for _k in ("recoverFailStreak", "recoverFailAt", "recoverFailNote"):
-            v.pop(_k, None)  # #405 M-1：续跑成功即清失败账（行文回「查评论」变体）
-        cnt = _note_recovery(v)  # #187 E：计数+recoveredAt 时间戳落痕
-        runs[n] = v
-        save_runs_atomic(runs)
+        try:
+            runs = _read_runs_strict(required=True)
+            v = runs[n]  # Keep the new PID written by spawn; no old-record fallback.
+            for _k in ("recoverFailStreak", "recoverFailAt", "recoverFailNote"):
+                v.pop(_k, None)
+            cnt = _note_recovery(v)
+            save_runs_atomic(runs)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"[WARN] #{n}: spawn returned success but ledger not updated ({type(exc).__name__}); manual check required")
+            continue
         print(f"  -> 已续跑（第 {cnt} 次自动恢复 @ {v['recoveredAt'][-1]}，新记录已合并）")
 
 

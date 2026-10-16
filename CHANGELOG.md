@@ -1,5 +1,13 @@
 # Changelog
 
+## Codex dev-dispatch 0.1.0-dev.15 — 2026-10-16
+
+- Refuse recovery ledger writes after an unknown/missing ledger or target record; retain valid originals and require a successful backup before replacement. Valid first creation remains supported. No cross-writer transaction guarantee.
+- Preserve issue-owned nonstate label IDs and resolve the destination through the full paginated label catalog before any update.
+- Report full local tracking branch candidates without automatically deleting remote branches; local merged refs do not attest the current remote tip.
+- Publish/prune ledger snapshots only after all seven files copy and verify without detected drift; keep incomplete copies as PARTIAL evidence. No cross-file atomic-snapshot claim.
+- Add isolated synthetic regression tests to portable CI. Published dev.10 and installed consumers remain unchanged. Central tracking: #69–#72.
+
 ## Codex dev-dispatch 0.1.0-dev.7 — 2026-09-23
 
 - Restore both preference files after an ordinary save failure, retain valid mode/model/effort and reset-all drafts for retry, and report incomplete rollback explicitly.
