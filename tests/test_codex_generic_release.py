@@ -275,6 +275,12 @@ class CodexGenericReleaseTests(unittest.TestCase):
             archive = temporary / "release.zip"
             built = builder.build(repo, archive, version="0.1.0-dev.18", source_commit=commit)
             root = temporary / "agents"
+            previous_archive = temporary / "previous.zip"
+            previous = builder.build(repo, previous_archive, version="0.1.0-dev.17", source_commit=commit)
+            prior = deploy.install(previous_archive, previous["sha256"], root)
+            historical = root / "skill-releases/dev-dispatch/0.1.0-dev.17"
+            historical.parent.mkdir(parents=True)
+            Path(prior["release"]).rename(historical)
             old = root / "skills/dev-dispatch"
             old.mkdir(parents=True)
             (old / "SKILL.md").write_text("old installation", encoding="utf-8")
@@ -288,6 +294,9 @@ class CodexGenericReleaseTests(unittest.TestCase):
             retired = Path(result["renamed_legacy"]["path"])
             self.assertEqual((retired / "SKILL.md").read_text(), "old installation")
             rolled = deploy.rollback(root, "0.1.0-dev.18")
+            self.assertEqual(Path(rolled["directory"]).name, "ts-dev-dispatch")
+            self.assertFalse(old.exists())
+            rolled = deploy.rollback(root, "0.1.0-dev.17")
             self.assertEqual(Path(rolled["directory"]).name, "ts-dev-dispatch")
             self.assertFalse(old.exists())
 

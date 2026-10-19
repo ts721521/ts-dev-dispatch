@@ -189,6 +189,8 @@ def rollback(codex_root: Path, version: str) -> dict[str, object]:
     codex_root = codex_root.resolve()
     release = codex_root / "skill-releases" / SKILL_NAME / version
     if not release.is_dir():
+        release = codex_root / "skill-releases" / PREVIOUS_SKILL_NAME / version
+    if not release.is_dir():
         raise DeploymentError("requested rollback release is unavailable")
     manifest = _manifest_from_release(release)
     if manifest.get("platform") != "codex" or manifest.get("variant") != "generic":
