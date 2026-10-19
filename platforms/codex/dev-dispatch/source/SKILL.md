@@ -3,12 +3,21 @@ name: ts-dev-dispatch
 description: 在 Codex 中为当前 Git 项目接续工单、派单、独立审查、合并和清理。通用开发调度，使用 Codex 模型，支持包括 ModelBridge 在内的项目。
 metadata:
   platform: codex
-  version: 0.1.0-dev.16
+  version: 0.1.0-dev.17
 ---
 
 # TS-dev-dispatch 通用开发调度
 
 本技能只启动 Codex，模型和登录态由 Codex 提供。不得读取 ZCode 配置、调用 ZCode CLI 或把供应商池作为 Codex 的模型来源。
+
+## 每次启动先核对模型（先于初始化和派单）
+
+每次调用本技能，先运行 `python <本技能目录>/model_check.py`，读取当前 Codex 模型目录时间、可见型号、全局配置与待核对项。初始化器 ensure 也会输出同一检查；本地缓存只证明目录曾列出型号，不能证明它是全球最新或本次请求一定可用。
+随后搜索并实际打开 [OpenAI 当前模型目录](https://developers.openai.com/api/docs/models) 和 [当前模型指南](https://developers.openai.com/api/docs/guides/latest-model)，核对是否出现更适合快速、标准、复杂/审查档的新型号，再与当前 Codex 可见目录交叉检查；不能把本文的型号表、旧会话或 API 发布信息直接当成 Codex 账号可用性。
+发现经过核实的后继型号时，在本次新派单前更新运行时支持列表、推荐默认值、入口及 WORKFLOW，再用 config set 更新受影响的全局档位；保留用户选定的模式、思考强度、自定义角色提示词与明确固定的模型。不要按型号字符串排序推断能力，也不要把所有档位替换成同一个最新型号。更新后验证四种模式路由和升级路径，再重新 ensure 同步生成脚本。个人方案保留原值，选择旧方案时重新说明差异。
+记录核对日期、官方来源、本机目录时间、旧→新分配与保留原因；没有更新也明确说明本次已核对。断网、缓存过期或目录缺失时不得宣称“已是最新”；说明缺口，只能沿用已验证可用的配置，不猜型号、不自动降级。未知型号需核实后加入支持列表，禁止直接绕过校验。
+
+当前核对基线（2026-10-19）：快速 `gpt-6-luna`，标准/协调/普通审查 `gpt-6.1-sol`，复杂任务与 T3 审查 `gpt-6-astra`；旧 `gpt-6-sol` 仅保留为显式兼容选项。以下表中的 Sol 均指本次核实的 Sol 6.1，不是永久型号承诺。
 
 在目标仓库运行本技能目录内的初始化器：
 python <本技能目录>/anyinit.py ensure
@@ -26,10 +35,10 @@ python <本技能目录>/anyinit.py ensure
 | A tier | T0 Luna/low；T1 Sol/medium；T2 Sol/high；T3 Astra/high | 协调 Sol/medium；普通审查 Sol/medium，T2 high，T3 Astra/high | 能力瓶颈才升级 |
 | B flash-all | Luna，T0 low、其余 medium | 协调 Sol/medium；审查 Sol/high，T3 Astra/high | 可升级 Sol/Astra |
 | C flash-everything | Luna，T0 low、其余 medium | 协调 Luna/medium；审查 Luna/medium，T2/T3 high | 可升级 Sol/Astra，明确记录 |
-| D single-model | 选定 GPT-6 模型，默认 Sol | 同一模型、按角色和难度分配思考强度 | 不自动换模型 |
+| D single-model | 选定 GPT-6 模型，默认 Sol 6.1 | 同一模型、按角色和难度分配思考强度 | 不自动换模型 |
 
 这里的 flash 是旧模式标识，应称“快速模型”，不意味着 DeepSeek/GLM。
-表中模型均为 GPT-6；完整标识是 gpt-6-luna / gpt-6-sol / gpt-6-astra。A 是缺省推荐，保留用户已有模式选择。普通任务不自动用 max/ultra；xhigh/max 仅显式选择，不以拉满思考替代能力分级。
+表中是本次核实的分档；完整标识是 gpt-6-luna / gpt-6.1-sol / gpt-6-astra。A 是缺省推荐，保留用户已有模式选择。普通任务不自动用 max/ultra；xhigh/max 仅显式选择，不以拉满思考替代能力分级。
 单模型仍保留协调、执行、复杂任务和独立审查角色。审查使用新会话，不复用编写者上下文。
 主会话模型和思考强度由 Codex 当前任务设置决定；脚本不能改变已运行的主会话设置。若 D 模式配置与主会话不同，应如实提示此差异。
 
@@ -37,12 +46,12 @@ python <本技能目录>/anyinit.py ensure
 
 - python spawn.py mode show 或 python spawn.py mode set single-model
 - python codex_runtime.py config show
-- python codex_runtime.py config set --fast-model gpt-6-luna --standard-model gpt-6-sol --strong-model gpt-6-astra --single-model gpt-6-sol
+- python codex_runtime.py config set --fast-model gpt-6-luna --standard-model gpt-6.1-sol --strong-model gpt-6-astra --single-model gpt-6.1-sol
 - python codex_runtime.py config set --mode tier --role reviewer --model auto --reasoning high
 - python config_ui.py：打开 Codex 全局方案界面；重复打开复用服务。选择 A/B/C/D 推荐或个人方案后点击“应用”才用于后续派单。编辑区默认折叠，支持命名、复制、删除方案及角色提示词；“保存”只写方案库，不激活。还原推荐/载入出厂默认先进入草稿，替换完整模型与角色配置，保留个人方案库。
 - 每次开始新调度，先用 python spawn.py mode show 读取当前模式，再用 python codex_runtime.py role-prompt --role coordinator --mode <当前模式> 读取并遵循协调角色职责；项目 AGENTS.md 和用户任务边界仍然有效。worker/complex/reviewer 的提示词由 spawn 自动加入任务卡，无需人工复制。
 
-无需为改模型重新生成项目技能。D 缺省固定 GPT-6 Sol，不继承主对话可能仍在使用的旧模型。旧 GPT-5.6 Luna/Sol/Terra、GPT-5.5 配置读取时明确提示对应 GPT-6 映射，保存后落盘；其他不支持的模型报错，不回退到旧模型或另一个平台。
+无需为改模型重新生成项目技能。D 缺省固定 GPT-6.1 Sol，不继承主对话可能仍在使用的旧模型。旧 GPT-5.6 Luna/Sol/Terra、GPT-5.5 配置读取时明确提示对应 GPT-6 映射，保存后落盘；其他不支持的模型报错，不回退到旧模型或另一个平台。
 每个模式可调整 coordinator/worker/complex/reviewer 的模型和思考强度；auto 使用表中分级。T3 执行项使用 complex 配置，其他执行项用 worker；审查按被审工单难度路由。D 的角色只能改思考强度，模型由 single_model 统一指定。
 D 模式编辑区可一次设置四个派单角色的统一思考强度，或选择“按角色 / 难度推荐”；单独微调后显示“各角色分别设置”。这复用四个角色现有配置，不改变主会话，也不覆盖自定义提示词。提示词留空使用内置推荐职责；升级保留已有自定义文本。
 先看任务边界和风险：清晰的小修改直接做，不为凑角色拆出多 Agent；复杂任务直接选 T3，无需先让小模型失败。普通改动一次独立审查，返工只复核修改和受影响部分。已证明能力不足可加 --escalate；网络、Git、配置失败先解决对应问题，不触发模型升级。升级一次仍无实质进展时重新定位缺失证据或重新拆分任务，不循环盲试。
