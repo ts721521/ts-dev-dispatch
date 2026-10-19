@@ -180,7 +180,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
     def test_locked_current_install_is_preserved(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            current = root / "skills/dev-dispatch"
+            current = root / "skills/ts-dev-dispatch"
             current.mkdir(parents=True)
             marker = current / "keep.txt"
             marker.write_text("existing installation")
@@ -231,7 +231,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
             self.assertEqual(one["sha256"], two["sha256"])
 
             codex_root = temporary / "codex"
-            current = codex_root / "skills/dev-dispatch"
+            current = codex_root / "skills/ts-dev-dispatch"
             current.mkdir(parents=True)
             (current / "keep.txt").write_text("previous dev-dispatch", encoding="utf-8")
             legacy = codex_root / "skills/mb-dispatch-any"
@@ -245,16 +245,16 @@ class CodexGenericReleaseTests(unittest.TestCase):
             (project_skill / "SKILL.md").write_text("project-specific", encoding="utf-8")
             result = deploy.install(first, str(one["sha256"]), codex_root)
             self.assertEqual(result["version"], "0.1.0-dev.4")
-            self.assertTrue((codex_root / "skills/dev-dispatch/RELEASE.json").is_file())
-            self.assertTrue((codex_root / "skill-releases/dev-dispatch/0.1.0-dev.4").is_dir())
-            self.assertTrue((codex_root / "skills/.dev-dispatch.backup/keep.txt").is_file())
+            self.assertTrue((codex_root / "skills/ts-dev-dispatch/RELEASE.json").is_file())
+            self.assertTrue((codex_root / "skill-releases/ts-dev-dispatch/0.1.0-dev.4").is_dir())
+            self.assertTrue((codex_root / "skills/.ts-dev-dispatch.backup/keep.txt").is_file())
             self.assertEqual(result["legacy"]["status"], "retired")
             self.assertFalse(legacy.exists())
             self.assertTrue(Path(result["legacy"]["path"]).is_dir())
             self.assertEqual((project_skill / "SKILL.md").read_text(), "project-specific")
             self.assertEqual(
-                [path.relative_to(codex_root / "skills/dev-dispatch").as_posix()
-                 for path in (codex_root / "skills/dev-dispatch").rglob("SKILL.md")],
+                [path.relative_to(codex_root / "skills/ts-dev-dispatch").as_posix()
+                 for path in (codex_root / "skills/ts-dev-dispatch").rglob("SKILL.md")],
                 ["SKILL.md"],
             )
 
@@ -267,6 +267,39 @@ class CodexGenericReleaseTests(unittest.TestCase):
             result = deploy._retire_legacy_generic(codex_root)
             self.assertEqual(result["status"], "retained-unknown")
             self.assertTrue(legacy.is_dir())
+
+    def test_upgrade_retires_previous_name_and_rollback_keeps_ts_name(self):
+        with tempfile.TemporaryDirectory() as raw:
+            temporary = Path(raw)
+            repo, commit = create_source_repo(temporary)
+            archive = temporary / "release.zip"
+            built = builder.build(repo, archive, version="0.1.0-dev.18", source_commit=commit)
+            root = temporary / "agents"
+            old = root / "skills/dev-dispatch"
+            old.mkdir(parents=True)
+            (old / "SKILL.md").write_text("old installation", encoding="utf-8")
+            (old / "MANIFEST.json").write_text(json.dumps({
+                "platform": "codex", "variant": "generic", "version": "0.1.0-dev.17"
+            }), encoding="utf-8")
+            result = deploy.install(archive, built["sha256"], root)
+            self.assertEqual(Path(result["directory"]).name, "ts-dev-dispatch")
+            self.assertEqual(result["renamed_legacy"]["status"], "retired")
+            self.assertFalse(old.exists())
+            retired = Path(result["renamed_legacy"]["path"])
+            self.assertEqual((retired / "SKILL.md").read_text(), "old installation")
+            rolled = deploy.rollback(root, "0.1.0-dev.18")
+            self.assertEqual(Path(rolled["directory"]).name, "ts-dev-dispatch")
+            self.assertFalse(old.exists())
+
+    def test_unknown_previous_name_is_reported_without_moving_it(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            old = root / "skills/dev-dispatch"
+            old.mkdir(parents=True)
+            (old / "SKILL.md").write_text("user-owned entry", encoding="utf-8")
+            result = deploy._retire_legacy_generic(root, deploy.PREVIOUS_SKILL_NAME)
+            self.assertEqual(result["status"], "retained-unknown")
+            self.assertTrue(old.is_dir())
 
     def test_manifest_identifies_codex_generic_release(self):
         with tempfile.TemporaryDirectory() as raw:

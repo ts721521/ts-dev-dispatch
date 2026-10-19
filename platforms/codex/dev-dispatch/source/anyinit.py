@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 r"""anyinit.py — Codex 用户级技能的项目自适应初始化器。
 
-本技能装在 ~/.agents/skills/dev-dispatch/（用户级，Codex 会话可见）。
+本技能装在 ~/.agents/skills/ts-dev-dispatch/（用户级，Codex 会话可见）。
 在**任意项目仓库**的会话里激活时，本脚本从当前仓库自动推导全部环境配置并落
 该项目的独立调度现场——零访谈、零手工 site.json：
 
