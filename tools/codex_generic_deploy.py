@@ -21,7 +21,8 @@ class DeploymentError(RuntimeError):
     pass
 
 
-SKILL_NAME = "dev-dispatch"
+SKILL_NAME = "ts-dev-dispatch"
+PREVIOUS_SKILL_NAME = "dev-dispatch"
 LEGACY_SKILL_NAME = "mb-dispatch-any"
 
 
@@ -97,9 +98,11 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
         raise
 
 
-def _retire_legacy_generic(codex_root: Path) -> dict[str, object]:
+def _retire_legacy_generic(
+    codex_root: Path, skill_name: str = LEGACY_SKILL_NAME
+) -> dict[str, object]:
     """Move only a positively identified old Codex generic entry out of discovery."""
-    legacy = codex_root / "skills" / LEGACY_SKILL_NAME
+    legacy = codex_root / "skills" / skill_name
     if not legacy.exists() and not legacy.is_symlink():
         return {"status": "absent", "path": None}
     try:
@@ -120,7 +123,7 @@ def _retire_legacy_generic(codex_root: Path) -> dict[str, object]:
     release_root = codex_root / "skill-releases"
     release_root.mkdir(parents=True, exist_ok=True)
     _reject_link(release_root)
-    retired_store = release_root / LEGACY_SKILL_NAME
+    retired_store = release_root / skill_name
     retired_store.mkdir(parents=True, exist_ok=True)
     _reject_link(retired_store)
     target = retired_store / f"retired-{version}"
@@ -169,6 +172,7 @@ def install(archive: Path, sha256: str, codex_root: Path) -> dict[str, object]:
         os.replace(extracted, release)
     previous = _publish_release(release, codex_root)
     retired = _retire_legacy_generic(codex_root)
+    renamed = _retire_legacy_generic(codex_root, PREVIOUS_SKILL_NAME)
     return {
         "version": version,
         "tree_sha256": manifest["tree_sha256"],
@@ -177,12 +181,15 @@ def install(archive: Path, sha256: str, codex_root: Path) -> dict[str, object]:
         "release": str(release),
         "backup": str(previous) if previous else None,
         "legacy": retired,
+        "renamed_legacy": renamed,
     }
 
 
 def rollback(codex_root: Path, version: str) -> dict[str, object]:
     codex_root = codex_root.resolve()
     release = codex_root / "skill-releases" / SKILL_NAME / version
+    if not release.is_dir():
+        release = codex_root / "skill-releases" / PREVIOUS_SKILL_NAME / version
     if not release.is_dir():
         raise DeploymentError("requested rollback release is unavailable")
     manifest = _manifest_from_release(release)

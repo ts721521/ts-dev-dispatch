@@ -4,10 +4,10 @@ One universal development-dispatch skill for Git projects, including ModelBridge
 Project-specific build, knowledge-base and verification rules come from each project's AGENTS.md and documentation.
 
 - Source: `source/`
-- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.17`.
+- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.18`.
 - Internal `pkg/mb-dispatch/WORKFLOW.md` is supporting documentation, not a second discoverable skill.
-- Legacy compatibility install target: `%USERPROFILE%\.agents\skills\dev-dispatch`
-- Releases: `%USERPROFILE%\.agents\skill-releases\dev-dispatch\<version>`
+- Canonical install target: `%USERPROFILE%\.agents\skills\ts-dev-dispatch`
+- Releases: `%USERPROFILE%\.agents\skill-releases\ts-dev-dispatch\<version>`
 - Version and package hashes: [catalog](../catalog.json).
 
 A/B/C/D use GPT-6 Luna, GPT-6.1 Sol and GPT-6 Astra, with GPT-6.1 Sol as the balanced development default.
@@ -47,7 +47,7 @@ running configuration service once to load the updated Python code.
 Install Python 3.11+, Git and Codex, then sign in to Codex on that machine. Use this
 repository's build/deploy tools and the versioned archive/hash in the catalog to install
 the **whole** skill (including `anyinit.py`, `pkg/**` and the UI) under that user's
-`.agents/skills/dev-dispatch`. Optionally transfer only `dispatch.json` and
+`.agents/skills/ts-dev-dispatch`. Optionally transfer only `dispatch.json` and
 `dispatch-mode.json` and `dispatch-presets.json` into the destination Codex home; they
 contain model/mode preferences and user-written role prompts, not login credentials.
 Do not copy the entire `.codex` tree, logins, sessions, logs or generated worker trees.
@@ -64,6 +64,6 @@ this repository's installer; registration alone is not a successful installation
 
 ## TS source identity
 
-This change renames the public source identity only. The maintained source path stays `platforms/codex/dev-dispatch/source`; internal `pkg/mb-dispatch` paths and project instance names are unchanged. The legacy installer continues to use its existing `dev-dispatch` install/release paths. Do not create a second scanned copy to rename an existing deployment. No user deployment is migrated or newly observed here.
+The public name and active install directory are `ts-dev-dispatch`. The maintained source path stays `platforms/codex/dev-dispatch/source`; internal `pkg/mb-dispatch` paths and project instance names are unchanged. New installs and rollbacks use `skills/ts-dev-dispatch` and releases use `skill-releases/ts-dev-dispatch`. Upgrades move positively identified old `skills/dev-dispatch` entries outside discovery, preserving them under the historical release store; unknown entries are retained and explicitly reported. Old release stores remain historical evidence. Global Codex configuration and generated project worker roots are preserved.
 
 The catalog current source entry names `ts-dev-dispatch` and its source version. `loader_path` is null until separately verified deployment; `legacy_loader_path` records the previous compatibility path. The catalog top-level version, published release manifest, generic release hashes and historical observations still describe the existing `0.1.0-dev.10` publication. They are not evidence that the renamed source has been packaged, released or loaded.

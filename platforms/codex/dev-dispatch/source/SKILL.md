@@ -3,7 +3,7 @@ name: ts-dev-dispatch
 description: 在 Codex 中为当前 Git 项目接续工单、派单、独立审查、合并和清理。通用开发调度，使用 Codex 模型，支持包括 ModelBridge 在内的项目。
 metadata:
   platform: codex
-  version: 0.1.0-dev.17
+  version: 0.1.0-dev.18
 ---
 
 # TS-dev-dispatch 通用开发调度
@@ -23,6 +23,8 @@ metadata:
 python <本技能目录>/anyinit.py ensure
 
 读取输出的项目名、仓库路径和脚本目录，再读取 <工人根>/skill/mb-dispatch/WORKFLOW.md。内部工作说明不是第二个技能入口，模板目录不是可执行的项目现场。
+本机唯一公开安装入口为 `~/.agents/skills/ts-dev-dispatch`；`dev-dispatch` 是旧安装名，升级时移出技能发现目录。源码仍维护在 `platforms/codex/dev-dispatch/source`，内部 `pkg/mb-dispatch` 不是公开技能名。
+
 工人根为 ~/mcw/<project>-<hash>，与其他平台隔离。已有现场和未完成分支保持原样；首次切换平台先核查 Gitea 工单和已有分支，避免重复派工。
 
 模型配置：~/.codex/dispatch.json。
