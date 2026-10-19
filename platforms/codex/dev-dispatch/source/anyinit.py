@@ -461,6 +461,7 @@ def main() -> int:
             print(f"[anyinit] 该项目尚未初始化（无现场）——先跑 ensure。")
             return 1
         return cmd_stop(site, args.kill_workers) if args.cmd == "stop" else cmd_start(site)
+    subprocess.run([sys.executable, str(SKILL_DIR / "model_check.py")], check=True)
     return ensure(site)
 
 

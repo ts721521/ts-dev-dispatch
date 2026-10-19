@@ -17,10 +17,10 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-DEFAULT_MODEL = "gpt-6-sol"
+DEFAULT_MODEL = "gpt-6.1-sol"
 DEFAULT_FAST_MODEL = "gpt-6-luna"
 DEFAULT_STRONG_MODEL = "gpt-6-astra"
-MODELS = (DEFAULT_FAST_MODEL, DEFAULT_MODEL, DEFAULT_STRONG_MODEL)
+MODELS = (DEFAULT_FAST_MODEL, "gpt-6-sol", DEFAULT_MODEL, DEFAULT_STRONG_MODEL)
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODES = ("tier", "flash-all", "flash-everything", "single-model")
 ROLES = ("coordinator", "worker", "complex", "reviewer")

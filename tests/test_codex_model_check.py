@@ -1,0 +1,63 @@
+import importlib.util
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parents[1] / "platforms/codex/dev-dispatch/source"
+spec = importlib.util.spec_from_file_location("dispatch_model_check_test", SOURCE / "model_check.py")
+checker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checker)
+
+
+class CodexModelCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+        self.now = datetime(2026, 10, 19, tzinfo=timezone.utc)
+
+    def catalog(self, models=None, fetched=None):
+        data = {
+            "fetched_at": (fetched or self.now).isoformat(),
+            "models": [{"slug": m, "visibility": "list"}
+                       for m in (checker.runtime.MODELS if models is None else models)],
+        }
+        (self.home / "models_cache.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def test_current_catalog_still_requires_official_check_and_ignores_known_legacy(self):
+        self.catalog([*checker.runtime.MODELS, *checker.runtime.LEGACY_MODELS])
+        result = checker.inspect_models(self.home, self.now)
+        self.assertEqual(result["status"], "local-catalog-checked")
+        self.assertTrue(result["official_check_required"])
+        self.assertEqual(result["unreviewed_models"], [])
+
+    def test_missing_corrupt_and_stale_catalogs_are_not_reported_current(self):
+        self.assertEqual(checker.inspect_models(self.home, self.now)["status"], "needs-review")
+        (self.home / "models_cache.json").write_text("{bad", encoding="utf-8")
+        self.assertEqual(checker.inspect_models(self.home, self.now)["status"], "needs-review")
+        self.catalog(fetched=self.now - timedelta(days=2))
+        self.assertEqual(checker.inspect_models(self.home, self.now)["status"], "needs-review")
+
+    def test_unknown_and_unavailable_models_require_review_without_mutating_pins(self):
+        self.catalog(["gpt-7-new"])
+        path = self.home / "dispatch.json"
+        raw = json.dumps({"standard_model": "gpt-6-sol", "single_model": "gpt-6-astra"})
+        path.write_text(raw, encoding="utf-8")
+        result = checker.inspect_models(self.home, self.now)
+        self.assertEqual(result["unreviewed_models"], ["gpt-7-new"])
+        self.assertEqual(result["status"], "needs-review")
+        self.assertTrue(any("gpt-6-sol" in w for w in result["warnings"]))
+        self.assertEqual(path.read_text(encoding="utf-8"), raw)
+        self.assertEqual(result["configured_models"]["single_model"], "gpt-6-astra")
+
+    def test_legacy_sol_remains_an_explicit_pin_with_monotonic_escalation(self):
+        runtime = checker.runtime
+        config = runtime.validate_config({"standard_model": "gpt-6-sol"})
+        self.assertEqual(runtime.role_route("worker", "tier", "T1", config=config)[0], "gpt-6-sol")
+        self.assertEqual(runtime.role_route("worker", "tier", "T1", True, config)[0], "gpt-6.1-sol")
+
+
+if __name__ == "__main__":
+    unittest.main()
