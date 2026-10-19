@@ -5,5 +5,5 @@
   "private": true,
   "default_branch": "main",
   "api_document": "/swagger.v1.json",
-  "verified_api_version": "1.27.2"
+  "verified_api_version": "1.27.3"
 }
