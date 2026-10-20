@@ -609,13 +609,32 @@ def _ruff_changed(extract: Path, pyfiles: list[str]) -> list[str] | None:
     return bad
 
 
+def _gate_timeout(extract: Path) -> int:
+    """Read the checked branch's bounded budget; no machine-wide override."""
+    try:
+        raw = (extract / ".codex-dispatch.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return 600
+    config = json.loads(raw)
+    if not isinstance(config, dict):
+        raise TypeError("gate configuration must be an object")
+    seconds = config.get("gate_timeout_seconds", 600)
+    if type(seconds) is not int or not 600 <= seconds <= 14400:
+        raise ValueError("gate_timeout_seconds must be an integer in [600, 14400]")
+    return seconds
+
+
 def _run_gates(extract: Path) -> tuple[bool, str]:
     cg = extract / "tools" / "check_gate.py"
     if not cg.exists():
         # 通用包口径：仓库未配置门禁脚本=降级提示不计红（脚本在树则强制真实跑）
         return True, "⚠ tools/check_gate.py 不在树（本仓未配置——不计红；入库后自动启用）"
+    try:
+        timeout = _gate_timeout(extract)
+    except (OSError, ValueError, TypeError):
+        return False, "❌ FAIL（.codex-dispatch.json: gate_timeout_seconds 配置不可读或无效；须为 600–14400 整数秒）"
     r = subprocess.run([sys.executable, str(cg)], cwd=extract, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", timeout=600)
+                       text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if r.returncode == 0:
         return True, "✅ PASS（三门全过，含 build_kb_index --check）"
     failed = [ln.strip() for ln in (r.stdout or "").splitlines()

@@ -63,6 +63,18 @@ class CodexProjectTests(unittest.TestCase):
                     self.assertEqual(dedicated.read_text(), "project-specific skill: preserve")
                     manifest = json.loads((temp / "w/_dispatch/site-manifest.json").read_text())
                     self.assertEqual(manifest["repo_local_path"], str(repo))
+                    if project == "s3d-e3d-modelbridge":
+                        (repo / ".codex-dispatch.json").write_text(
+                            '{"gate_timeout_seconds": 7200}', encoding="utf-8")
+                    (repo / "tools").mkdir()
+                    (repo / "tools/check_gate.py").write_text("", encoding="utf-8")
+                    with patch.object(sys, "stdout"):
+                        precheck = load("generated_precheck", scripts / "precheck.py")
+                    with patch.object(precheck.subprocess, "run") as gate:
+                        gate.return_value = subprocess.CompletedProcess([], 0, "", "")
+                        self.assertTrue(precheck._run_gates(repo)[0])
+                    expected = 7200 if project == "s3d-e3d-modelbridge" else 600
+                    self.assertEqual(gate.call_args.kwargs["timeout"], expected)
         finally:
             sys.path.remove(str(SOURCE / "pkg"))
 

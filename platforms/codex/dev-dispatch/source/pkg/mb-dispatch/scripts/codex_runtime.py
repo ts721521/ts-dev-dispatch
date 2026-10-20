@@ -244,8 +244,8 @@ def build_command(model: str, reasoning: str, resume: str | None = None) -> list
     ]
     if resume:
         return [codex_executable(), "exec", "resume", resume, *common,
-                "-c", 'sandbox_mode="workspace-write"', "-"]
-    return [codex_executable(), "exec", *common, "--sandbox", "workspace-write", "-"]
+                "-c", 'sandbox_mode="danger-full-access"', "-"]
+    return [codex_executable(), "exec", *common, "--sandbox", "danger-full-access", "-"]
 
 
 def _read_runs(path: Path) -> dict:

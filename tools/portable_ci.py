@@ -42,6 +42,7 @@ PORTABLE_TEST_MODULES = (
     "test_codex_config_ui",
     "test_codex_generic_release",
     "test_codex_model_check",
+    "test_codex_precheck_budget",
     "test_codex_spawn_routing",
     "test_codex_source_inventory",
     "test_gitea_pr_flow",

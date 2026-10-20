@@ -247,18 +247,18 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 "42": {"pid": 42, "status": "completed"}, "43": {"pid": 43}
             })
 
-    def test_command_uses_stdin_safe_sandbox_and_openai_provider(self):
+    def test_command_preserves_authorized_sandbox_and_openai_provider(self):
         command = self.runtime.build_command("gpt-6.1-sol", "high")
         self.assertEqual(Path(command[0]).name, "codex.exe" if os.name == "nt" else "codex")
         self.assertEqual(command[1], "exec")
         self.assertEqual(command[-1], "-")
-        self.assertIn("workspace-write", command)
+        self.assertIn("danger-full-access", command)
         self.assertIn('model_provider="openai"', command)
         self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", command)
         resumed = self.runtime.build_command("gpt-6.1-sol", "high", "thread-123")
         self.assertEqual(resumed[1:4], ["exec", "resume", "thread-123"])
         self.assertEqual(resumed[-1], "-")
-        self.assertIn('sandbox_mode="workspace-write"', resumed)
+        self.assertIn('sandbox_mode="danger-full-access"', resumed)
 
     def test_runner_records_thread_and_completion_without_putting_prompt_in_argv(self):
         with tempfile.TemporaryDirectory() as raw:

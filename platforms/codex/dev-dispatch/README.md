@@ -4,7 +4,7 @@ One universal development-dispatch skill for Git projects, including ModelBridge
 Project-specific build, knowledge-base and verification rules come from each project's AGENTS.md and documentation.
 
 - Source: `source/`
-- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.18`.
+- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.19`.
 - Internal `pkg/mb-dispatch/WORKFLOW.md` is supporting documentation, not a second discoverable skill.
 - Canonical install target: `%USERPROFILE%\.agents\skills\ts-dev-dispatch`
 - Releases: `%USERPROFILE%\.agents\skill-releases\ts-dev-dispatch\<version>`
@@ -67,3 +67,20 @@ this repository's installer; registration alone is not a successful installation
 The public name and active install directory are `ts-dev-dispatch`. The maintained source path stays `platforms/codex/dev-dispatch/source`; internal `pkg/mb-dispatch` paths and project instance names are unchanged. New installs and rollbacks use `skills/ts-dev-dispatch` and releases use `skill-releases/ts-dev-dispatch`. Upgrades move positively identified old `skills/dev-dispatch` entries outside discovery, preserving them under the historical release store; unknown entries are retained and explicitly reported. Old release stores remain historical evidence. Global Codex configuration and generated project worker roots are preserved.
 
 The catalog current source entry names `ts-dev-dispatch` and its source version. `loader_path` is null until separately verified deployment; `legacy_loader_path` records the previous compatibility path. The catalog top-level version, published release manifest, generic release hashes and historical observations still describe the existing `0.1.0-dev.10` publication. They are not evidence that the renamed source has been packaged, released or loaded.
+
+## Project gate budget
+
+Precheck runs the checked branch's complete `tools/check_gate.py` with a default
+600-second parent timeout. A project can commit `.codex-dispatch.json` containing
+`{"gate_timeout_seconds": 7200}` to allow a longer gate. The value must be an integer
+from 600 to 14400 seconds; booleans, strings, malformed JSON, non-object roots and
+unreadable files fail the gate before launching it. Existing metadata keys may
+share this file. The budget is read from the checked tree, including an archive
+export, and does not use machine overrides or paths identifying a particular project.
+
+The parent budget covers the entire serial gate, not each child step. ModelBridge
+uses 7200 seconds to accommodate its 5400-second child limit plus 1800 seconds for
+other checks; this is an operational budget, not a guarantee that every child can
+consume its maximum sequentially. A nonzero gate exit still fails, and
+`TimeoutExpired` still propagates. No checks are removed. Build/install and
+`anyinit.py ensure` distribute this code; do not edit generated MCW scripts.
