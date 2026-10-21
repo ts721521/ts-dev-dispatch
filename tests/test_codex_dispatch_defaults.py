@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -224,15 +225,99 @@ class DispatchDefaultsTests(unittest.TestCase):
                 log.assert_called_once()
                 deploy.assert_not_called()
 
-    def test_http_200_without_merged_is_not_success_or_reposted(self):
+    def test_http_200_without_merged_stops_as_unknown_without_reposting(self):
         api, posts = self.merge_fixture([200], merged_on_success=False)
         with mock.patch.object(self.api, "api", side_effect=api), \
+             mock.patch.object(self.api.time, "sleep") as sleep, \
              mock.patch.object(self.api, "_log_merge_fail"), \
              mock.patch.object(self.api, "_auto_deploy") as deploy:
-            with self.assertRaisesRegex(self.api.MergeHanging, "PR.merged 未确认"):
+            with self.assertRaisesRegex(SystemExit, "结果未知"):
                 self.api.cmd_merge("1382")
             self.assertEqual(posts, [200])
+            self.assertEqual(sleep.call_args_list, [mock.call(15)] * 3)
             deploy.assert_not_called()
+
+    def accept_merge_fixture(self, status, states, *, expect_unknown=False):
+        calls, reads = [], []
+
+        def api(method, path, payload=None):
+            calls.append((method, path))
+            if path.endswith("/pulls?state=open&limit=50"):
+                return 200, [{"number": 1382, "head": {"ref": "t1382-work"}}]
+            if method == "POST" and path.endswith("/merge"):
+                return status, {}
+            if method == "GET" and path.endswith("/pulls/1382"):
+                value = states[min(len(reads), len(states) - 1)]
+                reads.append(value)
+                if isinstance(value, Exception):
+                    raise value
+                return value
+            return 200, {}
+
+        with mock.patch.dict(sys.modules, {
+            "precheck": SimpleNamespace(run_precheck=lambda *a, **k: ("green", False)),
+            "patrol": SimpleNamespace(issue_tier=lambda n: "T1"),
+        }), mock.patch.object(self.api, "api", side_effect=api), \
+             mock.patch.object(self.api.time, "sleep") as sleep, \
+             mock.patch.object(self.api, "_log_merge_fail"), \
+             mock.patch.object(self.api, "_blind_sample_tick"), \
+             mock.patch.object(self.api, "_local_merge_fallback", return_value={}) as fallback, \
+             mock.patch.object(self.api, "cmd_label") as label, \
+             mock.patch.object(self.api, "_runs_terminal") as terminal, \
+             mock.patch.object(self.api, "_auto_deploy") as deploy, \
+             contextlib.redirect_stdout(io.StringIO()):
+            if expect_unknown:
+                with self.assertRaisesRegex(SystemExit, "结果未知"):
+                    self.api.cmd_accept("1382", "t1382-work", "title", "review")
+                label.assert_not_called()
+                terminal.assert_not_called()
+                deploy.assert_not_called()
+                self.assertFalse(any(method == "PATCH" or path.endswith("/comments")
+                                     for method, path in calls))
+            else:
+                self.api.cmd_accept("1382", "t1382-work", "title", "review")
+                deploy.assert_called_once()
+            return calls, reads, sleep.call_args_list, fallback.call_count
+
+    def test_accept_2xx_waits_for_merged_without_second_write_path(self):
+        cases = (
+            (200, [(200, {"merged": True})]),
+            (204, [(200, {"merged": False}), (200, {"merged": True})]),
+            (202, [(200, {"merged": False})] * 3 + [(200, {"merged": True})]),
+            (201, [OSError("read failed"), (503, {}), (200, {"merged": True})]),
+            (299, [(200, {"merged": True})]),
+        )
+        for status, states in cases:
+            with self.subTest(status=status):
+                calls, reads, sleeps, fallback_count = self.accept_merge_fixture(status, states)
+                self.assertEqual(sum(path.endswith("/merge") for _, path in calls), 1)
+                self.assertEqual(len(reads), len(states))
+                self.assertEqual(sleeps, [mock.call(15)] * (len(states) - 1))
+                self.assertEqual(fallback_count, 0)
+
+    def test_accept_unconfirmed_2xx_never_falls_back_or_closes(self):
+        cases = ((200, (200, {"merged": False})), (204, (200, {})),
+                 (201, (200, [])), (299, (200, {"merged": "true"})),
+                 (202, (503, {})), (200, OSError("read failed")),
+                 (200, ValueError("invalid readback")))
+        for status, state in cases:
+            with self.subTest(status=status, state=state):
+                calls, reads, sleeps, fallback_count = self.accept_merge_fixture(
+                    status, [state], expect_unknown=True,
+                )
+                self.assertEqual(sum(path.endswith("/merge") for _, path in calls), 1)
+                self.assertEqual(len(reads), 4)
+                self.assertEqual(sleeps, [mock.call(15)] * 3)
+                self.assertEqual(fallback_count, 0)
+
+    def test_accept_explicit_non_2xx_can_still_use_local_fallback(self):
+        calls, reads, sleeps, fallback_count = self.accept_merge_fixture(
+            405, [(200, {"merged": False})],
+        )
+        self.assertEqual(sum(path.endswith("/merge") for _, path in calls), 4)
+        self.assertEqual(len(reads), 4)
+        self.assertEqual(sleeps, [mock.call(15)] * 3)
+        self.assertEqual(fallback_count, 1)
 
 
 if __name__ == "__main__":

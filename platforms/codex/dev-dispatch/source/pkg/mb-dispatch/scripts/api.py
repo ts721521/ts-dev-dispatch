@@ -21,6 +21,7 @@
 
 #1382：merge 命令与 accept 复用重试入口。405 给服务端 15s × 3 的计算窗口，
 # 持续拒绝明确报告结构性拒绝；成功以 PR.merged 为准，不以响应 JSON 或 HTTP 200 代替。
+# 2xx 后仅重试回读；超窗仍未确认则结果未知并停止，禁止转本地合并兜底。
 
 #197（A 收口合并通道工具化 2026-08-30，教训源：#155 漏合并+4 次节号撞车+§G.13 误伤）：
   merge API 终败（6 连败或 405+冲突快停）不再 SystemExit 转人工，改为 raise MergeHanging →
@@ -103,6 +104,8 @@ MERGE_RETRY_ROUNDS = 2
 MERGE_RETRY_INTERVAL = 2  # 秒
 MERGE_405_INTERVAL = 15
 MERGE_405_RETRIES = 3
+MERGE_READBACK_INTERVAL = 15
+MERGE_READBACK_RETRIES = 3
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 
@@ -315,12 +318,11 @@ def _log_merge_fail(pr_no: int, st: object, msg: object, mergeable: object) -> N
 
 
 class MergeHanging(Exception):
-    """#197 A：merge API 终败（重试矩阵耗尽或 405+冲突快停）——accept 捕获后转
-    内置本地整分支合并兜底（_local_merge_fallback），不再直接 SystemExit 转人工。"""
+    """Explicit non-2xx merge failure; accept may use the local merge fallback."""
 
 
 def _merge_with_retry(pr_no: int) -> str:
-    """Keep the existing method matrix; cap 405 at three 15-second retries."""
+    """Retry explicit refusals; after 2xx only poll, never issue a second merge."""
     total = len(MERGE_DO_METHODS) * MERGE_RETRY_ROUNDS
     attempts, retries_405, last_st, last_msg, last_mg = 0, 0, 0, "", None
     for round_no in range(1, MERGE_RETRY_ROUNDS + 1):
@@ -329,18 +331,25 @@ def _merge_with_retry(pr_no: int) -> str:
             st, m = api("POST", f"/repos/{REPO}/pulls/{pr_no}/merge", {"Do": do})
             msg = m.get("message", "") if isinstance(m, dict) else ""
             last_st, last_msg = st, msg
-            try:
-                state_status, pr = api("GET", f"/repos/{REPO}/pulls/{pr_no}")
-            except (OSError, ValueError):  # Readback failure must never imply merge success.
-                state_status, pr = 0, {}
-            if state_status == 200 and isinstance(pr, dict):
-                if pr.get("merged") is True:
-                    print(f"merge PR #{pr_no} ({st}) Do={do} merged=true 第 {round_no} 轮")
-                    return do
-                last_mg = pr.get("mergeable")
-            if st in (200, 201, 204):
-                _log_merge_fail(pr_no, st, "PR.merged 未确认", last_mg)
-                raise MergeHanging(f"PR #{pr_no} HTTP {st} 但 PR.merged 未确认；拒报合并成功")
+            accepted = 200 <= st < 300
+            readbacks = MERGE_READBACK_RETRIES + 1 if accepted else 1
+            for read_no in range(readbacks):
+                try:
+                    state_status, pr = api("GET", f"/repos/{REPO}/pulls/{pr_no}")
+                except (OSError, ValueError):  # A failed read is not proof of a failed write.
+                    state_status, pr = 0, {}
+                if state_status == 200 and isinstance(pr, dict):
+                    if pr.get("merged") is True:
+                        print(f"merge PR #{pr_no} ({st}) Do={do} merged=true 第 {round_no} 轮")
+                        return do
+                    last_mg = pr.get("mergeable")
+                if read_no + 1 < readbacks:
+                    time.sleep(MERGE_READBACK_INTERVAL)
+            if accepted:
+                _log_merge_fail(pr_no, st, "结果未知：PR.merged 未确认", last_mg)
+                # Do not raise MergeHanging: accept would perform a second write via Git.
+                raise SystemExit(f"[MERGE-UNKNOWN] PR #{pr_no} HTTP {st} 后回读超窗，"
+                                 "结果未知：PR.merged 未确认；请人工复核，停止再次合并及本地兜底")
             print(f"[MERGE-RETRY] PR #{pr_no} Do={do} 第 {round_no}/{MERGE_RETRY_ROUNDS} 轮"
                   f" -> {st} {str(msg)[:80]}")
             if st == 405:
