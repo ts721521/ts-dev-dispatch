@@ -1965,6 +1965,25 @@ def cmd_mode_report(min_confident: int = 10) -> None:
         print("    " + " · ".join(parts))
 
 
+def _single_model_routes_match_config(cfg: dict) -> bool:
+    """Check D routing against saved choices and the existing default budgets."""
+    roles = cfg.get("modes", {}).get("single-model", {})
+
+    def effort(role: str, default: str) -> str:
+        selected = roles.get(role, {}).get("reasoning", "auto")
+        return default if selected == "auto" else selected
+
+    model = cfg["single_model"]
+    return (
+        worker_route("T0", "single-model") == (model, 60, effort("worker", "low"))
+        and worker_route("T3", "single-model") == (model, 120, effort("complex", "high"))
+        and worker_route("T3", "single-model", escalate=True)
+            == (model, 120, effort("complex", "high"))
+        and review_route("single-model", "T3") == (model, 120, effort("reviewer", "high"))
+        and flash_all_escalate("single-model", True, 2) is False
+    )
+
+
 def self_test() -> tuple[bool, str]:
     """#197 B 离线自检（不触网）：号段校验三态（open 工单放行 / PR 拒绝 / closed 拒绝）
     + 分支行解析回归（branch_from_body 与 new_meta_review 写读两端契约，#194）。"""
@@ -2830,14 +2849,8 @@ def self_test() -> tuple[bool, str]:
                == (codex_cfg446["strong_model"], 120, "high")
            and review_route("flash-all", "T1")
                == (codex_cfg446["standard_model"], 100, "high"))
-        ck("D 单模型路由：执行与审查固定 GPT-6 Sol；思考强度仍按风险分级",
-           worker_route("T0", "single-model") == (codex_cfg446["single_model"], 60, "low")
-           and worker_route("T3", "single-model") == (codex_cfg446["single_model"], 120, "high")
-           and worker_route("T3", "single-model", escalate=True)[:2]
-               == (codex_cfg446["single_model"], 120)
-           and review_route("single-model", "T3")[:2]
-               == (codex_cfg446["single_model"], 120)
-           and flash_all_escalate("single-model", True, 2) is False)
+        ck("D 单模型路由：型号与思考强度读取 dispatch.json；auto 按风险分级",
+           _single_model_routes_match_config(codex_cfg446))
         ck("#446C 同样只允许显式 --escalate，不按返工次数自动升级",
            flash_all_escalate("flash-everything", True, 2) is False
            and flash_all_escalate("flash-everything", True, 0) is False)

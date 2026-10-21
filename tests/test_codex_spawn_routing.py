@@ -135,6 +135,36 @@ class CodexSpawnRoutingTests(unittest.TestCase):
         self.assertIn("忽略 --escalate", output)
         self.assertIn("忽略 --model", output)
 
+    def test_single_model_self_test_reads_saved_model_and_role_efforts(self):
+        runtime = self.spawn.codex_runtime
+        for model in runtime.MODELS:
+            for roles in ({}, {
+                "worker": {"reasoning": "high"},
+                "complex": {"reasoning": "max"},
+                "reviewer": {"reasoning": "medium"},
+            }, {"worker": {"reasoning": "auto"}}):
+                with self.subTest(model=model, roles=roles):
+                    runtime.save_config({
+                        "single_model": model, "modes": {"single-model": roles},
+                    })
+                    cfg = runtime.load_config()
+                    self.assertTrue(self.spawn._single_model_routes_match_config(cfg))
+
+    def test_single_model_self_test_still_rejects_incorrect_routes(self):
+        cfg = self.spawn.codex_runtime.load_config()
+        model = cfg["single_model"]
+        other_model = next(m for m in self.spawn.codex_runtime.MODELS if m != model)
+        for route in ((other_model, 60, "low"), (model, 61, "low"),
+                      (model, 60, "max")):
+            with self.subTest(route=route), mock.patch.object(
+                self.spawn, "worker_route", return_value=route,
+            ):
+                self.assertFalse(self.spawn._single_model_routes_match_config(cfg))
+        with mock.patch.object(self.spawn, "review_route", return_value=(other_model, 120, "high")):
+            self.assertFalse(self.spawn._single_model_routes_match_config(cfg))
+        with mock.patch.object(self.spawn, "flash_all_escalate", return_value=True):
+            self.assertFalse(self.spawn._single_model_routes_match_config(cfg))
+
     def test_custom_worker_and_complex_prompts_are_in_actual_spawn_framing(self):
         self.spawn.codex_runtime.save_config({"modes": {"tier": {
             "worker": {"prompt": "自定义执行职责"},

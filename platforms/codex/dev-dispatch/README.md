@@ -4,7 +4,7 @@ One universal development-dispatch skill for Git projects, including ModelBridge
 Project-specific build, knowledge-base and verification rules come from each project's AGENTS.md and documentation.
 
 - Source: `source/`
-- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.20`.
+- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.21`.
 - Internal `pkg/mb-dispatch/WORKFLOW.md` is supporting documentation, not a second discoverable skill.
 - Canonical install target: `%USERPROFILE%\.agents\skills\ts-dev-dispatch`
 - Releases: `%USERPROFILE%\.agents\skill-releases\ts-dev-dispatch\<version>`
@@ -20,6 +20,8 @@ per-mode role model/effort overrides. `config_ui.py` edits the same configuratio
 the launcher consumes; `auto` preserves risk-aware routing. Main coordinator settings
 are recommendations, not a change to the running Codex conversation.
 Default routing never selects max/ultra, and D never changes models automatically.
+The D routing self-test reads the selected model and role efforts from `dispatch.json`,
+while checking risk-based defaults for `auto` and retaining the existing turn budgets.
 Existing Codex project worker roots remain under `~/mcw`, so project state is not silently moved.
 The ModelBridge project's own `mb-dispatch` and ZCode installations are not overwritten or called.
 
