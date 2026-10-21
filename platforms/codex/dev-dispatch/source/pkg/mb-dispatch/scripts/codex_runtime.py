@@ -81,7 +81,7 @@ def validate_config(raw: dict, *, migrate: bool = False) -> dict:
     """One schema shared by CLI, configuration UI and actual dispatch."""
     if not isinstance(raw, dict):
         raise ConfigError("Codex 派单配置必须是 JSON 对象")
-    unknown = set(raw) - set(CONFIG_KEYS) - {"modes"}
+    unknown = set(raw) - set(CONFIG_KEYS) - {"modes", "sandbox_mode"}
     if unknown:
         raise ConfigError(f"未知配置项: {sorted(unknown)}")
     cfg = {
@@ -90,7 +90,13 @@ def validate_config(raw: dict, *, migrate: bool = False) -> dict:
         "strong_model": DEFAULT_STRONG_MODEL,
         "single_model": DEFAULT_MODEL,
         "modes": {},
+        "sandbox_mode": "workspace-write",
     }
+    sandbox = raw.get("sandbox_mode", "workspace-write")
+    if sandbox not in ("read-only", "workspace-write", "danger-full-access"):
+        raise ConfigError(f"不支持的 sandbox_mode: {sandbox!r}")
+    cfg["sandbox_mode"] = sandbox
+
     def model_value(value):
         if migrate and isinstance(value, str) and value in LEGACY_MODELS:
             replacement = LEGACY_MODELS[value]
@@ -237,6 +243,7 @@ def build_command(model: str, reasoning: str, resume: str | None = None) -> list
     model = validate_model(model)
     if reasoning not in EFFORTS:
         raise ConfigError(f"不支持的思考强度 {reasoning!r}")
+    sandbox = load_config()["sandbox_mode"]
     common = [
         "--json", "-m", model,
         "-c", f"model_reasoning_effort={reasoning}",
@@ -244,8 +251,8 @@ def build_command(model: str, reasoning: str, resume: str | None = None) -> list
     ]
     if resume:
         return [codex_executable(), "exec", "resume", resume, *common,
-                "-c", 'sandbox_mode="danger-full-access"', "-"]
-    return [codex_executable(), "exec", *common, "--sandbox", "danger-full-access", "-"]
+                "-c", f'sandbox_mode="{sandbox}"', "-"]
+    return [codex_executable(), "exec", *common, "--sandbox", sandbox, "-"]
 
 
 def _read_runs(path: Path) -> dict:
@@ -359,6 +366,7 @@ def _parser() -> argparse.ArgumentParser:
     setter.add_argument("--standard-model")
     setter.add_argument("--strong-model")
     setter.add_argument("--single-model")
+    setter.add_argument("--sandbox-mode", choices=("read-only", "workspace-write", "danger-full-access"))
     setter.add_argument("--mode", choices=MODES)
     setter.add_argument("--role", choices=ROLES)
     setter.add_argument("--model", choices=("auto", *MODELS))
@@ -394,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
                 "standard_model": args.standard_model,
                 "strong_model": args.strong_model,
                 "single_model": args.single_model,
+                "sandbox_mode": args.sandbox_mode,
             }.items() if value is not None
         }
         if args.mode or args.role or args.model or args.reasoning or args.prompt is not None:
@@ -412,7 +421,7 @@ def main(argv: list[str] | None = None) -> int:
                 role["prompt"] = args.prompt
             changes["modes"] = modes
         if not changes:
-            print("config set requires at least one model option", file=sys.stderr)
+            print("config set requires at least one configuration option", file=sys.stderr)
             return 2
         print(json.dumps(save_config(changes), ensure_ascii=False, indent=2))
         return 0

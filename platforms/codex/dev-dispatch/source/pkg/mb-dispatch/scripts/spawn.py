@@ -29,6 +29,7 @@ from pathlib import Path
 
 import codex_runtime
 import dispatch_mode  # #446：派单模式配置单源（tier/flash-all/flash-everything；patrol gate 横幅共用，零依赖）
+import model_check
 import quota_state  # #184：额度真实态账本（池名册/读写/探测/派单观察器）
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
@@ -1107,6 +1108,8 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
         # 在创建工作树/启动进程之前拒绝非 GPT-6 Codex 覆盖，避免留下半成品现场。
         model = codex_runtime.validate_model(model_override) \
             if AGENT_CLI == "codex" else model_override
+    if AGENT_CLI == "codex":
+        model_check.require_models(codex_runtime.codex_home(), model)
     workdir = prepare_worktree(branch, WORKERS_ROOT) if not dry else WORKERS_ROOT / branch
     log = workdir / "session.log"
 
@@ -1280,18 +1283,7 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
         save_runs(runs)
     if AGENT_CLI != "codex" and not quota_state.observe_async(provider, log):  # #184 A1/A2：90s 后扫日志定真实态
         print("[WARN] quota 观察器拉起失败(不影响 worker)——本轮派单额度态不自动更新")
-    try:
-        if _set_state_label(num, "S-执行中"):  # #256 W-B：S-审查 持有 → 落注记
-            if AGENT_CLI == "codex":
-                codex_runtime.update_run(RUNS, str(num), {"labelHeld": "S-审查"})
-            else:
-                latest_runs = load_runs()
-                latest_runs.setdefault(str(num), {})["labelHeld"] = "S-审查"
-                save_runs(latest_runs)
-    except Exception as exc:  # noqa: BLE001 — #183 根因：此处异常曾让 worker 照跑但标签
-        # 永久滞留 S-排队（REVIEW-DUE 漏检+SPAWN-READY 误广告整链起源），必须显式暴露
-        print(f"[WARN] #{num} 打 S-执行中 失败({exc!r})——worker 已在跑不阻断；"
-              "请手工补标，否则 REVIEW-DUE 漏检且该单被 SPAWN-READY 误广告")
+    _mark_dispatched(num)
     try:
         _ensure_hud()
     except Exception as exc:  # noqa: BLE001 — HUD 故障不阻断派单（worker 已在跑）
@@ -1469,6 +1461,8 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
     # 模式路由：A/B 恒 T3 强模型档；C（flash-everything）预审席也走 Flash（review_route 单源）
     mode = dispatch_mode.load_mode()["mode"]
     model, turns, thought = review_route(mode, tier)
+    if AGENT_CLI == "codex":
+        model_check.require_models(codex_runtime.codex_home(), model)
     v2cfg = load_v2_providers() if AGENT_CLI == "zcode" else {}
     if AGENT_CLI == "codex":
         if provider_override and provider_override != "openai":
@@ -1562,6 +1556,7 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
         if diff_sha:
             top_updates.update({"diff_sha256": diff_sha, "diff_rng": diff_rng})
         codex_runtime.update_run(RUNS, str(num), top_updates)
+        _mark_dispatched(num)
         print(f"[REVIEW-SPAWNED] issue #{num} T3 预审席 pid={proc.pid} channel=codex-exec "
               f"model={run_model} log={log}\n"
               f"  报告将以 `### T3 预审报告` 贴回 issue（六项逐项+建议 ACCEPT|REWORK）——"
@@ -1628,6 +1623,22 @@ def _ensure_hud() -> None:
     hud.ensure_hud()
 
 
+def _mark_dispatched(num: int) -> None:
+    """Publish launch state without rolling back a running review."""
+    try:
+        if _set_state_label(num, "S-执行中"):  # #256 W-B：S-审查 持有 → 落注记
+            if AGENT_CLI == "codex":
+                codex_runtime.update_run(RUNS, str(num), {"labelHeld": "S-审查"})
+            else:
+                latest_runs = load_runs()
+                latest_runs.setdefault(str(num), {})["labelHeld"] = "S-审查"
+                save_runs(latest_runs)
+    except Exception as exc:  # noqa: BLE001 — #183 根因：此处异常曾让 worker 照跑但标签
+        # 永久滞留 S-排队（REVIEW-DUE 漏检+SPAWN-READY 误广告整链起源），必须显式暴露
+        print(f"[WARN] #{num} 打 S-执行中 失败({exc!r})——worker 已在跑不阻断；"
+              "请手工补标，否则 REVIEW-DUE 漏检且该单被 SPAWN-READY 误广告")
+
+
 def _set_state_label(num: int, state: str) -> bool:
     """打 S-标签；返回 True=打标被 R2 只前进守卫持有（S-审查 在场不回拨），
     False=已正常打标。#256 W-B：持有态上抛给调用方落 labelHeld 注记——patrol
@@ -1660,19 +1671,24 @@ def cmd_status(num: int | None) -> None:
             continue
         alive = False
         try:
-            out = subprocess.run(["tasklist", "/FI", f"PID eq {v['pid']}"],
+            out = subprocess.run(["tasklist", "/FI", f"PID eq {v.get('pid', '?')}"],
                                  capture_output=True, text=True).stdout
             alive = str(v["pid"]) in out
         except Exception:
             pass
         tail = ""
-        log = Path(v["log"])
-        if log.exists():
-            tail = log.read_text(encoding="utf-8", errors="replace")[-400:]
+        log = Path(v["log"]) if v.get("log") else None
+        if log is not None and log.is_file():
+            try:
+                tail = log.read_text(encoding="utf-8", errors="replace")[-400:]
+            except OSError as exc:
+                tail = f"日志不可读: {exc}"
+        elif log is None:
+            tail = "未记录日志路径"
         thought = v.get("thoughtLevel") or v.get("thought") or v.get("reasoning", "?")
-        print(f"#{k} [{v['status']}{'/进程活着' if alive else '/进程已退出'}] "
-              f"{v['model']} 通道={v.get('channel', 'env')} 思考={thought} "
-              f"pid={v['pid']} 起={v['startedAt']} 会话={v.get('sessionId')}\n  日志尾: {tail[:280]}\n")
+        print(f"#{k} [{v.get('status', 'unknown')}{'/进程活着' if alive else '/进程已退出'}] "
+              f"{v.get('model', '?')} 通道={v.get('channel', 'env')} 思考={thought} "
+              f"pid={v.get('pid', '?')} 起={v.get('startedAt', '?')} 会话={v.get('sessionId')}\n  日志尾: {tail[:280]}\n")
 
 
 def cmd_providers() -> None:

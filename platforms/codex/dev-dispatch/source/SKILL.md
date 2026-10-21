@@ -3,7 +3,7 @@ name: ts-dev-dispatch
 description: 在 Codex 中为当前 Git 项目接续工单、派单、独立审查、合并和清理。通用开发调度，使用 Codex 模型，支持包括 ModelBridge 在内的项目。
 metadata:
   platform: codex
-  version: 0.1.0-dev.19
+  version: 0.1.0-dev.20
 ---
 
 # TS-dev-dispatch 通用开发调度

@@ -19,13 +19,8 @@
                                         # 可接受」落点；收口评论强制自曝；混其他红照拒）
   python api.py --self-test              # #147 C 离线自检（merge 重试矩阵，不触网）
 
-#174（元复盘改进 2026-08-29，窗口实测 5/9 次 merge 走 6 连 405 → 人工 cherry-pick 驱动）：
-  merge 405 分诊——Gitea 对 POST merge 的 405="Please try again later"（ErrNotMergeableState，
-  可合并态未算完，瞬态）而冲突走 409。旧重试固定 2s×6（共 ~12s）等不过服务端计算窗口，
-  全部塌到人工兜底；且兜底绕过 accept 的收口预检（#158 B 的堵口被旁路）。现改为：
-  ①405 即读 PR mergeable——False=与 main 冲突/落后（确定性，重试无意义）→ 1 次即停、
-  报「请人工 rebase/本地合并」；②非 False（None=未算完）→ 按轮次退避 2s/4s 等服务端；
-  ③终败证据行落盘 _dispatch/merge-fail.log（含 mergeable 快照，供下次元复盘取证）。
+#1382：merge 命令与 accept 复用重试入口。405 给服务端 15s × 3 的计算窗口，
+# 持续拒绝明确报告结构性拒绝；成功以 PR.merged 为准，不以响应 JSON 或 HTTP 200 代替。
 
 #197（A 收口合并通道工具化 2026-08-30，教训源：#155 漏合并+4 次节号撞车+§G.13 误伤）：
   merge API 终败（6 连败或 405+冲突快停）不再 SystemExit 转人工，改为 raise MergeHanging →
@@ -106,6 +101,8 @@ _MILESTONE_ID_RE = re.compile(r"(?<![A-Za-z])([A-Z]{1,2}-M\d+(?:\.\d+)?)(?!\d)")
 MERGE_DO_METHODS = ("rebase", "merge", "squash")
 MERGE_RETRY_ROUNDS = 2
 MERGE_RETRY_INTERVAL = 2  # 秒
+MERGE_405_INTERVAL = 15
+MERGE_405_RETRIES = 3
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 
@@ -128,7 +125,11 @@ def api(method: str, path: str, payload: dict | None = None) -> tuple[int, objec
     try:
         with urllib.request.urlopen(req, data) as resp:
             body = resp.read().decode("utf-8")
-            return resp.status, (json.loads(body) if body else {})
+            try:
+                parsed = json.loads(body) if body.strip() else {}
+            except json.JSONDecodeError:
+                parsed = {"raw": body}
+            return resp.status, parsed
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", "replace")
         try:
@@ -208,11 +209,8 @@ def cmd_pr(head: str, title: str, body: str) -> None:
 
 
 def cmd_merge(num: str) -> None:
-    st, m = api("POST", f"/repos/{REPO}/pulls/{num}/merge", {"Do": "rebase"})
-    msg = m.get("message", "") if isinstance(m, dict) else ""
-    print(f"merge PR #{num} ({st}) {msg}")
-    if st == 200:
-        _auto_deploy()  # #438 W-4：合并成功即部署快进（失败不阻断）
+    _merge_with_retry(int(num))
+    _auto_deploy()  # Only after PR.merged confirms completion.
 
 
 # #438 W-4：合并→部署闭环目标工作树——生产工作树（patrol.MAIN_REPO 同源，巡检引擎
@@ -305,16 +303,6 @@ def _runs_terminal(num: str) -> None:
         print(f"[WARN] runs 终态回填失败: {exc}")
 
 
-def _merge_state(pr_no: int) -> object:
-    """#174：读 PR 当前 mergeable——True 可合 / False 与 main 冲突·落后 / None 未算完
-    或查询失败（失败按未知处理，不改变重试路径）。"""
-    try:
-        _, pr = api("GET", f"/repos/{REPO}/pulls/{pr_no}")
-        return pr.get("mergeable") if isinstance(pr, dict) else None
-    except Exception:  # noqa: BLE001 — 证据查询失败不阻断主流程
-        return None
-
-
 def _log_merge_fail(pr_no: int, st: object, msg: object, mergeable: object) -> None:
     """#174：终败证据行落盘（供元复盘取证；一行一次，失败只报警不阻断）。"""
     try:
@@ -332,40 +320,38 @@ class MergeHanging(Exception):
 
 
 def _merge_with_retry(pr_no: int) -> str:
-    """#147 C：收口合并自动重试——MERGE_DO_METHODS × MERGE_RETRY_ROUNDS、
-    每次尝试间隔 MERGE_RETRY_INTERVAL 秒，任一成功即返回所用 Do 方式；
-    全部失败才报悬挂（附 PR 链接转人工）。每次失败打印一行日志（不含凭据）。
-
-    #174 分诊：Gitea 405="Please try again later"（ErrNotMergeableState，可合并态
-    未算完，瞬态；冲突走 409）。405 时读 PR mergeable——False（冲突/落后，重试
-    无意义）→ 立即停转人工；非 False → 按轮次退避（2s/4s）等服务端算完。终败
-    证据行落盘 merge-fail.log。"""
+    """Keep the existing method matrix; cap 405 at three 15-second retries."""
     total = len(MERGE_DO_METHODS) * MERGE_RETRY_ROUNDS
-    attempts, last_st, last_msg, last_mg = 0, 0, "", None
+    attempts, retries_405, last_st, last_msg, last_mg = 0, 0, 0, "", None
     for round_no in range(1, MERGE_RETRY_ROUNDS + 1):
         for do in MERGE_DO_METHODS:
             attempts += 1
             st, m = api("POST", f"/repos/{REPO}/pulls/{pr_no}/merge", {"Do": do})
-            if st == 200:
-                print(f"merge PR #{pr_no} ({st}) Do={do} 第 {round_no} 轮")
-                return do
             msg = m.get("message", "") if isinstance(m, dict) else ""
             last_st, last_msg = st, msg
+            try:
+                state_status, pr = api("GET", f"/repos/{REPO}/pulls/{pr_no}")
+            except (OSError, ValueError):  # Readback failure must never imply merge success.
+                state_status, pr = 0, {}
+            if state_status == 200 and isinstance(pr, dict):
+                if pr.get("merged") is True:
+                    print(f"merge PR #{pr_no} ({st}) Do={do} merged=true 第 {round_no} 轮")
+                    return do
+                last_mg = pr.get("mergeable")
+            if st in (200, 201, 204):
+                _log_merge_fail(pr_no, st, "PR.merged 未确认", last_mg)
+                raise MergeHanging(f"PR #{pr_no} HTTP {st} 但 PR.merged 未确认；拒报合并成功")
             print(f"[MERGE-RETRY] PR #{pr_no} Do={do} 第 {round_no}/{MERGE_RETRY_ROUNDS} 轮"
                   f" -> {st} {str(msg)[:80]}")
             if st == 405:
-                mg = _merge_state(pr_no)
-                last_mg = mg
-                if mg is False:
-                    _log_merge_fail(pr_no, st, msg, mg)
+                if retries_405 >= MERGE_405_RETRIES:
+                    _log_merge_fail(pr_no, st, msg, last_mg)
                     raise MergeHanging(
-                        f"merge 405+mergeable=False（分支与 main 冲突/落后，重试无意义）："
-                        f"PR #{pr_no} → 转本地整分支合并兜底 "
-                        f"http://{GITEA_HOST}/{REPO}/pulls/{pr_no}")
+                        f"PR #{pr_no} merge 405 结构性拒绝：15s×3 重试后仍失败，"
+                        f"mergeable={last_mg}；悬挂 → 转本地整分支合并兜底")
+                retries_405 += 1
             if attempts < total:
-                # 405=可合并态未就绪 → 退避（第 n 轮等 2n 秒）给服务端计算窗口；
-                # 其余状态码（409/5xx 等）维持固定间隔。
-                time.sleep(MERGE_RETRY_INTERVAL * (round_no if st == 405 else 1))
+                time.sleep(MERGE_405_INTERVAL if st == 405 else MERGE_RETRY_INTERVAL)
     _log_merge_fail(pr_no, last_st, last_msg, last_mg)
     raise MergeHanging(f"merge 失败（{total} 次尝试 Do="
                        f"{'/'.join(MERGE_DO_METHODS)}×{MERGE_RETRY_ROUNDS} 轮全败，"
@@ -921,7 +907,7 @@ def self_test() -> tuple[bool, str]:
 
         def fake_api(_method: str, _path: str, payload: dict | None = None) -> tuple[int, object]:
             if _method == "GET":  # #174：mergeable 分诊查询，不算合并尝试
-                return 200, {"mergeable": None}
+                return 200, {"mergeable": None, "merged": len(calls) == 3}
             calls.append((payload or {}).get("Do"))
             scripted = [405, 409, 200]
             st = scripted[len(calls) - 1] if len(calls) <= len(scripted) else 500
@@ -933,12 +919,14 @@ def self_test() -> tuple[bool, str]:
         ck("405→409→200：返回成功的 Do=squash", do == "squash")
         ck("405→409→200：尝试序列=rebase/merge/squash（轮 1 依次扫三种 Do）",
            calls == ["rebase", "merge", "squash"])
-        ck("405→409→200：间隔等待 2 次 ×2s", sleeps == [2, 2])
+        ck("405→409→200：等待 15s/2s", sleeps == [15, 2])
 
         calls.clear()
         sleeps.clear()
 
         def ok_api(_method: str, _path: str, payload: dict | None = None) -> tuple[int, object]:
+            if _method == "GET":
+                return 200, {"merged": True}
             calls.append((payload or {}).get("Do"))
             return 200, {}
 
@@ -970,14 +958,14 @@ def self_test() -> tuple[bool, str]:
         except MergeHanging as exc:
             hung = "悬挂" in str(exc) and "1473" in str(exc)
         ck("全败：SystemExit 报悬挂含 PR 号", hung)
-        ck("全败：两轮扫完三种 Do（6 次尝试）",
-           calls == ["rebase", "merge", "squash"] * MERGE_RETRY_ROUNDS)
-        ck("全败：405 未就绪按轮次退避 [2,2,2,4,4]（末次失败不再等待）",
-           sleeps == [2, 2, 2, 4, 4])
+        ck("全败：初次加三次重试",
+           calls == ["rebase", "merge", "squash", "rebase"])
+        ck("全败：405 等待 [15,15,15]（末次失败不再等待）",
+           sleeps == [15, 15, 15])
         ck("自检隔离：全败用例证据只落临时账本（真实 merge-fail.log 零污染，#208 W1）",
            tmp_fail.exists() and "1473" in tmp_fail.read_text(encoding="utf-8"))
 
-        # #174 ④：405+mergeable=False（冲突/落后）→ 1 次即停+证据落盘
+        # #1382：405+mergeable=False 也给计算窗口，最终明确结构性拒绝。
         calls.clear()
         sleeps.clear()
 
@@ -993,8 +981,8 @@ def self_test() -> tuple[bool, str]:
             fast = False
         except MergeHanging as exc:
             fast = "mergeable=False" in str(exc) and "1474" in str(exc) and "兜底" in str(exc)
-        ck("405+冲突：1 次尝试即停（不空烧重试）报人工消解",
-           fast and calls == ["rebase"] and not sleeps)
+        ck("405+冲突：三次退避后报结构性拒绝",
+           fast and calls == ["rebase", "merge", "squash", "rebase"] and sleeps == [15, 15, 15])
         ck("405+冲突：证据行落盘 merge-fail.log（PR 号/405/mergeable=False）",
            tmp_fail.exists() and "1474" in tmp_fail.read_text(encoding="utf-8")
            and "405" in tmp_fail.read_text(encoding="utf-8")
@@ -1085,7 +1073,7 @@ def self_test() -> tuple[bool, str]:
             if method == "GET" and path.endswith("/labels?limit=100"):
                 return 200, [{"id": 7, "name": "S-已合"}]
             if method == "GET":                               # 单条 issue
-                return 200, {"labels": [], "state": "open"}
+                return 200, {"labels": [], "state": "open", "merged": True}
             return 200, {}                                    # merge/PUT labels/评论/PATCH
 
         globals()["api"] = green_api
@@ -1127,7 +1115,7 @@ def self_test() -> tuple[bool, str]:
             if method == "GET" and path.endswith("/labels?limit=100"):
                 return 200, [{"id": 7, "name": "S-已合"}]
             if method == "GET":                               # 单条 issue
-                return 200, {"labels": [], "state": "open"}
+                return 200, {"labels": [], "state": "open", "merged": True}
             return 200, {}                                    # merge/PUT labels/评论/PATCH
 
         globals()["api"] = green_api2
@@ -1183,7 +1171,7 @@ def self_test() -> tuple[bool, str]:
             if method == "GET" and path.endswith("/labels?limit=100"):
                 return 200, [{"id": 7, "name": "S-已合"}]
             if method == "GET":                               # 单条 issue
-                return 200, {"labels": [], "state": "open"}
+                return 200, {"labels": [], "state": "open", "merged": True}
             return 200, {}                                    # merge/PUT labels/评论/PATCH
 
         globals()["api"] = green_api3
@@ -1273,7 +1261,7 @@ def self_test() -> tuple[bool, str]:
             if method == "GET" and path.endswith("/labels?limit=100"):
                 return 200, [{"id": 9, "name": "S-已合"}]
             if method == "GET":
-                return 200, {"labels": [], "state": "open"}
+                return 200, {"labels": [], "state": "open", "merged": True}
             return 200, {}
 
         globals()["api"] = hang_api
@@ -1499,7 +1487,7 @@ def self_test() -> tuple[bool, str]:
                 if method == "GET" and path.endswith("/labels?limit=100"):
                     return 200, [{"id": 21, "name": "S-已合"}]
                 if method == "GET":
-                    return 200, {"labels": [], "state": "open"}
+                    return 200, {"labels": [], "state": "open", "merged": True}
                 if method == "POST" and path.endswith("/pulls"):
                     return 201, {"number": 2149}                  # 建新 PR
                 return 200, {}                                    # merge/labels/评论/PATCH

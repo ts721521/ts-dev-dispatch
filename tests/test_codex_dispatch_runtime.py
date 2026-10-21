@@ -72,6 +72,7 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                         "strong_model": "gpt-6-astra",
                         "single_model": "gpt-6.1-sol",
                         "modes": {},
+                        "sandbox_mode": "workspace-write",
                     },
                 )
                 saved = self.runtime.save_config({"single_model": "gpt-6-luna"})
@@ -252,13 +253,13 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
         self.assertEqual(Path(command[0]).name, "codex.exe" if os.name == "nt" else "codex")
         self.assertEqual(command[1], "exec")
         self.assertEqual(command[-1], "-")
-        self.assertIn("danger-full-access", command)
+        self.assertIn("workspace-write", command)
         self.assertIn('model_provider="openai"', command)
         self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", command)
         resumed = self.runtime.build_command("gpt-6.1-sol", "high", "thread-123")
         self.assertEqual(resumed[1:4], ["exec", "resume", "thread-123"])
         self.assertEqual(resumed[-1], "-")
-        self.assertIn('sandbox_mode="danger-full-access"', resumed)
+        self.assertIn('sandbox_mode="workspace-write"', resumed)
 
     def test_runner_records_thread_and_completion_without_putting_prompt_in_argv(self):
         with tempfile.TemporaryDirectory() as raw:

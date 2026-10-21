@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -43,6 +44,11 @@ class CodexSpawnRoutingTests(unittest.TestCase):
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
         self.spawn = load_spawn()
+        (Path(self.isolated_home.name) / "models_cache.json").write_text(json.dumps({
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "models": [{"slug": model, "visibility": "list"}
+                       for model in self.spawn.codex_runtime.MODELS],
+        }), encoding="utf-8")
         self.issue = {
             "state": "open",
             "labels": [{"name": "T1"}],

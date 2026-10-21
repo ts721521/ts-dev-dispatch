@@ -133,7 +133,7 @@ class CodexConfigUiTests(unittest.TestCase):
         state = self.get_json("/api/state")
         builtins = [item for item in state["profiles"] if item.get("builtin")]
         expected_slots = {
-            "fast_model", "standard_model", "strong_model", "single_model", "modes",
+            "fast_model", "standard_model", "strong_model", "single_model", "modes", "sandbox_mode",
         }
         self.assertEqual(len(builtins), 4)
         self.assertTrue(all(set(item["config"]) == expected_slots for item in builtins))

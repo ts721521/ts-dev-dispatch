@@ -4,7 +4,7 @@ One universal development-dispatch skill for Git projects, including ModelBridge
 Project-specific build, knowledge-base and verification rules come from each project's AGENTS.md and documentation.
 
 - Source: `source/`
-- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.19`.
+- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.20`.
 - Internal `pkg/mb-dispatch/WORKFLOW.md` is supporting documentation, not a second discoverable skill.
 - Canonical install target: `%USERPROFILE%\.agents\skills\ts-dev-dispatch`
 - Releases: `%USERPROFILE%\.agents\skill-releases\ts-dev-dispatch\<version>`
@@ -84,3 +84,34 @@ other checks; this is an operational budget, not a guarantee that every child ca
 consume its maximum sequentially. A nonzero gate exit still fails, and
 `TimeoutExpired` still propagates. No checks are removed. Build/install and
 `anyinit.py ensure` distribute this code; do not edit generated MCW scripts.
+
+## Dispatch defaults (ModelBridge #1382)
+
+`spawn` and `review` check the local model catalog before preparing a worktree or
+launching a process, including dry runs and explicit model overrides. Missing,
+malformed, stale (>24 hours), unknown or unavailable catalog entries require review;
+no model is selected by guessing its name. The universal `model_check.py` entry and
+project script share the same implementation. Official model review remains separate.
+After a successful launch both paths set `S-执行中`; an existing `S-审查` is held
+with the existing `labelHeld` record. Label API failure remains a visible warning
+because the worker is already running. Dry runs and failed launches do not label.
+
+`dispatch.json` now accepts `sandbox_mode`: `read-only`, `workspace-write` (default),
+or `danger-full-access`. Both `exec` and `exec resume` use it. On the ModelBridge
+machine, explicitly preserve the previously approved full-access setting with:
+
+```powershell
+python <skill-root>/pkg/mb-dispatch/scripts/codex_runtime.py config set --sandbox-mode danger-full-access
+```
+
+Install the new package before setting this new key; older packages reject unknown
+keys. Before rollback to dev.19 remove the new key (that release hardcodes full access).
+The configuration belongs to the active Codex home, not to a model name or repository
+allowlist. No other machine inherits the ModelBridge exception.
+
+`api.py merge` now uses the same bounded retry path as `accept`: three 15-second
+waits for persistent HTTP 405, then an explicit structural-rejection diagnostic.
+The existing method order and acceptance gates remain. Success requires PR `merged`
+readback, including for empty or non-JSON HTTP 200 responses. Failed readback never
+reports success. Tests exercise these service responses offline, without merging a
+real PR or weakening project gates.
