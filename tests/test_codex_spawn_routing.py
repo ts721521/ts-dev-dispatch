@@ -1,8 +1,10 @@
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -34,6 +36,12 @@ def printed_plan(output: str) -> dict:
     if start < 0:
         raise AssertionError(f"no JSON plan in output: {output!r}")
     return json.loads(output[start:])
+
+
+def review_snapshot(root: Path) -> dict:
+    return {"repo_path": str(root), "repo": "fixtures/review", "repo_url": "synthetic-origin",
+            "branch": "t42-gpt6-routing", "base_sha": "a" * 40, "head_sha": "b" * 40,
+            "diff_sha256": "abc", "diff_stat": "1 file", "diff_rng": "main..branch"}
 
 
 class CodexSpawnRoutingTests(unittest.TestCase):
@@ -226,8 +234,8 @@ class CodexSpawnRoutingTests(unittest.TestCase):
         with mock.patch.object(self.spawn, "load_runs",
                                return_value={"42": {"branch": "t42-gpt6-routing"}}), \
              mock.patch.object(self.spawn, "gitea", side_effect=fake_gitea), \
-             mock.patch.object(self.spawn, "_diff_fingerprint",
-                               return_value=("abc", "1 file changed", "main..branch")), \
+             mock.patch.object(self.spawn, "_freeze_review_target",
+                               return_value=review_snapshot(Path(self.isolated_home.name))), \
              mock.patch.object(self.spawn, "_recommend_dual"), \
              mock.patch.object(self.spawn, "_review_quota_state", return_value={"count": 0}), \
              mock.patch.object(self.spawn.dispatch_mode, "load_mode",
@@ -252,13 +260,13 @@ class CodexSpawnRoutingTests(unittest.TestCase):
 
     @contextlib.contextmanager
     def review_fixture(self, *, paths="", runs=None):
-        root = Path(self.isolated_home.name)
+        root = Path(self.isolated_home.name).resolve()
         (root / "_dispatch").mkdir(exist_ok=True)
         receipt = {"id": 7, "body": "## 工单 #42 交付回执\ncomplete"}
         output = io.StringIO()
 
-        def prepare(branch, workers_root):
-            workdir = workers_root / branch
+        def prepare(target, workers_root):
+            workdir = workers_root / target["branch"]
             workdir.mkdir(parents=True, exist_ok=True)
             return workdir
 
@@ -273,10 +281,10 @@ class CodexSpawnRoutingTests(unittest.TestCase):
                 [receipt] if path.endswith("comments?limit=50") else self.issue,
             ))
             for name, options in {
-                "_diff_fingerprint": {"return_value": ("abc", "1 file", "main..branch")},
+                "_freeze_review_target": {"return_value": review_snapshot(root)},
                 "_review_quota_state": {"return_value": {}},
                 "_review_quota_consume": {}, "_mark_dispatched": {},
-                "prepare_worktree": {"side_effect": prepare},
+                "prepare_review_worktree": {"side_effect": prepare},
             }.items():
                 stack.enter_context(mock.patch.object(self.spawn, name, **options))
             stack.enter_context(mock.patch.object(self.spawn.dispatch_mode, "load_mode",
@@ -312,6 +320,7 @@ class CodexSpawnRoutingTests(unittest.TestCase):
     def test_review_cli_invalid_and_missing_values_fail_before_any_dispatch(self):
         for args in (("--model", "unknown"), ("--model",), ("--model", "--dry-run"),
                      ("--thought", "ultra"), ("--thought",), ("--typo",),
+                     ("--repo",), ("--branch",),
                      ("--dual", "--model", "gpt-6-sol"), ("--dual", "--thought", "low")):
             with self.subTest(args=args), mock.patch.object(self.spawn, "cmd_review") as review, \
                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
@@ -327,6 +336,11 @@ class CodexSpawnRoutingTests(unittest.TestCase):
                 self.assertEqual((plan["model"], plan["thought"], plan["runs_key"]),
                                  ("gpt-6.1-sol", "medium", "42-review"))
                 launches.assert_not_called()
+
+    def test_review_cli_forwards_explicit_source_repo_and_branch(self):
+        with mock.patch.object(self.spawn, "cmd_review") as review:
+            self.review_cli("--repo", "/synthetic/repo", "--branch", "t42-source")
+        self.assertEqual(review.call_args.args[-2:], ("/synthetic/repo", "t42-source"))
 
     def test_saved_reviewer_sol_pin_passes_real_review_preflight(self):
         self.spawn.codex_runtime.save_config({
@@ -464,6 +478,181 @@ class CodexSpawnRoutingTests(unittest.TestCase):
             self.assertCountEqual(outcomes, [0, 3])
             self.assertEqual({original_load()[f"42-review-{seat}"]["pid"] for seat in "ab"},
                              {101, 102})
+
+
+class ReviewGitCheckoutTests(unittest.TestCase):
+    """Real Git objects/checkouts; only the service and model process are synthetic."""
+
+    def git(self, root, *args):
+        result = subprocess.run(
+            ["git", "-C", str(root), *args], check=False, capture_output=True,
+            text=True, encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def setUp(self):
+        CodexSpawnRoutingTests.setUp(self)
+        root = Path(self.isolated_home.name).resolve()
+        self.origin, self.author, self.anchor = (root / name for name in ("origin.git", "author", "anchor"))
+        self.author.mkdir()
+        self.git(root, "init", "--bare", "--initial-branch=main", str(self.origin))
+        self.git(self.author, "init", "-b", "main")
+        self.git(self.author, "config", "user.name", "Review test")
+        self.git(self.author, "config", "user.email", "review@example.invalid")
+        self.git(self.author, "config", "core.autocrlf", "false")
+        self.git(self.author, "remote", "add", "origin", str(self.origin))
+        (self.author / "sample.txt").write_text("base\n", encoding="utf-8")
+        self.git(self.author, "add", ".")
+        self.git(self.author, "commit", "-m", "base")
+        self.base = self.git(self.author, "rev-parse", "HEAD")
+        self.git(self.author, "push", "origin", "main")
+        self.branch = "t42-real-review"
+        self.git(self.author, "switch", "-c", self.branch)
+        self.first = self.advance("first")
+        self.git(root, "clone", str(self.origin), str(self.anchor))
+        self.workers = root / "seats"
+        self.workers.mkdir()
+        self.issue["body"] = f"分支 `{self.branch}`"
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        for name, value in (("MAIN_REPO", self.anchor), ("REPO_URL", str(self.origin)),
+                            ("WORKERS_ROOT", self.workers), ("RUNS", self.workers / "runs.json")):
+            self.stack.enter_context(mock.patch.object(self.spawn, name, value))
+        self.stack.enter_context(mock.patch.object(self.spawn, "gitea", side_effect=lambda method, path:
+            [{"id": 1, "body": "## 工单 #42 交付回执"}] if "/comments?" in path else self.issue))
+        for name in ("_review_quota_consume", "_mark_dispatched"):
+            self.stack.enter_context(mock.patch.object(self.spawn, name))
+        self.stack.enter_context(mock.patch.object(self.spawn, "_review_quota_state", return_value={}))
+        self.stack.enter_context(mock.patch.object(self.spawn.dispatch_mode, "load_mode",
+                                                  return_value={"mode": "single-model"}))
+        self.launch = self.stack.enter_context(mock.patch.object(
+            self.spawn, "_popen_detached", return_value=SimpleNamespace(pid=123)))
+        self.output = io.StringIO()
+        self.stack.enter_context(contextlib.redirect_stdout(self.output))
+
+    def advance(self, content):
+        (self.author / "sample.txt").write_text(content + "\n", encoding="utf-8")
+        self.git(self.author, "add", ".")
+        self.git(self.author, "commit", "-m", content)
+        self.git(self.author, "push", "origin", self.branch)
+        return self.git(self.author, "rev-parse", "HEAD")
+
+    def dispatch(self, **kwargs):
+        self.spawn.cmd_review(42, False, None, **kwargs)
+        workdir = self.launch.call_args.args[1]
+        self.spawn.codex_runtime.update_run(self.spawn.RUNS, "42-review", {"status": "completed"})
+        return workdir
+
+    def test_second_review_checks_out_advanced_remote_commit(self):
+        workdir = self.dispatch()
+        self.assertEqual(self.git(workdir, "rev-parse", "HEAD"), self.first)
+        log = Path(self.spawn.load_runs()["42-review"]["log"])
+        self.assertNotEqual(log.parent, workdir)
+        log.write_text("previous review evidence", encoding="utf-8")
+        second = self.advance("second")
+        self.assertEqual(self.dispatch(), workdir)
+        self.assertEqual(self.git(workdir, "rev-parse", "HEAD"), second)
+        self.assertEqual((workdir / "sample.txt").read_text(encoding="utf-8"), "second\n")
+        self.assertEqual(self.git(workdir, "status", "--porcelain"), "")
+        archived = list(log.parent.glob("review-session-*.log"))
+        self.assertEqual(len(archived), 1)
+        self.assertEqual(archived[0].read_text(encoding="utf-8"), "previous review evidence")
+        self.assertEqual(self.launch.call_count, 2)
+
+    def test_dirty_review_is_refused_without_overwriting_files_or_starting_a_seat(self):
+        workdir = self.dispatch()
+        dirty = workdir / "untracked-evidence.txt"
+        dirty.write_text("keep this evidence", encoding="utf-8")
+        self.advance("second")
+        with self.assertRaises(RuntimeError):
+            self.dispatch()
+        self.assertEqual(dirty.read_text(encoding="utf-8"), "keep this evidence")
+        self.assertEqual(self.git(workdir, "rev-parse", "HEAD"), self.first)
+        self.assertEqual(self.launch.call_count, 1)
+        dirty.unlink()
+        (workdir / "sample.txt").write_text("local tracked edits", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "脏文件"):
+            self.dispatch()
+        self.assertEqual((workdir / "sample.txt").read_text(encoding="utf-8"), "local tracked edits")
+        self.assertEqual(self.launch.call_count, 1)
+
+    def test_rebinding_section_overrides_product_branch_and_freezes_incremental_range(self):
+        self.issue["body"] = (
+            "分支 `t42-product-work`\n\n## 审查目标重绑定（调度席）\n"
+            f"- 仓库：`fixtures/review`（本地 `{self.anchor.as_posix()}`）。\n"
+            f"- 分支：`{self.branch}`，head `{self.first}`。\n"
+            f"- 本单增量区间 `{self.base}..{self.first}`：历史证据。\n"
+        )
+        second = self.advance("second")
+        self.spawn.codex_runtime.update_run(self.spawn.RUNS, "42", {"branch": "t42-product-work"})
+        workdir = self.dispatch()
+        self.assertEqual(self.git(workdir, "rev-parse", "HEAD"), second)
+        entry = self.spawn.load_runs()["42-review"]
+        self.assertEqual(entry["branch"], self.branch)
+        self.assertEqual(entry["diff_rng"], f"{self.base}..{second}")
+        patch = subprocess.run(["git", "-C", str(workdir), "diff", entry["diff_rng"]],
+                               check=True, capture_output=True).stdout
+        self.assertEqual(entry["diff_sha256"], hashlib.sha256(patch).hexdigest())
+        self.assertEqual(entry["review_target"]["head_sha"], second)
+        prompt_cmd = self.launch.call_args.args[0]
+        prompt = Path(prompt_cmd[prompt_cmd.index("--prompt-file") + 1]).read_text(encoding="utf-8")
+        self.assertIn("fixtures/review", prompt)
+        self.assertIn(second, prompt)
+        self.assertIn(f"/repos/{self.spawn.REPO}/issues/42/comments", prompt)
+
+    def test_missing_remote_branch_is_rejected_even_when_stale_ref_exists(self):
+        self.dispatch()
+        self.git(self.author, "push", "origin", "--delete", self.branch)
+        with self.assertRaises((RuntimeError, subprocess.CalledProcessError)):
+            self.dispatch()
+        self.assertEqual(self.launch.call_count, 1)
+
+    def test_frozen_checkout_survives_remote_advance_before_preparation(self):
+        target = self.spawn.resolve_review_target(self.issue["body"], self.branch)
+        frozen = self.spawn._freeze_review_target(target)
+        self.advance("second")
+        workdir = self.spawn.prepare_review_worktree(frozen, self.workers / "frozen")
+        self.assertEqual(self.git(workdir, "rev-parse", "HEAD"), self.first)
+        self.assertEqual((workdir / "sample.txt").read_text(encoding="utf-8"), "first\n")
+
+    def test_explicit_source_overrides_card_and_stale_range_fails_closed(self):
+        self.issue["body"] = "分支 `t42-product`\n## 审查目标重绑定\n- 仓库：`missing/repo`\n"
+        second = self.advance("second")
+        overrides = {"repo_override": str(self.anchor), "branch_override": self.branch}
+        with self.assertRaisesRegex(RuntimeError, "右端不是"):
+            self.dispatch(rng=f"{self.base}..{self.first}", **overrides)
+        self.launch.assert_not_called()
+        workdir = self.dispatch(**overrides)
+        self.assertEqual(self.git(workdir, "rev-parse", "HEAD"), second)
+        with self.assertRaisesRegex(RuntimeError, "补丁为空"):
+            self.spawn._freeze_review_target(
+                self.spawn.resolve_review_target("", self.branch), f"{second}..{second}")
+
+    def test_worker_recovery_still_keeps_unpushed_local_commit(self):
+        workdir = self.spawn.prepare_worktree(self.branch, self.workers)
+        (workdir / "sample.txt").write_text("unpushed worker evidence\n", encoding="utf-8")
+        self.git(workdir, "add", ".")
+        self.git(workdir, "commit", "-m", "unpublished work")
+        local_head = self.git(workdir, "rev-parse", "HEAD")
+        self.advance("second")
+        self.assertEqual(self.spawn.prepare_worktree(self.branch, self.workers), workdir)
+        self.assertEqual(self.git(workdir, "rev-parse", "HEAD"), local_head)
+
+    def test_reused_review_fetches_both_explicit_range_endpoints(self):
+        workdir = self.dispatch()
+        self.git(self.author, "switch", "-c", "alternate", "main")
+        (self.author / "alternate.txt").write_text("separate baseline\n", encoding="utf-8")
+        self.git(self.author, "add", ".")
+        self.git(self.author, "commit", "-m", "new independent baseline")
+        alternate = self.git(self.author, "rev-parse", "HEAD")
+        self.git(self.anchor, "fetch", str(self.author), "alternate")
+        self.assertEqual(self.dispatch(rng=f"{alternate}..{self.first}"), workdir)
+        entry = self.spawn.load_runs()["42-review"]
+        patch = subprocess.run(["git", "-C", str(workdir), "diff", entry["diff_rng"]],
+                               capture_output=True, check=False)
+        self.assertEqual(patch.returncode, 0, patch.stderr.decode())
+        self.assertEqual(hashlib.sha256(patch.stdout).hexdigest(), entry["diff_sha256"])
 
 
 if __name__ == "__main__":

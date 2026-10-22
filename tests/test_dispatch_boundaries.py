@@ -30,11 +30,33 @@ def definitions(filename, *names):
                  "re": re, "io": io, "tarfile": tarfile, "subprocess": subprocess}
     namespace.update(module.__dict__)
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), "<boundary definitions>", "exec"), namespace)
+    exec(  # noqa: S102 - isolated source definitions are the boundary under test
+        compile(ast.Module(body=nodes, type_ignores=[]), "<boundary definitions>", "exec"), namespace
+    )
     return namespace
 
 
 class DispatchBoundaryTests(unittest.TestCase):
+    @staticmethod
+    def review_target():
+        return {
+            "repo_path": "/synthetic-source",
+            "repo": "synthetic/source",
+            "repo_url": "https://synthetic.invalid/source.git",
+            "branch": "t123-work",
+        }
+
+    @classmethod
+    def review_snapshot(cls):
+        return {
+            **cls.review_target(),
+            "base_sha": "1" * 40,
+            "head_sha": "2" * 40,
+            "diff_rng": f"{'1' * 40}..{'2' * 40}",
+            "diff_sha256": "a" * 64,
+            "diff_stat": "1 file changed",
+        }
+
     @staticmethod
     def review_environment(env, backend):
         env.update(
@@ -45,7 +67,7 @@ class DispatchBoundaryTests(unittest.TestCase):
                 ConfigError=ValueError,
                 _runs_lock=lambda _path: contextlib.nullcontext(),
             ),
-            _recommend_dual=lambda _rng: None,
+            _recommend_dual=lambda _rng, _anchor: None,
         )
         return env
 
@@ -53,7 +75,7 @@ class DispatchBoundaryTests(unittest.TestCase):
         env = definitions("spawn.py", "_pid_alive")
         patrol = types.ModuleType("patrol")
         for state in (True, False, None):
-            patrol.pid_alive = lambda *args: state
+            patrol.pid_alive = lambda *args, state=state: state
             with mock.patch.dict(sys.modules, {"patrol": patrol}):
                 self.assertIs(env["_pid_alive"](123, "time"), state)
         def failed(*args):
@@ -72,12 +94,12 @@ class DispatchBoundaryTests(unittest.TestCase):
                      ("cmd_review", "_cmd_review_locked", "_dispatch_review"))
             env = definitions("spawn.py", *names)
             env.update(is_peak=lambda: False, REPO="synthetic/repo",
-                       load_runs=lambda: {key: {"status": "running", "pid": 7}},
+                       load_runs=lambda key=key: {key: {"status": "running", "pid": 7}},
                        gitea=lambda *args: (_ for _ in ()).throw(NextStep()))
             if command == "cmd_review":
                 self.review_environment(env, "manual")
             for state in (True, None, False):
-                env["_pid_alive"] = lambda *args: state
+                env["_pid_alive"] = lambda *args, state=state: state
                 with self.subTest(command=command, state=state), contextlib.redirect_stdout(io.StringIO()):
                     if state is False:
                         with self.assertRaises(NextStep):
@@ -96,7 +118,7 @@ class DispatchBoundaryTests(unittest.TestCase):
     def config_environment(self, backend):
         env = definitions("spawn.py", "cmd_spawn", "cmd_review",
                           "_cmd_review_locked", "_dispatch_review")
-        env.update(AGENT_CLI=backend, is_peak=lambda: False, load_runs=lambda: {},
+        env.update(AGENT_CLI=backend, is_peak=lambda: False, load_runs=dict,
                    gitea=lambda *a: {"labels": [], "body": "synthetic"},
                    REPO="synthetic/repo", validate_spawn_target=lambda *a: None,
                    TIER={"T1": ("model", 1, "high")},
@@ -107,7 +129,9 @@ class DispatchBoundaryTests(unittest.TestCase):
                    WORKERS_ROOT=Path("/synthetic-root"),
                    add_role_prompt=lambda prompt, *a: prompt, build_prompt=lambda *a: "prompt",
                    TIER_META_RE=re.compile(r"never-match"), latest_receipt=lambda *a: {"id": 1},
-                   _diff_fingerprint=lambda *a: ("a" * 64, "stat", "range"),
+                   resolve_review_target=lambda body, default_branch, repo_override, branch_override:
+                       self.review_target(),
+                   _freeze_review_target=lambda target, rng: self.review_snapshot(),
                    review_route=lambda *a: ("model", 1, "high"),
                    build_review_prompt=lambda *a, **k: "review prompt",
                    _review_quota_state=lambda: {"count": 0}, json=__import__("json"))
@@ -205,11 +229,12 @@ class ArchiveBoundaryTests(unittest.TestCase):
         (self.root / "dir").mkdir()
         original = Path.lstat
         linked = types.SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400)
-        with mock.patch.object(Path, "lstat", autospec=True,
-                               side_effect=lambda p: linked if p == self.root / "dir" else original(p)):
-            with self.assertRaises(ValueError):
-                self.extract([("safe.txt", tarfile.REGTYPE, b"safe"),
-                              ("dir/file", tarfile.REGTYPE, b"x")])
+        with mock.patch.object(
+            Path, "lstat", autospec=True,
+            side_effect=lambda p: linked if p == self.root / "dir" else original(p),
+        ), self.assertRaises(ValueError):
+            self.extract([("safe.txt", tarfile.REGTYPE, b"safe"),
+                          ("dir/file", tarfile.REGTYPE, b"x")])
         self.assertFalse((self.root / "safe.txt").exists())
         self.assertEqual(list((self.root / "dir").iterdir()), [])
 

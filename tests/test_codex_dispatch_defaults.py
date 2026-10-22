@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 from tests.test_codex_spawn_routing import SCRIPTS, load_spawn
@@ -23,6 +23,31 @@ def load_api():
     return module
 
 
+@contextlib.contextmanager
+def patrol_platform_dependencies():
+    missing = object()
+    original = sys.modules.get("msvcrt", missing)
+    try:
+        try:
+            __import__("msvcrt")
+        except ImportError:
+            stub = ModuleType("msvcrt")
+            stub.LK_NBLCK = 1
+            stub.LK_UNLCK = 0
+
+            def unsupported_lock(*_args, **_kwargs):
+                raise RuntimeError("Windows-only lock stub cannot perform OS operations")
+
+            stub.locking = unsupported_lock
+            sys.modules["msvcrt"] = stub
+        yield
+    finally:
+        if original is missing:
+            sys.modules.pop("msvcrt", None)
+        else:
+            sys.modules["msvcrt"] = original
+
+
 def load_script(name):
     spec = importlib.util.spec_from_file_location(
         f"dispatch_defaults_{name}", SCRIPTS / f"{name}.py"
@@ -30,7 +55,11 @@ def load_script(name):
     module = importlib.util.module_from_spec(spec)
     sys.path.insert(0, str(SCRIPTS))
     try:
-        spec.loader.exec_module(module)
+        dependencies = (
+            patrol_platform_dependencies() if name == "patrol" else contextlib.nullcontext()
+        )
+        with dependencies:
+            spec.loader.exec_module(module)
     finally:
         sys.path.pop(0)
     return module
@@ -57,6 +86,16 @@ class DispatchDefaultsTests(unittest.TestCase):
             "models": [{"slug": m, "visibility": "list"}
                        for m in (self.runtime.MODELS if models is None else models)],
         }), encoding="utf-8")
+
+    def test_patrol_logic_loads_without_windows_lock_module_and_restores_import_state(self):
+        missing = object()
+        original = sys.modules.get("msvcrt", missing)
+        with mock.patch.dict(sys.modules, {"msvcrt": None}):
+            patrol = load_script("patrol")
+            self.assertIsNone(sys.modules["msvcrt"])
+        self.assertIs(sys.modules.get("msvcrt", missing), original)
+        with self.assertRaisesRegex(RuntimeError, "Windows-only lock stub"):
+            patrol.msvcrt.locking(1, patrol.msvcrt.LK_NBLCK, 1)
 
     def test_review_report_header_accepts_only_legacy_or_supported_fallback_shape(self):
         report = load_script("review_report")
@@ -258,9 +297,29 @@ class DispatchDefaultsTests(unittest.TestCase):
     def launch_fixture(self, review=False):
         work = self.home / "t1382-work"
         work.mkdir(exist_ok=True)
+        target_repo = self.home / "target-repo"
+        target_repo.mkdir(exist_ok=True)
         (self.home / "_dispatch").mkdir(exist_ok=True)
         self.spawn.RUNS = self.home / "runs.json"
         self.spawn.WORKERS_ROOT = self.home
+        target = {
+            "repo_path": str(target_repo),
+            "repo": "synthetic/repo",
+            "repo_url": "https://example.invalid/synthetic/repo.git",
+            "branch": "t1382-work",
+            "default_branch": "main",
+        }
+        snapshot = {
+            "repo_path": str(target_repo),
+            "repo": "synthetic/repo",
+            "repo_url": "https://example.invalid/synthetic/repo.git",
+            "branch": "t1382-work",
+            "base_sha": "a" * 40,
+            "head_sha": "b" * 40,
+            "diff_rng": f"{'a' * 40}..{'b' * 40}",
+            "diff_sha256": "c" * 64,
+            "diff_stat": "1 file",
+        }
         events = []
         def gitea(method, path, payload=None):
             if path.endswith("comments?limit=50"):
@@ -279,9 +338,11 @@ class DispatchDefaultsTests(unittest.TestCase):
                 "is_peak": {"return_value": False},
                 "gitea": {"side_effect": gitea},
                 "prepare_worktree": {"return_value": work},
+                "prepare_review_worktree": {"return_value": work},
+                "resolve_review_target": {"return_value": target},
+                "_freeze_review_target": {"return_value": snapshot},
                 "_popen_detached": {"side_effect": launch},
                 "_ensure_hud": {},
-                "_diff_fingerprint": {"return_value": ("abc", "1 file", "main..branch")},
                 "_review_quota_state": {"return_value": {}},
                 "_review_quota_consume": {},
                 "build_review_prompt": {"return_value": "review"},
@@ -306,8 +367,9 @@ class DispatchDefaultsTests(unittest.TestCase):
     def test_catalog_failure_prevents_worker_and_review_side_effects(self):
         self.catalog(age=2)
         for review in (False, True):
+            prepare_name = "prepare_review_worktree" if review else "prepare_worktree"
             with self.launch_fixture(review) as events, \
-                 mock.patch.object(self.spawn, "prepare_worktree") as prepare:
+                 mock.patch.object(self.spawn, prepare_name) as prepare:
                 with self.assertRaises(self.runtime.ConfigError):
                     if review:
                         self.spawn.cmd_review(1382, False, None)

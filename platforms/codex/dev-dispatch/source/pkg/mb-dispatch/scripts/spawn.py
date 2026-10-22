@@ -8,6 +8,7 @@
   python spawn.py review <issue号> [--dry-run] [--rng A..B]
   python spawn.py review <issue号> [--model gpt-6-sol] [--thought high]
   python spawn.py review <issue号> --dual  # strong/standard 两席独立审查
+  python spawn.py review <issue号> --repo <本地Git仓路径> --branch <远端分支>
   python spawn.py mode set tier|flash-all|flash-everything|single-model
   python spawn.py mode show
   python spawn.py status [issue号]
@@ -35,6 +36,7 @@ import codex_runtime
 import dispatch_mode  # #446：派单模式配置单源（tier/flash-all/flash-everything；patrol gate 横幅共用，零依赖）
 import model_check
 import quota_state  # #184：额度真实态账本（池名册/读写/探测/派单观察器）
+import review_checkout
 from review_report import is_review_report
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
@@ -520,7 +522,8 @@ def _rework_receipts(num: int) -> int | None:
 
 def build_review_prompt(issue: dict, num: int, branch: str, workdir: Path, turns: int,
                         receipt: dict, diff_sha: str = "", diff_stat: str = "",
-                        degraded: bool = False, diff_rng: str = "") -> str:
+                        degraded: bool = False, diff_rng: str = "",
+                        target: dict | None = None) -> str:
     """#195 E2（三席审查重构）：T3 预审席固定审查卡——产物=机器可验证据包（非散文报告）。
     红队三铁律落地：①首问固定「这份卡的前提哪里可能错？」（#121 误诊防再犯）；
     ②不给工单卡验收/自检段（回声室防护，strip_card_acceptance 剥离）；
@@ -530,6 +533,7 @@ def build_review_prompt(issue: dict, num: int, branch: str, workdir: Path, turns
     user = (receipt.get("user") or {}).get("login", "?")
     rid = receipt.get("id", "?")
     at = receipt.get("created_at", "?")
+    target = target or {}
     degraded_note = (
         "**【非独立审标注（E4）】GLM 5.3 池当前不可用，本席由备胎模型执行——本证据包"
         "按「非独立审」处理：fresh Flash 复读 diff，调度席终审必须自行直读 diff 复核，"
@@ -540,10 +544,13 @@ def build_review_prompt(issue: dict, num: int, branch: str, workdir: Path, turns
         "你是 fresh 会话：与编写席无任何共享上下文（协议 R10 口径），"
         "只依据分支树与 issue 证据独立复核。\n\n"
         f"被审工单：#{num} {issue.get('title', '')}\n"
-        f"分支：`{branch}`（本地工作树 {workdir} 已切换到该分支；以远端为准先 `git fetch origin`）\n"
+        f"审查源仓库：`{target.get('repo', REPO)}`；分支：`{branch}`\n"
+        f"本次冻结 HEAD：`{target.get('head_sha', '')}`；本地工作树 `{workdir}` 已按该提交 detached checkout。\n"
+        "先核对 `git rev-parse HEAD`；仅在该工作树按下列不可变区间复算 diff，"
+        "不要切到移动的远端引用。卡内历史 head/指纹不替代本次冻结目标。\n"
         f"**补丁指纹（E2 绑定，必抄录）**：diff-sha256: `{diff_sha}`\n"
         f"（=区间 `{diff_rng or ('origin/main...origin/' + branch)}` 全补丁 sha256——"
-        "双口径：未合分支=三点；已合（合入后自审）=已合提交区间。"
+        "区间两端均已冻结为 commit SHA。"
         "证据包必须原样携带该行，裁决时按同区间复算不符自动退回）\n"
         "补丁概要：\n```\n" + (diff_stat or "（空 diff）") + "\n```\n"
         f"交付回执指针：issue #{num} 评论 id={rid}（作者 {user}，{at}）；"
@@ -1354,75 +1361,35 @@ def _review_quota_consume(num: int) -> bool:
     return True
 
 
-def _pr_merged_range(branch: str) -> tuple[str, str]:
-    """查已合 PR 的 (merge_base, merged_commit_sha)——合入后分支被清理时的区间来源。
+def _pr_merged_range(branch: str, repo: str = REPO) -> tuple[str, str]:
+    """查已合 PR 的 (merge_base, merged_commit_sha)——远端分支仍存在时的基线来源。
     查不到返回 ("", "")。只读 Gitea PR 列表（凭据 gitea() 同源）。"""
     try:
-        prs = gitea("GET", f"/repos/{REPO}/pulls?state=all&limit=50") or []
+        prs = gitea("GET", f"/repos/{repo}/pulls?state=all&limit=50") or []
         for p in prs:
             if isinstance(p, dict) and (p.get("head") or {}).get("ref") == branch \
                     and p.get("merged"):
                 return p.get("merge_base") or "", p.get("merge_commit_sha") or ""
-    except Exception:  # noqa: BLE001 — PR 查询失败降级空指纹路径
+    except Exception:  # noqa: BLE001 — 调用方在基线缺失/空补丁时拒绝派审
         pass
     return "", ""
 
 
-def _diff_fingerprint(branch: str, rng: str | None = None) -> tuple[str, str, str]:
-    """E2 补丁指纹（T3 发现②双口径）。返回 (sha256, --stat 尾行, 实用区间 rng)。
-    - rng 显式给定 → 直用（合入后自审：审查卡已带区间参数，如 12e2074..47ed089）；
-    - 未合分支（分支头非 origin/main 祖先）→ `origin/main...origin/<branch>`（现行口径）；
-    - 分支已合（祖先，含合入后自审的 refs 同指——三点恒空→指纹退化为空补丁绑定，
-      E2 TOCTOU 防线失效）→ 查 Gitea 已合 PR 区间（merge_base..分支头）；
-    - 分支 ref 已删（合入后清理）→ PR 双 sha 区间（merge_base..merge_commit_sha）；
-      两条 PR 路径都查不到 → 退回三点口径（sha=空补丁，卡面口径说明标注，裁决须换区间）。
-    只读 MAIN_REPO 引用与 Gitea PR 只读查询（凭据 gitea() 同源），不动任何工作树。"""
-    import hashlib
-    try:
-        subprocess.run(["git", "-C", str(MAIN_REPO), "fetch", "origin", "main", branch],
-                       capture_output=True, text=True, timeout=300, check=False)
-        if rng is None:
-            ref_ok = subprocess.run(
-                ["git", "-C", str(MAIN_REPO), "rev-parse", "--verify", "-q",
-                 f"origin/{branch}"], capture_output=True).returncode == 0
-            if not ref_ok:
-                mb, msha = _pr_merged_range(branch)
-                rng = f"{mb}..{msha}" if (mb and msha) \
-                    else f"origin/main...origin/{branch}"
-            else:
-                merged = subprocess.run(
-                    ["git", "-C", str(MAIN_REPO), "merge-base", "--is-ancestor",
-                     f"origin/{branch}", "origin/main"],
-                    capture_output=True).returncode == 0
-                if not merged:
-                    rng = f"origin/main...origin/{branch}"
-                else:
-                    tip = subprocess.run(
-                        ["git", "-C", str(MAIN_REPO), "rev-parse", f"origin/{branch}"],
-                        capture_output=True, text=True, timeout=60, check=True).stdout.strip()
-                    mb = None
-                    try:
-                        prs = gitea("GET", f"/repos/{REPO}/pulls?state=all&limit=50") or []
-                        for p in prs:
-                            if isinstance(p, dict) \
-                                    and (p.get("head") or {}).get("ref") == branch \
-                                    and p.get("merged") and p.get("merge_base"):
-                                mb = p["merge_base"]
-                                break
-                    except Exception:  # noqa: BLE001 — PR 查询失败降级空指纹路径
-                        mb = None
-                    rng = f"{mb}..{tip}" if mb else f"origin/main...origin/{branch}"
-        patch = subprocess.run(
-            ["git", "-C", str(MAIN_REPO), "diff", rng],
-            capture_output=True, timeout=300, check=True).stdout
-        stat = subprocess.run(
-            ["git", "-C", str(MAIN_REPO), "diff", rng, "--stat"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=120, check=True).stdout
-        lines = [ln for ln in stat.strip().splitlines() if ln.strip()]
-        return hashlib.sha256(patch).hexdigest(), (lines[-1].strip() if lines else "（空 diff）"), rng
-    except (subprocess.SubprocessError, OSError):
-        return "", "", (rng or f"origin/main...origin/{branch}")
+def resolve_review_target(body: str, branch: str, repo_override: str | None = None,
+                          branch_override: str | None = None) -> dict:
+    return review_checkout.resolve_target(body, branch, MAIN_REPO, REPO,
+                                          repo_override, branch_override)
+
+
+def _freeze_review_target(target: dict, rng: str | None = None) -> dict:
+    return review_checkout.freeze_target(target, rng, merged_lookup=_pr_merged_range)
+
+
+def prepare_review_worktree(target: dict, review_root: Path) -> Path:
+    workdir = review_root / target["branch"]
+    if os.name == "nt" and not worktree_path_within_budget(workdir):
+        raise RuntimeError(f"review worktree path exceeds Windows budget: {workdir}; use a shorter workers_root")
+    return review_checkout.prepare_checkout(target, review_root)
 
 
 def _archive_old_review_log(log: Path) -> Path | None:
@@ -1436,11 +1403,11 @@ def _archive_old_review_log(log: Path) -> Path | None:
     return archive
 
 
-def _recommend_dual(diff_rng: str) -> None:
+def _recommend_dual(diff_rng: str, anchor: Path) -> None:
     """Inspect the fingerprint's exact range, including removed/renamed tools."""
     try:
         changed = subprocess.run(
-            ["git", "-C", str(MAIN_REPO), "diff", "--name-only", "--no-renames", "-z", diff_rng, "--"],
+            ["git", "-C", str(anchor), "diff", "--name-only", "--no-renames", "-z", diff_rng, "--"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=120, check=True,
         ).stdout.split("\0")
@@ -1456,17 +1423,19 @@ def _recommend_dual(diff_rng: str) -> None:
 
 def cmd_review(num: int, dry: bool, provider_override: str | None,
                rng: str | None = None, model_override: str | None = None,
-               thought_override: str | None = None, dual: bool = False) -> None:
+               thought_override: str | None = None, dual: bool = False,
+               repo_override: str | None = None, branch_override: str | None = None) -> None:
     # Keep duplicate checks and both launches together across CLI processes.
     # This identity is distinct from the ledger lock taken by update_run().
     with codex_runtime._runs_lock(RUNS.with_name(f".review-{num}.dispatch")):
         _cmd_review_locked(num, dry, provider_override, rng, model_override,
-                           thought_override, dual)
+                           thought_override, dual, repo_override, branch_override)
 
 
 def _cmd_review_locked(num: int, dry: bool, provider_override: str | None,
                        rng: str | None, model_override: str | None,
-                       thought_override: str | None, dual: bool) -> None:
+                       thought_override: str | None, dual: bool,
+                       repo_override: str | None, branch_override: str | None) -> None:
     """#195 A1（E 卡重构版）：`spawn.py review <n>` —— E1 全链审派 T3 预审席
     （强模型档；模式 C=flash-everything 时为 Flash 档——fresh 会话，绝不 --resume 编写席
     上下文/R10）按固定审查卡独立复核，
@@ -1512,8 +1481,11 @@ def _cmd_review_locked(num: int, dry: bool, provider_override: str | None,
     if receipt is None:
         print(f"[REFUSE] #{num} 近 10 条评论无交付回执——预审对象缺失，拒绝空审")
         raise SystemExit(2)
-    diff_sha, diff_stat, diff_rng = _diff_fingerprint(branch, rng)
-    _recommend_dual(diff_rng)
+    target = resolve_review_target(issue.get("body") or "", branch, repo_override, branch_override)
+    target = _freeze_review_target(target, rng)
+    branch = target["branch"]
+    diff_sha, diff_stat, diff_rng = (target[key] for key in ("diff_sha256", "diff_stat", "diff_rng"))
+    _recommend_dual(diff_rng, Path(target["repo_path"]))
     mode = dispatch_mode.load_mode()["mode"]
     model, turns, thought = review_route(mode, tier)
     model = model_override if model_override is not None else model
@@ -1551,6 +1523,7 @@ def _cmd_review_locked(num: int, dry: bool, provider_override: str | None,
                      if rev.get("status") == "running" else False)
             matches = (bool(diff_sha) and rev.get("diff_sha256") == diff_sha
                        and rev.get("branch") == branch
+                       and rev.get("review_target") == target
                        and (rev.get("fallback_from") or rev.get("model")) == run_model
                        and rev.get("thought") == run_thought)
             if matches and (probe is True or rev.get("status") == "completed"):
@@ -1565,25 +1538,25 @@ def _cmd_review_locked(num: int, dry: bool, provider_override: str | None,
         _dispatch_review(num, dry, issue, branch, tier, receipt, mode,
                          run_model, turns, run_thought if AGENT_CLI == "codex" else thought,
                          provider, via_fallback, degraded, diff_sha, diff_stat, diff_rng,
-                         v2cfg, seat, fallback_model)
+                         v2cfg, seat, fallback_model, target)
 
 
 def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
                      receipt: dict, mode: str, model: str, turns: int, thought: str | None,
                      provider: str, via_fallback: bool, degraded: bool,
                      diff_sha: str, diff_stat: str, diff_rng: str, v2cfg: dict,
-                     seat: str = "", fallback_model: str | None = None) -> None:
+                     seat: str, fallback_model: str | None, target: dict) -> None:
     runs_key = f"{num}-review" + (f"-{seat}" if seat else "")
-    review_root = WORKERS_ROOT / f"t{num}-review-{seat}" if seat else WORKERS_ROOT
+    review_root = WORKERS_ROOT / (f"t{num}-review" + (f"-{seat}" if seat else ""))
     runs = load_runs()
     run_model = model
     model_cfg = run_model
     workdir = review_root / branch
-    log = workdir / "review-session.log"  # 独立日志名——绝不覆盖工人 session.log
+    log = review_root / "review-session.log"  # Keep runtime artifacts outside the clean checkout.
     prompt = add_role_prompt(
         build_review_prompt(issue, num, branch, workdir, turns, receipt,
                             diff_sha=diff_sha, diff_stat=diff_stat,
-                            degraded=degraded, diff_rng=diff_rng),
+                            degraded=degraded, diff_rng=diff_rng, target=target),
         "reviewer", mode,
     )
     if seat:
@@ -1597,7 +1570,7 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
             "thought": thought, "provider": provider, "fallback": via_fallback,
             "degraded_non_independent": degraded,
             "quota": {"used": quota.get("count", 0), "limit": None},  # #220 不限次：limit 恒 null，used 仅观测
-            "diff_sha256": diff_sha, "diff_rng": diff_rng,
+            "diff_sha256": diff_sha, "diff_rng": diff_rng, "review_target": target,
             "cwd": str(workdir), "log": str(log),
             "runs_key": runs_key, "prompt_chars": len(prompt),
             "receipt": {"id": receipt.get("id"), "at": receipt.get("created_at"),
@@ -1605,14 +1578,14 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
     print(json.dumps(plan, ensure_ascii=False, indent=2))
     if dry:
         return
+    workdir = prepare_review_worktree(target, review_root)
     _review_quota_consume(num)  # #220：恒放行——仅观测计数（按单），不再拒绝/留痕顺延
     archived = _archive_old_review_log(log)  # #208 W7：覆盖前归档（死因可考）
     if archived:
         print(f"[ARCHIVE] 首审日志归档 → {archived.name}（重派覆盖=审查席死因不可考）")
-    workdir = prepare_worktree(branch, review_root)
     if AGENT_CLI == "manual":
-        # 手动模式：审查卡落工作树，由协调人/Cowork 自行开会话执行；证据包贴回 issue
-        card = workdir / "REVIEW-CARD.md"
+        # 手动模式：审查卡置于 checkout 外，由协调人/Cowork 自行开会话执行。
+        card = review_root / "REVIEW-CARD.md"
         card.write_text(prompt, encoding="utf-8")
         print(f"[manual] T3 预审现场已备：workdir={workdir}")
         print(f"[manual] 审查卡：{card}")
@@ -1647,6 +1620,7 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
                 "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "status": "running", "sessionId": None}
         sess["fallback_model"] = fallback_model
+        sess.update({"diff_rng": diff_rng, "review_target": target})
         if seat:
             sess["review_seat"] = seat
         codex_runtime.update_run(RUNS, runs_key, sess, replace=True)
@@ -1665,7 +1639,7 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
             })
             raise
         codex_runtime.update_run(RUNS, runs_key, {"pid": proc.pid})
-        top_updates = {"chain": "全链", "review_keys": (
+        top_updates = {"chain": "全链", "review_target": target, "review_keys": (
             [f"{num}-review-a", f"{num}-review-b"] if seat else [runs_key]
         )}
         if diff_sha:
@@ -3159,6 +3133,8 @@ def main() -> int:
         parser.add_argument("--dry-run", action="store_true")
         parser.add_argument("--provider")
         parser.add_argument("--rng")
+        parser.add_argument("--repo", help="审查源的本地 Git 仓路径，覆盖卡内重绑定仓库")
+        parser.add_argument("--branch", help="审查源远端分支，覆盖卡内重绑定分支")
         parser.add_argument("--model", choices=codex_runtime.MODELS if AGENT_CLI == "codex" else None)
         parser.add_argument("--thought", choices=("auto", *THOUGHT_LEVELS))
         parser.add_argument("--dual", action="store_true")
@@ -3167,8 +3143,8 @@ def main() -> int:
             parser.error("--dual 固定 strong/standard high 双席，不能指定 --model 或其他深度")
         try:
             cmd_review(args.issue, args.dry_run, args.provider, args.rng,
-                       args.model, args.thought, args.dual)
-        except codex_runtime.ConfigError as exc:
+                       args.model, args.thought, args.dual, args.repo, args.branch)
+        except (codex_runtime.ConfigError, RuntimeError) as exc:
             parser.error(str(exc))
         return 0
     if sys.argv[1] == "quota-probe":  # #184 A3：额度真实态手动探测

@@ -1,6 +1,6 @@
 # 工单 #1435：审查路由与容量回退
 
-源码交付候选；全量验收尚未完成，不能据此安装或关闭质量门。
+保留初交证据；本轮 F1/F2/F3 修复与复验见末节。F4 全量环境问题按协调人反馈另处，不改其文件或断言。
 
 ## 范围与依据
 
@@ -66,3 +66,47 @@
 - 新增 `scripts/review_report.py`，必须与消费者一同交付。
 
 测试及本报告不安装。回滚用协调人安装前备份恢复十个原有文件；新增 helper 仅在回滚到无消费者的旧版本时移除。没有运行时配置迁移；已产生的双席 runs 记录需保留用于审查追踪，不手工覆盖账本。
+
+## REWORK：F1 / F2 / F3（2026-10-22）
+
+本轮仅改 `scripts/spawn.py`、新增 `scripts/review_checkout.py`、三个测试文件及本报告；上述安装目录未写入。执行席 `prepare_worktree` 的保留本地分支/未推提交语义不变。删除旧 `_diff_fingerprint` 中吞掉 Git 失败并返回空指纹的路径，用同一份冻结目标贯穿取补丁、专用 checkout、提示和 runs。
+
+| 反馈 | 前因 → 本轮行为 | 锚点（脚本前缀同上） |
+| --- | --- | --- |
+| F1 | 审查复用执行席的本地分支优先策略 → 单审/双审使用专用目录，先拒绝 tracked/untracked 脏文件，再 fetch 冻结区间两端并 detached checkout，核验 HEAD；日志/手动卡在 checkout 外。 | `scripts/review_checkout.py:116`；`scripts/spawn.py:1388`、`:1544` |
+| F2 | 纯逻辑测试导入 Windows 锁模块失败 → 仅测试加载 patrol 时提供受控 `msvcrt` 依赖桩；真实 Windows 仍用原模块，桩的 locking 主动报错，退出后恢复 `sys.modules`，原消费者断言保留。 | `tests/test_codex_dispatch_defaults.py:29`、`:99` |
+| F3 | issue 仓与被审源码仓共用全局锚点，fetch 失败被吞 → 从卡内“审查目标重绑定”或 `--repo` 本地路径 / `--branch` 解析源目标，显式参数优先；远端缺失/旧 rng 右端/空补丁硬失败；报告绑定源仓、冻结 SHA 与指纹，评论仍回原 issue。 | `scripts/review_checkout.py:11`、`:60`；`scripts/spawn.py:1378`、`:1484`、`:3136` |
+
+卡内“本单增量区间”保留左端基线，历史右端由本次远端 head 替代。`--rng` 显式给定时右端必须等于本次远端 head。未提供区间时，冻结 main 与 head 的 merge-base。自指路径建议扫描同一源仓和冻结区间；双席共用快照，恢复失败席时也比较源目标，避免复用错仓证据。
+
+### 新回归及负例
+
+证据根：`X:/MBStage/t1435-rework/`。真实临时 bare origin + author + anchor + reviewer checkout，仅服务、额度观测和模型进程是桩；不 stub Git 或 checkout。
+
+- F1/F3 修前 `python -B -m unittest tests.test_codex_spawn_routing.ReviewGitCheckoutTests -v`：`Ran 4 tests in 65.838s`、`FAILED (failures=4)`。二次派审 HEAD 不等于新提交；脏目录 `RuntimeError not raised`；卡重绑定未生效；远端已删却未拒绝。日志 `f1-f3-red.log`。
+- F2 修前模拟缺少 `msvcrt`：`Ran 1 test in 0.222s`、`FAILED (errors=1)`，真实 `ModuleNotFoundError` 指向未改的 patrol.py:872。修后同消费者模块 `Ran 22 tests in 3.105s`、`OK`。日志 `f2-red.log` / `f2-target-interface.log`。
+- 独立复核又发现显式非祖先基线未传入复用 checkout：补充测试修前 `128 != 0 / Invalid revision range`、`FAILED (failures=1)`，日志 `range-endpoints-red.log`；现在同次 fetch 两个端点，断言在审查目录重算 SHA-256。
+- 最终 `python -B -m unittest tests.test_codex_spawn_routing.ReviewGitCheckoutTests -v`：`Ran 8 tests in 136.641s`、`OK`，日志 `final-real-git.log`。覆盖首审→远端推进→复审、tracked/untracked 脏目录保留、日志归档、冻结后远端再推进、卡/CLI 重绑定、旧 rng/空补丁/删除远端拒绝、执行席未推提交保留，以及新非祖先基线对象。
+
+### 其他真实检查
+
+解释器仍为 `X:/MBStage/t1435-review-routing/venv/Scripts/python.exe`。临时数据全在 X:。真实 Git 夹具只在测试进程中通过 `GIT_CONFIG_GLOBAL=X:/MBStage/t1435-rework/fixture.gitconfig` 使用隔离文件，限该证据目录的 `safe.directory`；没有修改用户全局配置，也未将信任例外写入生产代码。
+
+| 命令 | 输出与证据 |
+| --- | --- |
+| `python -B -W error::ResourceWarning -m unittest tests.test_codex_dispatch_runtime tests.test_codex_config_ui tests.test_codex_model_check tests.test_codex_dispatch_defaults tests.test_codex_spawn_routing tests.test_dispatch_boundaries -q` | `Ran 97 tests in 161.246s` / `OK`，`final-targeted.log`（新增显式基线补充回归另见最终 8 项）。 |
+| `python -B -m unittest tests.test_codex_generic_release -q` | `Ran 12 tests in 34.491s` / `OK`，`generic-release-git-config.log`。最初遗漏 Git 夹具配置的失败保留在 `final-preservation.log`，该次其他 47 项没有失败，1 项既有 skip。 |
+| `ruff check platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts tests` | `All checks passed!`，`final-ruff.log`。 |
+| `python -B platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts/spawn.py --self-test` | `SELF-TEST: PASS`，`final-selftest.log`；TEMP/TMP 使用独立 `selftest-tmp`。此前缺夹具配置及 SMB replace 的失败原样保留在 `selftest-missing-fixture-config.log` / `selftest-smb-replace.log`。 |
+| `python tools/check_gate.py` | exit 2，`No such file or directory`，`check-gate.log`。维护仓不存在该脚本，未伪造产品门禁。 |
+| `git diff --check` | exit 0。 |
+
+独立代码复核修正上述唯一发现后给出 ACCEPT。同 head 的 Linux `PR verify / portable (pull_request)` 状态及日志在推送后读取，并附 issue #1435 的同条 REWORK 回执；本表不把 Windows 模拟缺模块当作 Linux CI 证据。F4 不修改、不放宽，也不据此声称 Windows 全量已绿。
+
+### 文档依据、安装与恢复
+
+- 维护仓 `AGENTS.md`、`CONTRIBUTING.md`、`docs/SCOPE.md`、`docs/PR-AUTOMATION.md`、`tools/portable_ci.py:45` 与 `.gitea/workflows/pr-verify.yml:10` 明确作用域和 Ubuntu 验证入口。
+- 本机 Git 2.55.0 文档 `C:/Tools/PortableGit/mingw64/share/doc/git-doc/git-config.html`：ENVIRONMENT / GIT_CONFIG_GLOBAL 与 safe.directory 小节支持隔离测试配置；Gitea 1.27.3 `/swagger.v1.json` 核对状态、日志及 issue 评论 API。
+- 知识锚点：维护仓无 `knowledge/` 卷；本单不访问 AVEVA/S3D 领域格式、接口、二进制或 GUI，不产生领域事实，不改产品卷宗或 corpus。
+- 本轮安装增量为覆盖 `C:/Users/admin/.agents/skills/ts-dev-dispatch/pkg/mb-dispatch/scripts/spawn.py` 并新增同目录 `review_checkout.py`；初交的安装清单继续适用。helper 必须随 spawn 一起安装，测试与报告不安装。安装前后由调度席备份、验收；本席未执行安装。
+- 回滚恢复安装前的 spawn 并在无消费者后移除新增 helper，保留 runs/日志。旧双审目录若含原来写入 checkout 的日志，会依脏目录规则拒绝；调度席核查并归档后再派审，工具不强制清理。跨仓 PR 合流仍由协调席在维护仓 #66 处理。
