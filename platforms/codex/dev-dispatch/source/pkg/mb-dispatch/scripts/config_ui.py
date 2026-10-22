@@ -21,7 +21,7 @@ MODE_LABELS = {"tier": "A · 均衡分级", "flash-all": "B · 快速执行、�
 MODE_DESCRIPTIONS = {"tier": "日常开发推荐，按任务难度分配模型。",
                      "flash-all": "执行优先速度，审查使用更强模型。",
                      "flash-everything": "各角色优先快速模型，困难时可升级。",
-                     "single-model": "所有角色使用你选定的同一个模型。"}
+                     "single-model": "执行侧固定单模型，审查仍按难度分级。"}
 ROLE_LABELS = {"coordinator": "协调", "worker": "执行", "complex": "复杂任务", "reviewer": "独立审查"}
 TIER_LABELS = {"T0": "简单", "T1": "普通", "T2": "较难", "T3": "复杂"}
 TEMPLATE = Path(__file__).resolve().parent.parent / "assets/config_ui.html"

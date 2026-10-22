@@ -2,8 +2,10 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -111,6 +113,53 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                             self.assertIn(model, self.runtime.MODELS)
                             self.assertIn(effort, ("low", "medium", "high"))
 
+    def test_single_model_routes_reviewers_by_tier_without_changing_workers(self):
+        config = self.runtime.validate_config({
+            "standard_model": "gpt-6.1-sol",
+            "strong_model": "gpt-6-astra",
+            "single_model": "gpt-6-astra",
+        })
+        expected = {
+            "T0": ("gpt-6.1-sol", 60, "medium"),
+            "T1": ("gpt-6.1-sol", 100, "medium"),
+            "T2": ("gpt-6.1-sol", 160, "high"),
+            "T3": ("gpt-6-astra", 120, "high"),
+        }
+        for tier, route in expected.items():
+            with self.subTest(tier=tier):
+                self.assertEqual(
+                    self.runtime.role_route("reviewer", "single-model", tier, config=config),
+                    route,
+                )
+        self.assertEqual(
+            self.runtime.role_route("worker", "single-model", "T1", config=config),
+            ("gpt-6-astra", 100, "medium"),
+        )
+        self.assertEqual(
+            self.runtime.role_route("complex", "single-model", "T3", config=config),
+            ("gpt-6-astra", 120, "high"),
+        )
+
+    def test_single_model_reviewer_explicit_route_override_wins(self):
+        config = self.runtime.validate_config({
+            "single_model": "gpt-6-astra",
+            "modes": {
+                "single-model": {
+                    "reviewer": {"model": "gpt-6-sol", "reasoning": "xhigh"}
+                }
+            },
+        })
+        self.assertEqual(
+            self.runtime.role_route("reviewer", "single-model", "T0", config=config),
+            ("gpt-6-sol", 60, "xhigh"),
+        )
+        self.assertEqual(
+            self.runtime.role_route(
+                "reviewer", "single-model", "T0", escalate=True, config=config
+            ),
+            ("gpt-6-sol", 60, "xhigh"),
+        )
+
     def test_explicit_escalation_improves_small_fast_tasks_without_drift_in_d(self):
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, {"CODEX_HOME": raw}):
             self.assertEqual(self.runtime.worker_route("T1", "flash-all", True)[0], "gpt-6.1-sol")
@@ -118,16 +167,19 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             self.assertEqual(self.runtime.worker_route("T1", "tier", True)[0], "gpt-6-astra")
             self.assertEqual(self.runtime.worker_route("T3", "single-model", True)[0], "gpt-6.1-sol")
 
-    def test_role_overrides_persist_and_d_remains_single_model(self):
+    def test_role_overrides_persist_and_single_model_allows_reviewer_exception(self):
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, {"CODEX_HOME": raw}):
             modes = {"tier": {"reviewer": {"model": "gpt-6.1-sol", "reasoning": "xhigh"}}}
             self.runtime.save_config({"modes": modes})
             self.runtime.save_config({"single_model": "gpt-6-luna"})
             self.assertEqual(self.runtime.review_route("tier"), ("gpt-6.1-sol", 100, "xhigh"))
-            before = self.runtime.config_path().read_bytes()
-            with self.assertRaises(self.runtime.ConfigError):
-                self.runtime.save_config({"modes": {"single-model": {"reviewer": {"model": "gpt-6-astra"}}}})
-            self.assertEqual(before, self.runtime.config_path().read_bytes())
+            self.runtime.save_config({
+                "modes": {"single-model": {"reviewer": {"model": "gpt-6-astra"}}}
+            })
+            self.assertEqual(
+                self.runtime.review_route("single-model"),
+                ("gpt-6-astra", 100, "medium"),
+            )
             with self.assertRaises(self.runtime.ConfigError):
                 self.runtime.build_command("gpt-6-luna", "ultra")
 
@@ -232,9 +284,11 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             ledger = root / "runs.json"
             original = b'{"old":{"pid":17}}'
             ledger.write_bytes(original)
-            with mock.patch.object(Path, "read_text", side_effect=PermissionError("synthetic")):
-                with self.assertRaisesRegex(RuntimeError, "ledger"):
-                    self.runtime.update_run(ledger, "42", {"status": "failed"})
+            with (
+                mock.patch.object(Path, "read_text", side_effect=PermissionError("synthetic")),
+                self.assertRaisesRegex(RuntimeError, "ledger"),
+            ):
+                self.runtime.update_run(ledger, "42", {"status": "failed"})
             self.assertEqual(ledger.read_bytes(), original)
             self.assertEqual([p.name for p in root.iterdir()], ["runs.json"])
 
@@ -247,6 +301,59 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             self.assertEqual(json.loads(ledger.read_text(encoding="utf-8")), {
                 "42": {"pid": 42, "status": "completed"}, "43": {"pid": 43}
             })
+
+    def test_run_update_can_replace_one_record_without_overwriting_peers(self):
+        with tempfile.TemporaryDirectory() as raw:
+            ledger = Path(raw) / "runs.json"
+            ledger.write_text(json.dumps({
+                "1435-review-a": {"pid": 1, "error": "stale"},
+                "1435-review-b": {"pid": 2, "status": "running"},
+            }), encoding="utf-8")
+            self.runtime.update_run(
+                ledger, "1435-review-a", {"pid": 3, "status": "running"}, replace=True
+            )
+            self.assertEqual(json.loads(ledger.read_text(encoding="utf-8")), {
+                "1435-review-a": {"pid": 3, "status": "running"},
+                "1435-review-b": {"pid": 2, "status": "running"},
+            })
+
+    def test_run_update_serializes_concurrent_read_modify_write(self):
+        with tempfile.TemporaryDirectory() as raw:
+            ledger = Path(raw) / "runs.json"
+            ledger.write_text("{}", encoding="utf-8")
+            original_read = self.runtime._read_runs
+            first_read = threading.Event()
+            release_first = threading.Event()
+
+            def synchronized_read(path):
+                data = original_read(path)
+                if threading.current_thread().name == "first-writer":
+                    first_read.set()
+                    release_first.wait(timeout=2)
+                    threading.Event().wait(0.1)
+                return data
+
+            errors = []
+
+            def write(key):
+                try:
+                    self.runtime.update_run(ledger, key, {"pid": key})
+                except (OSError, RuntimeError) as exc:
+                    errors.append(exc)
+
+            with mock.patch.object(self.runtime, "_read_runs", side_effect=synchronized_read):
+                threads = [
+                    threading.Thread(target=write, args=("a",), name="first-writer"),
+                    threading.Thread(target=write, args=("b",), name="second-writer"),
+                ]
+                threads[0].start()
+                self.assertTrue(first_read.wait(timeout=2))
+                threads[1].start()
+                release_first.set()
+                for thread in threads:
+                    thread.join(timeout=3)
+            self.assertEqual(errors, [])
+            self.assertEqual(set(json.loads(ledger.read_text(encoding="utf-8"))), {"a", "b"})
 
     def test_command_preserves_authorized_sandbox_and_openai_provider(self):
         command = self.runtime.build_command("gpt-6.1-sol", "high")
@@ -313,6 +420,137 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             record = json.loads(runs.read_text(encoding="utf-8"))["7"]
             self.assertEqual(record["status"], "failed")
             self.assertEqual(record["error"], "bad model")
+
+    def test_capacity_error_retries_once_on_standard_model_and_marks_reviewer_prompt(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            prompt, log, runs = root / "prompt.txt", root / "log", root / "runs.json"
+            prompt.write_text("review this", encoding="utf-8")
+            runs.write_text(json.dumps({"1435-review-a": {"pid": 7}}), encoding="utf-8")
+            calls = []
+
+            def fake_popen(command, **kwargs):
+                calls.append((command, kwargs["stdin"].read()))
+                if len(calls) == 1:
+                    self.runtime.save_config({"standard_model": "gpt-6-sol"})
+                    return FakeProcess([
+                        "Selected model is at capacity. Please try a different model.\n"
+                    ], returncode=1)
+                return FakeProcess([
+                    '{"type":"thread.started","thread_id":"fallback-thread"}\n',
+                    '{"type":"turn.completed"}\n',
+                ])
+
+            rc = self.runtime.run_worker(
+                prompt_file=prompt, log_path=log, runs_path=runs,
+                runs_key="1435-review-a", cwd=root, model="gpt-6-astra",
+                reasoning="high", role="reviewer", popen=fake_popen,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual([call[0][4] for call in calls], ["gpt-6-astra", "gpt-6.1-sol"])
+            self.assertEqual(calls[0][1], "review this")
+            self.assertTrue(calls[1][1].startswith(
+                "[FALLBACK MODEL: gpt-6.1-sol]\n### T3 预审报告\n"
+            ))
+            self.assertIn("明确取消", calls[1][1])
+            record = json.loads(runs.read_text(encoding="utf-8"))["1435-review-a"]
+            self.assertEqual(record["status"], "completed")
+            self.assertEqual(record["model"], "gpt-6.1-sol")
+            self.assertEqual(record["model_cfg"], "gpt-6.1-sol")
+            self.assertEqual(record["fallback_from"], "gpt-6-astra")
+            self.assertEqual(
+                record["fallback_reason"],
+                "Selected model is at capacity. Please try a different model.",
+            )
+
+    def test_non_capacity_error_does_not_retry(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            prompt, log, runs = root / "prompt.txt", root / "log", root / "runs.json"
+            prompt.write_text("work", encoding="utf-8")
+            runs.write_text(json.dumps({"7": {"pid": 7}}), encoding="utf-8")
+            calls = []
+
+            def fake_popen(command, **kwargs):
+                calls.append(command)
+                return FakeProcess([
+                    '{"type":"error","message":"Selected model is unavailable."}\n'
+                ], returncode=1)
+
+            rc = self.runtime.run_worker(
+                prompt_file=prompt, log_path=log, runs_path=runs, runs_key="7",
+                cwd=root, model="gpt-6-astra", reasoning="high", popen=fake_popen,
+            )
+            self.assertEqual(rc, 1)
+            self.assertEqual(len(calls), 1)
+
+    def test_capacity_fallback_is_attempted_only_once(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            prompt, log, runs = root / "prompt.txt", root / "log", root / "runs.json"
+            prompt.write_text("work", encoding="utf-8")
+            runs.write_text(json.dumps({"7": {"pid": 7}}), encoding="utf-8")
+            calls = []
+
+            def fake_popen(command, **kwargs):
+                calls.append(command)
+                return FakeProcess([
+                    '{"type":"error","message":"Selected model is at capacity. Please try a different model."}\n'
+                ], returncode=1)
+
+            rc = self.runtime.run_worker(
+                prompt_file=prompt, log_path=log, runs_path=runs, runs_key="7",
+                cwd=root, model="gpt-6-astra", reasoning="high", popen=fake_popen,
+            )
+            self.assertEqual(rc, 1)
+            self.assertEqual(len(calls), 2)
+
+    def test_real_subprocess_receives_stdin_on_capacity_fallback(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            prompt, log, runs = root / "prompt.txt", root / "log", root / "runs.json"
+            prompt.write_text("review through a real pipe", encoding="utf-8")
+            runs.write_text(json.dumps({
+                "1435-review-b": {
+                    "pid": 7,
+                    "model": "gpt-6-astra",
+                    "model_cfg": "gpt-6-astra",
+                }
+            }), encoding="utf-8")
+            child = (
+                "import json,pathlib,sys;"
+                "model=sys.argv[1];root=pathlib.Path(sys.argv[2]);"
+                "text=sys.stdin.read();"
+                "(root/(model+'.stdin')).write_text(text,encoding='utf-8');"
+                "print('Selected model is at capacity. Please try a different model.' "
+                "if model=='gpt-6-astra' else json.dumps({'type':'turn.completed'}));"
+                "sys.exit(1 if model=='gpt-6-astra' else 0)"
+            )
+
+            def local_command(model, reasoning, resume=None):
+                del reasoning, resume
+                return [sys.executable, "-c", child, model, str(root)]
+
+            with mock.patch.object(self.runtime, "build_command", side_effect=local_command):
+                rc = self.runtime.run_worker(
+                    prompt_file=prompt, log_path=log, runs_path=runs,
+                    runs_key="1435-review-b", cwd=root, model="gpt-6-astra",
+                    reasoning="high", role="reviewer", popen=subprocess.Popen,
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                (root / "gpt-6-astra.stdin").read_text(encoding="utf-8"),
+                "review through a real pipe",
+            )
+            fallback_prompt = (root / "gpt-6.1-sol.stdin").read_text(encoding="utf-8")
+            self.assertTrue(fallback_prompt.startswith(
+                "[FALLBACK MODEL: gpt-6.1-sol]\n### T3 预审报告\n"
+            ))
+            record = json.loads(runs.read_text(encoding="utf-8"))["1435-review-b"]
+            self.assertEqual(record["status"], "completed")
+            self.assertEqual(record["model"], "gpt-6.1-sol")
+            self.assertEqual(record["model_cfg"], "gpt-6.1-sol")
+            self.assertEqual(record["fallback_from"], "gpt-6-astra")
 
 
 if __name__ == "__main__":

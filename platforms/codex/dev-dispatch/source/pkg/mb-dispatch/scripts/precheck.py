@@ -113,6 +113,15 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+try:
+    from review_report import T3_REPORT_HEAD, is_review_report
+except ModuleNotFoundError:  # importlib file loaders may omit the sibling script directory
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from review_report import T3_REPORT_HEAD, is_review_report
+    finally:
+        sys.path.pop(0)
+
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 
 API = "http://192.168.3.2:8418/api/v1"
@@ -199,7 +208,7 @@ MAX_SELFTEST_ANCHORS = 5      # 锚点上限——防超长回执把预检拖成
 # #607 M-2：⑤ 锚唯一降级红因——#555 严格门把真实仓 git 提交绑定纳入判定，归档
 # 导出目录复现不了时 fail-closed BLOCKED（rc=2），provenance 纪律正确、不属内容红
 CODE_COMMIT_UNAVAILABLE = "CODE-COMMIT-UNAVAILABLE"
-REVIEW_REPORT_HEAD = "### T3 预审报告"  # 与 spawn.build_review_prompt/patrol 同口径
+REVIEW_REPORT_HEAD = T3_REPORT_HEAD  # 兼容既有导入；识别由 review_report 单源实现
 # #195 E2：证据包机器绑定行——T3 证据包必须携带 diff-sha256，裁决时复算不符自动退回
 DIFF_SHA_RE = re.compile(r"diff-sha256:\s*([0-9a-f]{16,64})")
 FULL_DIFF_LINES = 300   # E1 全链信号：diff>300 行
@@ -705,7 +714,7 @@ def _fetch_receipt_body(num: int) -> str:
     for c in reversed(cs[-10:]):
         b = c.get("body") or ""
         head = b[:200]
-        if head.startswith(TITLE) or head.startswith(REVIEW_REPORT_HEAD):
+        if head.startswith(TITLE) or is_review_report(b):
             continue
         if RECEIPT_HINT_RE.search(head):
             return b
@@ -726,7 +735,7 @@ def collect_t3_reports(comments: list) -> str:
     sha），指纹解析落「E2 前格式」⚠。改按时间正序拼接全部报告头评论（限最近
     10 条窗口不变），sha/取证/锚点字样任一在其一即被扫到（⑥⑧⑨ 共用该文本）。"""
     return "\n".join((c.get("body") or "") for c in comments[-10:]
-                     if (c.get("body") or "").startswith(REVIEW_REPORT_HEAD))
+                     if is_review_report(c.get("body") or ""))
 
 
 def classify_review_chain(tier: str, diff_lines: int, changed_files: list[str],

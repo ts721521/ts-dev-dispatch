@@ -6,6 +6,8 @@
   python spawn.py <issue号> --escalate      # 仅已诊断为模型能力瓶颈时，A/B/C 升档
   python spawn.py <issue号> --rework <文件>  # 续接原 Codex 会话处理审查反馈
   python spawn.py review <issue号> [--dry-run] [--rng A..B]
+  python spawn.py review <issue号> [--model gpt-6-sol] [--thought high]
+  python spawn.py review <issue号> --dual  # strong/standard 两席独立审查
   python spawn.py mode set tier|flash-all|flash-everything|single-model
   python spawn.py mode show
   python spawn.py status [issue号]
@@ -14,8 +16,10 @@
 Codex 固定使用 OpenAI provider。模型、角色与思考强度由 codex_runtime.py 和全局
 ~/.codex/dispatch.json 路由；A=均衡分级，B=快速执行/重点审查，C=全快速/可显式
 升级，D=固定单模型。省略 --thought 与 --thought auto 完全相同。返工次数、网络错误、
-Git 或配置故障均不触发模型升级；D 永不换模型。审查使用独立新会话。
+Git 或配置故障均不触发模型升级；D 执行固定模型、审查按难度分层。
+模型容量错误仅回退 standard_model 一次。审查使用独立新会话。
 """
+import argparse
 import json
 import os
 import re
@@ -31,6 +35,7 @@ import codex_runtime
 import dispatch_mode  # #446：派单模式配置单源（tier/flash-all/flash-everything；patrol gate 横幅共用，零依赖）
 import model_check
 import quota_state  # #184：额度真实态账本（池名册/读写/探测/派单观察器）
+from review_report import is_review_report
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 
@@ -256,7 +261,7 @@ def worker_route(tier: str, mode: str, escalate: bool = False) -> tuple[str, int
 
 def review_route(mode: str, tier: str = "T1") -> tuple[str, int, str]:
     """独立审查路由：A 按风险使用 Sol/Astra，B 默认 Sol high、T3 Astra，C 使用
-    Luna 且 T2+ high，D 固定所选单模型；审查始终使用 fresh 会话。"""
+    Luna 且 T2+ high，D 按风险使用 Sol/Astra；审查始终使用 fresh 会话。"""
     if AGENT_CLI == "codex":
         return codex_runtime.review_route(mode, tier)
     if mode in ("flash-everything", "single-model"):
@@ -487,7 +492,7 @@ def latest_receipt(comments: list[dict]) -> dict | None:
         if not head:
             continue
         first = head.splitlines()[0]
-        if first.startswith("### 巡检预检") or first.startswith("### T3 预审报告"):
+        if first.startswith("### 巡检预检") or is_review_report(head):
             continue
         if RECEIPT_HEADING_RE.match(first):
             return c
@@ -1206,22 +1211,26 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
     if AGENT_CLI == "codex":
         prompt_file = WORKERS_ROOT / "_dispatch" / f".mb-prompt-{num}.txt"
         prompt_file.write_text(framing, encoding="utf-8")
+        fallback_model = codex_runtime.load_config()["standard_model"]
         entry = {"branch": branch, "model": run_model, "model_cfg": model_cfg,
                  "tier": tier, "maxTurns": turns, "channel": "codex-exec",
                  "thought": thought or routed_thought, "provider": "openai",
                  "reasoning": thought or routed_thought, "pid": None,
                  "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
                  "status": "running", "sessionId": resume if (rework and resume) else None,
-                 "dispatchMode": mode_cfg["mode"]}
+                 "dispatchMode": mode_cfg["mode"], "fallback_model": fallback_model}
         if escalate:
             entry["escalated"] = True
-        runs[str(num)] = _clear_spawn_liveness({**runs.get(str(num), {}), **entry})
-        save_runs(runs)
+        entry = _clear_spawn_liveness({**runs.get(str(num), {}), **entry})
+        for key in ("fallback_from", "fallback_reason", "error"):
+            entry.pop(key, None)
+        codex_runtime.update_run(RUNS, str(num), entry, replace=True)
         cmd = [sys.executable, str(Path(__file__).with_name("codex_runtime.py")), "run",
                "--cwd", str(workdir), "--model", run_model,
                "--reasoning", thought or routed_thought,
                "--prompt-file", str(prompt_file), "--log", str(log),
-               "--runs", str(RUNS), "--runs-key", str(num)]
+               "--runs", str(RUNS), "--runs-key", str(num),
+               "--fallback-model", fallback_model]
         if rework and resume:
             cmd += ["--resume", str(resume)]
         proc = _popen_detached(cmd, workdir)
@@ -1427,8 +1436,37 @@ def _archive_old_review_log(log: Path) -> Path | None:
     return archive
 
 
+def _recommend_dual(diff_rng: str) -> None:
+    """Inspect the fingerprint's exact range, including removed/renamed tools."""
+    try:
+        changed = subprocess.run(
+            ["git", "-C", str(MAIN_REPO), "diff", "--name-only", "--no-renames", "-z", diff_rng, "--"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=120, check=True,
+        ).stdout.split("\0")
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"[WARN] 双审建议扫描失败：{exc}")
+        return
+    prefixes = (".agents/skills/mb-dispatch/", ".agents/skills/ts-dev-dispatch/",
+                "platforms/codex/dev-dispatch/source/", "platforms/zcode/skill/mb-dispatch/")
+    hits = sorted(path for path in changed if path == "tools/check_gate.py" or path.startswith(prefixes))
+    if hits:
+        print("DUAL-RECOMMENDED: " + ", ".join(hits))
+
+
 def cmd_review(num: int, dry: bool, provider_override: str | None,
-               rng: str | None = None) -> None:
+               rng: str | None = None, model_override: str | None = None,
+               thought_override: str | None = None, dual: bool = False) -> None:
+    # Keep duplicate checks and both launches together across CLI processes.
+    # This identity is distinct from the ledger lock taken by update_run().
+    with codex_runtime._runs_lock(RUNS.with_name(f".review-{num}.dispatch")):
+        _cmd_review_locked(num, dry, provider_override, rng, model_override,
+                           thought_override, dual)
+
+
+def _cmd_review_locked(num: int, dry: bool, provider_override: str | None,
+                       rng: str | None, model_override: str | None,
+                       thought_override: str | None, dual: bool) -> None:
     """#195 A1（E 卡重构版）：`spawn.py review <n>` —— E1 全链审派 T3 预审席
     （强模型档；模式 C=flash-everything 时为 Flash 档——fresh 会话，绝不 --resume 编写席
     上下文/R10）按固定审查卡独立复核，
@@ -1438,12 +1476,29 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
     GLM 5.3 池不可用时降备胎模型并标注「非独立审」。
     runs 记账走独立键 `<n>-review`（appserver --runs-key），不污染工人会话账目
     （sessionId/turnStatus 是返工记忆链与 DEAD-CHECK 的判据，严禁覆盖）。"""
+    if thought_override not in (None, "auto", *THOUGHT_LEVELS):
+        raise codex_runtime.ConfigError(f"非法 --thought 值：{thought_override!r}")
+    if AGENT_CLI == "codex" and model_override is not None:
+        model_override = codex_runtime.validate_model(model_override)
+    if dual and (AGENT_CLI != "codex" or model_override is not None
+                 or thought_override not in (None, "auto", "high")):
+        raise codex_runtime.ConfigError("--dual 仅支持 Codex 的 strong/standard high 双席；不能指定 --model 或其他深度")
     runs = load_runs()
-    rev = runs.get(f"{num}-review") or {}
-    if rev.get("status") == "running" and _pid_alive(rev.get("pid"), rev.get("startedAt")) is not False:
-        print(f"[REFUSE] #{num} 已有在跑或状态未核实的 T3 预审席 pid={rev.get('pid')}"
-              f"（起={rev.get('startedAt')}）——拒绝重复派审；确要重派先清理 runs 该条")
-        raise SystemExit(3)
+    dual_keys = (f"{num}-review-a", f"{num}-review-b")
+    resume_dual = dual and any(
+        not runs.get(key) or runs[key].get("status") == "failed"
+        or (runs[key].get("status") == "running"
+            and _pid_alive(runs[key].get("pid"), runs[key].get("startedAt")) is False)
+        for key in dual_keys
+    )
+    for key in (f"{num}-review", f"{num}-review-a", f"{num}-review-b"):
+        rev = runs.get(key) or {}
+        if rev.get("status") == "running" and _pid_alive(rev.get("pid"), rev.get("startedAt")) is not False:
+            if resume_dual and key in dual_keys:
+                continue  # Validate the live peer against this exact review below.
+            print(f"[REFUSE] #{num} 已有在跑或状态未核实的 T3 预审席 key={key} pid={rev.get('pid')}"
+                  f"（起={rev.get('startedAt')}）——拒绝重复派审；确要重派先清理 runs 该条")
+            raise SystemExit(3)
     issue = gitea("GET", f"/repos/{REPO}/issues/{num}")
     labels = [lb["name"] if isinstance(lb, dict) else lb for lb in issue["labels"]]
     tier = next((t for t in ("T0", "T1", "T2", "T3") if t in labels), "")
@@ -1458,11 +1513,21 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
         print(f"[REFUSE] #{num} 近 10 条评论无交付回执——预审对象缺失，拒绝空审")
         raise SystemExit(2)
     diff_sha, diff_stat, diff_rng = _diff_fingerprint(branch, rng)
-    # 模式路由：A/B 恒 T3 强模型档；C（flash-everything）预审席也走 Flash（review_route 单源）
+    _recommend_dual(diff_rng)
     mode = dispatch_mode.load_mode()["mode"]
     model, turns, thought = review_route(mode, tier)
+    model = model_override if model_override is not None else model
+    thought = thought_override if thought_override not in (None, "auto") else thought
+    routes = [("", model, thought)]
+    if dual:
+        cfg = codex_runtime.load_config()
+        if cfg["strong_model"] == cfg["standard_model"]:
+            raise codex_runtime.ConfigError("--dual 要求 strong_model 与 standard_model 不同")
+        routes = [("a", cfg["strong_model"], "high"), ("b", cfg["standard_model"], "high")]
     if AGENT_CLI == "codex":
-        model_check.require_models(codex_runtime.codex_home(), model)
+        for _, selected_model, _ in routes:
+            model_check.require_models(codex_runtime.codex_home(), selected_model)
+    fallback_model = codex_runtime.load_config()["standard_model"] if AGENT_CLI == "codex" else None
     v2cfg = load_v2_providers() if AGENT_CLI == "zcode" else {}
     if AGENT_CLI == "codex":
         if provider_override and provider_override != "openai":
@@ -1477,9 +1542,43 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
     # #301 增补 B：DeepSeek 备胎退场——非独立审路径（备胎顶审）随之消亡，degraded 恒否；
     # 三级 GLM 池皆独立审，review 恒 T3 档 GLM-5.3 经 v2 config 原生承接
     degraded = False
+    if resume_dual:
+        pending = []
+        for seat, run_model, run_thought in routes:
+            key = f"{num}-review-{seat}"
+            rev = runs.get(key) or {}
+            probe = (_pid_alive(rev.get("pid"), rev.get("startedAt"))
+                     if rev.get("status") == "running" else False)
+            matches = (bool(diff_sha) and rev.get("diff_sha256") == diff_sha
+                       and rev.get("branch") == branch
+                       and (rev.get("fallback_from") or rev.get("model")) == run_model
+                       and rev.get("thought") == run_thought)
+            if matches and (probe is True or rev.get("status") == "completed"):
+                print(f"[REVIEW-REUSED] {key} 同补丁审查席保留，status={rev['status']}")
+                continue
+            if probe is not False:
+                print(f"[REFUSE] {key} 在跑席与当前补丁/路由不符，拒绝覆盖")
+                raise SystemExit(3)
+            pending.append((seat, run_model, run_thought))
+        routes = pending
+    for seat, run_model, run_thought in routes:
+        _dispatch_review(num, dry, issue, branch, tier, receipt, mode,
+                         run_model, turns, run_thought if AGENT_CLI == "codex" else thought,
+                         provider, via_fallback, degraded, diff_sha, diff_stat, diff_rng,
+                         v2cfg, seat, fallback_model)
+
+
+def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
+                     receipt: dict, mode: str, model: str, turns: int, thought: str | None,
+                     provider: str, via_fallback: bool, degraded: bool,
+                     diff_sha: str, diff_stat: str, diff_rng: str, v2cfg: dict,
+                     seat: str = "", fallback_model: str | None = None) -> None:
+    runs_key = f"{num}-review" + (f"-{seat}" if seat else "")
+    review_root = WORKERS_ROOT / f"t{num}-review-{seat}" if seat else WORKERS_ROOT
+    runs = load_runs()
     run_model = model
     model_cfg = run_model
-    workdir = WORKERS_ROOT / branch
+    workdir = review_root / branch
     log = workdir / "review-session.log"  # 独立日志名——绝不覆盖工人 session.log
     prompt = add_role_prompt(
         build_review_prompt(issue, num, branch, workdir, turns, receipt,
@@ -1487,6 +1586,9 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
                             degraded=degraded, diff_rng=diff_rng),
         "reviewer", mode,
     )
+    if seat:
+        prompt += (f"\n本席为异构双审的审查席 {seat}，模型 {run_model}；独立贴一份 T3 报告，"
+                   f"在标题下一行注明审查席 {seat} 与模型；调度席收到双报告后终裁。\n")
     quota = _review_quota_state()
     plan = {"issue": num, "mode": "t3-review", "branch": branch, "tier": tier,
             "model": run_model, "model_cfg": model_cfg, "max_turns": turns,
@@ -1497,7 +1599,7 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
             "quota": {"used": quota.get("count", 0), "limit": None},  # #220 不限次：limit 恒 null，used 仅观测
             "diff_sha256": diff_sha, "diff_rng": diff_rng,
             "cwd": str(workdir), "log": str(log),
-            "runs_key": f"{num}-review", "prompt_chars": len(prompt),
+            "runs_key": runs_key, "prompt_chars": len(prompt),
             "receipt": {"id": receipt.get("id"), "at": receipt.get("created_at"),
                         "user": (receipt.get("user") or {}).get("login", "?")}}
     print(json.dumps(plan, ensure_ascii=False, indent=2))
@@ -1507,7 +1609,7 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
     archived = _archive_old_review_log(log)  # #208 W7：覆盖前归档（死因可考）
     if archived:
         print(f"[ARCHIVE] 首审日志归档 → {archived.name}（重派覆盖=审查席死因不可考）")
-    workdir = prepare_worktree(branch, WORKERS_ROOT)
+    workdir = prepare_worktree(branch, review_root)
     if AGENT_CLI == "manual":
         # 手动模式：审查卡落工作树，由协调人/Cowork 自行开会话执行；证据包贴回 issue
         card = workdir / "REVIEW-CARD.md"
@@ -1534,7 +1636,8 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
         print(f"[claude] T3 预审席已拉起 pid={proc.pid} log={log}")
         return
     if AGENT_CLI == "codex":
-        prompt_file = WORKERS_ROOT / "_dispatch" / f".mb-review-{num}.txt"
+        prompt_file = WORKERS_ROOT / "_dispatch" / (f".mb-review-{num}" + (f"-{seat}" if seat else "") + ".txt")
+        prompt_file.parent.mkdir(parents=True, exist_ok=True)
         prompt_file.write_text(prompt, encoding="utf-8")
         sess = {"branch": branch, "model": run_model, "model_cfg": model_cfg,
                 "tier": "T3", "kind": "t3-review", "maxTurns": turns,
@@ -1543,16 +1646,28 @@ def cmd_review(num: int, dry: bool, provider_override: str | None,
                 "degraded": degraded, "diff_sha256": diff_sha,
                 "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "status": "running", "sessionId": None}
-        runs[f"{num}-review"] = sess
-        save_runs(runs)
+        sess["fallback_model"] = fallback_model
+        if seat:
+            sess["review_seat"] = seat
+        codex_runtime.update_run(RUNS, runs_key, sess, replace=True)
         cmd = [sys.executable, str(Path(__file__).with_name("codex_runtime.py")), "run",
                "--cwd", str(workdir), "--model", run_model,
                "--reasoning", thought, "--prompt-file", str(prompt_file),
                "--log", str(log), "--runs", str(RUNS),
-               "--runs-key", f"{num}-review"]
-        proc = _popen_detached(cmd, workdir)
-        codex_runtime.update_run(RUNS, f"{num}-review", {"pid": proc.pid})
-        top_updates = {"chain": "全链"}
+               "--runs-key", runs_key, "--role", "reviewer",
+               "--fallback-model", fallback_model]
+        try:
+            proc = _popen_detached(cmd, workdir)
+        except OSError as exc:
+            codex_runtime.update_run(RUNS, runs_key, {
+                "status": "failed", "error": f"launch failed: {exc}",
+                "finishedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+            })
+            raise
+        codex_runtime.update_run(RUNS, runs_key, {"pid": proc.pid})
+        top_updates = {"chain": "全链", "review_keys": (
+            [f"{num}-review-a", f"{num}-review-b"] if seat else [runs_key]
+        )}
         if diff_sha:
             top_updates.update({"diff_sha256": diff_sha, "diff_rng": diff_rng})
         codex_runtime.update_run(RUNS, str(num), top_updates)
@@ -1665,7 +1780,7 @@ def cmd_status(num: int | None) -> None:
             if k.isdigit():
                 if int(k) != num:
                     continue
-            elif k != f"{num}-review":
+            elif k not in (f"{num}-review", f"{num}-review-a", f"{num}-review-b"):
                 continue
         elif not k.isdigit() and v.get("kind") != "t3-review":
             continue
@@ -1822,7 +1937,7 @@ def _comment_scan(num: int) -> dict:
                 out["deliver_ts"] = _iso_to_local(c.get("created_at") or "")
             if REWORK_RECEIPT_RE.match(first):
                 out["rework_rounds"] += 1
-        if T3_REPORT_MARK in first:  # 报告可能多份：以最后一份（最新）为准
+        if is_review_report(body):  # 报告可能多份：以最后一份（最新）为准
             v = T3_VERDICT_RE.search(body)
             if v:
                 out["t3_verdict"] = v.group(1).upper()
@@ -1979,7 +2094,12 @@ def _single_model_routes_match_config(cfg: dict) -> bool:
         and worker_route("T3", "single-model") == (model, 120, effort("complex", "high"))
         and worker_route("T3", "single-model", escalate=True)
             == (model, 120, effort("complex", "high"))
-        and review_route("single-model", "T3") == (model, 120, effort("reviewer", "high"))
+        and all(review_route("single-model", tier) == (
+            cfg["strong_model" if tier == "T3" else "standard_model"]
+            if roles.get("reviewer", {}).get("model", "auto") == "auto"
+            else roles["reviewer"]["model"],
+            turns, effort("reviewer", "high" if tier in ("T2", "T3") else "medium"),
+        ) for tier, turns in (("T0", 60), ("T1", 100), ("T2", 160), ("T3", 120)))
         and flash_all_escalate("single-model", True, 2) is False
     )
 
@@ -3012,7 +3132,7 @@ def main() -> int:
                   + (f" · {cfg['note']}" if cfg["note"] else ""))
             print("即时生效（下次 spawn 起）；在途单不迁移；A 按难度使用 GPT-6 "
                   "Luna/Sol/Astra，B 快速执行并重点审查，C 常态全 Luna 且仅显式 "
-                  "--escalate 升档，D 执行与审查固定同一 GPT-6 模型；patrol gate "
+                  "--escalate 升档，D 执行固定模型、审查按难度分层；patrol gate "
                   "[MODE] 横幅可见。"
                   "验证哪种更优：spawn.py mode-report")
             return 0
@@ -3034,12 +3154,22 @@ def main() -> int:
         cmd_check_branch(int(sys.argv[2]))
         return 0
     if sys.argv[1] == "review":  # #195 A1：T3 预审席（两段式审查下沉）
-        if len(sys.argv) < 3 or not sys.argv[2].isdigit():
-            print(__doc__)
-            return 2
-        prov = sys.argv[sys.argv.index("--provider") + 1] if "--provider" in sys.argv else None
-        rng = sys.argv[sys.argv.index("--rng") + 1] if "--rng" in sys.argv else None
-        cmd_review(int(sys.argv[2]), "--dry-run" in sys.argv, prov, rng)
+        parser = argparse.ArgumentParser(prog="spawn.py review")
+        parser.add_argument("issue", type=int)
+        parser.add_argument("--dry-run", action="store_true")
+        parser.add_argument("--provider")
+        parser.add_argument("--rng")
+        parser.add_argument("--model", choices=codex_runtime.MODELS if AGENT_CLI == "codex" else None)
+        parser.add_argument("--thought", choices=("auto", *THOUGHT_LEVELS))
+        parser.add_argument("--dual", action="store_true")
+        args = parser.parse_args(sys.argv[2:])
+        if args.dual and (args.model is not None or args.thought not in (None, "auto", "high")):
+            parser.error("--dual 固定 strong/standard high 双席，不能指定 --model 或其他深度")
+        try:
+            cmd_review(args.issue, args.dry_run, args.provider, args.rng,
+                       args.model, args.thought, args.dual)
+        except codex_runtime.ConfigError as exc:
+            parser.error(str(exc))
         return 0
     if sys.argv[1] == "quota-probe":  # #184 A3：额度真实态手动探测
         prov = sys.argv[sys.argv.index("--provider") + 1] if "--provider" in sys.argv else None

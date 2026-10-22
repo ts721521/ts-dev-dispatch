@@ -17,9 +17,12 @@ SCRIPTS = ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
 
 
 def load_ui():
+    names = ("codex_runtime", "config_profiles", "dispatch_mode")
+    missing = object()
+    previous = {name: sys.modules.get(name, missing) for name in names}
     sys.path.insert(0, str(SCRIPTS))
     try:
-        for name in ("codex_runtime", "config_profiles", "dispatch_mode"):
+        for name in names:
             sys.modules.pop(name, None)
         spec = importlib.util.spec_from_file_location(
             "codex_config_ui_test", SCRIPTS / "config_ui.py"
@@ -29,6 +32,11 @@ def load_ui():
         spec.loader.exec_module(module)
         return module
     finally:
+        for name, prior in previous.items():
+            if prior is missing:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = prior
         sys.path.pop(0)
 
 
@@ -73,6 +81,15 @@ class CodexConfigUiTests(unittest.TestCase):
     def preference_paths(self):
         home = Path(self.temp.name)
         return home / "dispatch.json", home / "dispatch-mode.json"
+
+    def test_load_ui_restores_shared_module_identity(self):
+        names = ("codex_runtime", "config_profiles", "dispatch_mode")
+        before = {name: sys.modules.get(name) for name in names}
+        loaded = load_ui()
+        self.assertTrue(hasattr(loaded.codex_runtime, "ConfigError"))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIs(sys.modules.get(name), before[name])
 
     def test_health_state_and_page_require_token_without_creating_preferences(self):
         self.assertEqual(
@@ -145,7 +162,7 @@ class CodexConfigUiTests(unittest.TestCase):
         self.assertEqual(restored["active"]["config"], self.factory())
         self.assertIn(saved["id"], {item["id"] for item in restored["profiles"]})
 
-    def test_custom_prompt_round_trips_and_d_preview_uses_one_model(self):
+    def test_custom_prompt_round_trips_and_d_preview_keeps_reviewer_tiered(self):
         prompt = "只实现明确范围；完成后列出验证证据。"
         roles = ("coordinator", "worker", "complex", "reviewer")
         config = self.factory(
@@ -162,7 +179,10 @@ class CodexConfigUiTests(unittest.TestCase):
         preview = self.post_json("/api/preview", {
             "mode": "single-model", "config": config,
         })
-        self.assertEqual({row["model"] for row in preview["rows"]}, {"gpt-6-astra"})
+        self.assertEqual(
+            {row["model"] for row in preview["rows"]},
+            {"gpt-6.1-sol", "gpt-6-astra"},
+        )
         self.assertEqual({row["reasoning"] for row in preview["rows"]}, {"high"})
         self.assertIn(
             {"role": "worker", "label": "执行", "difficulty": "简单",
@@ -184,6 +204,42 @@ class CodexConfigUiTests(unittest.TestCase):
         self.assertEqual(
             self.ui.codex_runtime.role_prompt("worker", "single-model"), prompt
         )
+
+    def test_single_model_page_keeps_reviewer_model_override_editable_and_collectable(self):
+        with urllib.request.urlopen(
+            f"{self.base}/?token=test-token", timeout=3
+        ) as response:
+            page = response.read().decode("utf-8")
+
+        self.assertIn("const editableModel=role==='reviewer'||!pin", page)
+        self.assertIn("if(pin&&role!=='reviewer')$(role+'-model').value='auto'", page)
+        self.assertIn(
+            "const model=oldMode==='single-model'&&role!=='reviewer'"
+            "?'auto':$(role+'-model').value",
+            page,
+        )
+        self.assertIn("审查模型仍可单独覆盖", page)
+
+        config = self.factory(
+            single_model="gpt-6-astra",
+            modes={"single-model": {
+                "reviewer": {"model": "gpt-6-sol", "reasoning": "high"},
+            }},
+        )
+        saved = self.post_json("/api/profiles", {
+            "name": "审查覆盖", "mode": "single-model", "config": config,
+        })["profile"]
+        self.assertEqual(
+            saved["config"]["modes"]["single-model"]["reviewer"]["model"],
+            "gpt-6-sol",
+        )
+        preview = self.post_json("/api/preview", {
+            "mode": "single-model", "config": saved["config"],
+        })
+        reviewer_models = {
+            row["model"] for row in preview["rows"] if row["role"] == "reviewer"
+        }
+        self.assertEqual(reviewer_models, {"gpt-6-sol"})
 
     def test_invalid_request_does_not_write_any_configuration_file(self):
         invalid = self.factory()

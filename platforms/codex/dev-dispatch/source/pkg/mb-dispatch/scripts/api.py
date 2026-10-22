@@ -280,7 +280,7 @@ RUNS_JSON = Path(r"C:\Github\mb-workers\_dispatch\runs.json")
 def _runs_terminal(num: str) -> None:
     """收口时把 runs.json 该条置终态（v1 十五条假 running 的根治点）。
 
-    #438 W-3：`<n>-review` 审查席兄弟条目同步终态化——accept 即全链终局（T3 证据
+    #438 W-3：`<n>-review[-a|-b]` 审查席兄弟条目同步终态化——accept 即全链终局（T3 证据
     包已过审、PR 已合、主单已关），审查席条目不该再滞留 running 等下一轮 housekeep
     RECONCILE 兜底（2026-09-04 窗实测 3 例：#415/#413/#434-review→merged 修正时刻
     落后收口 4.3~56.6min）。兄弟条目只动 status=="running"（幂等；aborted/
@@ -290,15 +290,17 @@ def _runs_terminal(num: str) -> None:
         runs = json.loads(RUNS_JSON.read_text(encoding="utf-8")) if RUNS_JSON.exists() else {}
         v = runs.get(str(num))
         main_hit = isinstance(v, dict)
-        rv = runs.get(f"{num}-review")
-        sibling_hit = isinstance(rv, dict) and rv.get("status") == "running"
+        siblings = [runs[key] for key in (
+            f"{num}-review", f"{num}-review-a", f"{num}-review-b"
+        ) if isinstance(runs.get(key), dict)
+                    and runs[key].get("status") == "running"]
         if main_hit:
             v["status"] = "merged"
             v["closedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
-        if sibling_hit:
+        for rv in siblings:
             rv["status"] = "merged"
             rv["closedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
-        if main_hit or sibling_hit:
+        if main_hit or siblings:
             tmp = RUNS_JSON.with_suffix(".tmp")
             tmp.write_text(json.dumps(runs, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(tmp, RUNS_JSON)

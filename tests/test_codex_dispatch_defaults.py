@@ -23,6 +23,19 @@ def load_api():
     return module
 
 
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(
+        f"dispatch_defaults_{name}", SCRIPTS / f"{name}.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.pop(0)
+    return module
+
+
 class DispatchDefaultsTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -44,6 +57,170 @@ class DispatchDefaultsTests(unittest.TestCase):
             "models": [{"slug": m, "visibility": "list"}
                        for m in (self.runtime.MODELS if models is None else models)],
         }), encoding="utf-8")
+
+    def test_review_report_header_accepts_only_legacy_or_supported_fallback_shape(self):
+        report = load_script("review_report")
+        self.assertTrue(report.is_review_report("### T3 预审报告\n正文"))
+        self.assertTrue(report.is_review_report("### T3 预审报告（勘误：§2）\n正文"))
+        self.assertTrue(report.is_review_report(
+            "### T3 预审报告 · 工单 #1435 · reviewer-a\n正文"
+        ))
+        self.assertTrue(report.is_review_report(
+            "[FALLBACK MODEL: gpt-6.1-sol]\n### T3 预审报告\n正文"
+        ))
+        for body in (
+            "前言\n[FALLBACK MODEL: gpt-6.1-sol]\n### T3 预审报告",
+            "[FALLBACK MODEL: unknown]\n### T3 预审报告\n正文",
+            "[FALLBACK MODEL: gpt-6.1-sol]\n### T3 报告\n正文",
+            "[FALLBACK MODEL: gpt-6.1-sol]\n正文含 ### T3 预审报告",
+        ):
+            with self.subTest(body=body):
+                self.assertFalse(report.is_review_report(body))
+
+    def test_fallback_report_satisfies_precheck_enforce_t3_and_other_consumers(self):
+        precheck = load_script("precheck")
+        patrol = load_script("patrol")
+        huddata = load_script("huddata")
+        sha = "a" * 64
+        body = (
+            "[FALLBACK MODEL: gpt-6.1-sol]\n"
+            "### T3 预审报告\n"
+            f"diff-sha256: {sha}\n"
+        )
+        comments = [{"body": body}]
+        out = {}
+        with (
+            mock.patch.object(precheck, "_resolve_rng", return_value=("base..head", "test")),
+            mock.patch.object(precheck, "_rev_exists", return_value=True),
+            mock.patch.object(precheck, "_git", side_effect=lambda _a, *args, **_k: (
+                "1" if args[:2] == ("rev-list", "--count") else
+                "tools/check_gate.py" if args[:2] == ("diff", "base..head")
+                and args[-1] == "--name-only" else ""
+            )),
+            mock.patch.object(precheck, "_diff_stats", return_value=(10, "1 file", sha)),
+            mock.patch.object(precheck, "_extract_branch"),
+            mock.patch.object(precheck, "_make_indexable"),
+            mock.patch.object(precheck, "_ruff_changed", return_value=[]),
+            mock.patch.object(precheck, "merge_probe", return_value=(True, [])),
+            mock.patch.object(precheck, "_fetch_comments", return_value=comments),
+        ):
+            rendered, red = precheck.run_precheck(
+                1435, "t1431-review-routing", anchor=self.home, gates=False,
+                do_fetch=False, receipt_body="", tier="T1", out=out,
+                enforce_t3=True, waiver_state="open",
+            )
+        self.assertFalse(red, rendered)
+        self.assertEqual(out["t3_bound"], "match")
+        self.assertNotIn("全链单无 T3 证据包", rendered)
+
+        with mock.patch.object(patrol, "api", return_value=comments):
+            self.assertTrue(patrol._issue_has_t3_report("1435"))
+        receipt = {"body": "## 工单 #1435 交付回执\n证据"}
+        with mock.patch.object(patrol, "api", return_value=[receipt, *comments]):
+            self.assertEqual(patrol._receipt_scan("1435"), (receipt, True))
+            self.assertFalse(patrol.is_receipt(
+                body + "工单 #1435 交付回执\n", 1435
+            ))
+        with mock.patch.object(huddata, "_issue_pages", return_value=comments):
+            self.assertEqual(huddata.issue_comment_facts("1435"), (True, False))
+
+    def test_patrol_reports_each_expected_dual_seat_failure_even_with_peer_or_report(self):
+        patrol = load_script("patrol")
+        board = {"1435": {"state": "S-审查", "tier": "T3", "closed": False}}
+        top = {
+            "chain": "全链",
+            "review_keys": ["1435-review-a", "1435-review-b"],
+        }
+        runs = {
+            "1435": top,
+            "1435-review-a": {"status": "running", "pid": 101},
+        }
+        missing = patrol._review_mandatory_lines(
+            board, runs, report_scan=lambda _n: True,
+            alive_fn=lambda pid, _started=None: pid == 101,
+        )
+        self.assertEqual(len(missing), 1)
+        self.assertIn("REVIEW-SEAT-MISSING #1435 [1435-review-b]", missing[0])
+
+        runs["1435-review-b"] = {"status": "failed", "pid": 102}
+        dead = patrol._review_mandatory_lines(
+            board, runs, report_scan=lambda _n: True,
+            alive_fn=lambda pid, _started=None: pid == 101,
+        )
+        self.assertEqual(len(dead), 1)
+        self.assertIn("REVIEW-SEAT-DEAD #1435 [1435-review-b]", dead[0])
+
+        runs["1435-review-a"] = {"status": "completed", "pid": 101}
+        runs["1435-review-b"] = {"status": "completed", "pid": 102}
+        no_report = patrol._review_mandatory_lines(
+            board, runs, report_scan=lambda _n: False,
+            alive_fn=lambda _pid, _started=None: False,
+        )
+        self.assertEqual(len(no_report), 1)
+        self.assertIn("REVIEW-SEAT-DEAD #1435", no_report[0])
+
+    def test_patrol_desk_keys_and_posts_keep_issue_and_dual_seat_identity(self):
+        patrol = load_script("patrol")
+        missing_a = (
+            "REVIEW-SEAT-MISSING #1435 [1435-review-a]——异构双审预期席缺失"
+        )
+        missing_other = (
+            "REVIEW-SEAT-MISSING #1436 [1436-review-a]——异构双审预期席缺失"
+        )
+        dead_a = "REVIEW-SEAT-DEAD #1435 [1435-review-a]——异构双审预期席失败"
+        dead_b = "REVIEW-SEAT-DEAD #1435 [1435-review-b]——异构双审预期席失败"
+        self.assertEqual(
+            patrol.desk_key(missing_a), "REVIEW-SEAT-MISSING 1435 1435-review-a"
+        )
+        self.assertEqual(
+            patrol.desk_key(missing_other), "REVIEW-SEAT-MISSING 1436 1436-review-a"
+        )
+        self.assertEqual(
+            patrol.desk_key(dead_a), "REVIEW-SEAT-DEAD 1435 1435-review-a"
+        )
+        self.assertEqual(
+            patrol.desk_key(dead_b), "REVIEW-SEAT-DEAD 1435 1435-review-b"
+        )
+        self.assertEqual(
+            patrol.desk_key("REVIEW-SEAT-DEAD #1435——T3 审查席已死"),
+            "REVIEW-SEAT-DEAD 1435",
+        )
+
+        cfg = self.home / "desk.json"
+        ledger = self.home / "desk-ledger.json"
+        red = self.home / "desk-red.txt"
+        cfg.write_text(json.dumps({"issue": 999}), encoding="utf-8")
+        comment = {}
+        writes = []
+
+        def fake_api(method, path, payload=None):
+            if path.endswith("/issues/999"):
+                return {"state": "open"}
+            if method == "GET":
+                return [comment] if comment else []
+            if method == "POST":
+                comment.update({"id": 1, "body": payload["body"]})
+                writes.append(payload["body"])
+                return comment
+            if method == "PATCH":
+                comment["body"] = payload["body"]
+                writes.append(payload["body"])
+                return comment
+            raise AssertionError((method, path))
+
+        now = 1_800_000_000.0
+        for offset, line in enumerate((missing_a, missing_other, dead_a, dead_b)):
+            self.assertEqual(patrol.desk_post(
+                [line], api_fn=fake_api, now=now + offset,
+                config_file=cfg, ledger_file=ledger, red_file=red,
+            ), "")
+        self.assertEqual(len(writes), 4)
+        self.assertEqual(set(json.loads(ledger.read_text(encoding="utf-8"))), {
+            "REVIEW-SEAT-MISSING 1435 1435-review-a",
+            "REVIEW-SEAT-MISSING 1436 1436-review-a",
+            "REVIEW-SEAT-DEAD 1435 1435-review-a",
+            "REVIEW-SEAT-DEAD 1435 1435-review-b",
+        })
 
     def test_sandbox_default_explicit_values_and_resume(self):
         with mock.patch.object(self.runtime, "codex_executable", return_value="codex"):
@@ -108,6 +285,7 @@ class DispatchDefaultsTests(unittest.TestCase):
                 "_review_quota_state": {"return_value": {}},
                 "_review_quota_consume": {},
                 "build_review_prompt": {"return_value": "review"},
+                "_recommend_dual": {},
             }.items():
                 stack.enter_context(mock.patch.object(self.spawn, name, **kwargs))
             stack.enter_context(mock.patch.object(self.spawn.dispatch_mode, "load_mode",
@@ -181,6 +359,76 @@ class DispatchDefaultsTests(unittest.TestCase):
                  contextlib.redirect_stdout(out):
                 self.spawn.cmd_status(1382)
             self.assertIn("#1382 [unknown", out.getvalue())
+
+    def test_dual_review_entries_satisfy_patrol_and_reconcile_with_main_issue(self):
+        patrol = load_script("patrol")
+        board = {"1382": {"state": "S-审查", "tier": "T3", "closed": False}}
+        runs = {
+            "1382": {"chain": "全链"},
+            "1382-review-a": {"status": "running", "pid": 101,
+                              "startedAt": "2026-10-22 09:00:00"},
+            "1382-review-b": {"status": "running", "pid": 102,
+                              "startedAt": "2026-10-22 09:00:01"},
+        }
+        lines = patrol._review_mandatory_lines(
+            board, runs, report_scan=lambda _n: False,
+            alive_fn=lambda pid, _started=None: pid == 102,
+        )
+        self.assertEqual(lines, [])
+
+        board["1382"].update({"state": "S-已合", "closed": True})
+        runs_path = self.home / "patrol-runs.json"
+        runs_path.write_text(json.dumps(runs), encoding="utf-8")
+        with mock.patch.object(patrol, "RUNS", runs_path), \
+             mock.patch.object(patrol, "pid_alive", return_value=False):
+            changed, details = patrol.reconcile_runs(board)
+        reconciled = json.loads(runs_path.read_text(encoding="utf-8"))
+        self.assertEqual(changed, 2)
+        self.assertIn("#1382-review-a→merged", details)
+        self.assertEqual(reconciled["1382-review-a"]["status"], "merged")
+        self.assertEqual(reconciled["1382-review-b"]["status"], "merged")
+
+    def test_accept_terminalizes_running_dual_review_siblings(self):
+        runs_path = self.home / "api-runs.json"
+        runs_path.write_text(json.dumps({
+            "1382": {"status": "running"},
+            "1382-review": {"status": "running"},
+            "1382-review-a": {"status": "running"},
+            "1382-review-b": {"status": "running"},
+            "1382-review-x": {"status": "running"},
+        }), encoding="utf-8")
+        with mock.patch.object(self.api, "RUNS_JSON", runs_path):
+            self.api._runs_terminal("1382")
+        runs = json.loads(runs_path.read_text(encoding="utf-8"))
+        self.assertEqual(runs["1382"]["status"], "merged")
+        self.assertEqual(runs["1382-review"]["status"], "merged")
+        self.assertEqual(runs["1382-review-a"]["status"], "merged")
+        self.assertEqual(runs["1382-review-b"]["status"], "merged")
+        self.assertEqual(runs["1382-review-x"]["status"], "running")
+
+    def test_hud_treats_any_live_dual_reviewer_as_review_in_progress(self):
+        hud = load_script("huddata")
+        store = hud.Store()
+        store._board = {
+            "1382": {"state": "S-审查", "chain": "全链", "closed": False,
+                     "title": "dual review"},
+        }
+        runs = {
+            "1382": {"chain": "全链"},
+            "1382-review-a": {"kind": "t3-review", "status": "running",
+                              "pid": 201, "model": "gpt-6-astra"},
+            "1382-review-b": {"kind": "t3-review", "status": "running",
+                              "pid": 202, "model": "gpt-6.1-sol"},
+        }
+        with mock.patch.object(hud, "load_runs", return_value=runs), \
+             mock.patch.object(hud, "refresh_alive_batch"), \
+             mock.patch.object(hud, "pid_alive", side_effect=lambda pid: pid == 202):
+            store.poll_workers()
+        snapshot = store.snapshot()
+        self.assertEqual([row["num"] for row in snapshot["tickets"]["review_live"]],
+                         ["1382"])
+        self.assertEqual(snapshot["review_stat"]["running"], 1)
+        self.assertIn("审中", snapshot["tickets"]["review_live"][0]["badge"])
 
     def test_empty_and_non_json_success_bodies_preserve_http_status(self):
         for body in (b"", b"   ", b"OK"):

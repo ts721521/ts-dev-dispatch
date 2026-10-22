@@ -39,6 +39,7 @@ from pathlib import Path
 import dispatch_mode  # #446 REWORK-1：派单模式配置单源（HUD 模式行数据源；零依赖模块）
 import quota_state  # #184：额度真实态账本（池别名归一；本模块只读不写）
 import quota_usage  # #287：用量账本聚合器（供应商×模型×角色 token 统计；后台线程专用）
+from review_report import T3_REPORT_HEAD, is_review_report
 
 RUNS = Path(r"C:\Github\mb-workers\_dispatch\runs.json")
 PLAN = Path(r"C:\Github\mb-workers\_dispatch\plan_status.json")
@@ -458,9 +459,6 @@ def model_short(model: str) -> str:
 
 
 # 补充卡 G（#195 T3 发现①）：审查链可见性——徽标头/T3 证据包评论头（与 patrol/spawn/precheck 同口径）
-T3_REPORT_HEAD = "### T3 预审报告"
-
-
 def issue_has_t3_report(num: str) -> bool:
     """该单评论是否已贴 `### T3 预审报告`（G 卡徽标「待裁」态判据）。
     查询失败返回 False（徽标缺失只是少一行提示，不误导）。"""
@@ -471,7 +469,7 @@ def issue_has_t3_report(num: str) -> bool:
         cs = json.load(urllib.request.urlopen(req, timeout=8))
     except Exception:  # noqa: BLE001
         return False
-    return any((c.get("body") or "").startswith(T3_REPORT_HEAD) for c in cs)
+    return any(is_review_report(c.get("body") or "") for c in cs)
 
 
 # 交付回执形（#326 REWORK 增补）：补充卡 #1 规约+仓库历史实锤的两款标题——
@@ -487,7 +485,12 @@ def issue_comment_facts(num: str) -> tuple[bool, bool]:
     """Only a complete comment stream can establish the latest delivery receipt."""
     try:
         comments = _issue_pages(f"/issues/{num}/comments", comments=True)
-        any_t3 = any(c["body"].startswith(T3_REPORT_HEAD) for c in comments)
+        report_check = globals().get("is_review_report")
+        any_t3 = any(
+            report_check(c["body"]) if report_check else
+            c["body"].startswith(T3_REPORT_HEAD)
+            for c in comments
+        )
         latest = comments[-1]["body"] if comments else ""
         return any_t3, bool(DELIVERED_RE.match(latest.lstrip()))
     except Exception:  # noqa: BLE001 — failure follows the existing conservative contract
@@ -520,7 +523,7 @@ def review_badge(num: str, top: dict, rev: dict | None, has_report: bool,
                  alive_fn=None, now: float | None = None) -> tuple[str, str | None]:
     """G 卡 1（#195）：S-审查 工单行尾审查链徽标 + 计数归类（纯函数，self-test 可注入）。
 
-    优先级：审中（`<n>-review` 会话活着，徽标带模型与耗时）> 违规（全链单无 T3 证据包，
+    优先级：审中（`<n>-review[-a|-b]` 任一会话活着，徽标带模型与耗时）> 违规（全链单无 T3 证据包，
     REVIEW-MANDATORY）> 待裁（证据包已贴等调度席）> 链级绿（precheck 分级中链/免）。
     返回 (徽标|"", 计数键|"running"|"waiting"|"violation"|None)；K=待裁+违规（G 卡 3，
     HUD 审查计数行 K>0 标红）。"""
@@ -1490,8 +1493,13 @@ class Store:
         for num, b in self._board.items():
             if b.get("closed") or b.get("state") != "S-审查":
                 continue
+            reviews = [self._runs_top[key] for key in (
+                f"{num}-review", f"{num}-review-a", f"{num}-review-b"
+            ) if isinstance(self._runs_top.get(key), dict)]
+            rev = next((item for item in reviews if review_seat_active(item)),
+                       reviews[0] if reviews else None)
             bd, key = review_badge(num, self._runs_top.get(num) or {},
-                                   self._runs_top.get(f"{num}-review"),
+                                   rev,
                                    num in self._t3_reports, now=now)
             if bd:
                 badges[num] = bd
@@ -1529,10 +1537,13 @@ class Store:
             # pool 字段同源口径）；S-审查 按活跃审查会话拆 审核中(review_live)/待审；
             # #267 待决单不再独立成组——随 S-排队 落 queue 组行（看板可见，前缀标题
             # 自明），🔔 计数保留（dec_n→counts，状态行/构成条数据源不断）
+            reviews = [(self._runs_top or {}).get(key) for key in (
+                f"{num}-review", f"{num}-review-a", f"{num}-review-b"
+            )]
             g = ("exec_prod" if st in ("S-执行中", "S-返工") and v.get("dom") == "prod"
                  else "exec_tool" if st in ("S-执行中", "S-返工")
                  else "review_live" if st == "S-审查"
-                 and review_seat_active((self._runs_top or {}).get(f"{num}-review"))
+                 and any(review_seat_active(review) for review in reviews)
                  else "review" if st == "S-审查"
                  else "blocked" if st == "S-阻塞"
                  else "queue" if st == "S-排队"

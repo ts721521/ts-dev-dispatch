@@ -48,7 +48,7 @@ class CodexModelCheckTests(unittest.TestCase):
         result = checker.inspect_models(self.home, self.now)
         self.assertEqual(result["unreviewed_models"], ["gpt-7-new"])
         self.assertEqual(result["status"], "needs-review")
-        self.assertTrue(any("gpt-6-sol" in w for w in result["warnings"]))
+        self.assertTrue(any("gpt-6-sol" in note for note in result["notes"]))
         self.assertEqual(path.read_text(encoding="utf-8"), raw)
         self.assertEqual(result["configured_models"]["single_model"], "gpt-6-astra")
 
@@ -57,6 +57,39 @@ class CodexModelCheckTests(unittest.TestCase):
         config = runtime.validate_config({"standard_model": "gpt-6-sol"})
         self.assertEqual(runtime.role_route("worker", "tier", "T1", config=config)[0], "gpt-6-sol")
         self.assertEqual(runtime.role_route("worker", "tier", "T1", True, config)[0], "gpt-6.1-sol")
+
+    def test_explicit_reviewer_sol_is_advisory_and_visible_catalog_still_gates(self):
+        runtime = checker.runtime
+        now = datetime.now(timezone.utc)
+        self.catalog(fetched=now)
+        runtime.save_config({
+            "modes": {"single-model": {
+                "reviewer": {"model": "gpt-6-sol", "reasoning": "high"},
+            }},
+        }, self.home / "dispatch.json")
+
+        result = checker.require_models(self.home, "gpt-6-sol")
+        self.assertEqual(result["status"], "local-catalog-checked")
+        self.assertEqual(result["warnings"], [])
+        self.assertTrue(any("gpt-6-sol" in note for note in result["notes"]))
+
+        for catalog in (
+            None,
+            "{bad",
+            json.dumps({"fetched_at": (now - timedelta(days=2)).isoformat(),
+                        "models": [{"slug": model, "visibility": "list"}
+                                   for model in runtime.MODELS]}),
+            json.dumps({"fetched_at": now.isoformat(),
+                        "models": [{"slug": "gpt-6-astra", "visibility": "list"}]}),
+        ):
+            with self.subTest(catalog=catalog):
+                path = self.home / "models_cache.json"
+                if catalog is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_text(catalog, encoding="utf-8")
+                with self.assertRaises(runtime.ConfigError):
+                    checker.require_models(self.home, "gpt-6-sol")
 
 
 if __name__ == "__main__":

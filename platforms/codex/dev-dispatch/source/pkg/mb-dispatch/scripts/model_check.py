@@ -14,8 +14,9 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
     result = {"checked_at": now.isoformat(), "official_check_required": True,
               "official_sources": ["https://developers.openai.com/api/docs/models",
                                    "https://developers.openai.com/api/docs/guides/latest-model"],
-              "catalog": str(home / "models_cache.json"), "warnings": []}
+              "catalog": str(home / "models_cache.json"), "warnings": [], "notes": []}
     warnings = result["warnings"]
+    notes = result["notes"]
     try:
         cache = json.loads((home / "models_cache.json").read_text(encoding="utf-8"))
         fetched = datetime.fromisoformat(cache["fetched_at"].replace("Z", "+00:00"))
@@ -41,7 +42,7 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
         if visible is not None and selected - visible:
             warnings.append("配置型号未出现在可见目录：" + ", ".join(sorted(selected - visible)))
         if "gpt-6-sol" in selected:
-            warnings.append("仍配置旧 gpt-6-sol；核对是否明确固定，否则迁移标准档到 gpt-6.1-sol")
+            notes.append("仍配置旧 gpt-6-sol；核对是否明确固定，否则迁移标准档到 gpt-6.1-sol")
     except runtime.ConfigError as exc:
         warnings.append(str(exc))
     result["status"] = "needs-review" if warnings else "local-catalog-checked"

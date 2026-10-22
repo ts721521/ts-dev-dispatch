@@ -884,6 +884,7 @@ from pathlib import Path
 
 import dispatch_mode  # #446：派单模式配置单源（gate [MODE] 横幅；零依赖模块）
 import quota_state  # #184：额度真实态账本（gate 报警 + housekeep 半窗恢复探测）
+from review_report import is_review_report
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 
@@ -2104,12 +2105,14 @@ def _receipt_scan(num) -> tuple[dict | None, bool]:
         return None, False
     seen_report = False
     for c in reversed(cs or []):
-        head = ((c.get("body") or "").strip().splitlines() or [""])[0]
-        if REVIEW_REPORT_MARK in head or head.startswith("### 巡检预检") \
+        body = c.get("body") or ""
+        head = (body.strip().splitlines() or [""])[0]
+        report = is_review_report(body)
+        if report or head.startswith("### 巡检预检") \
                 or head.startswith(MACHINE_HANDOFF_MARK):
-            seen_report = seen_report or (REVIEW_REPORT_MARK in head)
+            seen_report = seen_report or report
             continue  # 审查动静/自产留痕掩蔽回执——前翻（#405 M-3 增机器代笔）
-        return (c if is_receipt(c.get("body") or "", int(num)) else None), seen_report
+        return (c if is_receipt(body, int(num)) else None), seen_report
     return None, False
 
 
@@ -2143,8 +2146,7 @@ def _report_on_record(num) -> bool:
         return False
     for c in reversed(cs or []):
         body = c.get("body") or ""
-        head = (body.strip().splitlines() or [""])[0]
-        if REVIEW_REPORT_MARK in head:
+        if is_review_report(body):
             return True
         if REWORK_ORDER_KW in body or is_receipt(body, int(num)):
             return False
@@ -2279,7 +2281,7 @@ def is_receipt(body: str, num: int) -> bool:
     if not head:
         return False
     first_line = head.splitlines()[0]
-    t3_head = REVIEW_REPORT_MARK in first_line  # #227 W-D：豁免只锚标题行
+    t3_head = is_review_report(body)  # #227 W-D：豁免只锚合法报告头
     if _num_ctx(num).search(head):
         if DELIVERY_KW_RE.search(head) and not t3_head:
             return True
@@ -2467,12 +2469,13 @@ def reconcile_runs(board: dict | None = None) -> tuple[int, str]:
     changed = 0
     details: list[str] = []  # #376 M-1：紧凑明细（#n→终态），随汇总行落痕
     for n, v in runs.items():
-        if n.endswith("-review"):
+        review_match = re.fullmatch(r"(\d+)-review(?:-[ab])?", n)
+        if review_match:
             # #243 W-A：审查席条目对账——board 只收 issue 号，`<n>-review` key 查
             # 不到 board 恒 continue，211-review 起 13 条 running 陈态在 8 轮
             # 「无需修正」中全部漏过（2026-08-31 窗口实测）。issue 已关+终态标签+
             # 席 pid 死 → 席随主单终态；issue open（审查进行中）与 pid 活不动。
-            info = board.get(n[: -len("-review")])
+            info = board.get(review_match.group(1))
             final = FINAL_LABEL_STATUS.get((info or {}).get("state", ""))
             if (info and info.get("closed") and final is not None
                     and pid_alive(v.get("pid"), v.get("startedAt")) is False):
@@ -2915,7 +2918,7 @@ def _issue_has_t3_report(num: str) -> bool:
         cs = api("GET", f"/repos/{REPO}/issues/{num}/comments?limit=50") or []
     except Exception:  # noqa: BLE001
         return True
-    return any((c.get("body") or "").startswith("### T3 预审报告") for c in cs)
+    return any(is_review_report(c.get("body") or "") for c in cs)
 
 
 def _rm_side_load() -> dict:
@@ -2952,7 +2955,7 @@ def _review_mandatory_lines(board: dict, runs: dict, *, report_scan=None,
 
     判据（每 open S-审查 单）：链级触发=tier∈{T2,T3}（runs 派单记账优先、board 标签兜底）
     或 chain=="全链"（gate 预检/spawn review 落账 runs[n]["chain"]），且——
-      · runs 无 `<n>-review` 会话且评论无 T3 报告 → 「REVIEW-MANDATORY …禁止 accept」；
+      · runs 无 `<n>-review[-a|-b]` 会话且评论无 T3 报告 → 「REVIEW-MANDATORY …禁止 accept」；
       · 有 review 会话但已死且无报告 → 「REVIEW-SEAT-DEAD …重派或调度席直审」（连带）；
       · 会话在跑或报告已在 → 静默。
     report_scan/alive_fn/now/prev_summaries 可注入（self-test 不触网）；调用方把返回
@@ -2987,13 +2990,44 @@ def _review_mandatory_lines(board: dict, runs: dict, *, report_scan=None,
         tier = r_top.get("tier") or info.get("tier") or ""
         if tier not in ("T2", "T3") and r_top.get("chain") != "全链":
             continue
-        rev = runs.get(f"{n}-review")
-        if rev and rev.get("status") == "running" \
-                and alive(rev.get("pid"), rev.get("startedAt")) is True:
+        expected = r_top.get("review_keys")
+        if isinstance(expected, list) and expected:
+            expected_keys = [
+                key for key in expected
+                if isinstance(key, str) and key in (f"{n}-review-a", f"{n}-review-b")
+            ]
+            if expected_keys:
+                expected_alerted = False
+                for key in expected_keys:
+                    rev = runs.get(key)
+                    if not isinstance(rev, dict):
+                        expected_alerted = True
+                        lines.append(
+                            f"REVIEW-SEAT-MISSING #{n} [{key}]——异构双审预期席缺失"
+                            f"——补派 `spawn.py review {n} --dual`"
+                        )
+                        continue
+                    dead = rev.get("status") == "failed"
+                    if rev.get("status") == "running":
+                        dead = alive(rev.get("pid"), rev.get("startedAt")) is False
+                    if dead:
+                        expected_alerted = True
+                        lines.append(
+                            f"REVIEW-SEAT-DEAD #{n} [{key}]——异构双审预期席失败或已死"
+                            f"——补派 `spawn.py review {n} --dual`"
+                        )
+                if expected_alerted:
+                    continue
+        reviews = [runs[key] for key in (
+            f"{n}-review", f"{n}-review-a", f"{n}-review-b"
+        ) if isinstance(runs.get(key), dict)]
+        if any(rev.get("status") == "running"
+               and alive(rev.get("pid"), rev.get("startedAt")) is True
+               for rev in reviews):
             continue  # 审中
         if scan(n):
             continue  # 证据包已贴
-        if rev is None:
+        if not reviews:
             now_t = time.time() if now is None else now
             last = r_top.get("rmAnnouncedAt") or (side.get(n) if entryless else None)
             if last:
@@ -3010,6 +3044,7 @@ def _review_mandatory_lines(board: dict, runs: dict, *, report_scan=None,
         else:
             # #605 M-2：同席复读压缩 + 停滞升级（重派指引仅首见/升级轮携带——
             # #613 M-3 措辞收窄，原「恒在行内」与下方压缩分支不符）
+            rev = max(reviews, key=lambda item: str(item.get("startedAt") or ""))
             started = rev.get("startedAt") or "?"
             base_line = (f"REVIEW-SEAT-DEAD #{n}——T3 审查席已死且无证据包"
                          f"（起={started}）")
@@ -3695,6 +3730,10 @@ _DESK_KEY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^QUOTA-PROBE ([^\s（(]+)"), r"QUOTA-PROBE \1"),
     (re.compile(r"^DEAD-CHECK #(\d+)"), r"DEAD-CHECK \1"),
     (re.compile(r"^REVIEW-MANDATORY #(\d+)"), r"REVIEW-MANDATORY \1"),
+    (re.compile(r"^REVIEW-SEAT-MISSING #(\d+) \[(\d+-review-[ab])\]"),
+     r"REVIEW-SEAT-MISSING \1 \2"),
+    (re.compile(r"^REVIEW-SEAT-DEAD #(\d+) \[(\d+-review-[ab])\]"),
+     r"REVIEW-SEAT-DEAD \1 \2"),
     (re.compile(r"^REVIEW-SEAT-DEAD #(\d+)"), r"REVIEW-SEAT-DEAD \1"),
     (re.compile(r"^REVIEW-DUE #(\d+)"), r"REVIEW-DUE \1"),
     (re.compile(r"^PRECHECK #(\d+)"), r"PRECHECK \1"),
@@ -3717,7 +3756,7 @@ def desk_key(line: str) -> str:
     for pat, fmt in _DESK_KEY_RULES:
         m = pat.match(s)
         if m:
-            return fmt.replace(r"\1", m.group(1))
+            return m.expand(fmt)
     return re.split(r"[\s：:（]", s, 1)[0][:24]
 
 

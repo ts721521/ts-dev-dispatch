@@ -5,9 +5,11 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -226,6 +228,7 @@ class CodexSpawnRoutingTests(unittest.TestCase):
              mock.patch.object(self.spawn, "gitea", side_effect=fake_gitea), \
              mock.patch.object(self.spawn, "_diff_fingerprint",
                                return_value=("abc", "1 file changed", "main..branch")), \
+             mock.patch.object(self.spawn, "_recommend_dual"), \
              mock.patch.object(self.spawn, "_review_quota_state", return_value={"count": 0}), \
              mock.patch.object(self.spawn.dispatch_mode, "load_mode",
                                return_value={"mode": "tier"}), \
@@ -246,6 +249,221 @@ class CodexSpawnRoutingTests(unittest.TestCase):
             self.spawn.THOUGHT_LEVELS,
             ("low", "medium", "high", "xhigh", "max"),
         )
+
+    @contextlib.contextmanager
+    def review_fixture(self, *, paths="", runs=None):
+        root = Path(self.isolated_home.name)
+        (root / "_dispatch").mkdir(exist_ok=True)
+        receipt = {"id": 7, "body": "## 工单 #42 交付回执\ncomplete"}
+        output = io.StringIO()
+
+        def prepare(branch, workers_root):
+            workdir = workers_root / branch
+            workdir.mkdir(parents=True, exist_ok=True)
+            return workdir
+
+        with contextlib.ExitStack() as stack:
+            for name, value in (("WORKERS_ROOT", root), ("RUNS", root / "runs.json"),
+                                ("MAIN_REPO", root)):
+                stack.enter_context(mock.patch.object(self.spawn, name, value))
+            if runs is not None:
+                self.spawn.RUNS.write_text(json.dumps(runs), encoding="utf-8")
+            stack.enter_context(mock.patch.object(
+                self.spawn, "gitea", side_effect=lambda method, path:
+                [receipt] if path.endswith("comments?limit=50") else self.issue,
+            ))
+            for name, options in {
+                "_diff_fingerprint": {"return_value": ("abc", "1 file", "main..branch")},
+                "_review_quota_state": {"return_value": {}},
+                "_review_quota_consume": {}, "_mark_dispatched": {},
+                "prepare_worktree": {"side_effect": prepare},
+            }.items():
+                stack.enter_context(mock.patch.object(self.spawn, name, **options))
+            stack.enter_context(mock.patch.object(self.spawn.dispatch_mode, "load_mode",
+                                                 return_value={"mode": "single-model"}))
+            stack.enter_context(mock.patch.object(self.spawn.subprocess, "run",
+                                                 return_value=SimpleNamespace(stdout=paths)))
+            launches = stack.enter_context(mock.patch.object(
+                self.spawn, "_popen_detached", side_effect=[SimpleNamespace(pid=123),
+                                                          SimpleNamespace(pid=456)],
+            ))
+            stack.enter_context(contextlib.redirect_stdout(output))
+            yield output, launches
+
+    def review_cli(self, *options):
+        with mock.patch.object(sys, "argv", ["spawn.py", "review", "42", *options]):
+            return self.spawn.main()
+
+    def test_review_cli_overrides_single_model_and_configured_reviewer(self):
+        self.spawn.codex_runtime.save_config({
+            "single_model": "gpt-6-astra",
+            "modes": {"single-model": {"reviewer": {"model": "gpt-6-luna", "reasoning": "max"}}},
+        })
+        with self.review_fixture() as (_, launches):
+            self.assertEqual(self.review_cli("--model", "gpt-6-sol", "--thought", "xhigh"), 0)
+            cmd = launches.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("--model") + 1], "gpt-6-sol")
+            self.assertEqual(cmd[cmd.index("--reasoning") + 1], "xhigh")
+            self.assertEqual(cmd[cmd.index("--role") + 1], "reviewer")
+            self.assertEqual(cmd[cmd.index("--fallback-model") + 1], "gpt-6.1-sol")
+            entry = self.spawn.load_runs()["42-review"]
+            self.assertEqual((entry["model"], entry["thought"]), ("gpt-6-sol", "xhigh"))
+
+    def test_review_cli_invalid_and_missing_values_fail_before_any_dispatch(self):
+        for args in (("--model", "unknown"), ("--model",), ("--model", "--dry-run"),
+                     ("--thought", "ultra"), ("--thought",), ("--typo",),
+                     ("--dual", "--model", "gpt-6-sol"), ("--dual", "--thought", "low")):
+            with self.subTest(args=args), mock.patch.object(self.spawn, "cmd_review") as review, \
+                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                self.review_cli(*args)
+            self.assertEqual(error.exception.code, 2)
+            review.assert_not_called()
+
+    def test_review_auto_and_omitted_effort_have_same_default_single_seat(self):
+        for options in ((), ("--thought", "auto")):
+            with self.subTest(options=options), self.review_fixture() as (output, launches):
+                self.review_cli("--dry-run", *options)
+                plan = printed_plan(output.getvalue())
+                self.assertEqual((plan["model"], plan["thought"], plan["runs_key"]),
+                                 ("gpt-6.1-sol", "medium", "42-review"))
+                launches.assert_not_called()
+
+    def test_saved_reviewer_sol_pin_passes_real_review_preflight(self):
+        self.spawn.codex_runtime.save_config({
+            "single_model": "gpt-6-astra", "modes": {
+                "single-model": {"reviewer": {"model": "gpt-6-sol"}},
+            },
+        })
+        with self.review_fixture() as (_, launches):
+            self.review_cli()
+            command = launches.call_args.args[0]
+            self.assertEqual(command[command.index("--model") + 1], "gpt-6-sol")
+
+    def test_fallback_report_is_counted_by_metrics_and_never_selected_as_receipt(self):
+        receipt = {"id": 1, "body": "## 工单 #42 交付回执", "created_at": "2026-10-22T00:00:00Z"}
+        fallback = {"id": 2, "body": "[FALLBACK MODEL: gpt-6.1-sol]\n### T3 预审报告\n建议：ACCEPT"}
+        self.assertEqual(self.spawn.latest_receipt([receipt, fallback]), receipt)
+        with mock.patch.object(self.spawn, "gitea", return_value=[receipt, fallback]):
+            self.assertEqual(self.spawn._comment_scan(42)["t3_verdict"], "ACCEPT")
+
+    def test_dual_launches_isolated_fresh_reviewers_with_independent_reports(self):
+        worker = {"branch": "t42-gpt6-routing", "sessionId": "author", "pid": 77}
+        with self.review_fixture(runs={"42": worker}) as (_, launches):
+            self.review_cli("--dual")
+            self.assertEqual(launches.call_count, 2)
+            records = self.spawn.load_runs()
+            entries = [records[f"42-review-{seat}"] for seat in ("a", "b")]
+            self.assertEqual([e["model"] for e in entries], ["gpt-6-astra", "gpt-6.1-sol"])
+            self.assertEqual([e["thought"] for e in entries], ["high", "high"])
+            self.assertEqual(len({e["log"] for e in entries}), 2)
+            self.assertEqual(len({c.args[1] for c in launches.call_args_list}), 2)
+            prompts = []
+            for seat, call in zip(("a", "b"), launches.call_args_list):
+                cmd = call.args[0]
+                self.assertEqual(cmd[cmd.index("--runs-key") + 1], f"42-review-{seat}")
+                self.assertNotIn("--resume", cmd)
+                prompt_file = Path(cmd[cmd.index("--prompt-file") + 1])
+                prompts.append(prompt_file)
+                prompt = prompt_file.read_text(encoding="utf-8")
+                self.assertIn("### T3 预审报告", prompt)
+                self.assertIn("issue #42", prompt)
+                self.assertIn(f"审查席 {seat}", prompt)
+                self.assertIn("双报告", prompt)
+            self.assertEqual(len(set(prompts)), 2)
+            self.assertEqual(records["42"]["sessionId"], "author")
+            self.assertEqual(records["42"]["pid"], 77)
+            self.assertNotIn("42-review", records)
+
+    def test_dual_preflights_both_models_and_existing_reviewers_before_launch(self):
+        for key in ("42-review", "42-review-a", "42-review-b"):
+            with self.subTest(key=key), self.review_fixture(
+                runs={key: {"status": "running", "pid": 789}}
+            ) as (_, launches), mock.patch.object(self.spawn, "_pid_alive", return_value=True):
+                with self.assertRaises(SystemExit):
+                    self.review_cli("--dual")
+                launches.assert_not_called()
+        with self.review_fixture(runs={}) as (_, launches):
+            self.spawn.codex_runtime.save_config({"standard_model": "gpt-6-astra"})
+            with self.assertRaises((ValueError, SystemExit)):
+                self.review_cli("--dual")
+            launches.assert_not_called()
+
+    def test_sensitive_diff_recommends_dual_without_launching_extra_seat(self):
+        for path in (".agents/skills/mb-dispatch/scripts/spawn.py", "tools/check_gate.py",
+                     "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts/spawn.py"):
+            with self.subTest(path=path), self.review_fixture(paths=path + "\0") as (output, launches):
+                self.review_cli("--dry-run")
+                self.assertIn("DUAL-RECOMMENDED: " + path, output.getvalue())
+                self.assertEqual(printed_plan(output.getvalue())["runs_key"], "42-review")
+                self.spawn.subprocess.run.assert_called_once()
+                command = self.spawn.subprocess.run.call_args.args[0]
+                self.assertIn("--no-renames", command)
+                self.assertIn("main..branch", command)
+                launches.assert_not_called()
+        with self.review_fixture(paths="src/product.py\0docs/check_gate.py\0") as (output, _):
+            self.review_cli("--dry-run")
+            self.assertNotIn("DUAL-RECOMMENDED:", output.getvalue())
+
+    def test_dual_retries_only_failed_seat_without_overwriting_live_peer(self):
+        with self.review_fixture() as (_, launches):
+            launches.side_effect = [SimpleNamespace(pid=123), OSError("injected launch failure")]
+            with self.assertRaisesRegex(OSError, "injected launch failure"):
+                self.review_cli("--dual")
+            before = self.spawn.load_runs()
+            self.assertEqual(before["42-review-b"]["status"], "failed")
+            self.assertIsNone(before["42-review-b"]["pid"])
+            launches.reset_mock(side_effect=True)
+            launches.return_value = SimpleNamespace(pid=456)
+            with mock.patch.object(self.spawn, "_pid_alive", return_value=True):
+                self.review_cli("--dual")
+            launches.assert_called_once()
+            cmd = launches.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("--runs-key") + 1], "42-review-b")
+            self.assertEqual(self.spawn.load_runs()["42-review-a"], before["42-review-a"])
+
+    def test_concurrent_dual_requests_launch_only_one_pair(self):
+        with self.review_fixture() as (_, launches):
+            original_load = self.spawn.load_runs
+            first_read = threading.Event()
+            release_first = threading.Event()
+            second_read = threading.Event()
+            outcomes = []
+
+            def paused_load():
+                records = original_load()
+                if threading.current_thread().name == "first-request" and not first_read.is_set():
+                    first_read.set()
+                    release_first.wait(timeout=3)
+                elif threading.current_thread().name == "second-request":
+                    second_read.set()
+                return records
+
+            def request():
+                try:
+                    self.spawn.cmd_review(42, False, None, dual=True)
+                    outcomes.append(0)
+                except SystemExit as exc:
+                    outcomes.append(exc.code)
+                except Exception as exc:
+                    outcomes.append(type(exc).__name__)
+
+            launches.side_effect = lambda *args: SimpleNamespace(pid=100 + launches.call_count)
+            with mock.patch.object(self.spawn, "load_runs", side_effect=paused_load), \
+                 mock.patch.object(self.spawn, "_pid_alive", return_value=True):
+                first = threading.Thread(target=request, name="first-request")
+                second = threading.Thread(target=request, name="second-request")
+                first.start()
+                self.assertTrue(first_read.wait(timeout=3))
+                second.start()
+                second_read.wait(timeout=0.2)
+                release_first.set()
+                first.join(timeout=5)
+                second.join(timeout=5)
+            self.assertFalse(first.is_alive() or second.is_alive())
+            self.assertEqual(launches.call_count, 2)
+            self.assertCountEqual(outcomes, [0, 3])
+            self.assertEqual({original_load()[f"42-review-{seat}"]["pid"] for seat in "ab"},
+                             {101, 102})
 
 
 if __name__ == "__main__":

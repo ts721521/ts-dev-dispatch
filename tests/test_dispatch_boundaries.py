@@ -35,6 +35,20 @@ def definitions(filename, *names):
 
 
 class DispatchBoundaryTests(unittest.TestCase):
+    @staticmethod
+    def review_environment(env, backend):
+        env.update(
+            AGENT_CLI=backend,
+            THOUGHT_LEVELS=("low", "medium", "high", "xhigh", "max"),
+            RUNS=Path("/synthetic-root/runs.json"),
+            codex_runtime=types.SimpleNamespace(
+                ConfigError=ValueError,
+                _runs_lock=lambda _path: contextlib.nullcontext(),
+            ),
+            _recommend_dual=lambda _rng: None,
+        )
+        return env
+
     def test_pid_probe_preserves_three_states_and_errors(self):
         env = definitions("spawn.py", "_pid_alive")
         patrol = types.ModuleType("patrol")
@@ -54,10 +68,14 @@ class DispatchBoundaryTests(unittest.TestCase):
         class NextStep(Exception):
             pass
         for command, key in (("cmd_spawn", "123"), ("cmd_review", "123-review")):
-            env = definitions("spawn.py", command)
+            names = ((command,) if command == "cmd_spawn" else
+                     ("cmd_review", "_cmd_review_locked", "_dispatch_review"))
+            env = definitions("spawn.py", *names)
             env.update(is_peak=lambda: False, REPO="synthetic/repo",
                        load_runs=lambda: {key: {"status": "running", "pid": 7}},
                        gitea=lambda *args: (_ for _ in ()).throw(NextStep()))
+            if command == "cmd_review":
+                self.review_environment(env, "manual")
             for state in (True, None, False):
                 env["_pid_alive"] = lambda *args: state
                 with self.subTest(command=command, state=state), contextlib.redirect_stdout(io.StringIO()):
@@ -76,7 +94,8 @@ class DispatchBoundaryTests(unittest.TestCase):
                         self.assertEqual(caught.exception.code, 3)
 
     def config_environment(self, backend):
-        env = definitions("spawn.py", "cmd_spawn", "cmd_review")
+        env = definitions("spawn.py", "cmd_spawn", "cmd_review",
+                          "_cmd_review_locked", "_dispatch_review")
         env.update(AGENT_CLI=backend, is_peak=lambda: False, load_runs=lambda: {},
                    gitea=lambda *a: {"labels": [], "body": "synthetic"},
                    REPO="synthetic/repo", validate_spawn_target=lambda *a: None,
@@ -92,7 +111,7 @@ class DispatchBoundaryTests(unittest.TestCase):
                    review_route=lambda *a: ("model", 1, "high"),
                    build_review_prompt=lambda *a, **k: "review prompt",
                    _review_quota_state=lambda: {"count": 0}, json=__import__("json"))
-        return env
+        return self.review_environment(env, backend)
 
     def test_claude_and_manual_worker_review_never_load_zcode_config(self):
         for backend in ("claude", "manual"):

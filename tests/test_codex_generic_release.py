@@ -200,24 +200,33 @@ class CodexGenericReleaseTests(unittest.TestCase):
         self.assertEqual(catalog["generic_release"]["tree_sha256"], release["tree_sha256"])
         self.assertEqual(catalog["generic_release"]["archive_sha256"], release["archive_sha256"])
 
-    def test_d_mode_uses_one_codex_model_for_workers_and_reviewers(self):
+    def test_d_mode_pins_workers_and_keeps_reviewers_tiered(self):
         scripts = ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
-        sys.path.insert(0, str(scripts))
-        try:
-            spawn = load("codex_generic_spawn", scripts / "spawn.py")
-            mode = load("codex_generic_mode", scripts / "dispatch_mode.py")
-        finally:
-            sys.path.remove(str(scripts))
-        self.assertIn("single-model", mode.MODES)
-        self.assertEqual(
-            spawn.worker_route("T3", "single-model", escalate=True)[0],
-            spawn.codex_runtime.load_config()["single_model"],
-        )
-        self.assertEqual(
-            spawn.review_route("single-model")[0],
-            spawn.codex_runtime.load_config()["single_model"],
-        )
-        self.assertFalse(spawn.flash_all_escalate("single-model", True, 2))
+        with tempfile.TemporaryDirectory() as raw, patch.dict(
+            os.environ, {"CODEX_HOME": raw}
+        ):
+            sys.path.insert(0, str(scripts))
+            try:
+                spawn = load("codex_generic_spawn", scripts / "spawn.py")
+                mode = load("codex_generic_mode", scripts / "dispatch_mode.py")
+            finally:
+                sys.path.remove(str(scripts))
+            self.assertIn("single-model", mode.MODES)
+            config = spawn.codex_runtime.load_config()
+            for tier in ("T0", "T1", "T2", "T3"):
+                self.assertEqual(
+                    spawn.worker_route(tier, "single-model", escalate=True)[0],
+                    config["single_model"],
+                )
+            for tier, model, effort in (
+                ("T0", config["standard_model"], "medium"),
+                ("T1", config["standard_model"], "medium"),
+                ("T2", config["standard_model"], "high"),
+                ("T3", config["strong_model"], "high"),
+            ):
+                route = spawn.review_route("single-model", tier)
+                self.assertEqual((route[0], route[2]), (model, effort))
+            self.assertFalse(spawn.flash_all_escalate("single-model", True, 2))
 
     def test_build_is_reproducible_and_install_is_atomic(self):
         with tempfile.TemporaryDirectory() as raw:

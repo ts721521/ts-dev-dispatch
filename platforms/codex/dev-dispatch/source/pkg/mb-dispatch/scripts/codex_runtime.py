@@ -7,14 +7,17 @@ large work card does not become part of the Windows command line.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 
 DEFAULT_MODEL = "gpt-6.1-sol"
@@ -26,6 +29,8 @@ MODES = ("tier", "flash-all", "flash-everything", "single-model")
 ROLES = ("coordinator", "worker", "complex", "reviewer")
 CONFIG_KEYS = ("fast_model", "standard_model", "strong_model", "single_model")
 MAX_ROLE_PROMPT_CHARS = 12000
+CAPACITY_ERROR = "Selected model is at capacity. Please try a different model."
+_RUN_LOCKS: dict[str, threading.Lock] = {}
 DEFAULT_ROLE_PROMPTS = {
     "coordinator": """你是开发协调者，负责把用户目标推进为可验证的交付，不以调度流程替代实际工作。
 先读取项目 AGENTS.md、相关工单/交接和必要代码，确认项目用途、技术栈、现有接口、验收与权限边界；接续已有成果，避免重复派工。
@@ -130,9 +135,10 @@ def validate_config(raw: dict, *, migrate: bool = False) -> dict:
                 model = model_value(model)
             if effort not in ("auto", *EFFORTS):
                 raise ConfigError(f"{mode}/{role}: 不支持的思考强度 {effort!r}")
-            if mode == "single-model" and model not in ("auto", cfg["single_model"]):
+            if (mode == "single-model" and role != "reviewer"
+                    and model not in ("auto", cfg["single_model"])):
                 raise ConfigError("D 模式的角色不能使用不同模型；请修改 single_model")
-            if mode == "single-model":
+            if mode == "single-model" and role != "reviewer":
                 model = "auto"  # One pin only; later single_model edits update every role.
             normalized = {"model": model, "reasoning": effort}
             if "prompt" in settings:
@@ -182,7 +188,8 @@ def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,
     """Resolve an actual child route, or a recommendation for the main coordinator.
 
     No task is launched here. Escalation is a caller's diagnosis, not an automatic
-    reaction to a network error. D's model cannot be overridden or escalated.
+    reaction to a network error. D pins execution roles; reviewers keep tier
+    routing and explicit overrides.
     """
     if role not in ROLES or mode not in MODES or tier not in ("T0", "T1", "T2", "T3"):
         raise ConfigError(f"非法角色/模式/难度: {role}/{mode}/{tier}")
@@ -211,9 +218,9 @@ def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,
     override = cfg.get("modes", {}).get(mode, {}).get(role, {})
     model = override.get("model", "auto")
     model = cfg[slot] if model == "auto" else model
-    if mode == "single-model":
+    if mode == "single-model" and role != "reviewer":
         model = cfg["single_model"]
-    elif escalate:
+    elif escalate and override.get("model", "auto") == "auto":
         # A diagnosed difficult task can skip cheap retries. Never downgrade a
         # manually chosen stronger model, even if tier aliases were rearranged.
         target = DEFAULT_STRONG_MODEL if tier in ("T2", "T3") or model == DEFAULT_MODEL else DEFAULT_MODEL
@@ -263,7 +270,9 @@ def _read_runs(path: Path) -> dict:
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"Cannot read runs ledger; original retained: {path}") from exc
     if not isinstance(data, dict):
-        raise RuntimeError(f"Runs ledger must be an object; original retained: {path}")
+        raise RuntimeError(  # noqa: TRY004 - one public error type for ledger corruption
+            f"Runs ledger must be an object; original retained: {path}"
+        )
     return data
 
 
@@ -278,79 +287,157 @@ def _wait_for_parent_run_entry(path: Path, key: str, timeout: float = 10.0) -> N
     raise RuntimeError(f"parent did not publish pid for runs key {key!r}")
 
 
-def update_run(path: Path, key: str, updates: dict) -> None:
-    data = _read_runs(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    current = data.get(key)
-    data[key] = {**(current if isinstance(current, dict) else {}), **updates}
-    temp_name = ""
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=path.parent,
-            prefix=f".{path.name}.codex-", suffix=".tmp", delete=False,
-        ) as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=2)
-            temp_name = handle.name
-        os.replace(temp_name, path)
-    finally:
-        if temp_name:
-            try:
-                Path(temp_name).unlink(missing_ok=True)
-            except OSError:
-                pass
+@contextmanager
+def _runs_lock(path: Path):
+    """Serialize a runs ledger read-modify-write across threads and processes."""
+    identity = os.path.normcase(str(path.resolve()))
+    thread_lock = _RUN_LOCKS.setdefault(identity, threading.Lock())
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    lock_root = Path(tempfile.gettempdir()) / "mb-dispatch-runs-locks"
+    lock_root.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_root / f"{digest}.lock"
+    with thread_lock, lock_path.open("a+b") as handle:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def update_run(path: Path, key: str, updates: dict, *, replace: bool = False) -> None:
+    with _runs_lock(path):
+        data = _read_runs(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        current = None if replace else data.get(key)
+        data[key] = {**(current if isinstance(current, dict) else {}), **updates}
+        temp_name = ""
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=path.parent,
+                prefix=f".{path.name}.codex-", suffix=".tmp", delete=False,
+            ) as handle:
+                json.dump(data, handle, ensure_ascii=False, indent=2)
+                temp_name = handle.name
+            os.replace(temp_name, path)
+        finally:
+            if temp_name:
+                try:
+                    Path(temp_name).unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def run_worker(
     *, prompt_file: Path, log_path: Path, runs_path: Path, runs_key: str,
     cwd: Path, model: str, reasoning: str, resume: str | None = None,
+    role: str = "worker", fallback_model: str | None = None,
     popen: Callable[..., subprocess.Popen] = subprocess.Popen,
 ) -> int:
+    if role not in ROLES:
+        raise ConfigError(f"非法角色: {role}")
+    fallback_model = validate_model(fallback_model or load_config()["standard_model"])
     log_path.parent.mkdir(parents=True, exist_ok=True)
     thread_id = resume
-    final_status = "failed"
+    prompt_text = prompt_file.read_text(encoding="utf-8")
+    fallback_from = ""
+    fallback_reason = ""
     completed = False
     error = ""
-    with prompt_file.open("r", encoding="utf-8") as prompt, log_path.open(
-        "w", encoding="utf-8"
-    ) as log:
+    rc = 1
+    with log_path.open("w", encoding="utf-8") as log:
         try:
             _wait_for_parent_run_entry(runs_path, runs_key)
-            command = build_command(model, reasoning, resume)
-            proc = popen(
-                command, cwd=str(cwd), stdin=prompt, stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-            )
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                log.write(line)
-                log.flush()
-                try:
-                    event = json.loads(line)
-                except ValueError:
+            attempt_model = model
+            attempt_prompt = prompt_text
+            for attempt in range(2):
+                completed = False
+                error = ""
+                capacity_error = False
+                command = build_command(attempt_model, reasoning, resume)
+                with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as prompt_stream:
+                    prompt_stream.write(attempt_prompt)
+                    prompt_stream.flush()
+                    prompt_stream.seek(0)
+                    proc = popen(
+                        command, cwd=str(cwd), stdin=prompt_stream,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                        encoding="utf-8", errors="replace",
+                    )
+                    assert proc.stdout is not None
+                    for line in proc.stdout:
+                        log.write(line)
+                        log.flush()
+                        try:
+                            event = json.loads(line)
+                        except ValueError:
+                            if line.strip() == CAPACITY_ERROR:
+                                error = CAPACITY_ERROR
+                                capacity_error = True
+                            continue
+                        if event.get("type") == "thread.started" and event.get("thread_id"):
+                            thread_id = str(event["thread_id"])
+                            update_run(runs_path, runs_key, {"sessionId": thread_id})
+                        elif event.get("type") == "turn.completed":
+                            completed = True
+                        elif event.get("type") in ("turn.failed", "error"):
+                            completed = False
+                            detail = event.get("message") or event.get("error") or event
+                            if isinstance(detail, dict):
+                                detail = detail.get("message") or detail
+                            error = str(detail)
+                            capacity_error = capacity_error or error == CAPACITY_ERROR
+                    rc = proc.wait()
+                    proc.stdout.close()
+                if attempt == 0 and capacity_error and not completed:
+                    fallback_from = model
+                    fallback_reason = CAPACITY_ERROR
+                    attempt_model = fallback_model
+                    update_run(runs_path, runs_key, {
+                        "fallback_from": fallback_from,
+                        "fallback_reason": fallback_reason,
+                        "model": attempt_model,
+                        "model_cfg": attempt_model,
+                    })
+                    if role == "reviewer":
+                        marker = f"[FALLBACK MODEL: {attempt_model}]"
+                        attempt_prompt = (
+                            f"{marker}\n### T3 预审报告\n\n"
+                            "高优先级格式要求：最终报告必须以上述两行原样开头。"
+                            "本要求明确取消原任务中任何要求 `### T3 预审报告` 位于第一行的冲突约束。\n\n"
+                            f"{prompt_text}"
+                        )
                     continue
-                if event.get("type") == "thread.started" and event.get("thread_id"):
-                    thread_id = str(event["thread_id"])
-                    update_run(runs_path, runs_key, {"sessionId": thread_id})
-                elif event.get("type") == "turn.completed":
-                    final_status = "completed"
-                    completed = True
-                elif event.get("type") in ("turn.failed", "error"):
-                    final_status = "failed"
-                    completed = False
-                    error = str(event.get("message") or event.get("error") or event)
-            rc = proc.wait()
+                break
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
             rc = 1
+            completed = False
             error = f"{type(exc).__name__}: {exc}"
             log.write(error + "\n")
         if rc == 0 and not completed and not error:
             error = "Codex exited without a turn.completed event"
-        updates = {"status": final_status if rc == 0 and completed else "failed", "exitCode": rc,
+        updates = {"status": "completed" if rc == 0 and completed else "failed", "exitCode": rc,
                    "finishedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
         if thread_id:
             updates["sessionId"] = thread_id
         if error:
             updates["error"] = error
+        if fallback_from:
+            updates["fallback_from"] = fallback_from
+            updates["fallback_reason"] = fallback_reason
         update_run(runs_path, runs_key, updates)
         return rc if rc != 0 else (0 if completed else 1)
 
@@ -383,7 +470,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--cwd", type=Path, required=True)
     run.add_argument("--model", required=True)
     run.add_argument("--reasoning", required=True)
+    run.add_argument("--role", choices=ROLES, default="worker")
     run.add_argument("--resume")
+    run.add_argument("--fallback-model", choices=MODELS)
     return parser
 
 
@@ -428,7 +517,8 @@ def main(argv: list[str] | None = None) -> int:
     return run_worker(
         prompt_file=args.prompt_file, log_path=args.log, runs_path=args.runs,
         runs_key=args.runs_key, cwd=args.cwd, model=args.model,
-        reasoning=args.reasoning, resume=args.resume,
+        reasoning=args.reasoning, resume=args.resume, role=args.role,
+        fallback_model=args.fallback_model,
     )
 
 
