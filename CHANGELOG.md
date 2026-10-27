@@ -1,5 +1,11 @@
 # Changelog
 
+## Codex dev-dispatch 0.1.0-dev.25 — 2026-10-27
+
+- Port the packaged precheck self-test's #982 live fixture to the Codex-lineage patrol: the second real symbol becomes `snapshot_ledgers` (unique def, separate text face) because `_stuck_label_flow` exists only in the ZCode project-site lineage. The def/text quantifier verification is unchanged in strength, and `precheck.py --self-test` inside the package is green again; the failing state was caught by that same embedded gate after the dev.24 merge.
+- Record the platform-lineage boundary explicitly: the ModelBridge project site keeps its own ZCode-flavored chain (GLM pools, PROVIDER_POOL, disk-low helpers); the published Codex package carries the platform-neutral mechanisms (full-history mirror, bounded gate budgets, fallback-report binding, archive safety) on the Codex lineage. No ZCode provider configuration enters this package.
+- Same-version content changed after the dev.24 merge, so the release version moves to dev.25 per the install contract (a version never maps to two different trees).
+
 ## Codex dev-dispatch 0.1.0-dev.24 — 2026-10-26
 
 - Sync the production-proven dispatch, review, patrol, precheck and accept chain into the maintained source, including review checkout/report and model-check dependencies that a fresh install would otherwise lack.
