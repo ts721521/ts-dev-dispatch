@@ -56,7 +56,7 @@ class PrecheckBudgetTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.write_config({"gate_timeout_seconds": value})
                 with patch.object(self.precheck.subprocess, "run") as run:
-                    ok, note = self.precheck._run_gates(self.root)
+                    ok, note, _tail = self.precheck._run_gates(self.root)
                 self.assertFalse(ok)
                 self.assertIn("gate_timeout_seconds", note)
                 run.assert_not_called()
@@ -78,10 +78,10 @@ class PrecheckBudgetTests(unittest.TestCase):
     def test_real_child_success_and_failure_are_preserved(self):
         self.write_config({"gate_timeout_seconds": 7200})
         self.assertTrue(self.precheck._run_gates(self.root)[0])
-        self.gate.write_text("print('[FAIL] deliberate')\nraise SystemExit(7)\n", encoding="utf-8")
-        ok, note = self.precheck._run_gates(self.root)
+        self.gate.write_text("print('[FAIL] 门1/LINT: deliberate')\nraise SystemExit(7)\n", encoding="utf-8")
+        ok, note, _tail = self.precheck._run_gates(self.root)
         self.assertFalse(ok)
-        self.assertIn("[FAIL] deliberate", note)
+        self.assertIn("[FAIL] 门1/LINT: deliberate", note)
 
     def test_timeout_is_not_swallowed(self):
         self.write_config({"gate_timeout_seconds": 7200})

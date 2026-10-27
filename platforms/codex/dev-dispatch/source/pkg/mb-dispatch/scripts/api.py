@@ -6,8 +6,14 @@
   python api.py issue <title> <body>       # 建工单 issue（S-排队）
   python api.py label <issue号> <状态标签>  # 替换状态标签（保留非 S- 标签）
   python api.py comment <issue号> <text>   # issue 评论
-  python api.py comments <issue号> [条数]  # 看最新 N 条评论（默认 2）
-  python api.py close <issue号>            # 关单
+  python api.py comment <issue号> --body-file <路径>
+                                        # 同上，正文自文件读（#897 M-4：正文含
+                                        #   反引号/`$` 时必用——bash 位置参数会先做
+                                        #   命令替换把正文吞残，#898 窗 4 次勘正重发）
+  python api.py comments <issue号> [条数]  # 看最新 N 条评论（默认 2，正文全文打印）
+                                        #   尾部可选 --max-chars N 显式截断（#857）
+  python api.py close <issue号> [终态标签]  # 关单；带标签=关单同轮打终态标签
+                                        #   （直审轻量收口一步终态，#1086 M-1）
   python api.py pr <head分支> <title> <body> # 代开 PR（base=main），打印 PR 号
   python api.py merge <PR号>               # rebase 合并
   python api.py accept <issue> <head> <title> <review正文>
@@ -62,6 +68,20 @@
   W-4 accept/merge 合并成功后 `_auto_deploy()`——生产工作树 `git pull --ff-only`
     快进（守卫链：MB_AUTO_DEPLOY=0 禁用/非 git 树/非 main 分支/工作树不干净均跳过，
     pull 失败只 WARN 不阻断收口链）——合并→部署闭环，DEPLOY-STALE 漂移窗收敛到零。
+
+#857（2026-09-22）：comments 读回执正文不再硬截 700 字——调度席/审查席标准读回执入口
+  在长回执（>700 字，几乎全部）上必然丢信息（#842 回执行截在修复面表格中途、#849 截
+  在产出清单中途，两席被迫改用 api() 直取全文，多一次往返且读者易误判「回执就这些」）。
+  改为默认全文打印；截断降级为尾部可选 `--max-chars N` 显式选限，真发生截断时同屏
+  打印截断字数+全文长提示行，防误读。
+
+#1086 M-1（2026-10-06 元复盘）：close 增可选终态标签——直审（非 accept）收口链
+  merge→close 后标签滞留流转中态，每单必由 housekeep RECONCILE 兜底翻终态
+  （#1086 窗 5/5：#1076/#1079/#1074/#1073/#1082，滞后 2.2–13.5min，期间看板失真；
+  Gitea 标签时间线 S-已合 加入时刻=RECONCILE 修正时刻逐单吻合）。accept 主路径
+  本就 cmd_label(num,"S-已合")（#197 起，本地兜底路径同），轻量 close 是唯一
+  不带打标能力的终态操作；本参补齐——`api.py close <n> S-已合` 一行命令
+  关单+打标，RECONCILE 回归纯兜底定位。
 
 密码经 git credential fill 取用，绝不打印/落盘。
 """
@@ -196,12 +216,40 @@ def cmd_label(num: str, new_state: str) -> None:
     print(f"issue #{num} labels -> {names}")
 
 
-def cmd_comment(num: str, text: str) -> None:
+def cmd_comment(num: str, text: str, body_file: str | None = None) -> None:
+    """#897 M-4：正文可经 `--body-file <路径>` 从文件读取（正文绕开 shell 再解释）。
+
+    改前只收位置参数正文——调度席在 bash 里贴长正文时，反引号先被 shell 命令
+    替换吞掉，正文静默残缺只能重发：2026-09-23 #898 窗实测 4 次「勘正重发（上条
+    经 bash 传参被吞反引号）」（01:12/03:27/05:27/06:05），每次一条废评论+一条重发。
+    文件形态下正文不经 shell，反引号/`$`/换行全量保真。body_file 存在性 fail-closed
+    （路径写错即报错，不静默退回位置参数）。
+
+    t1038 M-3：位置参数正文含反引号 → stderr 告警后照发（fail-open 不阻断，防
+    三犯工具化：#898 窗 4 次 + #696 轮四更新再次吞段——`python -c "..."` 内嵌
+    反引号仍被 bash 命令替换；告警指路 --body-file，残缺由人眼在发出的评论里
+    即时发现，不再静默到审查期）。
+    """
+    if body_file is not None:
+        p = Path(body_file)
+        if not p.is_file():
+            raise SystemExit(f"[FAIL] --body-file 不存在或非文件: {body_file}")
+        text = p.read_text(encoding="utf-8")
+    elif "`" in text:
+        print("[WARN] 正文经位置参数传入且含反引号——bash 命令替换可能已吞段"
+              "（#898 窗 4 次+/#696 轮四三犯）；建议改用 --body-file 重发。已照发。",
+              file=sys.stderr)
     st, _ = api("POST", f"/repos/{REPO}/issues/{num}/comments", {"body": text})
     print(f"comment -> #{num} ({st})")
 
 
-def cmd_close(num: str) -> None:
+def cmd_close(num: str, label: str = "") -> None:
+    """关单；可选 label=关单同轮打终态标签（#1086 M-1，直审轻量收口一步终态）。
+
+    带标签时沿用 cmd_label（保留非 S- 标签语义），先打标后关单；打标失败不阻断
+    关单（软失败同 cmd_label），关单失败打印状态码（行为与旧版一致）。"""
+    if label:
+        cmd_label(num, label)
     st, _ = api("PATCH", f"/repos/{REPO}/issues/{num}", {"state": "closed"})
     print(f"close #{num} ({st})")
 
@@ -262,12 +310,21 @@ def _auto_deploy() -> None:
         print(f"[DEPLOY-WARN] 自动部署异常（不阻断收口）：{exc!r}")
 
 
-def cmd_comments(num: str, count: int = 2) -> None:
+def cmd_comments(num: str, count: int = 2, max_chars: int | None = None) -> None:
+    """#857：正文默认全文打印（原硬截 [:700] 在长回执上必然丢后半节）；
+    max_chars 仅显式传参（CLI 尾部 --max-chars N）时生效，且真发生截断时同屏
+    打印「已截断 N 字/全文 M 字——去 --max-chars 看全文」提示，防误读。"""
     _, d = api("GET", f"/repos/{REPO}/issues/{num}/comments?limit=50")
     shown = d[-max(count, 1):] if d else []
     for c in shown:
         print(f"===== [{c['created_at'][11:16]}] {c['user']['login']} =====")
-        print(c["body"][:700])
+        body = c["body"]
+        if max_chars is not None and len(body) > max_chars:
+            print(body[:max_chars])
+            print(f"… [已按 --max-chars 截断 {len(body) - max_chars} 字"
+                  f"（全文 {len(body)} 字）——去掉 --max-chars 即打印全文]")
+        else:
+            print(body)
     if not shown:
         print("（无评论）")
 
@@ -888,6 +945,14 @@ def self_test() -> tuple[bool, str]:
     非里程碑单→空串零噪音；快照缺失→仍提示不抛不阻断（临时快照注入不触网）。
     #338 增补：预检红全为豁免项 → 放行收口全链+收口评论自动附自曝行（N 项/行号/
     理由首 20 字）；非豁免红照旧拒绝由 #158 B ④ 覆盖。
+    #857 增补：comments 长正文锚——默认全文打印（>700 字尾节锚可见）/--max-chars 截
+    至指定长且同屏提示截断字数+全文长/上限大于正文零截零噪音/CLI 尾参 --max-chars
+    解析入参与非数字 fail-closed rc=2。
+    #907 F2 增补：comment 漏写 `--body-file` 路径 → token 级守卫 rc=2 且零 POST
+    （旧码静默 fail-open：字面量 `--body-file` 当正文发 live 单）。
+    #1086 M-1 增补：close 可选终态标签三用例——带标签=保留非 S- 标签且先 PUT
+    labels 后 PATCH closed；无标签=零打标只关单（向后兼容零漂移）；CLI ≥3 参
+    fail-closed rc=2 零 API 调用。
     """
     checks: list[tuple[str, bool]] = []
 
@@ -905,8 +970,7 @@ def self_test() -> tuple[bool, str]:
     import tempfile
     import precheck
     orig_run_precheck = precheck.run_precheck
-    # 通用包口径：临时文件加进程号后缀——同机多项目并发自检互不踩（原固定名竞态）
-    tmp_ctr = Path(tempfile.gettempdir()) / f"mb-api-selftest-accept-counter-{os.getpid()}.json"
+    tmp_ctr = Path(tempfile.gettempdir()) / "mb-api-selftest-accept-counter.json"
     if tmp_ctr.exists():
         tmp_ctr.unlink()
     globals()["ACCEPT_COUNTER"] = tmp_ctr
@@ -951,7 +1015,7 @@ def self_test() -> tuple[bool, str]:
 
         # #208 W1：临时账本重定向必须先于全败用例——1473 假证据曾漏入真实
         # merge-fail.log（窗口 25/27 行=自检残渣，取证账本被污染成「merge 悬挂复发」假象）
-        tmp_fail = Path(tempfile.gettempdir()) / f"mb-api-selftest-merge-fail-{os.getpid()}.log"
+        tmp_fail = Path(tempfile.gettempdir()) / "mb-api-selftest-merge-fail.log"
         if tmp_fail.exists():
             tmp_fail.unlink()
         globals()["MERGE_FAIL_LOG"] = tmp_fail
@@ -1251,6 +1315,159 @@ def self_test() -> tuple[bool, str]:
            and captured.get("kw", {}).get("resolves") == {"f": "ours"}
            and captured.get("args") == ("4893", "h", "t", "b"))
         ck("489 CLI：非 ⑧ 裁定项 fail-closed 拒跑 rc=2", rc_bad == 2)
+
+        # ── #857：comments 读回执——正文默认全文（原硬截 [:700] 长回执必然丢后半节）；
+        #    --max-chars N 显式选限且真截断必同屏提示；CLI 尾参解析畸形 fail-closed ──
+        long_body = "甲" * 700 + "【857 长正文锚】### 5 知识锚点"
+
+        def comments_api(method: str, path: str,
+                         payload: dict | None = None) -> tuple[int, object]:
+            ccalls.append(f"{method} {path}")
+            return 200, [{"created_at": "2026-09-22T10:30:00+08:00",
+                          "user": {"login": "u"}, "body": long_body}]
+
+        ccalls: list[str] = []
+        globals()["api"] = comments_api
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cmd_comments("857", 1)
+        ck("857 comments 默认全文：>700 字正文完整打印（回执尾节锚点可见）",
+           "【857 长正文锚】### 5 知识锚点" in buf.getvalue())
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cmd_comments("857", 1, max_chars=100)
+        out857 = buf.getvalue()
+        ck("857 comments --max-chars=100：截至 100 字+同屏提示截断字数与全文长",
+           "甲" * 100 in out857 and "甲" * 101 not in out857
+           and f"已按 --max-chars 截断 {len(long_body) - 100} 字" in out857
+           and f"全文 {len(long_body)} 字" in out857)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cmd_comments("857", 1, max_chars=10000)
+        ck("857 comments --max-chars 大于正文长：不截断且零提示行（不制造噪音）",
+           "【857 长正文锚】### 5 知识锚点" in buf.getvalue()
+           and "已按 --max-chars 截断" not in buf.getvalue())
+        orig_cc = globals()["cmd_comments"]
+        globals()["cmd_comments"] = lambda *a, **k: captured.update(cc_args=a, cc_kw=k)
+        argv_cc = sys.argv
+        sys.argv = ["api.py", "comments", "857", "3", "--max-chars", "120"]
+        try:
+            rc_cc = main()
+        finally:
+            sys.argv = argv_cc
+            globals()["cmd_comments"] = orig_cc
+        ck("857 CLI：comments <n> <条数> --max-chars N 解析入参",
+           rc_cc == 0 and captured.get("cc_args") == ("857", 3)
+           and captured.get("cc_kw") == {"max_chars": 120})
+        sys.argv = ["api.py", "comments", "857", "--max-chars", "x"]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_bad_cc = main()
+        finally:
+            sys.argv = argv_cc
+        ck("857 CLI：--max-chars 非数字 fail-closed rc=2（宁拒跑勿静默取默认）",
+           rc_bad_cc == 2)
+
+        # ── #1086 M-1：close 可选终态标签——直审轻量收口一步终态（RECONCILE
+        #    5/5 兜底翻标签的源头堵口）；先打标后关单，无标签零漂移 ──
+        cl_calls: list[tuple[str, str]] = []
+        orig_cl_api = globals()["api"]
+
+        def close_api(method: str, path: str,
+                      payload: dict | None = None) -> tuple[int, object]:
+            cl_calls.append((method, path))
+            if method == "GET" and path.endswith("/labels?limit=100"):
+                return 200, [{"name": "S-审查", "id": 3}, {"name": "S-已合", "id": 7}]
+            if method == "GET":  # GET issues/<n>：cmd_label 读现标签
+                return 200, {"labels": [{"name": "S-审查", "id": 3},
+                                        {"name": "T1", "id": 9}]}
+            return 200, [{"name": "T1", "id": 9}, {"name": "S-已合", "id": 7}]
+
+        globals()["api"] = close_api
+        cmd_close("10861", "S-已合")
+        ck("1086 M-1 close 带标签：保留 T1、先 PUT labels 后 PATCH closed",
+           cl_calls == [("GET", f"/repos/{REPO}/labels?limit=100"),
+                        ("GET", f"/repos/{REPO}/issues/10861"),
+                        ("PUT", f"/repos/{REPO}/issues/10861/labels"),
+                        ("PATCH", f"/repos/{REPO}/issues/10861")])
+        cl_calls.clear()
+        cmd_close("10862")
+        ck("1086 M-1 close 无标签：零打标只关单（向后兼容零漂移）",
+           cl_calls == [("PATCH", f"/repos/{REPO}/issues/10862")])
+        globals()["api"] = orig_cl_api
+        cl_calls.clear()
+        argv_cl = sys.argv
+        sys.argv = ["api.py", "close", "10863", "S-已合", "多余参"]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_cl = main()
+        finally:
+            sys.argv = argv_cl
+        ck("1086 M-1 CLI：close ≥3 参 fail-closed rc=2（零 API 调用）",
+           rc_cl == 2 and cl_calls == [])
+
+        # ── #897 M-4：comment --body-file——正文自文件读（绕开 bash 对反引号/`$`
+        #    的命令替换；#898 窗 4 次「勘正重发」根因），路径不存在 fail-closed ──
+        cm_calls: list[tuple[str, dict]] = []
+        orig_cm_api = globals()["api"]
+
+        def comment_api(method: str, path: str,
+                        payload: dict | None = None) -> tuple[int, object]:
+            cm_calls.append((f"{method} {path}", payload or {}))
+            return 201, {}
+
+        globals()["api"] = comment_api
+        bf = Path(tempfile.mkdtemp(prefix="mb-api-selftest-m4-")) / "body.md"
+        raw897 = "回执正文：`api.py comments 897 2` 与 $HOME 与 **反引号**"
+        bf.write_text(raw897, encoding="utf-8")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                cmd_comment("897", "x", str(bf))
+            ck("#897 M-4 comment --body-file：文件正文逐字上送（反引号/$ 未被吞）",
+               cm_calls and cm_calls[-1][1].get("body") == raw897)
+            argv_cm = sys.argv
+            sys.argv = ["api.py", "comment", "897", "--body-file", str(bf)]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc_cm = main()
+            finally:
+                sys.argv = argv_cm
+            ck("#897 M-4 CLI：comment <n> --body-file <路径> 解析入参（rc=0）",
+               rc_cm == 0 and cm_calls[-1][1].get("body") == raw897)
+            sys.argv = ["api.py", "comment", "897", "--body-file",
+                        str(bf) + ".missing"]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc_missing = main()
+            except SystemExit as exc:
+                rc_missing = str(exc)
+            finally:
+                sys.argv = argv_cm
+            ck("#897 M-4 路径不存在 fail-closed（不静默退回位置参数发残文）",
+               isinstance(rc_missing, str) and "不存在或非文件" in rc_missing)
+            # #907 F2：漏写路径（唯一实参 `--body-file`）的 token 级守卫——旧码此处
+            # rc=0 且正文=字面量 `--body-file` 发到 live 单（判席桩测实录）
+            n_cm_before = len(cm_calls)
+            sys.argv = ["api.py", "comment", "897", "--body-file"]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc_bare = main()
+            finally:
+                sys.argv = argv_cm
+            ck("#907 F2 漏写 --body-file 路径 rc=2 且零 POST（不发字面量正文）",
+               rc_bare == 2 and len(cm_calls) == n_cm_before)
+            # ── t1038 M-3：位置参数正文含反引号 → stderr 告警指路 --body-file 后
+            #    照发（fail-open 不阻断；#898 窗 4 次+/#696 轮四吞段三犯工具化）──
+            err_cm = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(err_cm):
+                cmd_comment("897", "正文含 `tick` 直接传")
+            ck("t1038 M-3 comment 位置参数含反引号：stderr 告警 + 正文照发不阻断",
+               "反引号" in err_cm.getvalue() and "--body-file" in err_cm.getvalue()
+               and cm_calls[-1][1].get("body") == "正文含 `tick` 直接传")
+        finally:
+            globals()["api"] = orig_cm_api
+            shutil.rmtree(bf.parent, ignore_errors=True)
 
 
         # #197 A：accept × MergeHanging → 内置本地整分支合并兜底 + 关 PR + 收口链继续
@@ -1716,9 +1933,31 @@ def main() -> int:
         return 0 if ok else 1
     table = {
         "board": (cmd_board, 0), "issue": (cmd_issue, 2), "label": (cmd_label, 2),
-        "comment": (cmd_comment, 2), "close": (cmd_close, 1),
-        "comments": (cmd_comments, 1), "pr": (cmd_pr, 3), "merge": (cmd_merge, 1),
+        "pr": (cmd_pr, 3), "merge": (cmd_merge, 1),
     }
+    if cmd == "close":  # #1086 M-1：`close <issue号> [终态标签]`——关单同轮打终态
+        if len(args) in (1, 2):
+            cmd_close(args[0], args[1] if len(args) == 2 else "")
+            return 0
+        print(__doc__)  # 残留畸形参数：fail-closed 拒跑
+        return 2
+    if cmd == "comment":
+        # #897 M-4：`comment <issue号> <text>` | `comment <issue号> --body-file <路径>`
+        # （正文走文件绕开 shell 对反引号/`$` 的再解释——#898 窗 4 次勘正重发的根因）
+        rest = list(args)
+        body_file = None
+        if len(rest) >= 2 and rest[-2] == "--body-file":
+            body_file, rest = rest[-1], rest[:-2]
+        want = 1 if body_file is not None else 2
+        # #907 F2 token 级守卫：漏写路径（`comment 897 --body-file`）时旧码把字面量
+        # `--body-file` 当正文 POST 到 live 单且 rc=0——静默 fail-open（评论面污染无
+        # 红信号）。位置参数量对上≠形态合法，故残留 `--body-file` 令牌一律拒跑。
+        if len(rest) != want or "--body-file" in rest:
+            print("[FAIL] 用法：comment <issue号> <text> | "
+                  "comment <issue号> --body-file <路径>")
+            return 2
+        cmd_comment(rest[0], rest[1] if want == 2 else "", body_file)
+        return 0
     if cmd == "accept":  # #214 C 尾部 --resolve 声明式消解；#489 尾部 --adjudicate ⑧ 裁定
         rest, resolves, adjudicate = list(args), {}, {}
         while len(rest) >= 2 and rest[-2] == "--resolve" and "=" in rest[-1]:
@@ -1737,9 +1976,16 @@ def main() -> int:
             return 2
         cmd_accept(*rest, resolves=resolves or None, adjudicate=adjudicate or None)
         return 0
-    if cmd == "comments" and len(args) == 2 and args[1].isdigit():
-        cmd_comments(args[0], int(args[1]))
-        return 0
+    if cmd == "comments":  # #857：尾部可选 --max-chars N（缺省全文）；畸形残留 fail-closed
+        rest, max_chars = list(args), None
+        while len(rest) >= 2 and rest[-2] == "--max-chars" and rest[-1].isdigit():
+            max_chars = int(rest[-1])
+            rest = rest[:-2]
+        if len(rest) in (1, 2) and (len(rest) == 1 or rest[1].isdigit()):
+            cmd_comments(rest[0], int(rest[1]) if len(rest) == 2 else 2, max_chars=max_chars)
+            return 0
+        print(__doc__)
+        return 2
     if cmd not in table or len(args) != table[cmd][1]:
         print(__doc__)
         return 2

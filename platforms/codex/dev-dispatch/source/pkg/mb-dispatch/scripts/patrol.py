@@ -4115,8 +4115,14 @@ def cmd_gate() -> None:
                            "PEAK-HOURS（13:30-18:00 工作日 3x 额度）——**暂停新 spawn**，在跑单等完工；"
                            "非峰时（18:00 后）再恢复派单",
                            prev_summaries=_recent_gate_summaries()))
+    snap_marked = False
+    try:
+        snap_lines, snap_marked = wf_snapshot_guard(board, runs)
+        actions.extend(snap_lines)
+    except Exception as exc:  # noqa: BLE001 — 守卫故障不阻断 gate
+        actions.append(f"WF-SNAPSHOT 守卫异常: {exc!r}")
     if (review_marked or chain_persisted or cycle_moved or rm_marked or dc_marked
-            or live_marked):  # live_marked：#474 M-1 liveness 采样落账
+            or live_marked or snap_marked):  # live_marked：#474 M-1 liveness 采样落账
         # #187 F：reviewSince 基准 + #195 F1 链级落账 + #227 W-F 限频基准 +
         # t281 F3 dcAnnouncedAt 限频基准（顺带终态修正）
         save_runs_atomic(runs)
@@ -4351,6 +4357,139 @@ def quota_recover_probes(probe_fn=None, state=None, now=None,
         lines.append(f"QUOTA-PROBE {label} → {verdict}{tail}" if not n else
                      f"QUOTA-PROBE {p} → {verdict}（第 {n} 次退避续期）")
     return lines
+
+
+def _fetch_all_comments(num) -> list[dict] | None:
+    """#653 S1：评论全卷分页拉取——`list[dict]`=完整卷；`None`=任一页查询失败。
+
+    v1 起 `limit=50` 单页在 issue>50 评论后静默截断（Gitea 升序分页只见最旧 50
+    条）：第 2 页回执不可达 → 已交付被当未交付（#644 实证 60 评论仅第 2 页有
+    回执）；`cs[-1]`「最新评论」实为第 50 旧条 → recover 新鲜度守卫读陈旧值。
+    board_state() 分页先例（v1 P4）同一治理落到评论链路。任一页失败 → None
+    （unavailable 显式上抛，调用方保留各自既有失败口径，绝不拿半卷当全卷判定）。
+    首页 URL 保持 `?limit=50`（≡page=1）不带 page 参数——既有 selftest 桩按
+    `endswith("/comments?limit=50")` 匹配，首页形态零破坏；第 2 页起 `&page=N`。
+    结果按 `(created_at, id)` 升序稳定排序：Gitea 同构 ISO 串字典序=时序，
+    id 次级键消同秒歧义——下游新→旧倒查不再依赖 API 返回序（#653 正反顺序
+    负例覆盖）。卷内任一评论缺 created_at（离线桩夹具契约「api 时序=旧→新」）
+    → 保留 API 给序不重排（真实 Gitea 响应恒带 created_at 恒排序）。
+    """
+    out: list[dict] = []
+    page = 1
+    while True:
+        url = f"/repos/{REPO}/issues/{num}/comments?limit=50"
+        if page > 1:
+            url += f"&page={page}"
+        try:
+            batch = list(api("GET", url) or [])
+        except Exception:  # noqa: BLE001 — 任何页失败=卷不可用（不交半卷）
+            return None
+        out.extend(batch)
+        if len(batch) < 50:
+            if all(c.get("created_at") for c in out):
+                out.sort(key=lambda c: (str(c.get("created_at") or ""),
+                                        int(c.get("id") or 0)))
+            return out
+        page += 1
+
+
+WF_SNAPSHOT_MARK = "ListWorkflowRuns"  # #956 M-2：快照评论判定标记（任务五数据源）
+WF_SNAPSHOT_MIN_AGE_H = 0.5   # 开卡 ≥30min 才提醒（开卡人补贴的合理窗口）
+WF_SNAPSHOT_RENAG_H = 2.0     # 复读限频（首见全文计事件，复读附回声固定语）
+
+
+def _wf_snapshot_complete(body: str) -> bool:
+    """#1461：只校验快照字段可复算性，不将 completed 或 result 判为绿。
+
+    支持 JSON 列表及 runs/workflow_runs 列表封装；也接受标题后的裸 JSON。
+    终态无结果仍需补证，运行中显式 null 合法。目录清单由人工复核。
+    """
+    if WF_SNAPSHOT_MARK not in body:
+        return False
+    blocks = re.findall(r"```(?:json)?\s*\n(.*?)\n```", body, re.S | re.I)
+    if not blocks:
+        blocks = [body.split("\n", 1)[1]] if "\n" in body else []
+    for block in blocks:
+        try:
+            value = json.loads(block)
+        except (ValueError, TypeError):
+            continue
+        rows = value.get("runs", value.get("workflow_runs")) if isinstance(value, dict) else value
+        if not isinstance(rows, list):
+            continue
+        ids = set()
+        for row in rows:
+            if not isinstance(row, dict) or not all(
+                isinstance(row.get(k), str) and row[k].strip() for k in ("id", "status")
+            ) or row["status"] not in ("completed", "errored", "stopped", "running", "pending") \
+                    or "result" not in row or row["id"] in ids:
+                break
+            ids.add(row["id"])
+            result = row["result"]
+            if row["status"] in ("completed", "errored", "stopped") and (
+                result is None or result == {} or result == []
+                or isinstance(result, str) and not result.strip()
+            ):
+                break
+        else:
+            return True
+    return False
+
+
+def wf_snapshot_guard(board: dict, runs: dict, *, now: float | None = None,
+                      comments_fn=_fetch_all_comments) -> tuple[list[str], bool]:
+    """#956 M-2：元复盘工单卡面 ListWorkflowRuns 快照守卫（三连缺实证收口）。
+
+    #910/#931/#956 连续三窗卡面无快照——#931 M-2 把必做项收进开卡工具输出仍被
+    跳过（提醒不在开卡人执行路径），任务五唯一运行态数据源持续坍塌。本守卫在
+    gate 侧兜底：S-执行中 且标题「元复盘 patrol-」前缀单，开卡 ≥30min 且卡面
+    评论无可复算 ListWorkflowRuns JSON → WF-SNAPSHOT-MISSING 动作行（首见全文；
+    复读限频 WF_SNAPSHOT_RENAG_H 且附「（同首轮口径，限频重报）」回声固定语
+    → evt=False）。字段齐备写 wfSnapOkAt + wfSnapSchema=1 缓存；旧版只认字样的
+    成功缓存重验。评论拉取失败（None）宁静默跳过不误报。
+    返回（动作行, 是否落盘）；缓存证明字段齐备，不证明结果绿或目录核对完成。"""
+    out: list[str] = []
+    marked = False
+    now = time.time() if now is None else now
+    for n, info in board.items():
+        info = info or {}
+        if info.get("closed") or info.get("state") != "S-执行中":
+            continue
+        if not (info.get("title") or "").startswith("元复盘 patrol-"):
+            continue
+        v = runs.setdefault(n, {})
+        if v.get("wfSnapOkAt") and v.get("wfSnapSchema") == 1:
+            continue
+        try:
+            age_h = (now - time.mktime(time.strptime(
+                v.get("startedAt", "2000-01-01 00:00:00"),
+                "%Y-%m-%d %H:%M:%S"))) / 3600
+        except ValueError:
+            age_h = 1e9
+        if age_h < WF_SNAPSHOT_MIN_AGE_H:
+            continue  # 开卡 30min 内不拉评论（补贴合理窗口，省 API）
+        cs = comments_fn(n)
+        if cs is None:  # 卷不可用（#653 S1 口径）——不拿半卷当全卷判定，本轮静默
+            continue
+        if any(_wf_snapshot_complete(c.get("body") or "") for c in cs):
+            v["wfSnapOkAt"] = now
+            v["wfSnapSchema"] = 1
+            marked = True
+            continue
+        if v.pop("wfSnapOkAt", None) is not None:
+            marked = True  # 清掉旧版假成功，不让账面继续声称快照完备。
+        last = v.get("wfSnapNaggedAt") or 0.0
+        if now - last < WF_SNAPSHOT_RENAG_H * 3600:
+            continue
+        v["wfSnapNaggedAt"] = now
+        marked = True
+        line = (f"WF-SNAPSHOT-MISSING #{n}（元复盘缺可复算 ListWorkflowRuns JSON——"
+                "请调度席补逐 run id/status/result（终态需结果）；同前窗/摘要不算补齐，"
+                "另附运行机文件名+时间+hash 清单）")
+        if last:
+            line += "（同首轮口径，限频重报）"
+        out.append(line)
+    return out, marked
 
 
 def snapshot_ledgers(now: float | None = None, src_dir: Path | None = None,

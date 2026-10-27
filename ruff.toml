@@ -1,3 +1,12 @@
+# The exact-head PR gate historically ran on ruff's default rule set (E4/E7/E9/F).
+# ruff 0.16 broadened its built-in default selection, which made previously green
+# trees (for example the merged #65 head) fail with findings from rules this
+# repository never opted into. Pin the era rule set explicitly so tool upgrades
+# cannot silently change what the gate enforces; adding a rule is now a visible
+# config change instead of an ambient default drift.
+[lint]
+select = ["E4", "E7", "E9", "F"]
+
 # This tool has a necessary local-source path import and byte-exact historical
 # evidence bindings. Preserve those tool bytes; scope the exception to E402 here.
 [lint.extend-per-file-ignores]
