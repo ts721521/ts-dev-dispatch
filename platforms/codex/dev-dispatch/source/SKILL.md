@@ -3,16 +3,20 @@ name: ts-dev-dispatch
 description: 在 Codex 中为当前 Git 项目接续工单、派单、独立审查、合并和清理。通用开发调度，使用 Codex 模型，支持包括 ModelBridge 在内的项目。
 metadata:
   platform: codex
-  version: 0.1.0-dev.24
+  version: 0.1.0-dev.25
 ---
 
 # TS-dev-dispatch 通用开发调度
 
 本技能只启动 Codex，模型和登录态由 Codex 提供。不得读取 ZCode 配置、调用 ZCode CLI 或把供应商池作为 Codex 的模型来源。
 
-## 安装与本次更新（0.1.0-dev.24）
+## 安装与本次更新（0.1.0-dev.25）
 
 其他 AI 的安装、升级、回滚和隔离验证见维护仓 `docs/CODEX-INSTALL.md`；不要直接把本源码目录当已安装技能使用。安装后先运行 `anyinit.py ensure` 生成项目现场，再按现场 `pkg/mb-dispatch/WORKFLOW.md` 执行；巡检与收口的完整操作手册见 `pkg/mb-dispatch/PATROL-PLAYBOOK.md`。
+
+dev.25 修正：打包自检的 #982 真人本第二符号按 Codex 通用线 patrol 在场符号
+（snapshot_ledgers）移植，包内 `precheck.py --self-test` 全绿；dev.24 合入时随附
+Gitea 28.2.0 API 复核、ruff 时代规则钉与无 tomllib 解释器 fail-closed 三项配套。
 
 本版同步了当前生产使用的门禁与审查规则：全历史 Git mirror 供预检溯源测试、accept 证据包指纹绑定、合流/锚点检查、异常收尾和回退、patrol 工作流快照核验，以及**知识库强制查询**——写代码和审查遇到底层机制、接口契约、字段语义或结构口径不明确时，先查项目 knowledge/ 与 kb-access 三层通道（kb/kb-sym/kb-asm），再查官方文档或反编译证据，最后才允许受控实验；禁止反复乱试代替查证。项目没有覆盖时必须声明检索范围，不能猜测定案。
 

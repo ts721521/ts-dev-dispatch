@@ -1,6 +1,6 @@
 {
   "platform": "codex",
   "variant": "generic",
-  "version": "0.1.0-dev.24",
+  "version": "0.1.0-dev.25",
   "unit": "ts-dev-dispatch universal entry and internal project workflow"
 }

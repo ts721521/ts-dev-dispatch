@@ -2610,7 +2610,10 @@ def self_test() -> tuple[bool, str]:
         _patrol_lines = Path(__file__).with_name("patrol.py").read_text(
             encoding="utf-8", errors="replace").splitlines()
         _pd1, _pt1 = _symbol_hits(_patrol_lines, "detect_review_due", "patrol.py")
-        _pd2, _pt2 = _symbol_hits(_patrol_lines, "_stuck_label_flow", "patrol.py")
+        # 本包（Codex 通用线）patrol 无 _stuck_label_flow（站点 ZCode 线专属）——
+        # 真人本第二符号改用本卷在场的 snapshot_ledgers（def 唯一+11 处文本面，
+        # 两面互斥口径不变，量尺算法验证强度不降）。
+        _pd2, _pt2 = _symbol_hits(_patrol_lines, "snapshot_ledgers", "patrol.py")
         fx982 = "\n".join([
             "# v3.82 changelog: detect_review_due 判据失明修复（#973/#975 实证）",
             "# _stuck_label_flow 补流转盖住主路径漏配同款",
