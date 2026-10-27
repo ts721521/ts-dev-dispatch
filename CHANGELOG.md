@@ -1,5 +1,13 @@
 # Changelog
 
+## Codex dev-dispatch 0.1.0-dev.24 — 2026-10-26
+
+- Sync the production-proven dispatch, review, patrol, precheck and accept chain into the maintained source, including review checkout/report and model-check dependencies that a fresh install would otherwise lack.
+- Add the full-history precheck mirror so gate tests can read historical Git objects instead of failing on synthetic single-commit mirrors. Preserve the frozen byte contract, evidence fingerprint binding and anchor/merge probes.
+- Require knowledge-first implementation and review: project knowledge, kb-access semantic/symbol/relation layers, then official or decompiled evidence before controlled experiments; repeated blind trial is not a substitute.
+- Add `PATROL-PLAYBOOK.md` and `docs/CODEX-INSTALL.md` covering reproducible builds, other-AI installation roots, project initialization, isolated smoke checks, upgrades, rollback, and platform support boundaries.
+- Record real verification only. No production issue, provider session, live merge or host task is changed by this maintenance edit.
+
 ## Codex dev-dispatch 0.1.0-dev.16 — 2026-10-16
 
 - Preserve existing corpus clones: no destructive selfheal or recursive cleanup. Only a new standalone clone gains ownership; reuse requires matching identity, an exclusive tool lock, clean state and a HEAD integrated into freshly fetched main. Empty merges can abort only this run's verified merge. Successful clones are retained too.

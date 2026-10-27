@@ -12,6 +12,7 @@ The private Gitea repository and its governance baseline now exist. All nine ZCo
 
 ## Start here
 
+- [Codex `ts-dev-dispatch` installation, upgrade and rollback](docs/CODEX-INSTALL.md) — for other AIs installing the current maintained skill
 - [Skill catalog and acquisition rules](docs/CATALOG.md)
 - [Platform and style scope](docs/SCOPE.md)
 - [Platform registry and variant skeletons](platforms/README.md)

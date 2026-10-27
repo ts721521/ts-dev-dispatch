@@ -41,9 +41,37 @@ git 提交绑定纳入判定属 provenance 纪律正确的 fail-closed，非内�
 （fail-closed 是对的），只修预检通道。M-1 含 _extract_branch 联动：archive 关
 autocrlf smudge（缺省导出被机器全局 autocrlf=true 改写 EOL 的实测见函数注），
 归档树=分支树字节，HEAD blob 与真分支 blob 逐字节一致。
+#956 M-1（第六十二窗 2026-09-29）：post_comment 落痕下沉贴评本体——#215 W-A
+只覆盖 `python precheck.py N` 入口（main 尾巴补 _log_history），窗内 3 例模块级
+调用（run_precheck+post_comment 直调：2026-09-29 01:47:28 #937 / 03:06:40 #940 /
+03:10:17 #942——评论已贴而 patrol-history 零痕迹）证明旁路仍在：幽灵动作复发使
+元复盘对账时「自动预检」与「人工接管」不可分辨。修法：落痕改随 post_comment 走
+（log=True 缺省，红绿从 body 结论行推导、机械项全绿缺失=fail-closed 报红），去重
+跳过轮照落 event=False（#392 M-2 口径保留）；已知自记调用方（patrol gate 的
+PRECHECK 动作行）传 log=False 防双记；落痕失败仍吞 WARN 不阻断贴评（#215 口径）。
+main() 原尾巴移除（职责内移，防双记）。
+#1058 M-2（第七十窗 2026-10-03）：credential fill 三试退避——gitea() 的凭据
+填充原为单试 timeout=5，凭据管理器瞬时挂起即 TimeoutExpired 整份预检报废转人工
+（窗内实录：18:57 patrol [CRED-STALL] 与 21:01 PRECHECK #1054 异常
+TimeoutExpired(['git','credential','fill'], 5) 同窗两发，#1054 预检被迫调度席
+手工补跑）。修法对齐 patrol._credential_token 同款（#474 M-4/#833 M-1）：5s+
+10s+20s 三试、试间 sleep 2s（凭据管理器恢复常在秒级~十秒级），三试全败抛最后
+一次异常——gitea() 调用面语义零变化（异常类型族不变），run_fn/sleep_fn 可注入
+供自检（零真睡零触网）。
+#1058 M-3（同窗）：self_test 在线泄漏封口——夹具工单号 999 与生产 #999 撞号：
+⑥ t3_report/comments 双 None 分支 `_fetch_comments(999)` 在线拉生产评论，
+2026-09-30 生产 #999 携 T3 报告 diff-sha256 起沙箱净分支被真证据包判「SHA 不符」
+红（净分支无红项/⑤ 锚点复算×3/607 M-2 锚/338 豁免① 六断言连坐 FAIL，实测本窗
+HEAD 基线同红非本批引入）；该门非 B1 三件套、连续五窗元复盘未跑故未察觉。修法
+=#338 单点桩同款：self_test 入口 `_fetch_comments`→[]、`_fetch_receipt_body`
+→""（显式注入用例不走桩；#489 内层先存后还组合无冲突），exit 恢复。自检语义
+回到夹具设计原意（撞号前 `_fetch_comments(999)` 404→[] 等价）。
 
 七行结论表：
   ① diff/提交数 —— fetch 后 origin/main...origin/<branch> --stat + 提交数（>3 警示）
+     M-2（#621 元复盘第四十一窗 2026-09-12）：并列 merge-base 净增量——三点口径
+     把父链携带提交全量计入（#579 22/#580 29 提交型），调度席本窗两贴口径注记；
+     ⚠ 触发口径不变（gross>3），净增量仅作辅注（取不到时静默省略）
   ② ruff 逐文件 —— 分支改动 .py 逐文件 ruff check（绿/红+文件清单；全树由④门1 覆盖）
   ③ 密扫 —— diff 新增行 password/token/Authorization 模式，命中后取值段二次判定
      （#186：占位词/尖括号/非随机形态放行，只对形似真凭据报红——#184 连两轮被
@@ -52,7 +80,16 @@ autocrlf smudge（缺省导出被机器全局 autocrlf=true 改写 EOL 的实测
      三元组），全部命中已豁免 → ✅(waived 理由首 20 字) 不计红；豁免读侧 fail-closed
      （损坏/缺 reason/ts/issue 已关单一律视为无豁免），api accept 对全豁免单放行收口
   ④ 三门+索引 —— tools/check_gate.py（全树 ruff + 体积 + build_kb_index --check）
-     #607 M-1：归档树 init+add 后补 commit——HEAD/blob 读全通（门3 语义零变化）
+     #1453：持久 full bare mirror + shared clone；HEAD/历史 blob 与真分支一致。
+     #634 P1：唯一红门=门4c 且复跑分类红因全为可选校验器缺装（#584 缺
+     ifcopenshell/#585 缺 OCP，真树 286 OK 同数实证）→ ⚠ INCOMPLETE 不计红——
+     抽取态环境受限非分支缺陷，权威=工人/T3 真树重跑；仅此一种红因降级，其余
+     红因照红（fail-closed 不放宽）；缺装证据进 details
+     #652 P1（#644 定罪收口）：降级判据三重收紧——①终局 MNFE 非点分（点分=包
+     在场内部导入坏/拼错，真缺陷照红）；②顶层名∈分支声明面∩TRUSTED_VALIDATOR_
+     DISTS 可信合同（政策源不在被审分支手里，自添名洗不了绿）；③真分类通道
+     find_spec 证实顶层真缺装（在场=桩/命名空间假象照红，探测失败照红）。
+     provider 对齐：pyproject validators 改锁文件权威名 cadquery-ocp。
   ⑤ 数值复算（#195 A2）—— 从交付回执正文提取 experiments/ 自检锚点
      （同行出现 <experiments/x>.py 与 --self-test/--selftest 才算），逐个重跑
      （venv python、120s/锚点、上限 5 个，幂等只读自检约定）；✅ 复算通过 /
@@ -64,8 +101,13 @@ autocrlf smudge（缺省导出被机器全局 autocrlf=true 改写 EOL 的实测
      #489：报告族=正文+勘误全扫——取「最后一条报告头评论」曾把后置勘误评论
      误读成报告本体（#480 先例：11:30 正文带 sha、11:31 勘误同头无 sha）落
      「E2 前格式」⚠；改扫描全部报告族评论，族内任一含 diff-sha256 即可绑定
-  ⑦ 审查链级（#195 E1）—— 内容门控三级（全链/中链/免）：内容信号自动升级
-     不问标签（红队 A4）；gate 依此渲染「建议 T3 预审」等分流建议
+     M-1（#621 元复盘第四十一窗 2026-09-12）：gate 口径下 SHA 不符但最近回执族
+     评论（## …交付/REWORK 回执）晚于 T3 报告族 → ⚠「REWORK 重交付待复审重绑」
+     不计红——重交付必然改分支头，T3 复审重绑前的 ❌ 是结构性误报（#581 05:46/
+     #582 10:06+11:28 三实证全被调度席照单受理，红项零拦真）。accept 收口口径
+     （enforce_t3=True）不降门，t3_bound 仍 mismatch，F2 继续拒收——TOCTOU 零放宽
+  ⑦ 审查链级（#195 E1）—— 内容门控三级（全链/中链/免）：明确 T3 或
+     验收·隔离·派发·凭据关键入口才升全链；src/工具路径、自检锚与行数只作提示
   ⑧ 渲染物取证（#351 M-C）—— 可渲染交付（glTF/IFC/RVM/3D/HUD 字样）而回执+T3
      报告全无渲染取证字样（截图/png/视觉复核…）→ 红项标记：机器判据全绿
      ≠用户可接受（视觉验收缺门三连击 2026-09-02：#320 乱放/#326 绿脉冲/#345 IFC）
@@ -81,26 +123,53 @@ autocrlf smudge（缺省导出被机器全局 autocrlf=true 改写 EOL 的实测
      自曝与 ③ 同源）
      #364 M-3：调度席整项豁免（fp-waivers.json 该单 "⑧": {"lines": ["*"]}）→
      ⚪ 裁定留痕不计红
-  ⑨ 知识锚点对照（#404，先提示式）—— diff 新增行检出字段/格式访问信号（代码文件
+  ⑨ 知识锚点对照（#404；#620 起强制）—— diff 新增行检出字段/格式访问信号（代码文件
      才参与，只认字样不猜语义宁漏不误）而回执+T3 报告全无知识锚点声明
-     （knowledge/ file:line、GLOSSARY §条目或「查无覆盖」声明）→ ⚠ 提示不计红
+     （knowledge/ file:line、GLOSSARY §条目或「查无覆盖」声明）→ ❌ 拒绝收口
      （协调人令「后续程序都要跟知识库核对」：无锚点的访问方式=登记新黑盒，先学后试
-     铁律扩展到全部程序单；转强制=KB_ANCHOR_ENFORCE 置 True，提示期收集误报经验）
+     铁律扩展到全部程序单。#404→#620 提示期结束转强制：9 天抽样信号命中 4 单 7 次
+     （#580 2 行+#576/#577/#578 共 6 次）全部声明在卷放行，零 ⚠ 无声明样本；
+     漏带声明的补一节或「查无覆盖」一行即过，误伤成本 ≤ 一轮返工）
   ⑩ 合流探针（#459）—— 分支 vs **当前** origin/main 本地试合并
      （merge-tree --write-tree，fetch 后新 refs；Gitea mergeable 405 假阴不采用）：
      可行=✅；冲突=❌ REBASE-DUE 红（N 文件）——返工/交付前先 rebase，禁拖到终裁口
+  ⑪ 锚可解析性（#877）—— 回执+T3 报告+diff 新增行抽 file:line 锚在分支树核验：
+     L1 路径+行界纯机械；L2 裸名锚标识符佐证给实测行号；仓外锚不判，宁漏勿误
+     （本夜五例 #836/#837/#849/#851/#870 全为落空锚：判席/复核每单手工复算一段算力，
+     #870 rebase 带入 #856 后 patrol.py 下移 18-19 行三锚全偏）
+  #917（坐标系钉在受审分支）：**本分支引入的引用**（锚出现在 diff 新增行上）改按
+  「受审分支树优先」——origin/<branch> blob 行号在界且符号佐证在位 ⇒ ✅（分支坐标）；
+  分支树也落空 ⇒ 回落现行为（红照红），L2 佐证白名单与 main 侧已有行的判定零改动
+  （#904 判席③：在 main 树跑卡交付文本，分支新增代码行号必落空假红）
+  #982（#979 T3 建议一，判席以直接 grep 为准绳实测）：L2 佐证定位两级分列——
+  **def/class 形态命中=量尺面**（「实测行号」以它为准，与判席 grep 'def <name>'
+  同款），全文子串命中=线索面（注释/changelog 文本命中分列附注「不计锚位」——
+  实录：红项称「detect_review_due 实测在 :69、:688、:1196」全是 changelog 文本，
+  真 def :3342 被淹没，「随锚重算」缺可信量尺，#979 REWORK R2 多一轮人工对账）。
+  绿/红**判定集合零变化**（def∪text=原全文命中集，#877 五例真阳性与 #917 救援面
+  保持）——:5623/:5676 接线锚（行内含标识的调用行，非 def 行）仍 ✅，文案附
+  「def 实测 :d」披露锚指向非 def 行，判读留调度席。
 
 用法：
   python precheck.py <issue号>        # 对该单跑预检并贴评论（分支取 runs.json）
   python precheck.py --self-test      # 离线自检（临时 git 仓库+拼接式假密，不触网不发评论）
+  python precheck.py --check-anchors [--rev REV] [--repo PATH] [--branch BRANCH]
+                                     <文件|rev:路径|->
+                                      # ⑪ 离线复算（不触网不评论）：rebase 收尾/交付前
+                                      # 自查交付物内 file:line 锚随锚（#877 候选②固定项）；
+                                      # --rev 给定则输入与树同取该 rev（交付态复跑口径）；
+                                      # #917 --branch 给受审分支树：核验树内落空的锚再由
+                                      # 分支树以「在界+符号佐证」救援（✅ 分支坐标）
 
 git 锚点默认 MAIN_REPO（与 housekeep 同源）：只 fetch/读引用/archive，不动其工作树；
-分支树经 `git archive` 导出到临时目录检查，终了即删，全程不 checkout 任何工作树。
+分支树经 `git archive` 导出供非门禁检查；④ 使用独立 shared clone 检出固定提交。
+两种临时树终了即删，不 checkout 锚点工作树。
 stdlib-only。
 """
 import base64
 import io
 import json
+import os
 import re
 import shutil
 import stat
@@ -109,7 +178,10 @@ import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 import urllib.request
+from urllib.parse import urlsplit, urlunsplit
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -128,6 +200,7 @@ API = "http://192.168.3.2:8418/api/v1"
 REPO = "tianshuai/s3d-e3d-modelbridge"
 MAIN_REPO = Path(r"C:\Github\s3d-e3d-modelbridge")
 RUNS = Path(r"C:\Github\mb-workers\_dispatch\runs.json")
+PRECHECK_MIRROR = RUNS.parent / "precheck-mirror.git"
 # #338：密扫误报豁免表——调度席手写唯一写入口（防滥用保证①：本脚本与 api.py 均不提供
 # 任何写入命令），按 issue+检查项+行号三元组豁免；读侧 fail-closed（见 load_waivers）
 FP_WAIVERS = Path(r"C:\Github\mb-workers\_dispatch\fp-waivers.json")
@@ -155,11 +228,62 @@ RENDER_ARTIFACT_PATH_RE = re.compile(
 # 「仅当 diff 动 .py 含 tkinter/pywebview/前端路径或产物路径时触发」的代码面半边；
 # 路径面以 M-3 的 RENDER_ARTIFACT_PATH_RE 为唯一实现，不另设重复面）。
 RENDER_SURFACE_CODE_RE = re.compile(r"(?i)\b(?:tkinter|pywebview)\b")
+# #805 件3：⑧ 白名单降门——机械迁入/编排卡消费既有已审渲染物（#782 M-3；三实录
+# #657/#694/#693 全部 --adjudicate 8 放行、真阳性 0 例）。判据沿 ⑧「只认字样不猜
+# 语义」哲学，认「证据字样在回执/T3 报告」（vis_doc）：
+#   A 机械迁入：blob 同一性/等价对账或逐字节副本字样在卷（#694 实录「已受审资产
+#     逐字节副本（blob 同一性 40 交集对账在卷）」）——裸「对账」不入（t999 红锚
+#     回执含「解析对账」，防自洗）；
+#   B 编排卡消费既有已审渲染物：先卷/已在卷引用在回执（#693 实录「四格式渲染取证
+#     均在先卷」「已受审渲染物」/ #657 实录「渲染取证实已在卷」）。
+# 命中任一 → ❌ 红降 ⚠ 留调度判读不计红（误写白字样由 T3 数字-SSoT 对账与调度席
+# 终裁两道后续闸兜底；红行降门前先过——白名单只在「信号×产物同现」红路径内消费）。
+RENDER_MIGRATION_EVIDENCE_RE = re.compile(
+    r"blob[^。;\n]{0,16}(?:同一性|等价|对账)|逐字节副本", re.IGNORECASE)
+RENDER_PRIOR_SEAT_RE = re.compile(
+    r"已[受]?审渲染|渲染[^。;\n]{0,12}(?:先卷|已在卷)|先卷[^。;\n]{0,24}渲染")
+
+# #877（2026-09-22 落空锚五例复盘 #836/#837/#849/#851/#870）：⑪ 锚可解析性——
+# 交付文本（回执+T3 报告+diff 新增行）抽 file:line 锚，逐条在分支树核验。
+# 分层语义（宁漏勿误：红仅在有「正向位移证据」时给出，绝不因证据缺失或旁白用词红）：
+#   L1 纯机械（工单卡口径）：路径按写法在树 → 行号在界即过；超界=❌；不校验内容。
+#   L2 裸文件名（树内同名唯一）：取锚邻近的**下划线式标识符**（含 "_" 的 ≥6 字符
+#      token）在目标文件机械定位——标识命中锚行界内=✅ 佐证在位；
+#      界内零命中而他处有=❌ 未随 rebase（附实测行号）；
+#      无下划线式标识可佐证/多同名歧义=⚠ 待判不计红。散文词/目录名（rebase、
+#      experiments、quickref 类）永不参与佐证——REWORK F-2 受控实验：窗内旁白词
+#      曾翻转 ✅/❌（红项不是「锚与树」的性质而是「旁白词汇」的性质），故佐证
+#      限下划线式（disk_low_line/SEG_ARTIFACT_KEYS/target_func 级；与目标文件
+#      「符号表交集」法不做——json/md 目标无 def 语义，下划线结构判据已够分）。
+#   markdown 围栏（行首 ``` / ~~~）内不扫——围栏=引用/命令/工具输出，非作者声明
+#      （REWORK F-1：回执引用 ⑪ 自身输出必带落空锚字样，围栏免疫切断自指环）。
+#   仓外文件（树内无同名）不判——反编译源/corpus/MBStage 引用是 knowledge 卷合法形态
+#   （#837 GLOSSARY §A.58/59 全数此类，机械跳过即零误报）。
+# 路径字符类含 CJK：knowledge/ 中文文件名全路径锚是常态（#837 PLAN 引
+# knowledge/ssot/S3D_术语速查.snapshot_20260826.md 2602 行文件之 :1828 实录），
+# 纯 ASCII 类会把路径截断成假裸名——剥前导 CJK（「详见xxx.md」胶着形态）后整路径
+# 参与 L1。
+# SHA/issue 号/纯路径（无 :行号）不在抽取面（工单卡口径：SHA 类不在此检查范围）。
+# 本文件自身注释/文档串中的锚样字样一律用全角冒号（patrol.py：5415）——半角会被
+# 本单 diff 新增行自抽取（REWORK F-1 阻断实录：范例 3 ❌ 自拒 accept）。
+# #917（2026-09-28 #910 收口 / #904 判席③成族）：⑪ 的**坐标系**——受审分支的卡树
+# 是分支新增代码的唯一权威坐标。承接 #877 的分层语义而不改判据（L1/L2 白名单与
+# 阈值零改动），只给「本分支引入的引用」（锚出现在 diff 新增行上）加一档**优先树**：
+#   branch_tree（origin/<branch> blob）内行号在界且符号佐证在位 ⇒ ✅（分支坐标）；
+#   分支树也落空 ⇒ 回落参考树（run 路径=归档分支树，CLI=--rev/HEAD）按现行判红。
+# 纯增量：只把「参考树落空」转 ✅，绝不产生红、绝不放宽 L2；锚在参考树内「行号在界
+# 而符号不在位」=main 侧已有行的锚，不入救援面（现网真阳性面保持，#877 五例仍全红）。
+ANCHOR_REF_RE = re.compile(
+    r"([A-Za-z0-9_./\-\u4e00-\u9fff]+\.(?:py|cs|md|json|jsonl)):(\d+)(?:-(\d+))?")
+# 佐证标识符抓取面：≥6 字符 ASCII 词；消费侧仅收含 "_" 者（见上分层语义）。
+ANCHOR_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{5,}")
 
 # #404（协调人 2026-09-03 令「后续程序都要跟知识库核对，审查必须带上知识库核对」）：
-# ⑨ 知识锚点对照——先提示式（KB_ANCHOR_ENFORCE=False 不计红，收集误报经验后由后续
-# 工单调强制）。信号/声明同 ⑧ 哲学：只认字样不猜语义，宁漏不误。
-KB_ANCHOR_ENFORCE = False
+# ⑨ 知识锚点对照——#404→#620 先提示式结束（2026-09-03→09-12 提示期 9 天抽样：
+# 信号命中 4 单 7 次=#580 2 行+#576/#577/#578 共 6 次，全部声明在卷放行，
+# 零 ⚠ 无声明样本；#620 即 #404 遗留的转强制评估单，前置单不再另立）。
+# 信号/声明同 ⑧ 哲学：只认字样不猜语义，宁漏不误。
+KB_ANCHOR_ENFORCE = True
 # 字段/格式访问信号（对 diff 新增行）：二进制结构解析/十六进制魔数/产品与交换格式
 # 扩展名/E3D COM 接口面/产品库 SQL——命中任一即视为「字段/格式访问」候选行
 FIELD_ACCESS_RE = re.compile(
@@ -208,14 +332,167 @@ MAX_SELFTEST_ANCHORS = 5      # 锚点上限——防超长回执把预检拖成
 # #607 M-2：⑤ 锚唯一降级红因——#555 严格门把真实仓 git 提交绑定纳入判定，归档
 # 导出目录复现不了时 fail-closed BLOCKED（rc=2），provenance 纪律正确、不属内容红
 CODE_COMMIT_UNAVAILABLE = "CODE-COMMIT-UNAVAILABLE"
-REVIEW_REPORT_HEAD = T3_REPORT_HEAD  # 兼容既有导入；识别由 review_report 单源实现
+# #634 P1：④ 门4c 唯一降级红因——抽取态 check_gate 以巡检解释器运行，而分支测试可
+# 合法依赖 pyproject [project.optional-dependencies].validators 声明的可选外部校验器
+# （#584 实证缺 ifcopenshell 7 错/#585 缺 OCP 8 错，worker/T3 真树同数全绿 286 OK——
+# 环境受限非分支红因）。判据：唯一红门=门4c 且复跑 4c 的全部 ERROR/FAIL 块终局异常行
+# 均为 ModuleNotFoundError 且顶层包 ∈ 分支 pyproject validators 声明面；任一红因超出
+# 声明面（stdlib 名拼错等真实缺陷/FAIL 断言/无法解析）→ 照红 fail-closed 不放宽
+# （#607 M-2 ⑤ 同构：仅此一种红因降级）；仅降预检 ④ 展示通道，真实工作树 check_gate
+# 与 api accept（red=False 同过）语义零变化。
+# #652 P1（#644 定罪三连收口）：上述判据两洞一漂移——①`_gate4c_missing_optional`
+# 截点分 MNFE（'ifcopenshell.typo_submodule'）到顶层包，包在场但内部导入坏/拼错被洗
+# 成「整包缺装」（隔离实测分类 ['ifcopenshell']、端到端 ok=True）；②声明面完全取自
+# 被审分支自带 pyproject——分支自添任意名即可把匹配 MNFE 洗绿（政策源在被审对象
+# 手里）；③pyproject 声明 OCP 与锁文件 cadquery-ocp provider 不一致。收口：
+# (a) 终局 MNFE 必须**非点分**（点分=包已装、内部导入坏/拼错 → 真缺陷照红）；
+# (b) 顶层名 ∈ 分支声明面 ∩ TRUSTED_VALIDATOR_DISTS（可信合同在本文件冻结，政策源
+#     移出被审分支；合同外名字——自添/别名/拼错——永不进降级集合）；
+# (c) 真分类通道另以 find_spec(顶层) 探测证实**真缺装**（在场=桩/命名空间假象 →
+#     照红；探测超时/启动异常 → fail-closed 照红）。
+# 缺包仍按 #634 合同允许核心检查继续，但 ⚠ 消息显式 INCOMPLETE（≠格式门全量 PASS；
+# validator 验收权威=工人/T3 真实工作树零关键 skip 全绿回执）。
+GATE4C_LABEL = "门4c/tests 框架"
+GATE4C_SUMMARY_FAIL = "[FAIL] 门4/功能"
+GATE_FAIL_RE = re.compile(r"^\[FAIL\] 门[1-4][a-g]?/")
+_MNFE_RE = re.compile(r"ModuleNotFoundError: No module named '([A-Za-z0-9_][A-Za-z0-9_.]*)'")
+# 块内异常形态行（终局异常=最后一个匹配；unittest 错误块尾部分隔线是短横线且汇总
+# 段 Ran/FAILED 会并入末块——按异常行提取而非取块尾行，#634 self-test 实证）
+_EXC_LINE_RE = re.compile(r"^[A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt)\b.*$", re.M)
+# T652 可信依赖合同（权威=requirements/requirements-validators.txt 锁定档；#644
+# 修复项②「政策源移出被审分支可编辑声明」）。发行名小写→提供 import 模块集合
+# （PyPI 名≠模块名：cadquery-ocp 提供 OCP 模块，src/mbcore/validators.py 同口径）。
+# 扩表=治理变更：锁定档+pyproject validators+本表三处一次同步，缺一即漂移。
+TRUSTED_VALIDATOR_DISTS: dict[str, set[str]] = {
+    "ifcopenshell": {"ifcopenshell"},
+    "cadquery-ocp": {"ocp"},
+}
+# T652 find_spec 探测器（真缺装证实）：stdout=真缺装模块逗号串；退出非 0/超时/
+# 启动异常由调用方按 fail-closed 照红处理，探测码自身零依赖零副作用。
+_FIND_SPEC_PROBE_CODE = (
+    "import importlib.util as _u, sys\n"
+    "print(','.join(m for m in sys.argv[1:] if _u.find_spec(m) is None))\n"
+)
+
+
+def _declared_validator_mods(extract: Path) -> set[str]:
+    """分支 pyproject validators 声明面 ∩ 可信合同 → 可降级 import 模块集合（T652）。
+    发行名小写后查 TRUSTED_VALIDATOR_DISTS 取模块映射：合同内发行名贡献其模块；
+    合同外名字（自添/'OCP' 别名/拼错）贡献空——永不降级（fail-closed）。解析失败
+    （缺文件/缺节/坏 TOML）=空集 → 降级永不触发（fail-closed 照红）。"""
+    try:
+        data = tomllib.loads((extract / "pyproject.toml").read_text(encoding="utf-8"))
+        items = data["project"]["optional-dependencies"]["validators"]
+    except Exception:  # noqa: BLE001 — 任何解析异常都按未声明处理（宁红勿绿）
+        return set()
+    out: set[str] = set()
+    for it in items or []:
+        dist = re.split(r"[<>=!\[]", str(it), maxsplit=1)[0].strip().lower()
+        out |= TRUSTED_VALIDATOR_DISTS.get(dist, set())
+    return out
+
+
+def _gate4c_missing_optional(output: str, declared: set[str],
+                             *, absent_probe=None) -> list[str]:
+    """门4c 全部红因（ERROR/FAIL 块）的终局异常行均为「可信合同∩声明面内可选校验器
+    真缺装」→ 返回缺装顶层模块清单（排序）；任一不满足 → []（照红）。判据宁红勿绿
+    （T652 收口）：零红因可读/FAIL 断言块/**点分 MNFE（包在场内部坏，#644 定罪
+    N1）**/合同外模块/解析异常一律不降级；absent_probe 注入时（真分类通道）每名还须
+    find_spec 证实真缺装——probe(top)=False（在场/探测失败）→ 全体照红。终局异常行=
+    块内最后一个异常形态行（链式异常取最末=真终局）。"""
+    blocks = re.split(r"={20,}", output)
+    bad = [b for b in blocks if re.match(r"\s*(?:ERROR|FAIL): ", b)]
+    if not bad:
+        return []
+    mods: set[str] = set()
+    for b in bad:
+        exc = _EXC_LINE_RE.findall(b)
+        if not exc:
+            return []
+        m = _MNFE_RE.fullmatch(exc[-1].strip())
+        if not m:
+            return []
+        name = m.group(1)
+        if "." in name:  # T652：点分=包已装但子模块缺/拼错 → 真缺陷照红（宁红勿绿）
+            return []
+        top = name.lower()
+        if top not in declared:
+            return []
+        mods.add(top)
+    if absent_probe is not None:
+        if any(not absent_probe(top) for top in mods):
+            return []  # T652：任一名 find_spec 在场（桩/命名空间/探测失败）→ 照红
+    return sorted(mods)
+
+
+def _find_spec_absent_probe(extract: Path, env: dict) -> "callable":
+    """T652 真缺装探测器工厂：返回 probe(top)->bool——同 env 子进程 find_spec 判
+    顶层模块真缺装。退出非 0/超时/启动异常一律 False（fail-closed 照红）。
+    独立成厂便于自检锚直接测机制（保证缺装名→True / 在场名如 unittest→False）。"""
+    def probe(top: str) -> bool:
+        try:
+            rp = subprocess.run([sys.executable, "-c", _FIND_SPEC_PROBE_CODE, top],
+                                cwd=extract, env=env, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=60)
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+        return rp.returncode == 0 and rp.stdout.strip() == top
+    return probe
+
+
+def _rerun_gate4c_classify(extract: Path, *, absent_probe=None) -> tuple[list[str], str]:
+    """按 check_gate 门4c 同口径复跑 unittest（cwd=extract、PYTHONPATH=src、1200s 上限；
+    #1147 实录：全套件 1,069→1,088 例后沙箱内实测 >600s 确定性超时（主树 955s）——
+    阈值随套件规模换代，纯基建常量非判据面；#1205 二次换代 1200→1800：沙箱可选内核
+    （ifcopenshell/OCP/numpy）装齐后 1,172 例实测 >1200s 确定性超时，主树实跑 PASS）
+    全量捕获输出并分类。启动失败/超时 → ([], "")（照红）。absent_probe 缺省=真探测
+    通道：同 env 子进程 find_spec 证实顶层真缺装（T652 判据 c；探测失败照红）——
+    self-test 注入桩保持机器无关。输出尾供 ④ details 留证。"""
+    env = {**_gate_env(), "PYTHONIOENCODING": "utf-8",
+           "PYTHONPATH": str(extract / "src") + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    try:
+        r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+                           cwd=extract, env=env, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=1800)
+    except (subprocess.TimeoutExpired, OSError):
+        return [], ""
+    output = (r.stdout or "") + "\n" + (r.stderr or "")
+    probe = _find_spec_absent_probe(extract, env) if absent_probe is None else absent_probe
+    return (_gate4c_missing_optional(output, _declared_validator_mods(extract),
+                                     absent_probe=probe),
+            "\n".join(output.splitlines()[-25:]).strip())
 # #195 E2：证据包机器绑定行——T3 证据包必须携带 diff-sha256，裁决时复算不符自动退回
+REVIEW_REPORT_HEAD = T3_REPORT_HEAD  # 兼容既有导入；识别由 review_report 单源实现
 DIFF_SHA_RE = re.compile(r"diff-sha256:\s*([0-9a-f]{16,64})")
-FULL_DIFF_LINES = 300   # E1 全链信号：diff>300 行
-FREE_DIFF_LINES = 50    # E1 免裁决直过条件：diff<50 行
+FULL_DIFF_LINES = 300   # E1 复杂度提示：diff>300 行（不单独升级）
 DOC_EXTS = (".md", ".rst", ".txt")  # 纯文档判定（免裁决候选）
-GUARD_PREFIXES = ("tools/", ".agents/", ".claude/")     # 守卫/precheck 路径（E1 全链信号；.claude=claude 后端技能根）
 CHAIN_FULL, CHAIN_MID, CHAIN_FREE = "全链", "中链", "免"
+# 只按实际风险入口升级，不再把整个 tools/ 或 .agents/ 当高风险通配符。
+# 这些文件直接决定验收/合并、进程与工作树隔离、派发/租约或凭据边界。
+INDEPENDENT_REVIEW_FILES = frozenset({
+    ".gitea/workflows/ci.yml",
+    ".agents/skills/mb-dispatch/scripts/api.py",
+    ".agents/skills/mb-dispatch/scripts/appserver.py",
+    ".agents/skills/mb-dispatch/scripts/corpus_auto_merge.py",
+    ".agents/skills/mb-dispatch/scripts/gc.py",
+    ".agents/skills/mb-dispatch/scripts/huddata.py",
+    ".agents/skills/mb-dispatch/scripts/patrol.py",
+    ".agents/skills/mb-dispatch/scripts/precheck.py",
+    ".agents/skills/mb-dispatch/scripts/quota_usage.py",
+    ".agents/skills/mb-dispatch/scripts/rebuild_runs.py",
+    ".agents/skills/mb-dispatch/scripts/spawn.py",
+    "tools/check_gate.py",
+    "tools/claim_ledger_gate.py",
+    # #715 F5（T3 2026-09-13）：验收判定执行者须入全链集合（卡面最小行为要求②）——
+    # build_kb_index.py 的门3 挂掉会静默放行知识卷漂移，与 check_gate 同级风险。
+    "tools/build_kb_index.py",
+    # #715 F6（调度席裁定入集）：ci-optional 同为验收执行通道；blackbox ledger 为
+    # #404 登记面判定者；dispatch_mode/quota_state 为派发决策输入（spawn 导入）。
+    ".gitea/workflows/ci-optional.yml",
+    "tools/check_blackbox_ledger.py",
+    ".agents/skills/mb-dispatch/scripts/dispatch_mode.py",
+    ".agents/skills/mb-dispatch/scripts/quota_state.py",
+})
 
 
 def _resolve_rng(anchor: Path, branch: str, num: int | None = None,
@@ -261,12 +538,34 @@ def _default_pr_lookup(branch: str, num: int | None = None) -> str | None:
     return None
 
 
+def _credential_token(run_fn=None, sleep_fn=None) -> str:
+    """#1058 M-2：credential fill 三试退避取密（patrol._credential_token 同款，
+    #474 M-4/#833 M-1 先例）——凭据管理器偶发挂起时单试 5s 即弃曾令整份预检
+    报废转人工（2026-10-03 21:01 #1054 TimeoutExpired 实录，同窗 18:57 patrol
+    [CRED-STALL] 一发）；瞬时慢取恢复常在秒级~十秒级，5s+10s+20s 三试+试间
+    sleep 2s 可救回。取不到 password 行（StopIteration）与超时/启动失败
+    （SubprocessError）同待，三试全败抛最后一次异常（调用面语义不变）。
+    run_fn/sleep_fn 可注入供自检（默认 subprocess.run/time.sleep）。"""
+    fn = run_fn or subprocess.run
+    doze = sleep_fn or time.sleep
+    last_exc: Exception | None = None
+    for i, timeout in enumerate((5, 10, 20)):
+        if i:
+            doze(2)
+        try:
+            out = fn(["git", "credential", "fill"],
+                     input="protocol=http\nhost=192.168.3.2:8418\nusername=tianshuai\n",
+                     capture_output=True, text=True, encoding="utf-8",
+                     timeout=timeout).stdout
+            return next(ln.split("=", 1)[1] for ln in out.splitlines()
+                        if ln.startswith("password=")).strip()
+        except (StopIteration, subprocess.SubprocessError) as exc:
+            last_exc = exc
+    raise last_exc  # type: ignore[misc]
+
+
 def gitea(method: str, path: str, payload: dict | None = None, timeout: int = 15) -> object:
-    out = subprocess.run(
-        ["git", "credential", "fill"],
-        input="protocol=http\nhost=192.168.3.2:8418\nusername=tianshuai\n",
-        capture_output=True, text=True, encoding="utf-8", timeout=5).stdout
-    pw = next(ln.split("=", 1)[1] for ln in out.splitlines() if ln.startswith("password="))
+    pw = _credential_token()
     auth = base64.b64encode(f"tianshuai:{pw}".encode()).decode()
     req = urllib.request.Request(f"{API}{path}", method=method)
     req.add_header("Authorization", f"Basic {auth}")
@@ -348,11 +647,15 @@ def _skip_pointer(matched: dict | None) -> str:
     return f"（{seg}）"
 
 
-def post_comment(num: int, body: str) -> bool:
+def post_comment(num: int, body: str, *, log: bool = True) -> bool:
     """贴预检评论；返回是否真的贴了（10 分钟幂等/6h 同结论签名去重 → 跳过返回 False）。
 
     查询失败不阻断贴评论——宁可重复不可漏贴（预检红项是调度席裁决输入）。
-    """
+    #956 M-1：history 落痕下沉本函数（log=True 缺省）——#215 W-A 只覆盖
+    `python precheck.py N` 入口，模块级直调（run_precheck+post_comment）贴评
+    成功而 history 零痕迹（2026-09-29 窗 3 例：01:47 #937 / 03:06 #940 /
+    03:10 #942）＝幽灵动作复发；落痕随贴评走后任何入口都留痕。已知自记
+    调用方（patrol gate 的 PRECHECK 动作行）传 log=False 防双记。"""
     try:
         cs = gitea("GET", f"/repos/{REPO}/issues/{num}/comments?limit=50")
         matched = _recent_precheck(list(cs or []), body=body)
@@ -360,11 +663,29 @@ def post_comment(num: int, body: str) -> bool:
             # #379 M-2：跳过同时回指既有评论（时刻+结论行）——直跑者零成本拿到结论
             print(f"[SKIP] #{num} 已贴巡检预检评论且结论未变——幂等去重跳过"
                   f"{_skip_pointer(matched)}")
+            if log:
+                _precheck_history_log(num, body, posted=False)
             return False
     except Exception:  # noqa: BLE001
         pass
     gitea("POST", f"/repos/{REPO}/issues/{num}/comments", {"body": body})
+    if log:
+        _precheck_history_log(num, body, posted=True)
     return True
+
+
+def _precheck_history_log(num: int, body: str, *, posted: bool) -> None:
+    """#956 M-1：post_comment 落痕伴路——红绿从 body 结论行推导（机械项全绿
+    缺失=fail-closed 报红，与 run_precheck 的 red 布尔在标准体上等价）；
+    落痕失败吞 WARN 不阻断贴评（#215 口径保留）。"""
+    red = "机械项全绿" not in body
+    try:
+        import patrol  # noqa: PLC0415 — 延迟导入防环（patrol 反向延迟导入本模块）
+
+        patrol._log_history("precheck", _direct_run_line(num, red, posted),
+                            event=posted)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[WARN] history 落痕失败（不阻断）: {exc!r}")
 
 
 def _git(anchor: Path, *args: str, timeout: int = 180) -> str:
@@ -378,6 +699,25 @@ def _git(anchor: Path, *args: str, timeout: int = 180) -> str:
 def _rev_exists(anchor: Path, ref: str) -> bool:
     return subprocess.run(["git", "-C", str(anchor), "rev-parse", "--verify", "-q", ref],
                           capture_output=True).returncode == 0
+
+
+def _prepare_branch(anchor: Path, num: int, branch: str, *, do_fetch: bool) -> str:
+    """#1377: fetch named refs, then bind SHA input to the issue's recorded branch tip."""
+    expected = branch if re.fullmatch(r"[0-9a-fA-F]{7,40}", branch) else None
+    if expected:
+        branch = json.loads(RUNS.read_text(encoding="utf-8"))[str(num)]["branch"]
+        if not isinstance(branch, str) or not branch:
+            raise ValueError(f"#{num}: missing branch for SHA {expected}")
+    _git(anchor, "check-ref-format", f"refs/heads/{branch}")
+    if do_fetch:
+        _git(anchor, "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main",
+             f"+refs/heads/{branch}:refs/remotes/origin/{branch}", timeout=600)
+    if expected:
+        actual = _git(anchor, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}").strip()
+        requested = _git(anchor, "rev-parse", "--verify", f"{expected}^{{commit}}").strip()
+        if actual != requested:
+            raise ValueError(f"#{num}: origin/{branch} SHA mismatch: expected {expected}, got {actual}")
+    return branch
 
 
 def _value_fake(m: re.Match) -> bool:
@@ -452,6 +792,369 @@ def gui_code_lines(patch: str) -> list[str]:
     return hits
 
 
+def added_text_lines(patch: str) -> list[tuple[str, str]]:
+    """⑪ 锚可解析性（#877）输入面：patch 新增行原文（全部扩展名——交付报告/回执
+    文档是 file:line 锚的主载体；hunk 行号跟踪同 added_code_lines）。
+    返回 ("文件:L行号", 行原文) 供溯源。"""
+    hits: list[tuple[str, str]] = []
+    file, lineno = None, 0
+    for ln in patch.splitlines():
+        if ln.startswith("+++ b/"):
+            file, lineno = ln[6:], 0
+        elif ln.startswith("@@"):
+            m = re.search(r"\+(\d+)", ln)
+            lineno = int(m.group(1)) - 1 if m else lineno
+        elif ln.startswith("+") and not ln.startswith("+++"):
+            lineno += 1
+            if file:
+                hits.append((f"{file}:L{lineno}", ln[1:]))
+    return hits
+
+
+def _anchor_norm_path(raw: str) -> str:
+    """剥前导非 ASCII（「详见knowledge/…」胶着形态）——仓内根路径首段均 ASCII，
+    中文只出现在路径中后段（#837 PLAN 引 knowledge/ssot/S3D_术语速查.*.md 实录）。"""
+    return re.sub(r"^[^\x00-\x7f]+", "", raw)
+
+
+def _anchor_tokens_near(line: str, a: int, b: int, path: str) -> list[str]:
+    """锚邻近下划线式标识符（前 48/后 24 字符窗，按与锚起点距离升序去重，上限 4），
+    仅收含 "_" 的 token——散文词/目录名（rebase/experiments/quickref 类）永不参与
+    佐证（REWORK F-2 受控实验：窗内旁白词曾翻转 ✅/❌ 判定）。
+    中文技术散文里被引符号紧贴锚写（#870 三锚实录：「disk_low_line()（patrol.py：5415）」
+    「gate 接线处（patrol.py：4766-4771）改用 disk_low_announce_line()」，冒号用全角
+    防本文件 diff 新增行被 ⑪ 自抽取——REWORK F-1 教训）。
+    剔除与锚路径同词干的 token（patrol.py 锚不拿 patrol 当佐证）。"""
+    lo, hi = max(0, a - 48), min(len(line), b + 24)
+    out: list[str] = []
+    for m in ANCHOR_TOKEN_RE.finditer(line):
+        if m.start() < lo or m.start() > hi:
+            continue
+        tok = m.group(0)
+        if "_" not in tok:  # REWORK F-2：下划线式标识符白名单（宁漏勿误）
+            continue
+        if tok.lower() in path.lower() or tok in out:
+            continue
+        out.append(tok)
+        if len(out) >= 4:
+            break
+    return out
+
+
+def _anchor_keys(text: str) -> set[tuple[str, int, int]]:
+    """⑪ #917：文本内锚键集（path,l1,l2）——标定「本分支引入的引用」（出现在 diff
+    新增行上的锚）。围栏内不扫（与主扫描面同口径），逆区间按单行归正。"""
+    keys: set[tuple[str, int, int]] = set()
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        for m in ANCHOR_REF_RE.finditer(line):
+            l1 = int(m.group(2))
+            keys.add((_anchor_norm_path(m.group(1)), l1,
+                      max(l1, int(m.group(3) or l1))))
+    return keys
+
+
+# #982（#979 T3 建议一）：符号佐证定位两级分列——def/class 形态命中（量尺面）与
+# 全文子串命中（线索面）。锚的「实测行号」以 def/class 形态为准（判席 grep 同款），
+# 文本命中分列「不计锚位」；绿/红判定集合保持原全文命中集（见 _symbol_hits 注）。
+def _symbol_hits(rlines: list[str], tok: str, real: str) -> tuple[list[int], list[int]]:
+    """token 在目标文件的两级命中：(def/class 形态行, 其余文本子串行)——两集合互斥
+    分列不重叠。非 .py 目标无 def 语义 → (全部文本命中, [])；.py 目标按
+    `^\\s*(async\\s+)?def\\s+<name>\\s*\\(` / `^\\s*class\\s+<name>\\b` 形态行取量尺面，
+    其余含 token 子串的行（注释/changelog/调用行）归线索面。判定集合由调用侧取
+    def∪text（=原全文命中集，#877/#917 行为零变化）；两面的**分工在证据展示**：
+    红项「实测在 :N」只报量尺面（判席 grep 可直接对账），线索面降为附注。"""
+    text = [i + 1 for i, rl in enumerate(rlines) if tok in rl]
+    if not real.endswith(".py"):
+        return text, []
+    pat = re.compile(rf"^\s*(?:async\s+)?(?:def\s+{re.escape(tok)}\s*\("
+                     rf"|class\s+{re.escape(tok)}\b)")
+    defs = [i + 1 for i, rl in enumerate(rlines) if pat.match(rl)]
+    return defs, [o for o in text if o not in set(defs)]
+
+
+def _anchor_candidates(tree, path: str, diff_files: list[str]) -> list[str]:
+    """#1439：明确仓内路径不改写；缩写优先本单 diff，再查全树，后缀可消歧。"""
+    if "/" in path and tree.read(path) is not None:
+        return [path]
+    name = PurePosixPath(path).name
+    candidates = sorted({f for f in diff_files if PurePosixPath(f).name == name})
+    if not candidates:
+        candidates = tree.basename(path)
+    suffixes = [f for f in candidates if f == path or f.endswith("/" + path)]
+    return suffixes or candidates
+
+
+def _resolve_evidence(tree, path: str, l1: int, l2: int,
+                      tokens: list[str], diff_files: list[str]) -> str | None:
+    """⑪ #917：在**指定树**（受审分支树）内尝试「行号在界 + 符号佐证在位」判定，
+    命中返回结论文案，否则 None（调用侧回落现行为——救援只加 ✅，绝不产生红）。
+    判定档与 L1/L2 同源、**不新增白名单**（#877 口径不动）：
+      全路径（按写法在树）：l1-l2 ≤ 文件行数即过（L1 纯机械，不校验内容）；
+      裸名（树内同名唯一）：tokens 中任一**下划线式**标识符在 l1-l2 内命中 ⇒ 佐证在位。
+    树读故障/多同名/无标识可佐证一律 None（fail-safe，不误判）。"""
+    cands = _anchor_candidates(tree, path, diff_files)
+    if len(cands) != 1:
+        return None
+    lines = tree.read(path) if cands[0] == path else None
+    if lines is not None:
+        if l2 <= len(lines):
+            return f"路径+行号在界（共 {len(lines)} 行）"
+        return None
+    real = cands[0]
+    rlines = tree.read(real)
+    if rlines is None or l2 > len(rlines):
+        return None
+    for tok in tokens:
+        in_range = [i + 1 for i, rl in enumerate(rlines) if tok in rl
+                    and l1 <= i + 1 <= l2]
+        if in_range:
+            return (f"裸名佐证在位（{real}"
+                    + "、".join(f":{o}" for o in in_range[:3])
+                    + f" 含标识 {tok}）")
+    return None
+
+
+class _AnchorTreeDir:
+    """⑪ 分支导出树读侧（run_precheck 用 extract 目录）。basename 索引惰性建一次；
+    read 失败/不在树一律 None——调用侧降 ⚠ 待判或跳过，绝不因读故障误红。"""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._by_base: dict[str, list[str]] | None = None
+
+    def _index(self) -> dict[str, list[str]]:
+        if self._by_base is None:
+            idx: dict[str, list[str]] = {}
+            if self.root.is_dir():
+                for p in sorted(self.root.rglob("*")):
+                    if p.is_file() and not p.is_symlink():
+                        idx.setdefault(p.name, []).append(
+                            p.relative_to(self.root).as_posix())
+            self._by_base = idx
+        return self._by_base
+
+    def read(self, rel: str) -> list[str] | None:
+        p = self.root / rel
+        if not p.is_file():
+            return None
+        try:
+            return p.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return None
+
+    def basename(self, rel: str) -> list[str]:
+        return self._index().get(PurePosixPath(rel).name, [])
+
+
+class _AnchorTreeGit:
+    """⑪ 任意 rev 树读侧（--check-anchors 离线 CLI 用）：git ls-tree 全名索引+
+    git show rev:path 按需读（逐路径缓存）。repo/rev 不可读 → 空索引=全部锚
+    落 ⚠/不判，fail-safe 不误红。"""
+
+    def __init__(self, repo: Path, rev: str) -> None:
+        self.repo, self.rev = repo, rev
+        self._files: list[str] | None = None
+        self._cache: dict[str, list[str] | None] = {}
+
+    def _names(self) -> list[str]:
+        if self._files is None:
+            r = subprocess.run(
+                ["git", "-C", str(self.repo), "ls-tree", "-r", "--name-only", self.rev],
+                capture_output=True, timeout=120)
+            self._files = (r.stdout.decode("utf-8", errors="replace").splitlines()
+                           if r.returncode == 0 else [])
+        return self._files
+
+    def read(self, rel: str) -> list[str] | None:
+        if rel not in self._cache:
+            r = subprocess.run(
+                ["git", "-C", str(self.repo), "show", f"{self.rev}:{rel}"],
+                capture_output=True, timeout=120)
+            self._cache[rel] = (r.stdout.decode("utf-8", errors="replace").splitlines()
+                                if r.returncode == 0 else None)
+        return self._cache[rel]
+
+    def basename(self, rel: str) -> list[str]:
+        name = PurePosixPath(rel).name
+        return [f for f in self._names() if PurePosixPath(f).name == name]
+
+
+def check_anchor_resolvability(
+        segments: "str | list[tuple[str, str]]",
+        tree: "_AnchorTreeDir | _AnchorTreeGit",
+        *, branch_tree=None, branch_name: str = "",
+        branch_scope: str = "diff", diff_files: list[str] | None = None) -> dict:
+    """⑪ 锚可解析性核心（#877；纯函数，夹具可直接喂）。抽取 ANCHOR_REF_RE 锚
+    逐条核验，返回 {"red"/"warn"/"pass": [(path,l1,l2,来源行,msg)], "external": n}。
+
+    segments=单段文本（str，来源行=行号）或 [(段名, 文本)]（来源行=「段名行 N」）；
+    段间共享去重与佐证池（同文本引用行跨段复现只记一次——回执与 diff 新增行同文
+    不双计），markdown 围栏状态逐段重置（段边界=来源边界）。
+
+    #917 分支坐标锚（坐标系须钉在受审分支）：给定 branch_tree（受审分支树读侧）时，
+    **本分支引入的引用**——即锚出现在 diff 新增行上（branch_scope="diff"，按 diff
+    段预扫锚键标定；branch_scope="all" 供离线 CLI 的整份交付文本用）——改按
+    「受审分支树优先」解析：branch_tree 内该类锚的行号在界且符号佐证在位 ⇒ ✅ 并标注
+    「（分支坐标）」；分支树也落空 ⇒ 回落**现行为**（tree 单树判定，红照红）。救援是
+    纯增量（只把红转 ✅，绝不产生红，也不放宽 L2 白名单）：锚在参考树内「行号在界而
+    符号不在位」属 main 侧已有行的锚，不在救援面内（现网真阳性面保持）。未给
+    branch_tree / 非本分支引入的锚 ⇒ 只按参考树判定。
+
+    #1439：缩写路径先在 diff_files 中按同名/路径后缀解析，无同名再回落全树；
+    多候选一律归属歧义待判，仓根同名文件不能抢先命中。明确仓内路径不改写。
+    判定分层（ANCHOR_REF_RE 注释）：L1 路径按写法在树 → 行界纯机械；L2 裸名→
+    唯一归属→邻近+同文档同目标的**下划线式**标识符佐证（界内命中=✅ 佐证在位；
+    界内零命中而他处有=❌ 未随 rebase 附实测行号；无下划线式佐证/多同名/读失败=
+    ⚠ 不计红）；markdown 围栏内不扫（引用/命令/工具输出非作者声明，REWORK F-1
+    自指环免疫）；树内无同名=仓外锚不判（宁漏勿误——红仅在有正向位移证据时给出）。
+    #982：L2 的「实测行号」两级分列——token 在 .py 目标有 def/class 形态命中时，
+    红/绿证据以 def 位为量尺（判席 grep 同款），文本子串命中分列「不计锚位」（绿
+    判定集合与 #877/#917 零变化，分列只落在证据展示——见 _symbol_hits）。
+    去重键=(路径,行,引用行原文)：同文档不同引用行各自独立标红（#870 report:128/:178/
+    :232 三处口径）；同文档先见锚的邻近标识入池，供复合锚形态跨行佐证（#870
+    report:232「patrol.py：5415/:4766-4771」自身行无符号名，借 :128/:178 的
+    disk_low_line 判）。"""
+    # #1439：diff_files 来自本单实际 Git diff（不由报告内文字推断）。唯一归属后
+    # 仍沿用 L1/L2 阈值；裸名无符号佐证保持待判，不能靠选对文件就绕过符号位移门。
+    diff_files = diff_files or []
+    reds: list[tuple[str, int, int, str, str]] = []
+    warns: list[tuple[str, int, int, str, str]] = []
+    passes: list[tuple[str, int, int, str, str]] = []
+    seen: set[tuple[str, int, int, str]] = set()
+    pool: dict[str, list[str]] = {}
+    external = 0
+    if isinstance(segments, str):
+        segments = [("", segments)]
+    scope_keys: set[tuple[str, int, int]] | None = None
+    if branch_tree is not None and branch_scope == "diff":
+        scope_keys = set()  # 本分支引入的引用 = diff 新增行上的锚（预扫，先于去重）
+        for seg_nm, seg_tx in segments:
+            if seg_nm == "diff":
+                scope_keys |= _anchor_keys(seg_tx)
+    for seg_name, seg_text in segments:
+      in_fence = False
+      for ln_no, line in enumerate(seg_text.splitlines(), 1):
+        if line.lstrip().startswith(("```", "~~~")):  # REWORK F-1：围栏免疫
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        src = f"{seg_name}行 {ln_no}" if seg_name else str(ln_no)
+        for m in ANCHOR_REF_RE.finditer(line):
+            raw, l1 = m.group(1), int(m.group(2))
+            l2 = int(m.group(3) or m.group(2))
+            path = _anchor_norm_path(raw)
+            if l2 < l1:  # 逆区间（笔误形态）按单行处理，不放大
+                l2 = l1
+            dedup_key = (path, l1, l2, line.strip())
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            near = _anchor_tokens_near(line, m.start(), m.end(), path)
+            for tok in near:
+                if tok not in pool.setdefault(path, []):
+                    pool[path].append(tok)
+            cands = _anchor_candidates(tree, path, diff_files)
+            if len(cands) > 1:
+                warns.append((path, l1, l2, src, "归属歧义：裸路径树内多同名（"
+                              + "、".join(cands[:3]) + "）——待判不计红"))
+                continue
+            # #917 分支坐标锚：本分支引入的引用 → 受审分支树优先（行号在界+符号佐证
+            # 在位 ⇒ ✅（分支坐标））；落空即回落现行为（不改变 main 侧已有行的判定）
+            if branch_tree is not None and (
+                    scope_keys is None or (path, l1, l2) in scope_keys):
+                bmsg = _resolve_evidence(
+                    branch_tree, path, l1, l2,
+                    near + [t for t in pool.get(path, []) if t not in near], diff_files)
+                if bmsg:
+                    passes.append((path, l1, l2, src,
+                                   f"（分支坐标：{branch_name or '受审分支'}）{bmsg}"))
+                    continue
+            lines = tree.read(path) if cands == [path] else None
+            if lines is not None:  # L1：路径在树，行号在界即过（不校验内容）
+                if l2 <= len(lines):
+                    passes.append((path, l1, l2, src,
+                                   f"路径+行号在界（共 {len(lines)} 行）"))
+                else:
+                    reds.append((path, l1, l2, src,
+                                 f"行号超界：{path} 共 {len(lines)} 行"
+                                 "——锚可能未随 rebase"))
+                continue
+            if not cands:
+                external += 1  # 仓外文件（corpus/反编译/MBStage 引用）不判
+                continue
+            real = cands[0]
+            rlines = tree.read(real)
+            if rlines is None:
+                warns.append((path, l1, l2, src, "树内同名读失败——待判不计红"))
+                continue
+            if real in diff_files and l2 > len(rlines):
+                reds.append((path, l1, l2, src,
+                             f"行号超界：{real} 共 {len(rlines)} 行——锚可能未随 rebase"))
+                continue
+            hits_in = None
+            outs: list[tuple[str, list[int], list[int], list[int]]] = []
+            for tok in pool.get(path, []):  # 近窗标识优先，同文档池垫后
+                # #982：命中分列（def/class 量尺面 vs 文本线索面）——判定集合取并集
+                # （=原全文命中集，判定零变化），证据展示按面分工（见下）
+                defs, texts = _symbol_hits(rlines, tok, real)
+                occ = sorted(defs + texts)
+                if not occ:
+                    continue
+                if any(l1 <= o <= l2 for o in occ):
+                    hits_in = (tok, occ, defs, texts)
+                    break
+                outs.append((tok, occ, defs, texts))
+            if hits_in is not None:
+                tok, occ, defs, texts = hits_in
+                in_range = [o for o in occ if l1 <= o <= l2]
+                msg = (f"裸名佐证在位（{real}"
+                       + "、".join(f":{o}" for o in in_range[:3])
+                       + f" 含标识 {tok}）")
+                # #982：绿项分列披露——def 位命中标「def 实测」（量尺=grep 同款）；
+                # 界内仅文本命中（调用/接线行 :5623/:5676 同款或 changelog 行）明示
+                # 「非 def 行」并附 def 实测位，锚指向哪类行一目了然（判读留调度席）
+                if defs:
+                    if any(l1 <= o <= l2 for o in defs):
+                        msg += "——def 实测 " + "、".join(f":{o}" for o in defs[:3])
+                    else:
+                        msg += ("——非 def 行（def 实测 "
+                                + "、".join(f":{o}" for o in defs[:3]) + "）")
+                passes.append((path, l1, l2, src, msg))
+            elif outs:
+                # 红判定=任一佐证标识界内零命中而他处有（正向位移证据不变，#877）；
+                # #982 量尺收口：符号有 def/class 形态命中时「实测行号」只报 def 位
+                # （判席 grep 'def <name>' 同款，随锚重算真正可用），文本命中降为
+                # 「不计锚位」线索附注——修「实测在 :69、:688、:1196」实为 changelog
+                # 命中、真 def :3342 被淹没的量尺缺陷（#979 T3 建议一实录）；
+                # 无 def 命中（常量/键名类 token）保持原文案
+                def _red_detail(t: str, occ: list[int],
+                                defs: list[int], texts: list[int]) -> str:
+                    if not defs:
+                        return f"{t} 实测在 " + "、".join(f":{o}" for o in occ[:3])
+                    s = (f"{t} 实测在 " + "、".join(f":{o}" for o in defs[:3])
+                         + "（def 形态）")
+                    if texts:
+                        s += ("；文本命中 " + "、".join(f":{o}" for o in texts[:3])
+                              + " 不计锚位")
+                    return s
+                detail = "；".join(_red_detail(*o4) for o4 in outs[:2])
+                reds.append((path, l1, l2, src,
+                             f"锚未随 rebase：{detail}"
+                             f"（锚写 :{l1}；树内实名 {real}）"))
+            else:
+                warns.append((path, l1, l2, src,
+                              f"裸文件名无下划线式标识佐证（树内同名 {real}）"
+                              "——待判不计红"))
+    return {"red": reds, "warn": warns, "pass": passes, "external": external}
+
+
 def _valid_waiver_entry(e: object) -> bool:
     """#338 防滥用保证②：单条豁免规格校验——lines 非空列表（每项 file:Lnn 精确行形态）、
     reason 与 ts 非空字符串。任一缺 → 条目无效（视为无豁免，宁红勿绿）。
@@ -522,12 +1225,7 @@ def _plain_archive_path(path: Path) -> None:
 
 
 def _validated_archive_members(tf: tarfile.TarFile, dest: Path) -> list[tarfile.TarInfo]:
-    """Python 3.10-compatible preflight. No member is written until all pass.
-
-    This precheck channel supports regular files/directories only. Links are
-    refused explicitly, including internal links; the original repository stays
-    unchanged. This is not an atomic guarantee against a concurrent path swap.
-    """
+    """Preflight every member before writing; links and special files are refused."""
     _plain_archive_path(dest)
     root = dest.resolve(strict=True)
     if not root.is_dir():
@@ -574,16 +1272,17 @@ def _validated_archive_members(tf: tarfile.TarFile, dest: Path) -> list[tarfile.
 
 def _extract_branch(anchor: Path, ref: str, dest: Path) -> None:
     """Export exact branch bytes without checkout; reject the whole unsafe archive."""
+    #1205 三次换代 300→600（多 worker 门禁并行争用下 2GB 级归档实测 >300s；#1152 同型先例）
     raw = subprocess.run(["git", "-C", str(anchor), "-c", "core.autocrlf=false",
                           "archive", "--format=tar", ref],
-                         capture_output=True, timeout=300, check=True).stdout
+                         capture_output=True, timeout=600, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(raw)) as tf:
         members = _validated_archive_members(tf, dest)
         for member in members:
             tf.extract(member, dest)
 
 
-def _make_indexable(extract: Path) -> None:
+def _make_indexable(extract: Path, *, anchor: Path | None = None, ref: str | None = None) -> None:
     """④ 门3 需 git 上下文：build_kb_index 只收录 `git ls-files` 已跟踪文件，archive 导出
     目录无 .git 时 fail-closed exit 2（首跑假红实证）→ 就地 init+add 建索引，语义与真实
     仓一致（.gitignore 仍生效）。#607 M-1：add 后补 commit（-c 注入一次性身份不落全局
@@ -591,14 +1290,121 @@ def _make_indexable(extract: Path) -> None:
     committed-bytes 锚两轮 setUpClass ERROR、#555 严格门 CODE-COMMIT-UNAVAILABLE
     三轮实证。archive/add 双关 autocrlf（_extract_branch 同单改造）保归档树=真分支
     blob 字节（HEAD blob 逐字节一致，self-test 锚验证）；commit 失败（幂等重跑无
-    变更/空树）不阻断——索引仍在，仅退回无 HEAD 形态由 M-2 ⑤ 降级兜底。"""
+    变更/空树）不阻断——索引仍在，仅退回无 HEAD 形态由 M-2 ⑤ 降级兜底。
+    #1428：正式预检传 anchor/ref，借用完整对象与 refs，HEAD/index 绑定真实提交；
+    mixed reset 不改 archive 字节。无参合成模式仅兼容旧离线调用。"""
+    if (anchor is None) != (ref is None):
+        raise ValueError("anchor and ref must be supplied together")
+    if anchor is not None:
+        revision = _git(anchor, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
+        origin = _git(anchor, "remote", "get-url", "origin").strip()
+        # --mirror includes remote-tracking refs; --shared avoids copying GB of
+        # history. The source object store must remain available until cleanup.
+        _git(extract, "clone", "--shared", "--mirror", "--", str(anchor.resolve()),
+             str(extract.resolve() / ".git"), timeout=600)
+        _git(extract, "config", "core.bare", "false")
+        _git(extract, "config", "core.autocrlf", "false")
+        _git(extract, "config", "remote.origin.mirror", "false")
+        _git(extract, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        _git(extract, "remote", "set-url", "origin", origin)
+        _git(extract, "update-ref", "--no-deref", "HEAD", revision)
+        _git(extract, "reset", "--mixed", "--quiet", revision, timeout=600)
+        return
     subprocess.run(["git", "-C", str(extract), "init", "-q"],
                    capture_output=True, timeout=60)
     subprocess.run(["git", "-C", str(extract), "-c", "core.autocrlf=false",
-                    "add", "-A"], capture_output=True, timeout=300)
+                    "add", "-A"], capture_output=True, timeout=600)
     subprocess.run(["git", "-C", str(extract), "-c", "user.name=precheck",
                     "-c", "user.email=precheck@local", "commit", "-qm",
-                    "precheck-extract"], capture_output=True, timeout=300)
+                    "precheck-extract"], capture_output=True, timeout=600)
+
+
+@contextmanager
+def _precheck_mirror_lock(mirror: Path):
+    """Serialize mirror creation/fetch; OS releases the lock even after a killed run."""
+    mirror.parent.mkdir(parents=True, exist_ok=True)
+    with mirror.with_suffix(mirror.suffix + ".lock").open("a+b") as lock:
+        lock.seek(0, os.SEEK_END)
+        if not lock.tell():
+            lock.write(b"\0")
+            lock.flush()
+        deadline = time.monotonic() + 900
+        while True:
+            try:
+                lock.seek(0)
+                if sys.platform == "win32":
+                    import msvcrt
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("precheck mirror lock timed out") from None
+                time.sleep(0.2)
+        try:
+            yield
+        finally:
+            lock.seek(0)
+            if sys.platform == "win32":
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def _clone_gate_tree(anchor: Path, revision: str, dest: Path, *,
+                     mirror: Path = PRECHECK_MIRROR) -> None:
+    """#1453: full persistent object store, borrowed by a disposable pinned checkout.
+
+    Fetch all heads/tags, never prune borrowed objects, and retain the selected SHA
+    even if the remote branch moved after precheck pinned it. Archive/diff consumers
+    keep their existing byte basis; this clone is exclusively the gate environment.
+    """
+    revision = _git(anchor, "rev-parse", "--verify", f"{revision}^{{commit}}").strip()
+    origin = _git(anchor, "remote", "get-url", "origin").strip()
+
+    def origin_key(url: str) -> str:
+        parts = urlsplit(url)
+        return urlunsplit(parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1]))
+
+    with _precheck_mirror_lock(mirror):
+        if not mirror.exists():
+            _git(mirror.parent, "clone", "--bare", "--no-hardlinks", "--", origin,
+                 str(mirror.resolve()), timeout=900)
+        if (_git(mirror, "rev-parse", "--is-bare-repository").strip() != "true"
+                or origin_key(_git(mirror, "remote", "get-url", "origin").strip()) != origin_key(origin)
+                or _git(mirror, "rev-parse", "--is-shallow-repository").strip() != "false"
+                or (mirror / "objects/info/alternates").exists()
+                or any((mirror / "objects/pack").glob("*.promisor"))):
+            raise RuntimeError("precheck mirror must be a full independent bare clone of origin")
+        # Git's --shared contract requires the lender to retain objects throughout
+        # every borrower's lifetime, including force pushes and branch deletion.
+        _git(mirror, "config", "gc.auto", "0")
+        _git(mirror, "config", "gc.pruneExpire", "never")
+        _git(mirror, "config", "maintenance.auto", "false")
+        _git(mirror, "fetch", "--no-auto-maintenance", "--tags", "origin",
+             "+refs/heads/*:refs/heads/*", timeout=900)
+        _git(mirror, "fetch", "--no-auto-maintenance", str(anchor.resolve()),
+             f"{revision}:refs/precheck/{revision}", timeout=900)
+        _git(dest.parent, "clone", "--shared", "--no-hardlinks", "--no-checkout", "--",
+             str(mirror.resolve()), str(dest.resolve()), timeout=600)
+    _git(dest, "config", "core.autocrlf", "false")
+    # Honor the selected tree's versioned attributes (e.g. native CRLF assets).
+    # Never impose an info/attributes override on top of the branch's byte policy.
+    _git(dest, "remote", "set-url", "origin", origin)
+    _git(dest, "checkout", "--detach", revision, timeout=600)
+
+
+def _run_branch_gates(anchor: Path, revision: str) -> tuple[bool, str, str]:
+    local_temp = _gate_env()["TEMP"] if sys.platform == "win32" else None
+    root, owner = _new_precheck_tree(local_temp)
+    try:
+        clone = root / "gates"
+        _clone_gate_tree(anchor, revision, clone)
+        return _run_gates(clone)
+    finally:
+        _remove_precheck_tree(root, root.parent, owner)
 
 
 def _ruff_changed(extract: Path, pyfiles: list[str]) -> list[str] | None:
@@ -633,22 +1439,52 @@ def _gate_timeout(extract: Path) -> int:
     return seconds
 
 
-def _run_gates(extract: Path) -> tuple[bool, str]:
+def _gate_env() -> dict[str, str]:
+    """#1377: gate children use OS-local TEMP, independent of network staging roots."""
+    env = os.environ.copy()
+    if sys.platform == "win32":
+        local = env.get("LOCALAPPDATA")
+        temp = Path(local) / "Temp" if local else Path(env.get("SYSTEMROOT", r"C:\Windows")) / "Temp"
+        # Python checks TMPDIR before TEMP/TMP, even on Windows.
+        env.update(TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp))
+    return env
+
+
+def _run_gates(extract: Path, *, g4c_absent_probe=None) -> tuple[bool, str, str]:
     cg = extract / "tools" / "check_gate.py"
     if not cg.exists():
         # 通用包口径：仓库未配置门禁脚本=降级提示不计红（脚本在树则强制真实跑）
-        return True, "⚠ tools/check_gate.py 不在树（本仓未配置——不计红；入库后自动启用）"
+        return True, "⚠ tools/check_gate.py 不在树（本仓未配置——不计红；入库后自动启用）", ""
     try:
         timeout = _gate_timeout(extract)
     except (OSError, ValueError, TypeError):
-        return False, "❌ FAIL（.codex-dispatch.json: gate_timeout_seconds 配置不可读或无效；须为 600–14400 整数秒）"
+        return False, "❌ FAIL（.codex-dispatch.json: gate_timeout_seconds 配置不可读或无效；须为 600–14400 整数秒）", ""
     r = subprocess.run([sys.executable, str(cg)], cwd=extract, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", timeout=timeout)
+                       text=True, encoding="utf-8", errors="replace",
+                       timeout=timeout, env=_gate_env())
     if r.returncode == 0:
-        return True, "✅ PASS（三门全过，含 build_kb_index --check）"
+        return True, "✅ PASS（三门全过，含 build_kb_index --check）", ""
+    # #1261：负例工具可打印 [FAIL] metadata-*；只取 check_gate 门结果/汇总行。
+    # exit=0 已在上方直接 PASS；非零且无可归因门结果仍 fail-closed。
     failed = [ln.strip() for ln in (r.stdout or "").splitlines()
-              if ln.strip().startswith("[FAIL]")]
-    return False, "❌ FAIL（" + "；".join(failed[:3]) + "）"
+              if GATE_FAIL_RE.match(ln.strip())]
+    if not failed:
+        return False, f"❌ FAIL（check_gate exit={r.returncode}；未识别门结果行）", ""
+    # #634 P1：唯一红门=门4c → 按同口径复跑 4c 取全量输出分类，红因全为可信合同∩
+    # 分支声明面的可选校验器真缺装（T652：非点分 MNFE+合同∩+find_spec 三重收紧）
+    # → ⚠ INCOMPLETE 通道受限不计红（仅此一种红因降级，#607 M-2 ⑤ 同构）；其余
+    # 红因照红 fail-closed 不放宽。INCOMPLETE≠格式门全量 PASS：validator 验收权威
+    # =工人/T3 真实工作树零关键 skip 全绿回执。
+    non4c = [ln for ln in failed
+             if not ln.startswith(f"[FAIL] {GATE4C_LABEL}:") and ln != GATE4C_SUMMARY_FAIL]
+    if not non4c and any(ln != GATE4C_SUMMARY_FAIL for ln in failed):
+        mods, tail = _rerun_gate4c_classify(extract, absent_probe=g4c_absent_probe)
+        if mods:
+            return True, ("⚠ 门4c INCOMPLETE（解释器缺可选校验器：" + "、".join(mods)
+                          + "）——核心检查继续、读回校验未实跑；权威=工人/T3 真树零关键"
+                            " skip 全绿回执（判据：非点分 MNFE⊆声明面∩可信合同+find_spec"
+                            " 真缺装）"), tail
+    return False, "❌ FAIL（" + "；".join(failed[:3]) + "）", ""
 
 
 def extract_selftest_anchors(body: str) -> list[tuple[str, str]]:
@@ -738,35 +1574,79 @@ def collect_t3_reports(comments: list) -> str:
                      if is_review_report(c.get("body") or ""))
 
 
+def _rework_rebind_pending(comments: list) -> bool:
+    """⑥ M-1（#621）：REWORK 重交付待重绑判定——最近回执族评论（首行 # 标题且含
+    「回执」：`## 工单 #N 交付回执`/`## 工单 #N REWORK 回执`）的 created_at 是否晚于
+    T3 报告族（REVIEW_REPORT_HEAD 头）最新 created_at。
+
+    真=预期中间态：重交付回执已贴、T3 复审尚未重绑新指纹（#581 05:46/#582 10:06
+    与 11:28 三实证——T3 判词「代码/几何/测试零触碰」的纯文档勘误轮，新指纹必然
+    与旧证据包不符，调度席三起照单受理，❌ 红项全部沦为噪音）。假=回执不晚于
+    报告（审查后补丁漂移的真 TOCTOU）或时间戳缺失/解析失败/混杂不可比——一律
+    False 保守回落 ❌，#195 E2「不接受解释」口径零放宽。"""
+    rep_ts = rec_ts = None
+    for c in (comments or [])[-10:]:  # 与 collect_t3_reports 同窗口口径
+        if not isinstance(c, dict):
+            continue
+        raw = str(c.get("created_at") or "")
+        try:
+            t = datetime.fromisoformat(raw)
+        except ValueError:
+            continue
+        lines = (c.get("body") or "").splitlines()
+        first = lines[0].strip() if lines else ""
+        if is_review_report(c.get("body") or ""):
+            if rep_ts is None or t > rep_ts:
+                rep_ts = t
+        elif first.startswith("#") and "回执" in first:
+            if rec_ts is None or t > rec_ts:
+                rec_ts = t
+    if rec_ts is None or rep_ts is None:
+        return False
+    try:
+        return rec_ts > rep_ts
+    except TypeError:  # aware/naive 混杂不可比，保守回落
+        return False
+
+
 def classify_review_chain(tier: str, diff_lines: int, changed_files: list[str],
                           has_anchors: bool) -> tuple[str, list[str]]:
-    """#195 E1（三席审查重构）：审查链级内容门控——弃纯 tier 标签（红队 A4：标签由
-    受益方贴）。返回（链级, 命中信号清单）。
-      全链（precheck+T3 证据包+裁决）：内容信号任一命中即升级**不问标签**（diff>300 行 /
-        涉数值断言 / 动 src/ 生产码 / 动守卫·precheck·知识卷路径）；或 tier=T3；
-      中链（precheck+主对话顺带审）：T2 小单/同簇跟进；
-      免（precheck 全绿+diff<50 行直过，事后 10% 抽检）：T0/T1/纯文档。"""
-    signals: list[str] = []
-    doc_only = bool(changed_files) and all(f.endswith(DOC_EXTS) for f in changed_files)
-    if any(f.startswith("src/") for f in changed_files):
-        signals.append("动 src/ 生产码")
-    if any(f.startswith(GUARD_PREFIXES) for f in changed_files):
-        signals.append("动守卫/precheck 路径")
-    if any(f.startswith("knowledge/") for f in changed_files):
-        signals.append("动知识卷")
+    """#715：普通修改轻审，真正关键路径保留一次独立审查。
+
+    返回（链级, 风险/复杂度提示）。src 前缀、普通工具、自检锚点与补丁行数会显示
+    给审查者，但不单独升级为全链。只有明确 T3 和具体的验收、隔离、派发、
+    租约或凭据关键文件进全链。缺失/未知 tier 保守进一次中链审查，不直过。"""
+    normalized_files = [str(f).replace("\\", "/").removeprefix("./")
+                        for f in changed_files]
+    normalized_tier = (tier or "").strip().upper()
+    doc_only = bool(normalized_files) and all(
+        f.lower().endswith(DOC_EXTS) for f in normalized_files)
+
+    hints: list[str] = []
+    if any(f.startswith("src/") for f in normalized_files):
+        hints.append("提示：src/ 生产码")
+    if any((f.startswith("tools/") or f.startswith(".agents/"))
+           and f not in INDEPENDENT_REVIEW_FILES for f in normalized_files):
+        hints.append("提示：普通工具/代理脚本")
+    if any(f.startswith("knowledge/") for f in normalized_files):
+        hints.append("提示：知识卷改动")
     if has_anchors:
-        signals.append("涉数值断言（回执自检锚点）")
+        hints.append("提示：回执含自检锚点")
     if not doc_only and diff_lines > FULL_DIFF_LINES:
-        signals.append(f"diff {diff_lines} 行>{FULL_DIFF_LINES}")
-    if signals:  # 内容信号自动升级，不问标签
-        return CHAIN_FULL, signals
-    if tier == "T3":
-        return CHAIN_FULL, ["tier=T3"]
+        hints.append(f"提示：diff {diff_lines} 行>{FULL_DIFF_LINES}")
+
+    if normalized_tier == "T3":
+        return CHAIN_FULL, ["tier=T3", *hints]
+    critical = sorted(set(normalized_files) & INDEPENDENT_REVIEW_FILES)
+    if critical:
+        return CHAIN_FULL, [f"关键路径：{f}" for f in critical] + hints
+    if normalized_tier not in {"T0", "T1", "T2"}:
+        return CHAIN_MID, ["缺失/未知 tier，需一次普通审查", *hints]
     if doc_only:
         return CHAIN_FREE, ["纯文档"]
-    if tier == "T2":
-        return CHAIN_MID, []
-    return CHAIN_FREE, []  # T0/T1/缺 tier
+    if normalized_tier == "T2":
+        return CHAIN_MID, hints
+    return CHAIN_FREE, hints  # 显式 T0/T1 低风险日常改动
 
 
 def _diff_stats(anchor: Path, rng: str) -> tuple[int, str, str]:
@@ -818,7 +1698,7 @@ def merge_probe(anchor: Path, branch: str, *,
         ["git", "-C", str(anchor), "merge-tree", "--write-tree", "--name-only",
          "origin/main", ref],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=300)
+        timeout=600)
     lines = r.stdout.splitlines()
     if r.returncode == 0:
         return True, []
@@ -833,13 +1713,174 @@ def merge_probe(anchor: Path, branch: str, *,
     return False, conflicts
 
 
+_PRECHECK_MARKER = ".mb-precheck-owner.json"
+_PRECHECK_STALE_SECONDS = 3 * 3600
+
+
+def _precheck_pid_alive(pid: int) -> bool:
+    """Unknown/access-denied means live; never use os.kill(pid, 0) on Windows."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.CloseHandle.restype = wintypes.BOOL
+        handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: absent PID
+        try:
+            return kernel.WaitForSingleObject(handle, 0) != 0  # only WAIT_OBJECT_0 = exited
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        return True
+    return True
+
+
+def _precheck_owner(path: Path, root: Path) -> dict | None:
+    """Accept only a direct, non-link child of the selected temp root with a valid marker."""
+    try:
+        if not path.name.startswith("mb-precheck-") or path.resolve().parent != root.resolve():
+            return None
+        marker = path / _PRECHECK_MARKER
+        for entry in (path, marker):
+            info = entry.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                return None  # Windows reparse points include junctions
+        owner = json.loads(marker.read_text(encoding="utf-8"))
+        if (not isinstance(owner, dict) or set(owner) != {"pid", "started_at_ns"}
+                or type(owner["pid"]) is not int or not 0 < owner["pid"] <= 0xFFFFFFFF
+                or type(owner["started_at_ns"]) is not int or owner["started_at_ns"] <= 0):
+            return None
+        return owner
+    except (OSError, ValueError):
+        return None
+
+
+def _remove_precheck_tree(path: Path, root: Path, owner: dict) -> None:
+    """Delete one verified tree; keep persistent failures visible and eligible for later recovery."""
+    if _precheck_owner(path, root) != owner:
+        if path.exists():
+            print(f"[WARN] precheck cleanup retained {path}: owner/path mismatch", file=sys.stderr)
+        return
+
+    def writable(func, target, exc):
+        if not isinstance(exc[1], PermissionError) or func not in (os.unlink, os.remove, os.rmdir):
+            raise exc[1]
+        info = os.lstat(target)
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise exc[1]  # never chmod a link's external target
+        os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+        func(target)
+
+    def remove_entry(func, target):
+        try:
+            func(target)
+        except PermissionError:
+            writable(func, target, sys.exc_info())
+
+    try:
+        # Resolve and verify above before passing an exact absolute target to recursive deletion.
+        target = str(path.resolve())
+        if sys.platform == "win32" and not target.startswith("\\\\?\\"):
+            target = "\\\\?\\UNC\\" + target[2:] if target.startswith("\\\\") else "\\\\?\\" + target
+        tree = Path(target)
+        # Keep ownership durable throughout payload deletion, including hard kills.
+        # rmtree on the root could unlink the marker before a remaining payload.
+        for child in tree.iterdir():
+            if child.name == _PRECHECK_MARKER:
+                continue
+            info = child.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                if getattr(info, "st_file_attributes", 0) & 0x400:
+                    remove_entry(os.rmdir, child)  # unlink a junction, never traverse it
+                else:
+                    shutil.rmtree(child, onerror=writable)
+            else:
+                remove_entry(os.unlink, child)
+        if _precheck_owner(path, root) != owner:
+            print(f"[WARN] precheck cleanup retained {path}: owner changed during cleanup", file=sys.stderr)
+            return
+        if any(child.name != _PRECHECK_MARKER for child in tree.iterdir()):
+            raise OSError("payload appeared during cleanup")
+        remove_entry(os.unlink, tree / _PRECHECK_MARKER)
+        remove_entry(os.rmdir, tree)
+    except OSError as exc:
+        if not path.exists():
+            return  # another reaper already removed this dead owner's tree
+        # Only the final empty-root removal may fail after the marker is removed.
+        try:
+            with (path / _PRECHECK_MARKER).open("x", encoding="utf-8") as marker:
+                json.dump(owner, marker)
+        except OSError:
+            pass
+        print(f"[WARN] precheck cleanup retained {path}: {exc}", file=sys.stderr)
+
+
+def _reap_precheck_trees(root: Path) -> None:
+    """Reap dead owners; #1453 also claims unmarked legacy trees older than six hours."""
+    try:
+        for path in root.glob("mb-precheck-*"):
+            try:
+                owner = _precheck_owner(path, root)
+                if owner is None and not (path / _PRECHECK_MARKER).exists():
+                    info = path.lstat()
+                    if (stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+                            and not getattr(info, "st_file_attributes", 0) & 0x400
+                            and path.resolve().parent == root.resolve()
+                            and time.time() - info.st_mtime > 6 * 3600):
+                        # A legacy run has no PID marker. The card's six-hour mtime
+                        # contract permits reclaiming it; claim exclusively so the
+                        # same verified deletion/retry machinery handles its payload.
+                        owner = {"pid": os.getpid(), "started_at_ns": time.time_ns()}
+                        with (path / _PRECHECK_MARKER).open("x", encoding="utf-8") as marker:
+                            json.dump(owner, marker)
+                        _remove_precheck_tree(path, root, owner)
+                        continue
+                if (owner is not None and time.time() - path.stat().st_mtime > _PRECHECK_STALE_SECONDS
+                        and not _precheck_pid_alive(owner["pid"])):
+                    _remove_precheck_tree(path, root, owner)
+            except OSError as exc:
+                print(f"[WARN] precheck stale cleanup retained {path}: {exc}", file=sys.stderr)
+    except OSError as exc:
+        print(f"[WARN] precheck stale cleanup skipped {root}: {exc}", file=sys.stderr)
+
+
+def _new_precheck_tree(local_temp: str | None) -> tuple[Path, dict]:
+    owner = {"pid": os.getpid(), "started_at_ns": time.time_ns()}
+    root = Path(local_temp if local_temp is not None else tempfile.gettempdir())
+    _reap_precheck_trees(root)
+    path = Path(tempfile.mkdtemp(prefix="mb-precheck-", dir=local_temp))
+    try:
+        with (path / _PRECHECK_MARKER).open("x", encoding="utf-8") as marker:
+            json.dump(owner, marker)
+    except BaseException:
+        # No recursive deletion without a valid marker, even on allocation failure.
+        if _precheck_owner(path, root) == owner:
+            _remove_precheck_tree(path, root, owner)
+        elif not any(path.iterdir()):
+            path.rmdir()
+        raise
+    return path, owner
+
+
 def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool = True,
                  do_fetch: bool = True, receipt_body: str | None = None,
-                 t3_report: str | None = None, tier: str = "",
+                 t3_report: str | None = None, comments: list | None = None,
+                 tier: str = "",
                  out: dict | None = None, enforce_t3: bool = False,
                  pr_lookup=None, waiver_path: Path | None = None,
                  waiver_state: str | None = None) -> tuple[str, bool]:
-    """跑九项机械预检（⑧ #351 M-C 起；⑨ #404 知识锚点对照先提示式），返回（评论 body,
+    """跑九项机械预检（⑧ #351 M-C 起；⑨ #404 知识锚点对照 #620 起强制），返回（评论 body,
     有无红项）。任何一步故障都折算为红项不抛出。
     #195 A2：receipt_body/t3_report None 时在线拉取（self-test 显式传参保持离线）；
     #195 E1/E2：tier 供链级分类；out 可选字典回传机器元数据（chain/chain_signals/
@@ -855,10 +1896,17 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
     #489 起豁免事实同入 out["waived"]（accept 自曝数据源一致）。#489：⑥ 报告族
     全扫（正文+勘误任一含 sha 即绑定）；out["red_items"]=红项标签清单（api accept
     ⑧ inline 裁定通道消费面：唯一红=⑧ 才许 --adjudicate 8=理由 放行）；
-    out["render_surface"]=diff 渲染面（M-3 产物路径∪GUI 代码面）有无。"""
+    out["render_surface"]=diff 渲染面（M-3 产物路径∪GUI 代码面）有无。
+    M-1（#621）：comments 可注入评论族（离线自检；t3_report 注入而 comments 未注
+    入时不在线拉取）；⑥ SHA 不符且 gate 口径（enforce_t3=False）下，最近回执族
+    评论晚于 T3 报告族 → ⚠「REWORK 重交付待复审重绑」不计红——同轮 REVIEW-DUE
+    已重新叫审，红项只会白耗调度席裁决（#581/#582 三实证）；accept 收口口径
+    （enforce_t3=True）与 t3_bound=mismatch 零变化，F2 继续拒收。"""
     rows: list[tuple[str, str]] = []
     details: list[tuple[str, str]] = []
     red = False
+    _reap_precheck_trees(Path(_gate_env()["TEMP"]) if sys.platform == "win32"
+                         else Path(tempfile.gettempdir()))
     rng, rng_note = f"origin/main...origin/{branch}", "未合三点口径"
     waivers = load_waivers(num, path=waiver_path, state=waiver_state)
     if out is not None:
@@ -866,8 +1914,7 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
                     "diff_sha": "", "diff_rng": rng, "t3_bound": "none", "waived": [],
                     "rebase_due": None, "red_items": [], "render_surface": None})
     try:
-        if do_fetch:
-            _git(anchor, "fetch", "origin", "main", branch, timeout=300)
+        branch = _prepare_branch(anchor, num, branch, do_fetch=do_fetch)
         rng, rng_note = _resolve_rng(anchor, branch, num, pr_lookup=pr_lookup)
         if out is not None:
             out["diff_rng"] = rng
@@ -877,31 +1924,46 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
         else:
             commits = int((_git(anchor, "rev-list", "--count",
                                 f"origin/main..origin/{branch}")).strip() or 0)
+            # M-2（#621）：三点口径提交数含父链携带（#579 22 提交/#580 29 提交型——
+            # main..branch 把 codex 支父链全量计入），调度席本窗两贴「净增量以
+            # merge-base 口径核」预检口径注记（#579 00:45/#580 02:07）。① 行直接
+            # 并列净增量，注记常识化；⚠ 触发口径不变（仍 gross>3，零语义变更）
+            try:
+                _mb = _git(anchor, "merge-base", "origin/main",
+                           f"origin/{branch}").strip()
+                _net = int((_git(anchor, "rev-list", "--count",
+                                 f"{_mb}..origin/{branch}")).strip() or 0)
+                net_note = f"（净增量 {_net}，merge-base 口径）"
+            except Exception:  # noqa: BLE001 — 净增量辅注失败不阻断 ① 行主体
+                net_note = ""
             diff_lines, summary, diff_sha = _diff_stats(anchor, rng)
             if out is not None:
                 out["diff_lines"], out["diff_sha"] = diff_lines, diff_sha
             warn = " ⚠提交数>3" if commits > 3 else ""
             rows.append(("① diff/提交数",
-                         f"{'✅' if commits <= 3 else '⚠'} {commits} commits · {summary}{warn}"
-                         + f"（口径：{rng_note}）"))
+                         f"{'✅' if commits <= 3 else '⚠'} {commits} commits{net_note}"
+                         f" · {summary}{warn}" + f"（口径：{rng_note}）"))
             stat = _git(anchor, "diff", rng, "--stat")
             details.append(("diff --stat", f"```\n{stat.strip()[:3000]}\n```"))
-            files = [ln.strip() for ln in
-                     _git(anchor, "diff", rng, "--name-only").splitlines() if ln.strip()]
+            # #1439 F1：NUL 路径不经 core.quotePath 转义，也不剥文件名自身的空白。
+            files = [name for name in
+                     _git(anchor, "diff", rng, "--name-only", "-z").split("\0") if name]
             pyfiles = [f for f in files if f.endswith(".py")]
 
-            extract = Path(tempfile.mkdtemp(prefix="mb-precheck-"))
+            revision = _git(anchor, "rev-parse", "--verify", f"origin/{branch}^{{commit}}").strip()
+            local_temp = _gate_env()["TEMP"] if sys.platform == "win32" else None
+            extract, owner = _new_precheck_tree(local_temp)
             try:
-                _extract_branch(anchor, f"origin/{branch}", extract)
-                _make_indexable(extract)
+                _extract_branch(anchor, revision, extract)
+                _make_indexable(extract, anchor=anchor, ref=revision)
                 # ② ruff 逐文件（分支改动 .py；全树由④门1 覆盖）
                 if not pyfiles:
                     rows.append(("② ruff 逐文件", "✅ 分支无 .py 改动"))
                 else:
                     bad = _ruff_changed(extract, pyfiles)
                     if bad is None:
-                        # 通用包口径：本仓工具链未配 ruff=降级提示不计红（源部署为 fail-closed）
-                        rows.append(("② ruff 逐文件", "⚠ ruff 不在 PATH（本仓未配置——不计红；配置后自动启用）"))
+                        rows.append(("② ruff 逐文件", "❌ ruff 不在 PATH（fail-closed）"))
+                        red = True
                     else:
                         rows.append(("② ruff 逐文件",
                                      (f"❌ 红 {len(bad)}/{len(pyfiles)}：" + "、".join(bad[:10]))
@@ -937,8 +1999,11 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
                     rows.append(("③ 密扫", "✅ 未命中"))
                 # ④ 三门+索引（check_gate = 全树 ruff + 体积 + build_kb_index --check）
                 if gates:
-                    ok, note = _run_gates(extract)
+                    ok, note, g4c_tail = _run_branch_gates(anchor, revision)
                     rows.append(("④ 三门+索引", note))
+                    if g4c_tail:
+                        details.append(("④ 门4c 复跑输出尾（缺装证据）",
+                                        f"```\n{g4c_tail}\n```"))
                     red |= not ok
                 # ⑤ 数值复算（#195 A2）：回执声明的 experiments/ 自检锚点逐个重跑
                 # （幂等只读 --selftest 约定；失败仅标红不自动打回，判读留调度席）
@@ -981,8 +2046,12 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
                 # T3 发现②：rng 双口径（_resolve_rng），已合场景绑区间而非空补丁。
                 # #489：报告族=正文+勘误全扫（collect_t3_reports）——后置勘误评论
                 # 曾使「取最后一条」读到无 sha 勘误体落「E2 前格式」⚠（#480 先例）
-                report = t3_report if t3_report is not None else collect_t3_reports(
-                    _fetch_comments(num))
+                # M-1（#621）：comments 可注入（离线自检）；t3_report 注入且未注入
+                # comments 时不在线拉取（保持离线性），此时降门判定自然失活=保守 ❌。
+                if comments is None:
+                    comments = [] if t3_report is not None else _fetch_comments(num)
+                report = (t3_report if t3_report is not None
+                          else collect_t3_reports(comments))
                 if out is not None:
                     out["t3_bound"] = "none" if not report else "present"
                 # T3 发现① F2：链级先行——全链单无 T3 证据包时，收口口径
@@ -1015,6 +2084,19 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
                                      f"✅ 与当前补丁一致（{diff_sha[:16]}…，口径：{rng_note}）"))
                         if out is not None:
                             out["t3_bound"] = "match"
+                    elif not enforce_t3 and _rework_rebind_pending(comments):
+                        # M-1（#621）：gate 巡检口径下，重交付回执晚于 T3 报告族=
+                        # REWORK 重交付待复审重绑的预期中间态——同轮 REVIEW-DUE 已
+                        # 重新叫审，❌「自动退回」只会白耗一次调度席裁决（#581/#582
+                        # 三实证全部照单受理）。降 ⚠ 标记，red 不置位；accept 收口
+                        # 口径（enforce_t3=True）不降，t3_bound 仍 mismatch，
+                        # api F2 实质校验继续拒绝收口——E2 TOCTOU 零放宽。
+                        rows.append(("⑥ 证据包绑定",
+                                     f"⚠ REWORK 重交付待复审重绑（证据包 {shas[0][:16]}… ≠ "
+                                     f"当前 {diff_sha[:16]}…，accept 收口仍强制绑定；"
+                                     f"口径：{rng_note}）"))
+                        if out is not None:
+                            out["t3_bound"] = "mismatch"
                     else:
                         rows.append(("⑥ 证据包绑定",
                                      f"❌ diff SHA 不符（证据包 {shas[0][:16]}… ≠ 当前 "
@@ -1069,19 +2151,35 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
                                      "如交付实质含可渲染物请调度席补红或裁「声明的限制是否可接受」）"))
                     else:
                         surf = art.group(1) if art else f"{gui8[0]}（GUI 代码面）"
-                        rows.append(("⑧ 渲染物取证",
-                                     f"❌ 可渲染交付（信号：{m_sig.group(0)}；diff 产物：{surf}）"
-                                     "全链无渲染取证——按 #351 硬规矩补渲染截图（headless/工具截图）"
-                                     "入证据包，或由调度席裁「声明的限制是否可接受」"
-                                     "（accept --adjudicate 8=理由）"))
-                        red = True
-                # ⑨ 知识锚点对照（#404，先提示式）：diff 新增行检出字段/格式访问信号而
-                # 回执+T3 报告全无知识锚点声明 → 提示（本阶段不计红；转强制=
-                # KB_ANCHOR_ENFORCE=True）。协调人令「后续程序都要跟知识库核对」——
+                        # #805 件3：白名单降门——机械迁入（blob 等价对账/逐字节副本在卷）
+                        # 或编排卡消费既有已审渲染物（先卷/已在卷引用在回执）→ ⚠ 留调度
+                        # 判读不计红（#657/#694/#693 三实录 --adjudicate 8 放行同族）。
+                        if RENDER_MIGRATION_EVIDENCE_RE.search(vis_doc):
+                            wl8 = "机械迁入（blob 等价对账/逐字节副本在卷）"
+                        elif RENDER_PRIOR_SEAT_RE.search(vis_doc):
+                            wl8 = "编排卡消费既有已审渲染物（先卷引用在回执）"
+                        else:
+                            wl8 = None
+                        if wl8:
+                            rows.append(("⑧ 渲染物取证",
+                                         f"⚠ 可渲染交付（信号：{m_sig.group(0)}；diff 产物：{surf}）"
+                                         f"但白名单降门：{wl8}——留调度判读不计红（#805 件3："
+                                         "如实质缺渲染取证请调度席补红或裁「声明的限制是否可接受」）"))
+                        else:
+                            rows.append(("⑧ 渲染物取证",
+                                         f"❌ 可渲染交付（信号：{m_sig.group(0)}；diff 产物：{surf}）"
+                                         "全链无渲染取证——按 #351 硬规矩补渲染截图（headless/工具截图）"
+                                         "入证据包，或由调度席裁「声明的限制是否可接受」"
+                                         "（accept --adjudicate 8=理由；机械迁入/先卷已审渲染物"
+                                         "请在回执附对账或先卷引用，预检⑧白名单自动降门 #805 件3）"))
+                            red = True
+                # ⑨ 知识锚点对照（#404；#620 起强制）：diff 新增行检出字段/格式访问信号而
+                # 回执+T3 报告全无知识锚点声明 → ❌ 拒绝收口（提示期 09-03→09-12 零误报
+                # 样本实证后转强制）。协调人令「后续程序都要跟知识库核对」——
                 # 无锚点的访问方式=登记新黑盒（先学后试铁律扩展到全部程序单，
-                # 工人卡第 11 条/T3 卡第 8 项同源）；红项路径预留给强制期。
-                # 通用包口径：仓库无 knowledge/ 卷宗时整项休眠（SKILL.md 可选集成表的承诺）
-                sig9 = added_code_lines(patch_u0) if (extract / "knowledge").is_dir() else []
+                # 工人卡第 11 条/T3 卡第 8 项同源）；放行面=补「知识锚点」节或
+                # 「查无覆盖」声明，误伤兜底成本 ≤ 一轮返工。
+                sig9 = added_code_lines(patch_u0)
                 if out is not None:
                     out["kb_sig"] = len(sig9)
                 if not sig9:
@@ -1129,8 +2227,71 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
                                          f"❌ REBASE-DUE：分支与当前 main 冲突"
                                          f"（{len(cf10)} 文件）——返工/交付前先 rebase，"
                                          f"禁拖到终裁口（{tail10}）"))
+                # ⑪ 锚可解析性（#877）：回执+T3 报告+diff 新增行的 file:line 锚在
+                # 分支树核验——L1 路径+行界纯机械（工单卡口径），L2 裸名锚**下划线式
+                # 标识符**佐证给实测行号（散文词/目录名不作佐证，REWORK F-2）；
+                # markdown 围栏内不扫（引用/输出非作者声明，REWORK F-1）；
+                # 仓外锚（corpus/反编译/MBStage 引用）不判，宁漏勿误。
+                # 三段传入（段间共享去重/佐证池、围栏逐段重置）；同文本引用行跨段
+                # 复现只记一次（同文档不同行各自标红）；整项豁免哨兵 lines=["*"] 同 ⑧。
+                # #917：branch_tree=受审分支**blob**（origin/<branch>）——diff 新增行
+                # 上的锚（本分支引入的引用）按「受审分支树优先」解析，命中即 ✅（分支
+                # 坐标）；落空回落上面这棵参考树（=0 行为变化，红照红，main 侧已有行
+                # 的锚不入救援面）。归档树与分支 blob 若有任何漂移，以 blob 为准。
+                _a_segs = [("回执", body or ""), ("T3 报告", report or ""),
+                           ("diff", "\n".join(ln for _, ln in
+                                              added_text_lines(patch_u0 or "")))]
+                a11 = check_anchor_resolvability(
+                    _a_segs, _AnchorTreeDir(extract),
+                    branch_tree=_AnchorTreeGit(anchor, f"origin/{branch}"),
+                    branch_name=branch, diff_files=files)
+                nb11 = sum(1 for *_r, msg in a11["pass"] if "（分支坐标" in msg)
+                if nb11:
+                    brief_bc11 = f"（分支坐标 {nb11}）"
+                else:
+                    brief_bc11 = ""
+                wv11 = waivers.get("⑪")
+                if a11["red"] and wv11 is not None and "*" in (wv11.get("lines") or []):
+                    rows.append(("⑪ 锚可解析性",
+                                 f"⚪ 调度席豁免（{wv11.get('by', '?')} "
+                                 f"{wv11.get('ts', '?')}：{wv11.get('reason', '')}）"
+                                 f"——落空锚 {len(a11['red'])} 处裁定留痕"))
+                    if out is not None:
+                        out["waived"].append({"item": "⑪", "lines": ["*"],
+                                              "reason": str(wv11.get("reason") or "")})
+                elif a11["red"]:
+                    red = True
+                    brief11 = "；".join(
+                        f"{p}:{l1}" + (f"-{l2}" if l2 != l1 else "")
+                        for p, l1, l2, _, _ in a11["red"][:3])
+                    extra11 = (f"；另 ✅ 可解析 {len(a11['pass'])}{brief_bc11}"
+                               if a11["pass"] else "")
+                    rows.append(("⑪ 锚可解析性",
+                                 f"❌ 落空锚 {len(a11['red'])} 处（{brief11}）{extra11}"
+                                 "——锚可能未随 rebase，随锚重算后再交付"
+                                 "（离线复算：precheck.py --check-anchors）"))
+                elif a11["pass"] or a11["warn"]:
+                    bits11 = []
+                    if a11["warn"]:
+                        bits11.append(f"⚠ 裸名待判 {len(a11['warn'])}"
+                                      "（无下划线式标识佐证，不计红）")
+                    if a11["pass"]:
+                        bits11.append(f"✅ 可解析 {len(a11['pass'])}{brief_bc11}")
+                    if a11["external"]:
+                        bits11.append(f"— 仓外锚 {a11['external']} 不判")
+                    rows.append(("⑪ 锚可解析性", "；".join(bits11)))
+                else:
+                    rows.append(("⑪ 锚可解析性",
+                                 "— 回执/报告/diff 新增行无 file:line 锚（不适用）"))
+                if a11["red"] or a11["warn"]:
+                    det11 = "\n".join(
+                        f"{ver} {p}:{l1}" + (f"-{l2}" if l2 != l1 else "")
+                        + f"（{src}）— {msg}"
+                        for lst, ver in ((a11["red"], "❌"), (a11["warn"], "⚠"))
+                        for p, l1, l2, src, msg in lst)
+                    details.append(("⑪ 锚明细（判读与随锚重算用）", det11))
             finally:
-                shutil.rmtree(extract, ignore_errors=True)
+                _remove_precheck_tree(extract, extract.parent, owner)
     except Exception as exc:  # noqa: BLE001 — 预检自身故障折算红项，绝不打断 gate
         rows.append(("⚠ 预检异常", f"❌ {exc!r}"))
         red = True
@@ -1163,6 +2324,15 @@ def self_test() -> tuple[bool, str]:
     # 未显式传 waiver_state 的 run_precheck 调用与旧无豁免行为逐字一致
     orig_state_fn = globals()["_issue_state_online"]
     globals()["_issue_state_online"] = lambda n: None
+    # #1058 M-3：_fetch_comments/_fetch_receipt_body 同桩离线——夹具工单号 999 与
+    # 生产 #999 撞号（2026-09-30 生产 #999 携 T3 报告 diff-sha256 起，⑥ report=None
+    # 分支在线拉到真证据包 → 沙箱净分支被判「SHA 不符」红，6 断言连坐 FAIL；该门
+    # 非 B1 三件套、连续五窗元复盘未跑故未察觉）。显式注入 comments/t3_report 的
+    # 用例不走两桩（#338 _issue_state_online 同款单点离线护栏）。
+    orig_fetch_fn = globals()["_fetch_comments"]
+    orig_receipt_fn = globals()["_fetch_receipt_body"]
+    globals()["_fetch_comments"] = lambda n: []
+    globals()["_fetch_receipt_body"] = lambda n: ""
     with tempfile.TemporaryDirectory(prefix="mb-precheck-selftest-") as tmp:
         root = Path(tmp)
         origin, anchor = root / "origin", root / "anchor"
@@ -1215,6 +2385,24 @@ def self_test() -> tuple[bool, str]:
         subprocess.run(["git", "-C", str(origin), "add", "."], check=True)
         subprocess.run(["git", "-C", str(origin), "commit", "-q", "-m", "render artifact"],
                        check=True)
+        # #877：⑪ 锚可解析性夹具分支——src/lib.py 25 行（target_func 定义恰在
+        # 第 20 行）+ docs/report.md 两锚（裸名落空 lib.py:3 / 全路径正确
+        # src/lib.py:20）——工单卡验收口径=一落空锚+一正确锚离线自检
+        lib_src = "\n".join(
+            [f"# filler {i}" for i in range(1, 20)]
+            + ["def target_func():", "    return 20"]
+            + [f"# tail {i}" for i in range(22, 26)]) + "\n"
+        subprocess.run(["git", "-C", str(origin), "switch", "-q", "-c", "t999-anchor", "main"],
+                       check=True)
+        (origin / "src").mkdir()
+        (origin / "src" / "lib.py").write_text(lib_src, encoding="utf-8")
+        (origin / "docs").mkdir()
+        (origin / "docs" / "report.md").write_text(
+            "调用 target_func()（lib.py:3）处初始化。\n另见 src/lib.py:20。\n",
+            encoding="utf-8")
+        subprocess.run(["git", "-C", str(origin), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(origin), "commit", "-q", "-m", "anchor fixture"],
+                       check=True)
         # #489：GUI 代码面夹具分支——.py 新增行含 tkinter 字样（ruff-clean：无 import
         # 块免 I001，与 import tkinter 同为「.py 含 tkinter 字样」判据）
         subprocess.run(["git", "-C", str(origin), "switch", "-q", "-c", "t999-vis", "main"],
@@ -1223,6 +2411,28 @@ def self_test() -> tuple[bool, str]:
                                              encoding="utf-8")
         subprocess.run(["git", "-C", str(origin), "add", "."], check=True)
         subprocess.run(["git", "-C", str(origin), "commit", "-q", "-m", "vis"], check=True)
+        # #917：⑪ 分支坐标锚夹具——base 段 src/grow.py 10 行，受审分支段扩到 26 行并把
+        # 新函数 branch_added_func 落在**第 24 行**（「分支新增代码引用分支行号」最小
+        # 样例；参考树取 base 段 ⇒ :24 超界=修前红，受审分支树优先 ⇒ 修后 ✅（分支坐标））
+        subprocess.run(["git", "-C", str(origin), "switch", "-q", "-c",
+                        "t999-branchcoord", "main"], check=True)
+        (origin / "src").mkdir(exist_ok=True)
+        (origin / "src" / "grow.py").write_text(
+            "".join(f"# base {i}\n" for i in range(1, 11)), encoding="utf-8")
+        subprocess.run(["git", "-C", str(origin), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(origin), "commit", "-q", "-m", "grow base"],
+                       check=True)
+        bc_base = subprocess.run(["git", "-C", str(origin), "rev-parse", "HEAD"],
+                                 capture_output=True, check=True).stdout.decode().strip()
+        (origin / "src" / "grow.py").write_text(
+            "".join(f"# base {i}\n" for i in range(1, 11))
+            + "".join(f"# mid {i}\n" for i in range(11, 24))
+            + "def branch_added_func():\n    return 24\n# tail\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(origin), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(origin), "commit", "-q", "-m", "grow branch"],
+                       check=True)
+        bc_head = subprocess.run(["git", "-C", str(origin), "rev-parse", "HEAD"],
+                                 capture_output=True, check=True).stdout.decode().strip()
         subprocess.run(["git", "-C", str(anchor), "fetch", "-q", "origin"], check=True)
 
         # receipt_body 显式传参保持自检离线（None 才在线拉评论）；"" = 无锚点回执
@@ -1246,6 +2456,202 @@ def self_test() -> tuple[bool, str]:
             ("脏分支结论=有红项", "有红项" in body),
             ("净分支无红项", red2 is False),
             ("净分支全绿", "全绿" in body2),
+        ]
+        # ---- #877 ⑪ 锚可解析性：合成夹具（一落空锚+一正确锚，工单卡验收口径）——
+        #      裸名 lib.py:3 佐证 target_func 实测 :20 → ❌ 带实测行号；全路径
+        #      src/lib.py:20 在界 → ✅；回执+diff 同文复现验跨来源去重；另盖
+        #      git 树读侧与纯函数夹具（仓外不判/中文全路径/胶着前导剥除/L1 超界）
+        receipt11 = "调用 target_func()（lib.py:3）处初始化。\n另见 src/lib.py:20。\n"
+        body_a11, red_a11 = run_precheck(999, "t999-anchor", anchor=anchor, gates=False,
+                                         receipt_body=receipt11)
+        res_g11 = check_anchor_resolvability(
+            "调用 target_func()（lib.py:3）另 src/lib.py:20\n",
+            _AnchorTreeGit(anchor, "origin/t999-anchor"))
+        aroot = Path(tempfile.mkdtemp(prefix="mb-precheck-a11-"))
+        (aroot / "src").mkdir(parents=True)
+        (aroot / "src" / "lib.py").write_text(lib_src, encoding="utf-8")
+        (aroot / "knowledge").mkdir()
+        (aroot / "knowledge" / "术语表.md").write_text("行一\n行二\n行三\n",
+                                                      encoding="utf-8")
+        try:
+            res_u11 = check_anchor_resolvability(
+                "调用 target_func()（lib.py:3）\n正确 src/lib.py:20\n"
+                "仓外 decompiled.cs:9\n详见knowledge/术语表.md:1\n"
+                "超界 src/lib.py:999\n", _AnchorTreeDir(aroot))
+            # #877 REWORK F-2/F-1：受控实验（同锚同树只换窗内旁白词——散文词/
+            #      目录名永不参与佐证，不产生 ❌）+ markdown 围栏免疫（引用/命令/
+            #      工具输出非作者声明，回执引 ⑪ 自身输出不再自指成红）
+            ctl_plain = check_anchor_resolvability(
+                "见 experiments 训练覆盖清单（lib.py:3）\n", _AnchorTreeDir(aroot))
+            ctl_sym = check_anchor_resolvability(
+                "初始化见 target_func()（lib.py:3）\n", _AnchorTreeDir(aroot))
+            ctl_fence = check_anchor_resolvability(
+                "```text\n初始化见 target_func()（lib.py:3）。\n```\n"
+                "正常锚 src/lib.py:20。\n", _AnchorTreeDir(aroot))
+        finally:
+            shutil.rmtree(aroot, ignore_errors=True)
+        checks += [
+            ("⑪ 落空锚标红：裸名 lib.py:3 佐证 target_func 实测 :20（#877 验收）",
+             "❌ 落空锚 1" in body_a11 and "lib.py:3" in body_a11
+             and "target_func 实测在 :20" in body_a11 and red_a11 is True),
+            ("⑪ 正确锚不误报：全路径 src/lib.py:20 在界 ✅；回执+diff 去重=1",
+             "另 ✅ 可解析 1" in body_a11),
+            ("⑪ 无锚单不适用行在卷（净分支）",
+             "⑪ 锚可解析性" in body2 and "不适用" in body2),
+            ("⑪ git 树读侧：rev 树同判定（落空 1+正确 1）",
+             len(res_g11["red"]) == 1 and len(res_g11["pass"]) == 1
+             and "target_func 实测在 :20" in res_g11["red"][0][4]),
+            ("⑪ 纯函数夹具：仓外不判+中文全路径+胶着前导剥除+L1 超界",
+             len(res_u11["red"]) == 2 and "行号超界" in res_u11["red"][1][4]
+             and "target_func 实测在 :20" in res_u11["red"][0][4]
+             and len(res_u11["pass"]) == 2 and res_u11["external"] == 1
+             and not res_u11["warn"]),
+        ]
+        checks += [
+            ("⑪ REWORK F-2 受控实验：散文词/目录名旁白→零红（⚠ 待判不计红）",
+             not ctl_plain["red"] and len(ctl_plain["warn"]) == 1),
+            ("⑪ REWORK F-2 同锚换下划线符号旁白→恢复佐证判定（落空=红+实测）",
+             len(ctl_sym["red"]) == 1 and "target_func 实测在 :20"
+             in ctl_sym["red"][0][4]),
+            ("⑪ REWORK F-1 围栏免疫：围栏内落空锚不计，围栏外 L1 正常 ✅",
+             not ctl_fence["red"] and len(ctl_fence["pass"]) == 1
+             and not ctl_fence["warn"]),
+        ]
+        # ---- #917 ⑪ 分支坐标锚（坐标系钉受审分支）：① 最小样例修前红/修后 ✅（分支
+        #      坐标）② #877 真阳性面（参考树落空）仍全红 + main 侧已有行锚不入救援面
+        #      ③ 作用域=diff 新增行（不在 diff 段的锚不救援）+ run 路径行文本自报计数 ----
+        bc_ref = _AnchorTreeGit(anchor, bc_base)   # 参考树=base 段（10 行，:24 超界）
+        bc_br = _AnchorTreeGit(anchor, bc_head)    # 受审分支树（26 行，新函数在 :24）
+        _bc_txt = "分支新增见 branch_added_func()（src/grow.py:24）\n"
+        r917_pre = check_anchor_resolvability(_bc_txt, bc_ref)  # 修前等价（单树）
+        r917_fix = check_anchor_resolvability(
+            [("diff", _bc_txt)], bc_ref, branch_tree=bc_br,
+            branch_name="t999-branchcoord")
+        r917_bare = check_anchor_resolvability(
+            [("diff", "分支新增见 branch_added_func()（grow.py:24）\n")], bc_ref,
+            branch_tree=bc_br, branch_name="t999-branchcoord")
+        r917_true = check_anchor_resolvability(
+            "超界 src/grow.py:99\n另 branch_added_func()（grow.py:3）\n", bc_br,
+            branch_tree=bc_br, branch_name="t999-branchcoord")
+        r917_off = check_anchor_resolvability(
+            [("回执", _bc_txt), ("diff", "无锚\n")], bc_ref,
+            branch_tree=bc_br, branch_name="t999-branchcoord")
+        r917_on = check_anchor_resolvability(
+            [("回执", _bc_txt), ("diff", _bc_txt)], bc_ref,
+            branch_tree=bc_br, branch_name="t999-branchcoord")
+        checks += [
+            ("⑪ #917① 分支坐标锚最小样例：参考树（base 段）行号超界 ❌ → 受审分支树"
+             "在界+符号佐证 ⇒ ✅（分支坐标）",
+             len(r917_pre["red"]) == 1 and "行号超界" in r917_pre["red"][0][4]
+             and not r917_pre["pass"]
+             and not r917_fix["red"] and len(r917_fix["pass"]) == 1
+             and "（分支坐标：t999-branchcoord）" in r917_fix["pass"][0][4]
+             and "路径+行号在界" in r917_fix["pass"][0][4]
+             and not r917_bare["red"]
+             and "裸名佐证在位" in r917_bare["pass"][0][4]
+             and "（分支坐标" in r917_bare["pass"][0][4]),
+            ("⑪ #917② #877 真阳性面保持：两树皆超界仍 ❌；参考树内行号在界而符号不在位"
+             "（main 侧已有行的锚）不入救援面",
+             len(r917_true["red"]) == 2
+             and any("行号超界" in r[4] for r in r917_true["red"])
+             and any("锚未随 rebase" in r[4] and "branch_added_func" in r[4]
+                     for r in r917_true["red"])
+             and not any("（分支坐标" in p[4] for p in r917_true["pass"])),
+            ("⑪ #917③ 作用域=本分支引入的引用（diff 新增行）：不在 diff 段不救援（照 ❌），"
+             "同一锚进入 diff 段 ⇒ ✅（分支坐标）；run 路径 ⑪ 行自报分支坐标计数",
+             len(r917_off["red"]) == 1 and not r917_off["pass"]
+             and not r917_on["red"] and len(r917_on["pass"]) == 1
+             and "（分支坐标" in r917_on["pass"][0][4]
+             and "分支坐标 1" in body_a11),
+        ]
+        # ---- #929① --branch 名解析（#917 判席 F-1）：评审树只含 remote-tracking ref
+        #      时 docstring 承诺的 origin/ fallback 须真落地——① 仅 origin/<branch>
+        #      （anchor 克隆树无本地 t999-branchcoord 分支）须解析成功且可当分支树用
+        #      ② 仓内同名 ref 优先（原样不回退）③ 两路皆无 ⇒ ref=None 交调用侧报错 ----
+        br_solo, br_solo_note = _resolve_branch_ref(anchor, "t999-branchcoord")
+        # 解析序对照：anchor 克隆树自带的本地分支（同名 remote-tracking ref 亦在）——
+        # 仓内同名 ref 必须优先原样，不回退 origin/<branch>
+        anchor_head_br = subprocess.run(
+            ["git", "-C", str(anchor), "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, check=True).stdout.decode().strip()
+        br_prec, br_prec_note = _resolve_branch_ref(anchor, anchor_head_br)
+        br_none, br_none_note = _resolve_branch_ref(anchor, "t929-no-such-branch")
+        br_solo_tree = _AnchorTreeGit(anchor, br_solo) if br_solo else None
+        r929_cli = check_anchor_resolvability(
+            [("diff", "分支新增见 branch_added_func()（grow.py:24）\n")], bc_ref,
+            branch_tree=br_solo_tree, branch_name="t999-branchcoord")
+        checks += [
+            ("⑪ #929① --branch 仅 remote-tracking ref 时 origin/ fallback：解析出"
+             " origin/t999-branchcoord 且当分支树可用（:24 超界参考树 ⇒ ✅ 分支坐标）",
+             br_solo == "origin/t999-branchcoord"
+             and "fallback" in br_solo_note
+             and r929_cli["pass"] and not r929_cli["red"]
+             and "（分支坐标：t999-branchcoord）" in r929_cli["pass"][0][4]),
+            ("⑪ #929① --branch 解析序：仓内同名 ref（%s）优先于同名 origin/…；两路皆无 "
+             "⇒ None（调用侧报错，不静默空索引）" % anchor_head_br,
+             br_prec == anchor_head_br and br_prec_note == "仓内同名 ref"
+             and br_none is None and "皆不存在" in br_none_note),
+        ]
+        # ---- #982：⑪ 符号定位两级分列（def/class 量尺面 vs 文本线索面）——判席 #979
+        #      建议一实录：红项「detect_review_due 实测在 :69、:688、:1196」全是
+        #      changelog 文本命中、真 def :3342 被淹没。断言两面：①真人本（本仓
+        #      patrol.py 两已知符号唯一 def 命中——量尺与判席 grep 同款；changelog/
+        #      调用等文本命中分列不进量尺面）②注释干扰夹具（同名注释在先、def 在后：
+        #      落空锚红项证据只报 def 位、注释行「不计锚位」不误报；def 位锚 ✅、
+        #      调用/changelog 行锚 ✅ 但披露「非 def 行+def 实测位」）----
+        _patrol_lines = Path(__file__).with_name("patrol.py").read_text(
+            encoding="utf-8", errors="replace").splitlines()
+        _pd1, _pt1 = _symbol_hits(_patrol_lines, "detect_review_due", "patrol.py")
+        _pd2, _pt2 = _symbol_hits(_patrol_lines, "_stuck_label_flow", "patrol.py")
+        fx982 = "\n".join([
+            "# v3.82 changelog: detect_review_due 判据失明修复（#973/#975 实证）",
+            "# _stuck_label_flow 补流转盖住主路径漏配同款",
+            "# 文本命中 detect_review_due 也不算 def 位",
+            "x = 1",
+            "y = 2",
+            "z = 3",
+            "w = 4",
+            "",
+            "def detect_review_due():",
+            "    return True",
+            "",
+            "def _stuck_label_flow():",
+            "    return ''",
+            "",
+            "run1 = detect_review_due()",
+        ]) + "\n"
+        r982_root = Path(tempfile.mkdtemp(prefix="mb-precheck-a982-"))
+        try:
+            # 夹具放子目录+锚写裸名——裸名路径不在树才走 L2 佐证判定（全路径在树
+            # 会走 L1 行界纯机械不校验内容，#877 夹具同款口径）
+            (r982_root / "sub").mkdir()
+            (r982_root / "sub" / "fixture_982.py").write_text(fx982, encoding="utf-8")
+            res_982 = check_anchor_resolvability(
+                "见 detect_review_due 判据（fixture_982.py:9）\n"
+                "接线 detect_review_due()（fixture_982.py:15）\n"
+                "旧坐标 detect_review_due（fixture_982.py:4）\n"
+                "changelog 行 detect_review_due（fixture_982.py:1）\n",
+                _AnchorTreeDir(r982_root))
+        finally:
+            shutil.rmtree(r982_root, ignore_errors=True)
+        checks += [
+            ("⑪ #982 真人本：本仓 patrol.py 两已知符号唯一 def 命中（量尺=判席 grep 同款）",
+             len(_pd1) == 1 and len(_pd2) == 1),
+            ("⑪ #982 真人本：def 面与文本面互斥分列（changelog/调用命中不进量尺面）",
+             bool(_pt1) and bool(_pt2)
+             and not (set(_pd1) & set(_pt1)) and not (set(_pd2) & set(_pt2))),
+            ("⑪ #982 夹具：def 位锚 ✅ 报「def 实测」（:9 def 行）",
+             len(res_982["pass"]) == 3 and len(res_982["red"]) == 1
+             and "def 实测 :9" in res_982["pass"][0][4]),
+            ("⑪ #982 夹具：调用行锚 ✅ 披露「非 def 行+def 实测」（判席 :5623/:5676 接线锚同款）",
+             "非 def 行" in res_982["pass"][1][4]
+             and "def 实测 :9" in res_982["pass"][1][4]),
+            ("⑪ #982 夹具：changelog 行锚 ✅ 同披露非 def 行（绿面同集，判读留披露）",
+             "非 def 行" in res_982["pass"][2][4]),
+            ("⑪ #982 夹具：落空锚红项量尺=def 位——注释/调用文本命中分列「不计锚位」不误报",
+             "detect_review_due 实测在 :9（def 形态）" in res_982["red"][0][4]
+             and "文本命中 :1、:3、:15 不计锚位" in res_982["red"][0][4]
+             and "实测在 :4" not in res_982["red"][0][4]),
         ]
         # ---- #607 M-1 自检锚：归档树 init+add 后补 commit——HEAD 读通、HEAD blob=
         #      真分支 blob 逐字节一致（autocrlf 关闭保 archive 原样字节）、幂等（重复
@@ -1342,6 +2748,50 @@ def self_test() -> tuple[bool, str]:
             ("直跑落痕行：全绿+去重", _direct_run_line(207, False, False)
              == "PRECHECK #207（手工直跑——机械项全绿，去重跳过）"),
         ]
+        # #956 M-1：post_comment 落痕下沉——gitea/_recent_precheck 双桩 + patrol
+        # _log_history 捕获（窗内 3 例幽灵预检：贴评成功而 history 零痕迹）
+        _g956 = globals()["gitea"]
+        _r956 = globals()["_recent_precheck"]
+        import patrol as _pat956
+        _lh956 = _pat956._log_history
+        _cap956: list[tuple[str, str, dict]] = []
+        _pat956._log_history = lambda cmd, s, **kw: _cap956.append((cmd, s, kw))
+        try:
+            globals()["gitea"] = lambda m, p, payload=None, timeout=15: (
+                [] if m == "GET" else None)
+            globals()["_recent_precheck"] = lambda cs, now=None, body=None: None
+            _pg956 = post_comment(999, "预检体\n**结论：** ✅ 机械项全绿（调度席）")
+            _pr956 = post_comment(999, "预检体\n**结论：** ❌ 有红项（仅标记，待调度席复核）")
+            globals()["_recent_precheck"] = lambda cs, now=None, body=None: {
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S+08:00"), "body": "x"}
+            _ps956 = post_comment(999, "预检体\n**结论：** ✅ 机械项全绿（调度席）")
+            globals()["_recent_precheck"] = lambda cs, now=None, body=None: None
+            _n956 = len(_cap956)
+            _pq956 = post_comment(999, "预检体\n**结论：** ✅ 机械项全绿（调度席）",
+                                  log=False)
+            _pat956._log_history = lambda cmd, s, **kw: (_ for _ in ()).throw(
+                RuntimeError("log-down"))
+            _pe956 = post_comment(999, "预检体\n**结论：** ✅ 机械项全绿（调度席）")
+        finally:
+            globals()["gitea"] = _g956
+            globals()["_recent_precheck"] = _r956
+            _pat956._log_history = _lh956
+        checks += [
+            ("956 M-1 贴评即落痕：绿体 → 直跑全绿行 event=True（幽灵预检堵路）",
+             _pg956 is True and _cap956[0] == (
+                 "precheck", "PRECHECK #999（手工直跑——机械项全绿，评论已贴）",
+                 {"event": True})),
+            ("956 M-1 红体 → 有红项行（结论行推导 fail-closed）",
+             _pr956 is True and _cap956[1][1]
+             == "PRECHECK #999（手工直跑——有红项，评论已贴）"
+             and _cap956[1][2] == {"event": True}),
+            ("956 M-1 去重跳过 → 跳过行 event=False（#392 M-2 口径保留）",
+             _ps956 is False and _cap956[2] == (
+                 "precheck", "PRECHECK #999（手工直跑——机械项全绿，去重跳过）",
+                 {"event": False})),
+            ("956 M-1 log=False（gate 调用点防双记）零落痕；落痕异常不阻断贴评",
+             _pq956 is True and len(_cap956) == _n956 and _pe956 is True),
+        ]
         # #186：密扫值段判定四断言（拼接式构造——本仓源码不含可自命中的完整字面量；
         # 单行假 patch 直接喂 secret_scan）
         def _patch1(line: str) -> str:
@@ -1418,6 +2868,135 @@ def self_test() -> tuple[bool, str]:
              red_lim is False and "⚠ 通道受限（git 上下文依赖锚）1" in body_lim
              and "复算失败" not in body_lim),
         ]
+        # ---- #634 P1 + #652 P1：④ 门4c 可选校验器缺装降级矩阵——判据纯函数
+        #      （声明面∩可信合同/点分拒绝/probe 注入）+ _run_gates 端到端（真探测
+        #      路径取机器无关形态：点分 stub/合同外名/未声明名必红；降级 ⚠ 用注入
+        #      probe 保持机器无关）；仅唯一红门=门4c 且三重收紧全过才降 ⚠，其余照红
+        def _mk4c(root_p: Path, validators: list[str], test_body: str,
+                  *, stub_pkg: str | None = None) -> Path:
+            ext = root_p / "ext4c"
+            (ext / "tools").mkdir(parents=True)
+            (ext / "tests").mkdir()
+            if stub_pkg:
+                # 点分形态夹具源（N1）：tests/<pkg>/__init__.py 在 sys.path 上造
+                # 「包在场但子模块缺」——import <pkg>.typo_submodule → 点分 MNFE
+                (ext / "tests" / stub_pkg).mkdir()
+                (ext / "tests" / stub_pkg / "__init__.py").write_text(
+                    "# stub: package present, submodule absent\n", encoding="utf-8")
+            (ext / "pyproject.toml").write_text(
+                '[project]\nname = "x"\n[project.optional-dependencies]\nvalidators = '
+                + json.dumps(validators) + "\n", encoding="utf-8")
+            (ext / "tools" / "check_gate.py").write_text(
+                "import sys\nprint('[FAIL] 门4c/tests 框架: exit=1')\n"
+                "print('[FAIL] 门4/功能')\nraise SystemExit(1)\n", encoding="utf-8")
+            (ext / "tests" / "test_zz4c.py").write_text(
+                "import unittest\n\n\nclass T(unittest.TestCase):\n"
+                "    def test_a(self):\n" + test_body + "\n", encoding="utf-8")
+            return ext
+
+        with tempfile.TemporaryDirectory(prefix="mb-precheck-4c-") as tmp4c:
+            root4 = Path(tmp4c)
+            ext_parse = _mk4c(root4 / "parse",
+                              ["ifcopenshell>=0.5", "OCP", "nosuchmod_selftest",
+                               "cadquery-ocp==7.9.3"], "        pass")
+            # 降级/探测夹具的 MNFE 用 raise 构造（非真 import）——夹具解释器可能
+            # 装有真校验器（真 import 会成功→无 ERROR 块→机器相关）；被测对象是
+            # 输出文本合同+find_spec 探测，非 import 行为本体
+            ext_keep = _mk4c(root4 / "keep", ["ifcopenshell"],
+                             '        raise ModuleNotFoundError('
+                             '"No module named \'ifcopenshell\'")')
+            ext_dot = _mk4c(root4 / "dot", ["ifcopenshell"],
+                            "        import ifcopenshell.typo_submodule",
+                            stub_pkg="ifcopenshell")
+            ext_stub = _mk4c(root4 / "stub", ["ifcopenshell"],
+                             '        raise ModuleNotFoundError('
+                             '"No module named \'ifcopenshell\'")')
+            (ext_stub / "src" / "ifcopenshell").mkdir(parents=True)
+            (ext_stub / "src" / "ifcopenshell" / "__init__.py").write_text(
+                "# namespace-masquerade stub: find_spec present\n", encoding="utf-8")
+            ext_alias = _mk4c(root4 / "alias", ["OCP"], "        import ocp")
+            ext_bad = _mk4c(root4 / "bad", ["ifcopenshell"],
+                            "        import nosuchmod_other")
+            ok_keep, note_keep, tail_keep = _run_gates(
+                ext_keep, g4c_absent_probe=lambda m: True)
+            ok_dot, note_dot, tail_dot = _run_gates(ext_dot)
+            ok_stub, note_stub, _ = _run_gates(ext_stub)
+            ok_alias, note_alias, _ = _run_gates(ext_alias)
+            ok_bad, note_bad, tail_bad = _run_gates(ext_bad)
+            probe_fn = _find_spec_absent_probe(root4, os.environ)
+            checks += [
+                ("634 锚：声明面∩可信合同（版本剥离/大小写归一/别名自添名零贡献"
+                 "/cadquery-ocp→ocp 映射）",
+                 _declared_validator_mods(ext_parse)
+                 == {"ifcopenshell", "ocp"}),
+                ("634 锚：坏/缺 pyproject → 空声明面（降级永不触发）",
+                 _declared_validator_mods(root4 / "nope") == set()),
+                ("652 锚 N1（#644 定罪）：点分嵌套 MNFE → 照红不截断",
+                 _gate4c_missing_optional(
+                     "=" * 70 + "\nERROR: test_a (test_zz4c.T.test_a)\n---\n"
+                     "Traceback\nModuleNotFoundError: No module named 'OCP.BRepGProp'\n"
+                     + "=" * 70 + "\nRan 1 tests\nFAILED (errors=1)\n",
+                     {"ifcopenshell", "ocp"}) == []
+                 and _gate4c_missing_optional(
+                     "=" * 70 + "\nERROR: t (t.T.t)\n---\nTraceback\n"
+                     "ModuleNotFoundError: No module named 'ifcopenshell.typo_submodule'\n",
+                     {"ifcopenshell"}) == []),
+                ("652 锚：非点分声明缺装 MNFE → 模块清单（#634 正例保留）",
+                 _gate4c_missing_optional(
+                     "=" * 70 + "\nERROR: t (t.T.t)\n---\nTraceback\n"
+                     "ModuleNotFoundError: No module named 'ifcopenshell'\n",
+                     {"ifcopenshell"}) == ["ifcopenshell"]
+                 and _gate4c_missing_optional(
+                     "=" * 70 + "\nERROR: t (t.T.t)\n---\nTraceback\n"
+                     "ModuleNotFoundError: No module named 'OCP'\n",
+                     {"ocp"}) == ["ocp"]),
+                ("652 锚 N5/N6：probe 注入——真缺装降级/在场照红（宁红勿绿）",
+                 _gate4c_missing_optional(
+                     "=" * 70 + "\nERROR: t (t.T.t)\n---\nTraceback\n"
+                     "ModuleNotFoundError: No module named 'ifcopenshell'\n",
+                     {"ifcopenshell"}, absent_probe=lambda m: True) == ["ifcopenshell"]
+                 and _gate4c_missing_optional(
+                     "=" * 70 + "\nERROR: t (t.T.t)\n---\nTraceback\n"
+                     "ModuleNotFoundError: No module named 'ifcopenshell'\n",
+                     {"ifcopenshell"}, absent_probe=lambda m: False) == []),
+                ("634 锚：链式异常取最末为真终局",
+                 _gate4c_missing_optional(
+                     "=" * 70 + "\nERROR: t (t.T.t)\n---\nTraceback\n"
+                     "ImportError: import chain\n"
+                     "ModuleNotFoundError: No module named 'ifcopenshell'\n",
+                     {"ifcopenshell"}) == ["ifcopenshell"]),
+                ("634 锚：FAIL 断言块终局非 MNFE → 照红",
+                 _gate4c_missing_optional(
+                     "=" * 70 + "\nFAIL: test_a (t.T.test_a)\n---\n"
+                     "AssertionError: 1 != 2\n", {"ocp"}) == []),
+                ("634 锚：红因混入未声明模块 → 照红",
+                 _gate4c_missing_optional(
+                     "=" * 70 + "\nERROR: a (t.T.a)\n---\n"
+                     "ModuleNotFoundError: No module named 'ifcopenshell'\n" + "=" * 70
+                     + "\nERROR: b (t.T.b)\n---\n"
+                     "ModuleNotFoundError: No module named 'nosuchmod_x'\n"
+                     + "=" * 70 + "\nFAILED (errors=2)\n",
+                     {"ifcopenshell"}) == []),
+                ("634 锚：零 ERROR 块 → 不降级",
+                 _gate4c_missing_optional("Ran 3 tests\nOK\n", {"ocp"}) == []),
+                ("652 锚 N5 端到端：唯一红门 4c+合同内真缺装（probe 注入）→ "
+                 "⚠ INCOMPLETE 不计红",
+                 ok_keep is True and "⚠ 门4c INCOMPLETE" in note_keep
+                 and "ifcopenshell" in note_keep and "❌" not in note_keep
+                 and len(tail_keep) > 0),
+                ("652 锚 N1 端到端：点分嵌套 typo（包在场 stub）→ ❌ 照红",
+                 ok_dot is False and "❌ FAIL" in note_dot),
+                ("652 锚 N6 端到端：find_spec 在场（src 桩假象）→ ❌ 照红",
+                 ok_stub is False and "❌ FAIL" in note_stub),
+                ("652 锚 N4 端到端：声明合同外别名（'OCP'）→ ❌ 照红",
+                 ok_alias is False and "❌ FAIL" in note_alias),
+                ("634 锚：端到端——未声明缺装 → ❌ 照红（fail-closed 不放宽）",
+                 ok_bad is False and "❌ FAIL" in note_bad and tail_bad == ""),
+                ("652 锚 N7：探测器机制——保证缺装名 True/在场名 unittest False",
+                 probe_fn("nosuchmod_selftest_probe") is True
+                 and probe_fn("unittest") is False),
+            ]
+
         # #195 E1/E2：链级分类矩阵 + 证据包 SHA 绑定（裁决时复算不符自动退回）
         meta: dict = {}
         body_e, red_e = run_precheck(999, "t999-clean", anchor=anchor, gates=False,
@@ -1443,22 +3022,102 @@ def self_test() -> tuple[bool, str]:
              and meta["t3_bound"] != "mismatch"),
             ("⑥ 证据包 SHA 不符 → ❌ 自动退回标红（E2 TOCTOU）",
              "❌ diff SHA 不符" in body_bad and "自动退回" in body_bad and red_bad is True),
-            ("E1 分类：守卫路径自动升级不问标签（红队 A4）",
-             classify_review_chain("T1", 10, [".agents/skills/x/spawn.py"], False)[0] == "全链"),
-            ("E1 分类：src/ 生产码升级",
-             classify_review_chain("T0", 10, ["src/foo.py"], False)[0] == "全链"),
-            ("E1 分类：知识卷升级",
-             classify_review_chain("T1", 20, ["knowledge/ssot/GLOSSARY.md"], False)[0] == "全链"),
+        ]
+        # ---- M-1（#621）：⑥ REWORK 重交付待重绑降门矩阵——gate 口径回执晚于报告
+        #      ⚠ 不计红；真 TOCTOU（回执不晚于报告）/accept 口径/时间戳缺失照红 ----
+        body_rb, red_rb = run_precheck(
+            999, "t999-clean", anchor=anchor, gates=False, receipt_body="", tier="T1",
+            t3_report="### T3 预审报告\n\ndiff-sha256: " + "0" * 64,
+            comments=[
+                {"created_at": "2026-09-12T09:00:00+08:00",
+                 "body": "### T3 预审报告\n\ndiff-sha256: " + "0" * 64},
+                {"created_at": "2026-09-12T09:30:00+08:00",
+                 "body": "## 工单 #999 REWORK 回执\n\n窄勘误收口完成"},
+            ])
+        body_toc, red_toc = run_precheck(
+            999, "t999-clean", anchor=anchor, gates=False, receipt_body="", tier="T1",
+            t3_report="### T3 预审报告\n\ndiff-sha256: " + "0" * 64,
+            comments=[
+                {"created_at": "2026-09-12T09:00:00+08:00",
+                 "body": "## 工单 #999 交付回执\n\n首交付"},
+                {"created_at": "2026-09-12T09:30:00+08:00",
+                 "body": "### T3 预审报告\n\ndiff-sha256: " + "0" * 64},
+            ])
+        body_acc, red_acc = run_precheck(
+            999, "t999-clean", anchor=anchor, gates=False, receipt_body="", tier="T1",
+            enforce_t3=True,
+            t3_report="### T3 预审报告\n\ndiff-sha256: " + "0" * 64,
+            comments=[
+                {"created_at": "2026-09-12T09:30:00+08:00",
+                 "body": "## 工单 #999 REWORK 回执\n\n窄勘误收口完成"},
+                {"created_at": "2026-09-12T09:00:00+08:00",
+                 "body": "### T3 预审报告\n\ndiff-sha256: " + "0" * 64},
+            ])
+        body_nts, red_nts = run_precheck(
+            999, "t999-clean", anchor=anchor, gates=False, receipt_body="", tier="T1",
+            t3_report="### T3 预审报告\n\ndiff-sha256: " + "0" * 64,
+            comments=[
+                {"created_at": "not-a-timestamp",
+                 "body": "## 工单 #999 REWORK 回执\n\n坏时间戳"},
+                {"created_at": "2026-09-12T09:00:00+08:00",
+                 "body": "### T3 预审报告\n\ndiff-sha256: " + "0" * 64},
+            ])
+        checks += [
+            ("⑥ M-1：重交付回执晚于报告 → gate ⚠ 待重绑不计红",
+             "⚠ REWORK 重交付待复审重绑" in body_rb and red_rb is False
+             and "自动退回" not in body_rb),
+            ("⑥ M-1：回执不晚于报告（真 TOCTOU）→ gate 照红自动退回",
+             "❌ diff SHA 不符" in body_toc and "自动退回" in body_toc
+             and red_toc is True),
+            ("⑥ M-1：accept 收口口径（enforce_t3）不降门照红",
+             "❌ diff SHA 不符" in body_acc and red_acc is True),
+            ("⑥ M-1：时间戳坏值 → 保守回落 ❌ 照红（E2 口径零放宽）",
+             "❌ diff SHA 不符" in body_nts and red_nts is True),
+            ("⑥ M-1 纯函数：降门判定真/假/缺时间戳三态",
+             _rework_rebind_pending([
+                 {"created_at": "2026-09-12T09:00:00+08:00", "body": "### T3 预审报告"},
+                 {"created_at": "2026-09-12T09:30:00+08:00",
+                  "body": "## 工单 #1 REWORK 回执"}])
+             and not _rework_rebind_pending([
+                 {"created_at": "2026-09-12T09:00:00+08:00",
+                  "body": "## 工单 #1 交付回执"},
+                 {"created_at": "2026-09-12T09:30:00+08:00", "body": "### T3 预审报告"}])
+             and not _rework_rebind_pending([
+                 {"body": "## 工单 #1 REWORK 回执"},
+                 {"created_at": "2026-09-12T09:30:00+08:00",
+                  "body": "### T3 预审报告"}])),
+            ("① M-2：并列 merge-base 净增量（夹具单 commit → 净增量 1，⚠ 口径零变更）",
+             "（净增量 1，merge-base 口径）" in body_e and " commits · " not in body_e),
+            ("E1 分类：真正派发关键路径保留全链",
+             classify_review_chain(
+                 "T1", 10, [".agents/skills/mb-dispatch/scripts/spawn.py"], False
+             )[0] == "全链"),
+            ("E1 分类：普通 tools 脚本 T2 只进中链",
+             classify_review_chain("T2", 10, ["tools/report.py"], False)[0] == "中链"),
+            ("E1 分类：普通 src+锚点+大补丁 T2 仍只进中链",
+             classify_review_chain("T2", 900, ["src/foo.py"], True)[0] == "中链"),
+            ("E1 分类：src/锚点/行数作提示不丢信号",
+             classify_review_chain("T2", 900, ["src/foo.py"], True)[1] == [
+                 "提示：src/ 生产码", "提示：回执含自检锚点", "提示：diff 900 行>300"]),
+            ("E1 分类：知识卷不再按通配符自动升级",
+             classify_review_chain(
+                 "T1", 20, ["knowledge/ssot/GLOSSARY.md"], False
+             )[0] == "免"),
             ("E1 分类：T2 小单 → 中链",
              classify_review_chain("T2", 40, ["docs/a.md", "misc.py"], False) == ("中链", [])),
             ("E1 分类：纯文档大 diff → 免（直过+抽检）",
              classify_review_chain("T2", 800, ["docs/big.md"], False)[0] == "免"),
             ("E1 分类：T3 兜底全链",
              classify_review_chain("T3", 5, ["README.md"], False)[0] == "全链"),
-            ("E1 分类：非文档 diff>300 升级",
-             classify_review_chain("T1", 301, ["a.py"], False)[0] == "全链"),
-            ("E1 分类：数值断言锚点升级",
-             classify_review_chain("T1", 10, ["a.py"], True)[0] == "全链"),
+            ("E1 分类：验收关键路径不可藉低 tier 隐藏",
+             classify_review_chain("T0", 2, ["tools/check_gate.py"], False)[0] == "全链"
+             and classify_review_chain(
+                 "T0", 2, [".agents/skills/mb-dispatch/scripts/quota_usage.py"], False
+             )[0] == "全链"),
+            ("E1 分类：缺 tier 的未知改动保守进中链",
+             classify_review_chain("", 10, ["misc.py"], False)[0] == "中链"),
+            ("E1 分类：显式 T1 日常大补丁+锚点不单独升级",
+             classify_review_chain("T1", 301, ["a.py"], True)[0] == "免"),
         ]
         # ---- #338 豁免通路：夹具分支 t999-wv=#323 真实误报形态（注释里解析术语 token
         #      命中 SECRET_RE Token 头形态；运行时拼接——本源码不含可自命中字面量）----
@@ -1610,6 +3269,33 @@ def self_test() -> tuple[bool, str]:
                                        t3_report="", tier="T2", pr_lookup=lambda b, n: mb)
         checks.append(("⑧ 渲染物取证：无可渲染交付信号 → 不适用（宁漏不误）",
                        "— 未检出可渲染交付信号" in body_v3))
+        # #805 件3：⑧ 白名单降门——红路径（t999-render 夹具，信号×产物同现）×白名单字样
+        # → ⚠ 留调度判读不计红；无白名单字样照红（上方 body_v1 锚即对照，防降门扩面）。
+        # 字样取自三实录原文：#694「逐字节副本（blob 同一性 40 交集对账在卷）」/
+        # #693「四格式渲染取证均在先卷」「已受审渲染物」。
+        body_w1, red_w1 = run_precheck(999, "t999-render", anchor=anchor, gates=False,
+                                       receipt_body="## 工单 #999 交付回执\nweb/viewer/index.html"
+                                                   " 为 #672 已受审资产逐字节副本（blob 同一性 40 交集"
+                                                   "对账在卷），零新渲染行为",
+                                       t3_report="", tier="T2", pr_lookup=lambda b, n: mb)
+        checks.append(("805 件3 ⑧ 白名单A：机械迁入（blob 同一性对账/逐字节副本在卷）→ ⚠ 降门不计红",
+                       "白名单降门：机械迁入" in body_w1 and red_w1 is False))
+        body_w2, red_w2 = run_precheck(999, "t999-render", anchor=anchor, gates=False,
+                                       receipt_body="## 工单 #999 交付回执\n本卡为管线编排卡消费"
+                                                   "已审渲染物：四格式渲染取证均在先卷（#657 STEP OCP"
+                                                   " 四对+IFC 双对 / #672 查看器等价探针），"
+                                                   ".glb 为管线消费产物",
+                                       t3_report="", tier="T2", pr_lookup=lambda b, n: mb)
+        checks.append(("805 件3 ⑧ 白名单B：编排卡消费既有已审渲染物（先卷引用在回执）→ ⚠ 降门不计红",
+                       "白名单降门：编排卡消费既有已审渲染物" in body_w2 and red_w2 is False))
+        checks.append(("805 件3 ⑧ 白名单纯函数：实录字样全命中；裸「解析对账」/「渲染截图」"
+                       "不洗白（防自洗，宁红勿绿）",
+                       bool(RENDER_MIGRATION_EVIDENCE_RE.search("blob 同一性 40 交集对账在卷"))
+                       and bool(RENDER_MIGRATION_EVIDENCE_RE.search("已受审资产逐字节副本"))
+                       and not RENDER_MIGRATION_EVIDENCE_RE.search(".rvm 解析对账（未见渲染取证）")
+                       and bool(RENDER_PRIOR_SEAT_RE.search("四格式渲染取证均在先卷（#657…）"))
+                       and bool(RENDER_PRIOR_SEAT_RE.search("渲染取证实已在卷"))
+                       and not RENDER_PRIOR_SEAT_RE.search("渲染截图 docs/shot.png 已预约")))
         # #364 M-3：⑧ 整项豁免哨兵（lines=["*"]）——⚪ 裁定留痕不计红 + 校验纯函数
         wv8_dir = Path(tempfile.mkdtemp(prefix="mb-precheck-wv8-"))
         wv8_path = wv8_dir / "fp-waivers.json"
@@ -1742,9 +3428,6 @@ def self_test() -> tuple[bool, str]:
         subprocess.run(["git", "-C", str(origin), "switch", "-q", "-c", "t999-kb", "main"],
                        check=True)
         (origin / "fmt.py").write_bytes(b"MAGIC = 0x" + b"5A4D4000\n")
-        # 通用包口径：⑨ 以「仓库有 knowledge/ 卷宗」为激活前提——夹具同 commit 带上
-        (origin / "knowledge").mkdir(exist_ok=True)
-        (origin / "knowledge" / "ssot.md").write_bytes(b"# kb fixture\n")
         subprocess.run(["git", "-C", str(origin), "add", "."], check=True)
         subprocess.run(["git", "-C", str(origin), "commit", "-q", "-m", "kb"], check=True)
         subprocess.run(["git", "-C", str(anchor), "fetch", "-q", "origin"], check=True)
@@ -1766,9 +3449,9 @@ def self_test() -> tuple[bool, str]:
                                                    "已检索 3 处无覆盖，登记新黑盒待逆向前置\n",
                                        t3_report="", tier="T2")
         checks += [
-            ("⑨ 无声明 → ⚠ 提示不计红（先提示式，KB_ANCHOR_ENFORCE=False）",
-             "⚠ 字段/格式访问信号 1 行（fmt.py:L1）" in body_k0
-             and "暂不计红" in body_k0 and red_k0 is False),
+            ("⑨ 无声明 → ❌ 拒绝收口（#620 转强制，KB_ANCHOR_ENFORCE=True）",
+             "❌ 字段/格式访问信号 1 行（fmt.py:L1）" in body_k0
+             and "拒绝收口" in body_k0 and red_k0 is True),
             ("⑨ 回执带知识锚点声明 → ✅ 不计红",
              "✅ 字段/格式访问信号 1 行" in body_k1 and red_k1 is False),
             ("⑨ 查无覆盖声明同样放行（登记新黑盒口径）",
@@ -1839,10 +3522,42 @@ def self_test() -> tuple[bool, str]:
             ("⑥ 指纹夹具非退化：CRLF 桩旧 text 口径确与 raw 分裂（bug 形态曾在）",
              text_sha_c != sha_c),
         ]
+        # #1058 M-2：credential fill 三试退避（注入桩离线三态，零真睡零触网）——
+        # 单试 5s 即弃曾令整份预检报废转人工（2026-10-03 21:01 #1054 实录）
+        _t1058_calls: list[int] = []
+        _t1058_dozes: list[int] = []
+
+        def _t1058_run(cmd, **kw):  # noqa: ANN001 — patrol #474 M-4 同款注入桩
+            _t1058_calls.append(kw.get("timeout"))
+            if len(_t1058_calls) < 3:
+                raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+            return type("R", (), {"stdout": "password=zt1058stub\n"})()
+
+        _t1058_pw = _credential_token(run_fn=_t1058_run,
+                                      sleep_fn=_t1058_dozes.append)
+
+        def _t1058_run_dead(cmd, **kw):  # noqa: ANN001
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+        try:
+            _credential_token(run_fn=_t1058_run_dead, sleep_fn=lambda _s: None)
+            _t1058_dead = False
+        except subprocess.SubprocessError:
+            _t1058_dead = True
+        checks += [
+            ("#1058 M-2 credential 三试退避：前两试 TimeoutExpired 第三试救回（timeouts=5/10/20）",
+             _t1058_pw == "zt1058stub" and _t1058_calls == [5, 10, 20]),
+            ("#1058 M-2 试间退避可注入：两试间各 doze(2) 零真睡",
+             _t1058_dozes == [2, 2]),
+            ("#1058 M-2 三试全败抛最后一次异常（调用面语义不变，SubprocessError 族）",
+             _t1058_dead),
+        ]
         for name, ok in checks:
             if not ok:
                 fails.append(name)
     globals()["_issue_state_online"] = orig_state_fn  # #338：恢复在线 state 查询
+    globals()["_fetch_comments"] = orig_fetch_fn  # #1058 M-3：恢复在线拉取
+    globals()["_fetch_receipt_body"] = orig_receipt_fn
     report = "===== 脏分支预检评论样例 =====\n" + body + "\n===== 预检断言 =====\n" + "\n".join(
         f"  [{'PASS' if ok else 'FAIL'}] {name}" for name, ok in checks)
     return not fails, report
@@ -1859,23 +3574,131 @@ def _direct_run_line(num: int, red: bool, posted: bool) -> str:
             + ("评论已贴）" if posted else "去重跳过）"))
 
 
+def _resolve_branch_ref(root: Path, branch: str) -> tuple[str | None, str]:
+    """#929①：--branch 名 → 可用 ref 的解析（docstring 承诺的 origin/ fallback 落地）。
+
+    评审树常见只 fetch 了 remote-tracking ref（`origin/<branch>`），本地无同名分支；
+    原实现把 branch 名原样交给 `git ls-tree`，读失败退成空索引，使 ⑪ 的「分支坐标」
+    静默失效（失败方向安全但易误读为已生效）。解析序：① 仓内同名 ref 原样
+    （本地分支/tag/全名 sha 皆此路）② 退试 `origin/<branch>`。
+    返回（ref, 说明）；两者皆无时 ref=None，调用侧须显式报错（fail-closed，禁静默回落）。"""
+    if _rev_exists(root, branch):
+        return branch, "仓内同名 ref"
+    if _rev_exists(root, f"origin/{branch}"):
+        return f"origin/{branch}", "remote-tracking origin/<branch>（--branch fallback）"
+    return None, "仓内同名 ref 与 origin/<branch> 皆不存在"
+
+
+def cmd_check_anchors(argv: list[str]) -> int:
+    """⑪ 离线复算 CLI（#877 候选② rebase 收尾/交付前自查固定项；不触网不评论）。
+
+    用法：python precheck.py --check-anchors [--rev REV] [--repo PATH]
+          [--branch BRANCH] <输入...>
+      输入=磁盘文件（按原样读）| `rev:仓库内路径`（从该 rev 读）| `-`（stdin）。
+      --rev 给定时核验树=该 rev（交付态复跑口径：报告与其引用代码同一冻结窗）；
+      缺省核验树=--repo 仓（缺省当前目录）的 HEAD。
+      #917 --branch BRANCH：给定时以该受审分支树（仓内同名 ref，缺失则退试
+      `origin/BRANCH`——#929① 落地 fallback，对应 #917 判席 F-1）为「本分支引入的引用」
+      的**优先**坐标：核验树内落空而分支树内行号在界且符号佐证在位 ⇒ ✅（分支坐标）
+      （#904 判席③实况：在 main 树跑本单交付文本，分支新增代码的行号必落空假红——
+      卡树坐标须显式给出）。核验树内**行号在界而符号不在位**的锚不救援（现网真阳性面
+      保持）。两路 ref 皆不存在 ⇒ 明确报错退出 1（不静默退化为空索引）。缺省不给
+      --branch ⇒ 与 #877 行为逐字节相同。
+      任一 ❌ 退出 1，全过退出 0。"""
+    rev = repo = branch = None
+    paths: list[str] = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--rev" and i + 1 < len(argv):
+            rev = argv[i + 1]
+            i += 2
+        elif argv[i] == "--repo" and i + 1 < len(argv):
+            repo = argv[i + 1]
+            i += 2
+        elif argv[i] == "--branch" and i + 1 < len(argv):
+            branch = argv[i + 1]
+            i += 2
+        else:
+            paths.append(argv[i])
+            i += 1
+    root = Path(repo) if repo else Path.cwd()
+    tree = _AnchorTreeGit(root, rev or "HEAD")
+    btree, bref = None, ""
+    if branch:
+        bref, bnote = _resolve_branch_ref(root, branch)
+        if bref is None:
+            print(f"== ⑪ 分支坐标树不可解析：--branch {branch} — {bnote} ==")
+            print(f"   提示：确认分支名拼写，或先 `git fetch origin {branch}` 取回 "
+                  f"remote-tracking ref。")
+            print("结论: FAIL（--branch 未生效会让卡树坐标的锚读成假红，故 fail-closed）")
+            return 1
+        if bref != branch:
+            print(f"== ⑪ 分支坐标树 --branch {branch} → {bref}（{bnote}）==")
+        btree = _AnchorTreeGit(root, bref)
+    any_red, found = False, 0
+    for spec in paths:
+        if spec == "-":
+            text, label = sys.stdin.read(), "<stdin>"
+        elif Path(spec).is_file():
+            text, label = Path(spec).read_text(encoding="utf-8",
+                                               errors="replace"), spec
+        elif ":" in spec:
+            r, _, rel = spec.partition(":")
+            lines = _AnchorTreeGit(root, r or rev or "HEAD").read(rel)
+            if lines is None:
+                print(f"== {spec} — rev 树读失败（rev 或路径不存在）")
+                any_red = True
+                continue
+            text, label = "\n".join(lines), spec
+        else:
+            lines = tree.read(spec)
+            if lines is None:
+                print(f"== {spec} — 磁盘不存在且非 rev:路径 形态（树 {tree.rev} "
+                      f"亦无此路径）")
+                any_red = True
+                continue
+            text, label = "\n".join(lines), spec
+        # #917：交付文本整份=本分支引入面（branch_scope="all"）——给 --branch 时
+        # 全部锚享「受审分支树优先」救援；参考树仍是 --rev/HEAD（真阳性面不变）
+        res = check_anchor_resolvability(
+            text, tree, branch_tree=btree, branch_name=branch or "",
+            branch_scope="all") if btree is not None else \
+            check_anchor_resolvability(text, tree)
+        found += len(res["red"]) + len(res["warn"]) + len(res["pass"])
+        print(f"== ⑪ 锚可解析性（#877/#917）：{label} — 核验树 {tree.rev} @ {tree.repo}"
+              + (f" · 分支坐标树 {bref}" if btree is not None else "") + " ==")
+        for p, l1, l2, src, msg in res["red"]:
+            print(f"  ❌ {p}:{l1}" + (f"-{l2}" if l2 != l1 else "")
+                  + f" — {msg}（文本行 {src}）")
+        for p, l1, l2, src, msg in res["warn"]:
+            print(f"  ⚠ {p}:{l1}" + (f"-{l2}" if l2 != l1 else "")
+                  + f" — {msg}（文本行 {src}）")
+        for p, l1, l2, src, msg in res["pass"]:
+            print(f"  ✅ {p}:{l1}" + (f"-{l2}" if l2 != l1 else "")
+                  + f" — {msg}")
+        if res["external"]:
+            print(f"  — 仓外锚 {res['external']} 处不判（树内无同名，宁漏勿误）")
+        any_red |= bool(res["red"])
+    if not found:
+        print("⑪ 未检出 file:line 锚（不适用）")
+    print("结论:", "FAIL（落空锚在卷——随锚重算后再交付）" if any_red else "PASS")
+    return 1 if any_red else 0
+
+
 def main() -> int:
     if "--self-test" in sys.argv:
         ok, report = self_test()
         print(report)
         print("SELF-TEST:", "PASS" if ok else "FAIL")
         return 0 if ok else 1
+    if "--check-anchors" in sys.argv:
+        return cmd_check_anchors(sys.argv[sys.argv.index("--check-anchors") + 1:])
     num = int(sys.argv[1])
     branch = json.loads(RUNS.read_text(encoding="utf-8"))[str(num)]["branch"]
     body, red = run_precheck(num, branch)
-    posted = post_comment(num, body)
-    try:  # #215 W-A：直跑也落 history——落痕失败不阻断预检本体
-        import patrol  # noqa: PLC0415 — 延迟导入防环（patrol 反向延迟导入本模块）
-
-        patrol._log_history("precheck", _direct_run_line(num, red, posted),
-                            event=posted)
-    except Exception as exc:  # noqa: BLE001
-        print(f"[WARN] history 落痕失败（不阻断预检）: {exc!r}")
+    # #956 M-1：history 落痕随 post_comment 走（模块级直调同留痕）——原 main
+    # 尾巴移除，防同轮双记；log 失败吞 WARN 不阻断的口径在 _precheck_history_log
+    post_comment(num, body)
     print(body)
     return 1 if red else 0
 
