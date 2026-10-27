@@ -1,5 +1,10 @@
 # Changelog
 
+## Codex dev-dispatch 0.1.0-dev.26 — 2026-10-27
+
+- Carry the patrol prompt content inside the handover: `PATROL-PLAYBOOK.md` now inlines the v4.2–v4.6 live-template additions (review seat pinned to astra+high by user order, peak-hour guard, label after respawning a worker, T3 collection by report existence, Gitea API traps, temporary-root ruling, housekeep lock-skip norm) and adds a §15 summary of the template structure, its nine copy-block sections, and the version history, so a handover no longer ships a path to the prompt without its content.
+- Per-window ticket state stays only in the live template file; the playbook copies structure and durable rules, never the perishable stage line.
+
 ## Codex dev-dispatch 0.1.0-dev.25 — 2026-10-27
 
 - Port the packaged precheck self-test's #982 live fixture to the Codex-lineage patrol: the second real symbol becomes `snapshot_ledgers` (unique def, separate text face) because `_stuck_label_flow` exists only in the ZCode project-site lineage. The def/text quantifier verification is unchanged in strength, and `precheck.py --self-test` inside the package is green again; the failing state was caught by that same embedded gate after the dev.24 merge.

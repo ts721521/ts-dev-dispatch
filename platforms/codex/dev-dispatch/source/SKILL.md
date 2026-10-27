@@ -3,16 +3,20 @@ name: ts-dev-dispatch
 description: 在 Codex 中为当前 Git 项目接续工单、派单、独立审查、合并和清理。通用开发调度，使用 Codex 模型，支持包括 ModelBridge 在内的项目。
 metadata:
   platform: codex
-  version: 0.1.0-dev.25
+  version: 0.1.0-dev.26
 ---
 
 # TS-dev-dispatch 通用开发调度
 
 本技能只启动 Codex，模型和登录态由 Codex 提供。不得读取 ZCode 配置、调用 ZCode CLI 或把供应商池作为 Codex 的模型来源。
 
-## 安装与本次更新（0.1.0-dev.25）
+## 安装与本次更新（0.1.0-dev.26）
 
 其他 AI 的安装、升级、回滚和隔离验证见维护仓 `docs/CODEX-INSTALL.md`；不要直接把本源码目录当已安装技能使用。安装后先运行 `anyinit.py ensure` 生成项目现场，再按现场 `pkg/mb-dispatch/WORKFLOW.md` 执行；巡检与收口的完整操作手册见 `pkg/mb-dispatch/PATROL-PLAYBOOK.md`。
+
+dev.26 修正：巡检手册 PATROL-PLAYBOOK.md 正文同步活模板 v4.2–v4.6 增补（审查席 astra+high、
+峰时守卫、补席打标、T3 存在性查、Gitea 坑、临时根裁决），并新增 §15 活模板内容摘要——
+交接不再只有模板路径而无内容。
 
 dev.25 修正：打包自检的 #982 真人本第二符号按 Codex 通用线 patrol 在场符号
 （snapshot_ledgers）移植，包内 `precheck.py --self-test` 全绿；dev.24 合入时随附
