@@ -1,6 +1,6 @@
 # ModelBridge 巡检与交付收口操作手册
 
-> 版本：2026-10-26（对应巡检模板 v4.1）
+> 版本：2026-10-27（正文同步巡检模板 v4.2–v4.6 增补；§15 为模板内容摘要）
 > 用途：交给新的 AI 调度席，复用本项目的巡检、派单、审查、收口和异常处置方式。
 > 本手册是操作说明，不替代现行活模板；若条款冲突，以 `C:/Github/mb-workers/_dispatch/patrol-prompt.md` 最新版、仓库 `AGENTS.md` 和 `HANDOFF.md` 为准。
 
@@ -89,7 +89,7 @@ C:/Github/s3d-e3d-modelbridge/.venv/Scripts/python.exe -X utf8 \
   C:/Users/admin/.agents/skills/ts-dev-dispatch/model_check.py
 ```
 
-模型选择以实时目录为准，不硬编码。GLM-5.3 仅作为 Codex 配额/通道整体耗尽时的 fallback，卡上留痕，恢复即切回。
+执行席模型以实时目录为准，不硬编码。**审查席模型档按用户令（2026-10-27）固化：`spawn.py review N --model gpt-6-astra --thought high`，禁用标准档（gpt-6.1-sol）派审；已按标准档在飞的审查席就地停掉重派。** GLM-5.3 仅作为 Codex 配额/通道整体耗尽时的 fallback，卡上留痕，恢复即切回。另两条每轮前置核查（v4.2 实录）：**ts-dev-dispatch 升级/换装后必查 `dispatch.json` 的 `sandbox_mode` 与实际启动参数一致**（本项目显式 `danger-full-access`，`workspace-write` 曾致三席全灭）；**补席后立即 `api.py label N S-执行中`**（机械层 SPAWN-READY 按 Gitea 标签计数，不改标签会持续假报排队）。
 
 ## 4. 每轮五步巡检法
 
@@ -102,12 +102,12 @@ C:/Github/s3d-e3d-modelbridge/.venv/Scripts/python.exe -X utf8 \
 
 处理规则：
 
-- `NO-ACTION`：若有排队卡，按 Codex 通道补席；否则安静结束，不制造工作。
+- `NO-ACTION`：若有排队卡，按 Codex 通道补席（**补席后立即 `api.py label N S-执行中`**：机械层 SPAWN-READY 按 Gitea 标签计数，不改标签会持续假报排队）；否则安静结束，不制造工作。
 - `ACTIONS`：跑 `patrol.py digest`，按类型分流。
-- `REVIEW-DUE` / `DEAD-CHECK`：派 fresh T3，报告贴卡后调度席终裁。
+- `REVIEW-DUE` / `DEAD-CHECK`：派 fresh T3，报告贴卡后调度席终裁。**收 T3 报告按卡上「### T3 预审报告」评论存在性查，不按时间窗过滤**（02:39 已贴报告被 02:59 时间窗漏检实录）。
 - UAT 反馈 / Codex 回件：先核实，再开缺陷卡或返工件。
 - `HOLD`：主动解除阻塞，不把 HOLD 当静态标签收藏。
-- `META-REVIEW DUE`：`new_meta_review.py --auto --trigger "<gate 行原文>"` 开卡，并把 `ListWorkflowRuns(limit=20)` 返回内容贴到卡上。
+- `META-REVIEW DUE`：`new_meta_review.py --auto --trigger "<gate 行原文>"` 开卡，并把 `ListWorkflowRuns(limit=20)` 返回内容贴到卡上；逐 run 保留 id/status/result，工具未返回 result 或运行机清单未取到时明确标待验证——**completed≠green，仅 ListWorkflowRuns 字样、XML 摘要或“同前窗”都不算补证**。
 - 另一 patrol 实例持 `patrol.lock`：读 `gate-heartbeat.log` 尾轮代消化，不重跑 gate、不空转。
 - `GATE-DEDUP`：复用最近一轮结果，除非确需强制重扫（`MB_GATE_FORCE=1`）。
 
@@ -134,12 +134,12 @@ C:/Github/s3d-e3d-modelbridge/.venv/Scripts/python.exe -X utf8 \
   .agents/skills/mb-dispatch/scripts/patrol.py housekeep
 ```
 
-<10 分钟内的重复调用可能 HOUSEKEEP-DEDUP，属正常去重。
+<10 分钟内的重复调用可能 HOUSEKEEP-DEDUP，属正常去重。机械链 20 分钟节奏近乎持锁，**撞锁跳过为常态——成功即清、不追轮、不空转**。
 
 ### 第五步：机械告警消化
 
 - `SPAWN-READY` ≥2h：补席或明确缓办原因。
-- `DEPLOY-STALE`：在无在飞写操作时刷新 `mb-dispatch-main` 至 `origin/main`。仓根可能是 UE 泳道活动树，不能机械地 pull 主工作树。
+- `DEPLOY-STALE`：先对比两端调度脚本确认待部署改动（**单凭提交 SHA 不同不证明工具未生效**），确认后在无在飞写操作时刷新 `mb-dispatch-main` 至 `origin/main`。仓根可能是 UE 泳道活动树，不能机械地 pull 主工作树。
 - `DISK-LOW/QUOTA`：沿既有对冲处理，不重复骚扰；新恶化才升级。
 - 派席/accept 前做磁盘预检，C 盘 <15GB 先清 `%TEMP%/mb-precheck-*` 中无活跃进程的陈旧残留，再派。
 
@@ -303,6 +303,8 @@ api.py 的 `MERGE-FALLBACK` 兜底只在既定流程中使用：整分支 `--no-
 
 ## 10. 并行与串行纪律
 
+**峰时条款（先于一切派单）**：工作日 13:30–18:00（3x 额度时段）spawn 自带峰时守卫，新派单会被 `[REFUSE]`；命中即把目标卡贴 `S-排队`、18:00 后首轮自动补派，在跑单不受影响。**禁绕过峰时守卫**；峰时窗口做非派席工作（审查消化、清偿、文档、复盘）。
+
 可以并行：
 
 - 不同工单的独立执行席、独立知识调研、互不冲突的验证；
@@ -374,3 +376,40 @@ api.py 的 `MERGE-FALLBACK` 兜底只在既定流程中使用：整分支 `--no-
 - 本手册：`docs/operations/modelbridge-patrol-playbook.md`
 
 新 AI 不需要复制任何自动化任务 ID；它需要的是上述**角色边界、证据门、五步巡检、独立审查和异常处置纪律**。版本升级时同步更新活模板与本手册，不以本手册旧版本覆盖活模板新规。
+
+## 15. 附：巡检提示词活模板内容摘要（对应 v4.6）
+
+本节把 `patrol-prompt.md`（每 30 分钟定时任务自动载入的执行提示词）的**结构性内容**总结进本手册，防止交接时只拿到路径拿不到内容。时效性内容（当前阶段行里的工单状态）永远只活在模板里，不复制进本手册。
+
+### 15.1 模板结构
+
+模板分两段，中间由 `---（复制区起点）---/---（复制区终点）---` 分隔：
+
+- **头部区（人不复制）**：版本号与日期（首行，自升级时必更新）＋逐版变更摘要（v4.0→当前，每版一段，只增不删）＋**当前阶段行**（每窗必查区：在飞工单状态快照，由调度席按固定窗用 API 复核后覆写）。
+- **复制区（automation 全文载入执行）**：即下方 15.2 的九段。
+
+### 15.2 复制区九段摘要
+
+1. **身份与峰时**：你是 ModelBridge 调度席，定时器触发无需用户指令，连续运营有工就干；峰时 13:30–18:00 新派单被拒（见 §10）。
+2. **运行坐标**：解释器/脚本目录/cwd/状态面/Gitea/派席路径与 PATH 前缀；每轮开工先 `model_check.py` 核模型目录；工具升级后核 `sandbox_mode`（见 §3）。
+3. **审查通道总规则**：所有审查一律 Codex 审查席（T3=spawn.py review，调度席只终裁，禁 Zcode 子代理代审）；审查席模型档固化 astra+high（2026-10-27 用户令）；知识库强制两级检索（2026-10-26 用户令）；机械层“中链顺带审/免裁决直过”类旧提示不得据此绕开独立审查。
+4. **每轮五步**：即本手册 §4；其中 ACCEPT=`api.py accept`、REWORK=落 `t{N}_rework.md`+`spawn N --rework`+label `S-执行中`。
+5. **Gitea API 坑（v4.2 三条）**：①建卡带 labels 会 HTTP 422——先建裸卡拿实返号再补标签，**号段不预猜**；②合并端点空体 200=成功，终态以 PR `merged` 字段验证，`cancelled≠success`；③收 T3 按报告评论存在性查，不按时间窗。
+6. **临时根裁决（v4.2 修正）**：Z: 在 codex-exec 席会话实为远程访问（symlink/隔离夹具不可用）；夹具执行碎片=OS TEMP 随跑随清；持久产物=Z 盘工作目录；唯一成果=Git/X 保全；C 盘禁持久数据。
+7. **上报触发**：仅验收请求、磁盘专项、blocker>4h 才发企微；普通 NO-ACTION 不发。效率纪律：回执≤1条/卡、审查焦点锚验≤12、flake 重触发 1 次即收窗。
+8. **红线**：即本手册 §2.2（不改产品代码、knowledge/ 只读、凭据不落盘、不代签验收、活动树不删、停工须当日明令、合并附三行简报）。
+9. **自升级**：每 10 轮实际业务复盘（告警消化/派席/终裁实效），CronUpdate 直接修订本任务并同步覆写本文件；旧 automation 保持 paused，本任务是唯一智能调度器。
+
+### 15.3 版本沿革一行表
+
+| 版本 | 日期 | 要点 |
+|---|---|---|
+| v4.0 | 2026-10-20 | 恢复智能调度层（叠在机械层 mb-patrol-gate 之上）；用户令：所有审查一律 Codex 审查席；派席路径迁至 ts-dev-dispatch |
+| v4.1 | 2026-10-21 | 阶段行按实时工单复核；工作树清理全门槛；workflow 快照要求 result 与运行机清单 |
+| v4.2 | 2026-10-21 | 十轮实录五条：sandbox 核查、补席打标、Gitea 坑三条、临时根裁决、housekeep 撞锁常态 |
+| v4.3 | 2026-10-21 | 部署告警只证提交差异先对比脚本；沙箱按 #1283/#1382 裁决核对；已合待关先收口预检再剪枝 |
+| v4.4 | 2026-10-24 | R 族收口状态刷新；workflow 缺 result 不算补齐、旧快照缓存须重验；持久工作目录集中 |
+| v4.5 | 2026-10-27 | 机械层中链代审提示过期，统一 Codex 独立审查；XML 摘要缺 result 继续待证 |
+| v4.6 | 2026-10-27 | 用户令：审查席模型档固化 astra+high，标准档派审停用，旧档在飞席就地重派 |
+
+交接时以模板文件首行版本号为准；本表落后时先读模板头部区再动手。
