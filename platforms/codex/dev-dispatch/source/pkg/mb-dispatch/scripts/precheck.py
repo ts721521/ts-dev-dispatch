@@ -178,8 +178,14 @@ import sys
 import tarfile
 import tempfile
 import time
-import tomllib
 import urllib.request
+
+try:
+    # py311+；旧解释器（如 CI runner 的 python3.10）无 tomllib——validator 声明面
+    # 解析按既有 fail-closed 口径返回空集（降级永不触发，宁红勿绿），不阻断加载。
+    import tomllib
+except ModuleNotFoundError:
+    tomllib = None  # type: ignore[assignment]
 from urllib.parse import urlsplit, urlunsplit
 from contextlib import contextmanager
 from datetime import datetime
@@ -379,7 +385,9 @@ def _declared_validator_mods(extract: Path) -> set[str]:
     """分支 pyproject validators 声明面 ∩ 可信合同 → 可降级 import 模块集合（T652）。
     发行名小写后查 TRUSTED_VALIDATOR_DISTS 取模块映射：合同内发行名贡献其模块；
     合同外名字（自添/'OCP' 别名/拼错）贡献空——永不降级（fail-closed）。解析失败
-    （缺文件/缺节/坏 TOML）=空集 → 降级永不触发（fail-closed 照红）。"""
+    （缺文件/缺节/坏 TOML/解释器无 tomllib）=空集 → 降级永不触发（fail-closed 照红）。"""
+    if tomllib is None:
+        return set()
     try:
         data = tomllib.loads((extract / "pyproject.toml").read_text(encoding="utf-8"))
         items = data["project"]["optional-dependencies"]["validators"]
