@@ -137,7 +137,7 @@ class DispatchDefaultsTests(unittest.TestCase):
                 and args[-1] == "--name-only" else ""
             )),
             mock.patch.object(precheck, "_diff_stats", return_value=(10, "1 file", sha)),
-            mock.patch.object(precheck, "_extract_branch"),
+            mock.patch.object(precheck, "_extract_branch", return_value={}),
             mock.patch.object(precheck, "_make_indexable"),
             mock.patch.object(precheck, "_ruff_changed", return_value=[]),
             mock.patch.object(precheck, "merge_probe", return_value=(True, [])),
