@@ -1259,7 +1259,8 @@ def _validated_archive_members(tf: tarfile.TarFile, dest: Path) -> list[tarfile.
     for member in members:
         name = member.name
         if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
-            raise ValueError("precheck archive channel does not support links/special members; original repository unchanged")
+            raise ValueError("precheck archive channel does not support links/special members; "
+                             "original repository unchanged")
         if (not name or "\\" in name or any(ord(c) < 32 or ord(c) == 127 for c in name)
                 or PurePosixPath(name).is_absolute() or PureWindowsPath(name).drive):
             raise ValueError("invalid cross-platform archive member path")

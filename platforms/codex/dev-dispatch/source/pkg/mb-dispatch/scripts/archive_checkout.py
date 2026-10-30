@@ -78,7 +78,15 @@ def sparse_prepare(dest, report):
     git(dest, "config", "core.sparseCheckoutCone", "false")
     info = dest / ".git/info"
     info.mkdir(parents=True, exist_ok=True)
-    (info / "sparse-checkout").write_text("/*\n!/" + PATTERN + "\n", encoding="utf-8")
+    # gitignore patterns also match directory names; only omit the exact files
+    # selected from the pinned tree, never a wildcard *.json directory.
+    patterns = ["/*"]
+    for path in report["excluded_paths"]:
+        if "\n" in path or "\r" in path:
+            raise ValueError("cannot represent excluded path in sparse patterns")
+        escaped = re.sub(r"([\\*?\[\] !#])", r"\\\1", path)
+        patterns.append("!/" + escaped)
+    (info / "sparse-checkout").write_text("\n".join(patterns) + "\n", encoding="utf-8")
 
 
 def checkout_size(dest):

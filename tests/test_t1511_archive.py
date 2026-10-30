@@ -33,7 +33,8 @@ class ArchiveCheckoutTests(unittest.TestCase):
         self.git("config", "core.autocrlf", "false")
         self.frozen = "experiments/demo/output/asm/canonical_t1.json"
         self.write(self.frozen, b'"' + b"x" * (2 * 1024 * 1024) + b'"')
-        self.write("tools/check_gate.py", b"from pathlib import Path\nassert Path('keep.txt').read_bytes() == b'ok'\nprint('[PASS] fixture gate')\n")
+        self.write("tools/check_gate.py", b"from pathlib import Path\n"
+                   b"assert Path('keep.txt').read_bytes() == b'ok'\nprint('[PASS] fixture gate')\n")
         self.write("keep.txt", b"ok")
         self.commit()
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -79,8 +80,21 @@ class ArchiveCheckoutTests(unittest.TestCase):
         self.assertEqual(report["excluded_paths"], [self.frozen])
         subprocess.run([sys.executable, "tools/check_gate.py"], cwd=clone, check=True)
         self.assertEqual(subprocess.check_output(["git", "-C", str(clone), "status", "--porcelain"]), b"")
-        self.assertEqual(subprocess.check_output(["git", "-C", str(clone), "cat-file", "-s", f"HEAD:{self.frozen}"]).strip(), b"2097154")
-        print(f"ARCHIVE full={large['archive_bytes']} trimmed={small['archive_bytes']} gate=PASS/PASS sparse_bytes={report['checkout_bytes']}")
+        size = subprocess.check_output(["git", "-C", str(clone), "cat-file", "-s", f"HEAD:{self.frozen}"])
+        self.assertEqual(size.strip(), b"2097154")
+        print(f"ARCHIVE full={large['archive_bytes']} trimmed={small['archive_bytes']} "
+              f"gate=PASS/PASS sparse_bytes={report['checkout_bytes']}")
+
+    def test_json_directory_is_never_excluded_with_evidence_files(self):
+        code = "experiments/demo/output/asm/directory.json/important.py"
+        self.write(code, b"critical = True\n")
+        self.commit()
+        exported, report = self.export("json-directory-export")
+        clone = self.root / "json-directory-clone"
+        cloned = PRE._clone_gate_tree(self.repo, "HEAD", clone, mirror=self.root / "dir-mirror.git")
+        self.assertFalse(report["fallback"])
+        self.assertEqual(cloned["excluded_paths"], report["excluded_paths"])
+        self.assertEqual((clone / code).read_bytes(), (exported / code).read_bytes())
 
     def test_changed_deleted_and_renamed_evidence_force_full_export(self):
         for action in ("modify", "delete", "rename"):
