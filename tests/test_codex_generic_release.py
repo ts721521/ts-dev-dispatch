@@ -340,23 +340,37 @@ class CodexGenericReleaseTests(unittest.TestCase):
             self.assertEqual(release["platform"], manifest["platform"])
             self.assertEqual(result["version"], "0.1.0-dev.4")
 
-    def test_build_rejects_source_drift_but_ignores_unrelated_changes(self):
+    def test_build_uses_commit_despite_crlf_and_uncommitted_changes(self):
         with tempfile.TemporaryDirectory() as raw:
             temporary = Path(raw)
             repo, commit = create_source_repo(temporary)
             source = repo / "platforms/codex/dev-dispatch/source"
             skill = source / "SKILL.md"
-            original = skill.read_text(encoding="utf-8")
+            original = skill.read_bytes()
+            baseline = builder.build(repo, temporary / "base.zip", version="1", source_commit=commit)
+            skill.write_bytes(original.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+            crlf = builder.build(repo, temporary / "crlf.zip", version="1", source_commit=commit)
+            self.assertEqual(crlf["sha256"], baseline["sha256"])
             skill.write_text("modified\n", encoding="utf-8")
-            with self.assertRaises(builder.packaging.PackagingError):
-                builder.build(repo, temporary / "modified.zip", version="1", source_commit=commit)
-            skill.write_text(original, encoding="utf-8")
             (source / "extra.txt").write_text("untracked package file\n", encoding="utf-8")
-            with self.assertRaises(builder.packaging.PackagingError):
-                builder.build(repo, temporary / "extra.zip", version="1", source_commit=commit)
-            (source / "extra.txt").unlink()
-            (repo / "unrelated.txt").write_text("unrelated change\n", encoding="utf-8")
-            builder.build(repo, temporary / "valid.zip", version="1", source_commit=commit)
+            changed = builder.build(repo, temporary / "changed.zip", version="1", source_commit=commit)
+            self.assertEqual(changed["sha256"], baseline["sha256"])
+            # Publication must still reject tampering of the materialized staging tree.
+            with self.assertRaisesRegex(builder.packaging.PackagingError, "staged package bytes"):
+                builder._verify_staged_source(repo, source, commit)
+
+    def test_cli_failure_explains_git_stage_without_dumping_source(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            repo, _ = create_source_repo(root)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = builder.main(["--repo-root", str(repo), "--output", str(root / "x.zip"),
+                                     "--version", "1", "--source-commit", "0" * 40])
+            self.assertEqual(code, 2)
+            self.assertIn("git rev-parse failed (exit", err.getvalue())
 
     def test_build_rejects_missing_commit(self):
         with tempfile.TemporaryDirectory() as raw:

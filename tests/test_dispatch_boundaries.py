@@ -173,8 +173,13 @@ class ArchiveBoundaryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="precheck-boundary-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
+        sys.path.insert(0, str(SCRIPTS))
+        import archive_checkout
+        sys.path.pop(0)
+        self.archive_checkout = archive_checkout
         self.env = definitions("precheck.py", "_plain_archive_path",
                                "_validated_archive_members", "_extract_branch")
+        self.env["archive_checkout"] = self.archive_checkout
 
     def extract(self, entries):
         raw = io.BytesIO()
@@ -188,8 +193,11 @@ class ArchiveBoundaryTests(unittest.TestCase):
                 elif kind == tarfile.REGTYPE:
                     member.size = len(content)
                 archive.addfile(member, io.BytesIO(content) if kind == tarfile.REGTYPE else None)
-        with mock.patch.object(subprocess, "run",
-                               return_value=subprocess.CompletedProcess([], 0, raw.getvalue())):
+        def write_tar(args, **kwargs):
+            kwargs["stdout"].write(raw.getvalue())
+            return subprocess.CompletedProcess(args, 0)
+        with mock.patch.object(self.archive_checkout, "selection", return_value={"excluded_paths": []}), \
+                mock.patch.object(subprocess, "run", side_effect=write_tar):
             self.env["_extract_branch"](Path("/synthetic-anchor"), "fixed-ref", self.root)
 
     def test_regular_tree_roundtrips_exact_bytes_and_parent_directories(self):

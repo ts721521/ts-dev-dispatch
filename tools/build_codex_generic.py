@@ -7,7 +7,6 @@ import argparse
 import fnmatch
 import hashlib
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +19,13 @@ import codex_release_packaging as packaging
 SOURCE_SUBTREE = "platforms/codex/dev-dispatch/source"
 
 
+class BuildError(packaging.PackagingError):
+    """Stage-specific diagnostics containing no source bytes or Git stderr."""
+
+    def __init__(self, reason: str) -> None:
+        ValueError.__init__(self, reason)
+
+
 def _git(repo: Path, *args: str) -> bytes:
     try:
         result = subprocess.run(
@@ -30,9 +36,9 @@ def _git(repo: Path, *args: str) -> bytes:
             check=False,
         )
     except OSError as exc:
-        raise packaging.PackagingError() from exc
+        raise BuildError(f"git {args[0]} could not start") from exc
     if result.returncode != 0:
-        raise packaging.PackagingError()
+        raise BuildError(f"git {args[0]} failed (exit {result.returncode})")
     return result.stdout
 
 
@@ -62,17 +68,20 @@ def _committed_source(repo: Path, source_commit: str) -> dict[str, bytes]:
             if not record:
                 continue
             metadata, raw_path = record.split(b"\t", 1)
-            _mode, object_type, object_id = metadata.split(b" ", 2)
+            mode, object_type, object_id = metadata.split(b" ", 2)
             path = raw_path.decode("utf-8", errors="strict")
-            if object_type != b"blob" or not path.startswith(prefix):
-                raise packaging.PackagingError()
+            if object_type != b"blob" or mode not in (b"100644", b"100755") or not path.startswith(prefix):
+                raise BuildError("source contains a non-regular Git entry")
             relative = path[len(prefix):]
+            packaging.validate_archive_path(relative)
             if not _ignored_source_path(relative):
                 files[relative] = _git(repo, "cat-file", "blob", object_id.decode("ascii"))
+    except BuildError:
+        raise
     except (UnicodeDecodeError, ValueError) as exc:
-        raise packaging.PackagingError() from exc
+        raise BuildError("invalid Git source path or tree record") from exc
     if not files:
-        raise packaging.PackagingError()
+        raise BuildError("specified commit has no package source")
     return files
 
 
@@ -80,21 +89,19 @@ def _verify_staged_source(repo: Path, staged: Path, source_commit: str) -> None:
     expected = _committed_source(repo, source_commit)
     _files, actual = packaging._source_inventory(staged, retain=True)
     if actual != expected:
-        raise packaging.PackagingError()
+        raise BuildError("staged package bytes differ from specified commit")
 
 
 def build(repo: Path, output: Path, *, version: str, source_commit: str) -> dict[str, object]:
     repo = repo.resolve(strict=True)
-    source = repo / "platforms/codex/dev-dispatch/source"
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="codex-generic-build-", dir=output.parent) as raw_stage:
         staged = Path(raw_stage) / "dev-dispatch"
-        shutil.copytree(
-            source,
-            staged,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-        )
+        for relative, content in _committed_source(repo, source_commit).items():
+            target = staged / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
         _verify_staged_source(repo, staged, source_commit)
         manifest = packaging.build_manifest(
             staged,
@@ -137,8 +144,8 @@ def main(argv: list[str] | None = None) -> int:
             version=args.version,
             source_commit=args.source_commit,
         )
-    except (OSError, ValueError, packaging.PackagingError):
-        print("Codex generic build failed", file=sys.stderr)
+    except (OSError, ValueError, packaging.PackagingError) as exc:
+        print(f"Codex generic build failed: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True))
     return 0

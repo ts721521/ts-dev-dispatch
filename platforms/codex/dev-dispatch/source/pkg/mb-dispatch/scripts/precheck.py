@@ -167,7 +167,6 @@ git 锚点默认 MAIN_REPO（与 housekeep 同源）：只 fetch/读引用/archi
 stdlib-only。
 """
 import base64
-import io
 import json
 import os
 import re
@@ -203,6 +202,15 @@ except ModuleNotFoundError:  # importlib file loaders may omit the sibling scrip
         import gate_job
         from dispatch_lock import file_lock
         from review_binding import binding
+    finally:
+        sys.path.pop(0)
+
+try:
+    import archive_checkout
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import archive_checkout
     finally:
         sys.path.pop(0)
 
@@ -1284,16 +1292,9 @@ def _validated_archive_members(tf: tarfile.TarFile, dest: Path) -> list[tarfile.
     return members
 
 
-def _extract_branch(anchor: Path, ref: str, dest: Path) -> None:
-    """Export exact branch bytes without checkout; reject the whole unsafe archive."""
-    #1205 三次换代 300→600（多 worker 门禁并行争用下 2GB 级归档实测 >300s；#1152 同型先例）
-    raw = subprocess.run(["git", "-C", str(anchor), "-c", "core.autocrlf=false",
-                          "archive", "--format=tar", ref],
-                         capture_output=True, timeout=600, check=True).stdout
-    with tarfile.open(fileobj=io.BytesIO(raw)) as tf:
-        members = _validated_archive_members(tf, dest)
-        for member in members:
-            tf.extract(member, dest)
+def _extract_branch(anchor: Path, ref: str, dest: Path) -> dict:
+    """Stream a pinned export; retain the full unsafe-member preflight."""
+    return archive_checkout.export(anchor, ref, dest, _validated_archive_members)
 
 
 def _make_indexable(extract: Path, *, anchor: Path | None = None, ref: str | None = None) -> None:
@@ -1368,7 +1369,7 @@ def _precheck_mirror_lock(mirror: Path):
 
 
 def _clone_gate_tree(anchor: Path, revision: str, dest: Path, *,
-                     mirror: Path = PRECHECK_MIRROR) -> None:
+                     mirror: Path = PRECHECK_MIRROR) -> dict:
     """#1453: full persistent object store, borrowed by a disposable pinned checkout.
 
     Fetch all heads/tags, never prune borrowed objects, and retain the selected SHA
@@ -1407,7 +1408,13 @@ def _clone_gate_tree(anchor: Path, revision: str, dest: Path, *,
     # Honor the selected tree's versioned attributes (e.g. native CRLF assets).
     # Never impose an info/attributes override on top of the branch's byte policy.
     _git(dest, "remote", "set-url", "origin", origin)
-    _git(dest, "checkout", "--detach", revision, timeout=600)
+    report = archive_checkout.selection(anchor, revision)
+    archive_checkout.sparse_prepare(dest, report)
+    started = time.monotonic()
+    _git(dest, "checkout", "--detach", revision, timeout=1800)
+    report.update(checkout_seconds=round(time.monotonic() - started, 3),
+                  checkout_bytes=archive_checkout.checkout_size(dest))
+    return report
 
 
 def _run_branch_gates(anchor: Path, revision: str) -> tuple[bool, str, str]:
@@ -1415,8 +1422,9 @@ def _run_branch_gates(anchor: Path, revision: str) -> tuple[bool, str, str]:
     root, owner = _new_precheck_tree(local_temp)
     try:
         clone = root / "gates"
-        _clone_gate_tree(anchor, revision, clone)
-        return _run_gates(clone)
+        report = _clone_gate_tree(anchor, revision, clone)
+        ok, note, tail = _run_gates(clone)
+        return ok, note + "\n" + archive_checkout.describe(report), tail
     finally:
         _remove_precheck_tree(root, root.parent, owner)
 
@@ -1980,7 +1988,10 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
             local_temp = _gate_env()["TEMP"] if sys.platform == "win32" else None
             extract, owner = _new_precheck_tree(local_temp)
             try:
-                _extract_branch(anchor, revision, extract)
+                archive_report = _extract_branch(anchor, revision, extract)
+                details.append(("归档/检出范围", archive_checkout.describe(archive_report)))
+                if out is not None:
+                    out["archive"] = archive_report
                 _make_indexable(extract, anchor=anchor, ref=revision)
                 # ② ruff 逐文件（分支改动 .py；全树由④门1 覆盖）
                 if not pyfiles:

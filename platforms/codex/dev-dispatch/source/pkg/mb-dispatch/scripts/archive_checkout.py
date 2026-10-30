@@ -1,0 +1,92 @@
+"""Bounded-memory branch export and fail-closed frozen-evidence selection."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+import tempfile
+import time
+
+PATTERN = "experiments/*/output/asm/*.json"
+FROZEN = re.compile(r"experiments/[^/]+/output/asm/[^/]+\.json\Z")
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                          check=True, timeout=1800).stdout.decode("utf-8", errors="strict")
+
+
+def selection(anchor, ref):
+    """Missing ancestry or any change (including rename/delete) forbids trimming."""
+    result = {"policy": PATTERN, "excluded_paths": [], "fallback": True,
+              "reason": "ancestry unavailable"}
+    try:
+        base = git(anchor, "merge-base", "origin/main", ref).strip()
+        changed = git(anchor, "diff", "--no-renames", "--name-only", "-z", base, ref, "--")
+        affected = [p for p in changed.split("\0") if FROZEN.fullmatch(p)]
+        result.update(base=base, changed_excluded_paths=affected)
+        if affected:
+            result["reason"] = "excluded evidence changed"
+        else:
+            paths = git(anchor, "ls-tree", "-r", "--name-only", "-z", ref).split("\0")
+            result.update(excluded_paths=[p for p in paths if FROZEN.fullmatch(p)],
+                          fallback=False, reason="excluded evidence unchanged")
+    except (subprocess.SubprocessError, OSError, UnicodeError):
+        pass  # Full export remains mandatory; failures of the export itself propagate.
+    return result
+
+
+def export(anchor, ref, dest, validate):
+    report = selection(anchor, ref)
+    timeout = float(os.environ.get("MB_ARCHIVE_TIMEOUT", "1800"))
+    if not 0 < timeout < float("inf"):
+        raise ValueError("MB_ARCHIVE_TIMEOUT must be finite and positive")
+    args = ["git", "-C", str(anchor), "-c", "core.autocrlf=false",
+            "archive", "--format=tar", ref]
+    if report["excluded_paths"]:
+        args += ["--", ".", f":(top,exclude,glob){PATTERN}"]
+    # A real file descriptor is the stdout sink, never PIPE/BytesIO or .stdout.
+    with tempfile.TemporaryDirectory(prefix="mb-archive-", dir=dest.parent) as tmp:
+        archive = Path(tmp) / "tree.tar"
+        start = time.monotonic()
+        try:
+            with archive.open("wb") as sink:
+                subprocess.run(args, stdout=sink, stderr=subprocess.PIPE,
+                               timeout=timeout, check=True)
+        finally:
+            report.update(archive_seconds=round(time.monotonic() - start, 3),
+                          archive_bytes=archive.stat().st_size if archive.exists() else 0,
+                          archive_timeout=timeout)
+            print("archive: " + json.dumps(report, ensure_ascii=True), flush=True)
+        with tarfile.open(archive, "r:") as tf:
+            members = validate(tf, dest)
+            for member in members:
+                tf.extract(member, dest)
+            report["checkout_bytes"] = sum(m.size for m in members if m.isfile())
+    return report
+
+
+def sparse_prepare(dest, report):
+    """Configure only a disposable --no-checkout clone before its first checkout."""
+    if not report["excluded_paths"]:
+        return
+    git(dest, "config", "core.sparseCheckout", "true")
+    git(dest, "config", "core.sparseCheckoutCone", "false")
+    info = dest / ".git/info"
+    info.mkdir(parents=True, exist_ok=True)
+    (info / "sparse-checkout").write_text("/*\n!/" + PATTERN + "\n", encoding="utf-8")
+
+
+def checkout_size(dest):
+    # Working-tree bytes, including attribute conversion; never count .git objects.
+    total = 0
+    for root, dirs, files in os.walk(dest):
+        if Path(root) == dest and ".git" in dirs:
+            dirs.remove(".git")
+        total += sum((Path(root) / name).stat().st_size for name in files)
+    return total
+
+
+def describe(report):
+    return "归档/检出：" + json.dumps(report, ensure_ascii=False, sort_keys=True)

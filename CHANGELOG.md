@@ -6,6 +6,8 @@
 - E2 prefers report base_ref/diff_rng and matching spawn snapshots; recomputes against the current branch head and never uses an old right endpoint to conceal new changes.
 - Serialize full precheck gates with a machine-wide `~/.codex/_dispatch/gate4c.lock`, record PID/wait, bound waits to 1800 seconds, and let OS locks release on process death without evicting live owners.
 - Regression evidence includes real Git rebase, process lock contention/death and recovery lifecycle; existing installations and running seats are not hot-patched by registry publication.
+- D: stream Git archives to disk (MB_ARCHIVE_TIMEOUT defaults to 1800s); omit unchanged experiments/*/output/asm/*.json from exports and gate checkouts, with full fallback on any change or unknown ancestry and explicit scope/bytes/timing reports. Preserve full Git objects and review diffs.
+- Build releases from the specified commit's blobs, independent of working-tree CRLF or uncommitted edits; still verify staged bytes against that commit and report the failing build stage.
 
 ## Codex dev-dispatch 0.1.0-dev.26 — 2026-10-27
 
