@@ -38,10 +38,14 @@ def binding(anchor, branch, num, report, runs_path, git):
             if ledger is None:
                 ledger = json.loads(runs_path.read_text(encoding="utf-8")) if runs_path.exists() else {}
             candidates = []
+            frozen_present = False
             for key, entry in ledger.items():
                 if key != str(num) and not key.startswith(f"{num}-review"):
                     continue
                 target = entry.get("review_target") or {}
+                if ((target.get("branch") == branch and target.get("base_sha"))
+                        or (entry.get("branch") == branch and entry.get("diff_rng"))):
+                    frozen_present = True
                 if (target.get("branch") == branch and target.get("diff_sha256") in hashes
                         and target.get("base_sha")):
                     # A rebound review from another source repository is not evidence here.
@@ -59,6 +63,8 @@ def binding(anchor, branch, num, report, runs_path, git):
                 raise ValueError("conflicting spawn review baselines")
             if candidates:
                 base = candidates[0]
+            elif frozen_present:
+                raise ValueError("frozen spawn review exists but report fingerprint is stale")
         if base:
             if not re.fullmatch(r"[0-9a-f]{7,40}", base):
                 raise ValueError("base_ref must name an immutable commit")

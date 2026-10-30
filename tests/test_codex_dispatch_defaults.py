@@ -322,7 +322,7 @@ class DispatchDefaultsTests(unittest.TestCase):
         }
         events = []
         def gitea(method, path, payload=None):
-            if path.endswith("comments?limit=50"):
+            if "/comments?" in path:
                 return [{"id": 1, "body": "## 工单 #1382 交付回执\nevidence"}]
             if path.endswith("labels?limit=100"):
                 return [{"id": 1, "name": "S-执行中"}, {"id": 2, "name": "T1"}]
@@ -331,7 +331,7 @@ class DispatchDefaultsTests(unittest.TestCase):
                 return []
             return self.issue
         def launch(*args, **kwargs):
-            events.append(("launch", None))
+            events.append(("heartbeat" if "--heartbeat" in args[0] else "launch", None))
             return SimpleNamespace(pid=12345)
         with contextlib.ExitStack() as stack:
             for name, kwargs in {
@@ -361,7 +361,8 @@ class DispatchDefaultsTests(unittest.TestCase):
                     self.spawn.cmd_review(1382, False, None)
                 else:
                     self.spawn.cmd_spawn(1382, False, None, None, None, None)
-                self.assertEqual(events, [("launch", None), ("label", {"labels": [2, 1]})])
+                expected = [("launch", None), ("label", {"labels": [2, 1]})]
+                self.assertEqual(events, expected if review else [("heartbeat", None)] + expected)
                 self.spawn.RUNS.unlink()
 
     def test_catalog_failure_prevents_worker_and_review_side_effects(self):

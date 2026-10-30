@@ -29,6 +29,11 @@ def definitions(filename, *names):
                  "PureWindowsPath": PureWindowsPath, "stat": stat, "os": os,
                  "re": re, "io": io, "tarfile": tarfile, "subprocess": subprocess}
     namespace.update(module.__dict__)
+    if "cmd_spawn" in names:
+        names = (*names, "_cmd_spawn_locked")
+        namespace.update(RUNS=Path("/synthetic-root/runs.json"),
+                         codex_runtime=types.SimpleNamespace(
+                             _runs_lock=lambda path: contextlib.nullcontext()))
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
     exec(  # noqa: S102 - isolated source definitions are the boundary under test
         compile(ast.Module(body=nodes, type_ignores=[]), "<boundary definitions>", "exec"), namespace

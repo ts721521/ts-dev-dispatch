@@ -193,12 +193,14 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 try:
     from review_report import T3_REPORT_HEAD, is_review_report
+    import gate_job
     from dispatch_lock import file_lock
     from review_binding import binding
 except ModuleNotFoundError:  # importlib file loaders may omit the sibling script directory
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         from review_report import T3_REPORT_HEAD, is_review_report
+        import gate_job
         from dispatch_lock import file_lock
         from review_binding import binding
     finally:
@@ -463,7 +465,7 @@ def _rerun_gate4c_classify(extract: Path, *, absent_probe=None) -> tuple[list[st
     env = {**_gate_env(), "PYTHONIOENCODING": "utf-8",
            "PYTHONPATH": str(extract / "src") + os.pathsep + os.environ.get("PYTHONPATH", "")}
     try:
-        r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+        r = gate_job.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"],
                            cwd=extract, env=env, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=1800)
     except (subprocess.TimeoutExpired, OSError):
@@ -1483,7 +1485,7 @@ def _run_gates_locked(extract: Path, *, g4c_absent_probe=None) -> tuple[bool, st
         timeout = _gate_timeout(extract)
     except (OSError, ValueError, TypeError):
         return False, "❌ FAIL（.codex-dispatch.json: gate_timeout_seconds 配置不可读或无效；须为 600–14400 整数秒）", ""
-    r = subprocess.run([sys.executable, str(cg)], cwd=extract, capture_output=True,
+    r = gate_job.run([sys.executable, str(cg)], cwd=extract, capture_output=True,
                        text=True, encoding="utf-8", errors="replace",
                        timeout=timeout, env=_gate_env())
     if r.returncode == 0:

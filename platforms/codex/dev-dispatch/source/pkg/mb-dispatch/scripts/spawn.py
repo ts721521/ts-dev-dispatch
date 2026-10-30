@@ -1271,7 +1271,16 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                "--fallback-model", fallback_model]
         if (rework or recovery) and resume:
             cmd += ["--resume", str(resume)]
-        proc = _popen_detached(cmd, workdir)
+        # Launch the single-card guardian before any worker can exist unobserved.
+        try:
+            if not recovery:
+                with (RUNS.parent / "heartbeat.log").open("a", encoding="utf-8") as watch_log:
+                    _popen_detached([sys.executable, str(Path(__file__).resolve()), "--heartbeat",
+                                     str(num), "0", entry["startedAt"]], WORKERS_ROOT, stdout=watch_log)
+            proc = _popen_detached(cmd, workdir)
+        except BaseException:
+            codex_runtime.update_run(RUNS, str(num), {"status": "spawn-failed"})
+            raise
         entry["pid"] = proc.pid
         codex_runtime.update_run(RUNS, str(num), {"pid": proc.pid})
     elif thought:
@@ -1336,10 +1345,6 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
     except Exception as exc:  # noqa: BLE001 — HUD 故障不阻断派单（worker 已在跑）
         print(f"[WARN] ensure_hud 失败(不影响 worker): {exc}")
     if AGENT_CLI == "codex":
-        with (RUNS.parent / "heartbeat.log").open("a", encoding="utf-8") as watch_log:
-            _popen_detached([sys.executable, str(Path(__file__).resolve()), "--heartbeat",
-                             str(num), str(proc.pid), entry["startedAt"]],
-                            WORKERS_ROOT, stdout=watch_log)
         print(f"[SPAWNED] issue #{num} pid={proc.pid} channel=codex-exec "
               f"model={run_model} reasoning={entry['reasoning']} "
               f"dispatch_mode={mode_cfg['mode']} log={log}")

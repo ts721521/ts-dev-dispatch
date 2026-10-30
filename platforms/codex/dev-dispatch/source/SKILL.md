@@ -18,7 +18,8 @@ metadata:
 E2 优先报告 base_ref/diff_rng 或匹配指纹的 spawn 冻结区间，右端始终复算当前受审头。
 全量预检共用 `~/.codex/_dispatch/gate4c.lock`（不随 TEMP/CODEX_HOME 分裂），
 最长等锁 1800 秒并输出 wait。死亡内核锁立即释放；活席超过 30 分钟不强拆。
-登记/发布不替换现场安装，不给已在跑的旧席位补挂监视。
+Windows 门禁用 kill-on-close Job Object 保护子进程树；POSIX 保持文件锁互斥，
+尚未认证父进程被杀时的后代清理。登记/发布不替换现场安装，不给已在跑的旧席位补挂监视。
 
 
 其他 AI 的安装、升级、回滚和隔离验证见维护仓 `docs/CODEX-INSTALL.md`；不要直接把本源码目录当已安装技能使用。安装后先运行 `anyinit.py ensure` 生成项目现场，再按现场 `pkg/mb-dispatch/WORKFLOW.md` 执行；巡检与收口的完整操作手册见 `pkg/mb-dispatch/PATROL-PLAYBOOK.md`。

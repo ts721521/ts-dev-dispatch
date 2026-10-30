@@ -48,7 +48,8 @@ class PrecheckBudgetTests(unittest.TestCase):
                     self.assertTrue(self.precheck._run_gates(self.root)[0])
                 self.assertEqual(run.call_args.kwargs["timeout"], expected)
                 self.assertEqual(run.call_args.kwargs["cwd"], self.root)
-                self.assertEqual(run.call_args.args[0], [sys.executable, str(self.gate)])
+                self.assertEqual(run.call_args.args[0][-1], str(self.gate))
+                self.assertEqual(run.call_args.args[0][0], sys.executable)
 
     def test_invalid_config_fails_before_launch(self):
         invalid = [True, False, None, "7200", 7200.0, 0, -1, 599, 14401, [], {}]

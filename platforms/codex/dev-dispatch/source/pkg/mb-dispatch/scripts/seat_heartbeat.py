@@ -77,11 +77,23 @@ def tick(spawn, num, pid, started_at):
         return False
 
 
-def watch(spawn, num, pid, started_at):
-    while True:
-        time.sleep(INTERVAL)
-        try:
-            if not tick(spawn, num, pid, started_at):
-                return
-        except (Exception, SystemExit) as exc:
-            print(f"[heartbeat] #{num}: {type(exc).__name__}; held for next inspection", flush=True)
+def watch(spawn, num, pid=None, started_at=None):
+    from dispatch_lock import file_lock
+    try:
+        with file_lock(spawn.RUNS.with_name(f".heartbeat-{num}.lock"), timeout=0):
+            while True:
+                time.sleep(INTERVAL)
+                try:
+                    entry = spawn.load_runs().get(str(num), {})
+                    if entry.get("status") not in STATUSES:
+                        return
+                    if tick(spawn, num, entry.get("pid"), entry.get("startedAt")):
+                        continue
+                    # Recovery changes generations. This same guardian follows it;
+                    # a second monitor is neither required nor launched.
+                    if spawn.load_runs().get(str(num), {}).get("status") not in STATUSES:
+                        return
+                except (Exception, SystemExit) as exc:
+                    print(f"[heartbeat] #{num}: {type(exc).__name__}; held for next inspection", flush=True)
+    except TimeoutError:
+        return  # Another guardian already owns this card.

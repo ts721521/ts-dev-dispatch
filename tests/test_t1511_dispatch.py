@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -17,7 +18,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "platforms/codex/dev-dispatch/so
 sys.path.insert(0, str(SCRIPTS))
 from dispatch_lock import file_lock  # noqa: E402
 from review_binding import binding  # noqa: E402
-from seat_heartbeat import tick  # noqa: E402
+from seat_heartbeat import tick, watch  # noqa: E402
 
 
 def load(name):
@@ -107,6 +108,14 @@ class FrozenReviewTests(unittest.TestCase):
                 self.bind(report)
         self.assertIsNone(self.bind(f"diff-sha256: {self.sha}"))
 
+    def test_replaced_spawn_snapshot_cannot_enable_legacy_fallback(self):
+        self.runs.write_text(json.dumps({"42-review": {"review_target": {
+            "branch": "t42-work", "repo_url": self.git("remote", "get-url", "origin"),
+            "base_sha": self.base, "head_sha": self.head, "diff_sha256": "b"*64}}}))
+        legacy_sha = self.digest("origin/main...origin/t42-work")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.bind(f"diff-sha256: {legacy_sha}")
+
     def test_baseline_and_hash_are_from_same_report(self):
         report = (f"### T3 预审报告\ndiff-sha256: {self.sha}\n"
                   f"### T3 预审报告\nbase_ref: {self.base}\ndiff-sha256: {'a'*64}")
@@ -185,6 +194,40 @@ class LockTests(unittest.TestCase):
         self.assertEqual([r.split()[0] for r in rows], ["enter", "exit", "enter", "exit"])
         self.assertEqual(rows[0].split()[1], rows[1].split()[1])
         print("FORMAL GATES serialized: " + ", ".join(rows))
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object process-tree contract")
+    def test_killed_precheck_cannot_leave_a_gate_child_running(self):
+        (self.root / "tools").mkdir()
+        pidfile = self.root / "child.pid"
+        (self.root / "tools/check_gate.py").write_text(
+            "from pathlib import Path\nimport os,time\n"
+            f"Path({str(pidfile)!r}).write_text(str(os.getpid()))\n"
+            "time.sleep(30)\n", encoding="utf-8")
+        script = ("from pathlib import Path\nimport precheck\n"
+                  f"precheck.GATE4C_LOCK=Path({str(self.root / 'gate4c.lock')!r})\n"
+                  f"precheck._run_gates(Path({str(self.root)!r}))")
+        proc = self.child(script)
+        pre = load("precheck")
+        try:
+            deadline = time.monotonic() + 15
+            while not pidfile.exists() and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertTrue(pidfile.exists())
+            child_pid = int(pidfile.read_text())
+            self.assertTrue(pre._precheck_pid_alive(child_pid))
+            proc.kill()
+            proc.communicate(timeout=10)
+            deadline = time.monotonic() + 5
+            while pre._precheck_pid_alive(child_pid) and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertFalse(pre._precheck_pid_alive(child_pid))
+            with file_lock(self.root / "gate4c.lock", timeout=1):
+                self.assertFalse(pre._precheck_pid_alive(child_pid))
+            print(f"PARENT CRASH: gate child {child_pid} terminated before next gate")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=10)
 
 
 class HeartbeatTests(unittest.TestCase):
@@ -291,8 +334,19 @@ class HeartbeatTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--resume") + 1], "test-session")
         self.assertEqual(cmd[cmd.index("--model") + 1], "gpt-6-astra")
         self.assertEqual(Path(cmd[cmd.index("--prompt-file") + 1]).read_text(encoding="utf-8"), "original card")
-        self.assertIn("--heartbeat", worker.call_args_list[-1].args[0])
+        self.assertEqual(worker.call_count, 1)  # Recovery retains the existing guardian.
         self.assertEqual(self.spawn.load_runs()["42"]["autoRecoveries"], 1)
+
+    def test_guardian_follows_replacement_without_launching_second_monitor(self):
+        def replace(*args, **kwargs):
+            self.spawn.codex_runtime.update_run(self.spawn.RUNS, "42", {
+                "pid": 456, "startedAt": "2026-10-30 12:05:00", "status": "running"})
+        self.launch.side_effect = replace
+        with patch("seat_heartbeat.time.sleep") as sleep:
+            watch(self.spawn, 42)
+        self.assertEqual(self.launch.call_count, 1)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(self.spawn.load_runs()["42"]["status"], "recovery-escalated")
 
     def test_launch_failure_escalates_without_second_attempt(self):
         self.launch.side_effect = OSError("launch unavailable")
