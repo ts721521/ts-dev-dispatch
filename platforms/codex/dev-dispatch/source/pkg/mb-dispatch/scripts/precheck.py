@@ -193,10 +193,14 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 try:
     from review_report import T3_REPORT_HEAD, is_review_report
+    from dispatch_lock import file_lock
+    from review_binding import binding
 except ModuleNotFoundError:  # importlib file loaders may omit the sibling script directory
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         from review_report import T3_REPORT_HEAD, is_review_report
+        from dispatch_lock import file_lock
+        from review_binding import binding
     finally:
         sys.path.pop(0)
 
@@ -1458,7 +1462,19 @@ def _gate_env() -> dict[str, str]:
     return env
 
 
+GATE4C_LOCK = Path.home() / ".codex" / "_dispatch" / "gate4c.lock"
+
+
 def _run_gates(extract: Path, *, g4c_absent_probe=None) -> tuple[bool, str, str]:
+    try:
+        with file_lock(GATE4C_LOCK, announce=lambda msg: print(msg, flush=True)) as waited:
+            ok, note, tail = _run_gates_locked(extract, g4c_absent_probe=g4c_absent_probe)
+            return ok, note + (f" (wait={waited:.1f}s)" if waited else ""), tail
+    except TimeoutError as exc:
+        return False, f"❌ gate4c {exc}", ""
+
+
+def _run_gates_locked(extract: Path, *, g4c_absent_probe=None) -> tuple[bool, str, str]:
     cg = extract / "tools" / "check_gate.py"
     if not cg.exists():
         # 通用包口径：仓库未配置门禁脚本=降级提示不计红（脚本在树则强制真实跑）
@@ -2083,7 +2099,13 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
                 else:
                     # #489：报告族内全部 sha 参与比对，任一匹配即过（正文+勘误任一
                     # 携带即绑定）；全无 sha=前格式 ⚠；有 sha 全不匹配=过时 ❌
+                    frozen = binding(anchor, branch, num, report, RUNS, _git)
                     shas = DIFF_SHA_RE.findall(report)
+                    if frozen is not None:
+                        shas, diff_sha, frozen_rng = frozen
+                        rng_note = f"冻结基线..当前受审头 {frozen_rng}"
+                        if out is not None:
+                            out.update(diff_sha=diff_sha, diff_rng=frozen_rng)
                     if not shas:
                         rows.append(("⑥ 证据包绑定",
                                      "⚠ 证据包未携带 diff-sha256（E2 前格式）——建议补派"))

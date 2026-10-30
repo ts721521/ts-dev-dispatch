@@ -37,6 +37,7 @@ LOCAL_ONLY_TEST_MODULES = frozenset(
     }
 )
 PORTABLE_TEST_MODULES = (
+    "test_t1511_dispatch",
     "test_alignment_plan",
     "test_codex_c003_plan",
     "test_codex_config_ui",

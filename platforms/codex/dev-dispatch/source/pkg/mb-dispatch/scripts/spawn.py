@@ -37,6 +37,7 @@ import dispatch_mode  # #446：派单模式配置单源（tier/flash-all/flash-e
 import model_check
 import quota_state  # #184：额度真实态账本（池名册/读写/探测/派单观察器）
 import review_checkout
+import seat_heartbeat
 from review_report import is_review_report
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
@@ -552,6 +553,7 @@ def build_review_prompt(issue: dict, num: int, branch: str, workdir: Path, turns
         "只依据分支树与 issue 证据独立复核。\n\n"
         f"被审工单：#{num} {issue.get('title', '')}\n"
         f"审查源仓库：`{target.get('repo', REPO)}`；分支：`{branch}`\n"
+        f"base_ref: {target.get('base_sha', '')}\nhead_ref: {target.get('head_sha', '')}\n"
         f"本次冻结 HEAD：`{target.get('head_sha', '')}`；本地工作树 `{workdir}` 已按该提交 detached checkout。\n"
         "先核对 `git rev-parse HEAD`；仅在该工作树按下列不可变区间复算 diff，"
         "不要切到移动的远端引用。卡内历史 head/指纹不替代本次冻结目标。\n"
@@ -1072,10 +1074,18 @@ def _clear_spawn_liveness(rec: dict) -> dict:
 def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str | None,
               thought: str | None, provider_override: str | None,
               explicit_escalate: bool = False) -> None:
+    with codex_runtime._runs_lock(RUNS.with_name(f".spawn-{num}.dispatch")):
+        return _cmd_spawn_locked(num, dry, rework_file, model_override, thought,
+                                 provider_override, explicit_escalate)
+
+
+def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_override: str | None,
+              thought: str | None, provider_override: str | None,
+              explicit_escalate: bool = False, *, recovery: bool = False) -> None:
     # #289⑧：峰时停派守卫（红队#6 兜底）——gate 侧 #284 已抑制 SPAWN-READY 广告，
     # 手动派单/recover 重派不经 gate，spawn 侧最后一道闸。在跑单不受影响（只拒新派）；
     # patrol recover 撞峰被拒=spawn 失败不计数不置 running（下轮非峰时自然重试）。
-    if is_peak():
+    if is_peak() and not recovery:
         print(f"[REFUSE] #{num} 峰时停派（工作日 13:30-18:00 3x 额度，#289⑧ 与 #284 同窗）"
               "——18:00 后重派；在跑单不受影响")
         raise SystemExit(4)
@@ -1097,7 +1107,7 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
     # 旧 ZCode TIER 表（例如 T1=high）。非 Codex 后端维持历史行为。
     if thought == "auto":
         thought = None if AGENT_CLI == "codex" else tier_thought
-    branch = branch_from_body(issue["body"], num)
+    branch = prev["branch"] if recovery else branch_from_body(issue["body"], num)
     if not branch.startswith(f"t{num}-"):  # #243 W-C：卡面分支号段≠工单号——
         # #194/#216 两例成族（卡面误写他单号段，误号工位 spawn 落地后才发现、
         # 终止重来）。residue 检测只防占位符残留，防不了「健康的他单分支名」。
@@ -1128,7 +1138,9 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
     model, turns, routed_thought = worker_route(tier, mode_cfg["mode"], escalate)
     if AGENT_CLI == "codex" and thought is None:
         thought = routed_thought
-    if model_override and mode_cfg["mode"] == "single-model":
+    if recovery:
+        model = codex_runtime.validate_model(prev["model"])
+    elif model_override and mode_cfg["mode"] == "single-model":
         print(f"[MODE] D 单模型固定为 {model}；忽略 --model {model_override}")
     elif model_override:
         # 在创建工作树/启动进程之前拒绝非 GPT-6 Codex 覆盖，避免留下半成品现场。
@@ -1180,6 +1192,8 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
         "complex" if tier == "T3" else "worker",
         mode_cfg["mode"],
     )
+    if recovery:
+        framing = Path(prev["recoveryPrompt"]).read_text(encoding="utf-8")
     plan = {"issue": num, "branch": branch, "tier": tier, "model": run_model,
             "model_cfg": model_cfg,
             "max_turns": turns, "channel": ("codex-exec" if AGENT_CLI == "codex"
@@ -1213,7 +1227,7 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
         cmd = ["claude", "-p", framing, "--output-format", "json", "--verbose",
                "--max-turns", str(turns), "--model", run_model,
                "--dangerously-skip-permissions"]
-        if rework and resume:
+        if (rework or recovery) and resume:
             cmd += ["--resume", resume]
         with log.open("w", encoding="utf-8") as fh:
             proc = _popen_detached(cmd, workdir, stdout=fh)
@@ -1231,6 +1245,8 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
 
     if AGENT_CLI == "codex":
         prompt_file = WORKERS_ROOT / "_dispatch" / f".mb-prompt-{num}.txt"
+        comments = seat_heartbeat.fetch_comments(gitea, REPO, num)
+        baseline = max((int(c["id"]) for c in comments), default=0)
         prompt_file.write_text(framing, encoding="utf-8")
         fallback_model = codex_runtime.load_config()["standard_model"]
         entry = {"branch": branch, "model": run_model, "model_cfg": model_cfg,
@@ -1238,8 +1254,9 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
                  "thought": thought or routed_thought, "provider": "openai",
                  "reasoning": thought or routed_thought, "pid": None,
                  "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
-                 "status": "running", "sessionId": resume if (rework and resume) else None,
-                 "dispatchMode": mode_cfg["mode"], "fallback_model": fallback_model}
+                 "status": "running", "sessionId": resume if ((rework or recovery) and resume) else None,
+                 "dispatchMode": mode_cfg["mode"], "fallback_model": fallback_model,
+                 "recoveryPrompt": str(prompt_file), "receiptBaselineId": baseline}
         if escalate:
             entry["escalated"] = True
         entry = _clear_spawn_liveness({**runs.get(str(num), {}), **entry})
@@ -1252,7 +1269,7 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
                "--prompt-file", str(prompt_file), "--log", str(log),
                "--runs", str(RUNS), "--runs-key", str(num),
                "--fallback-model", fallback_model]
-        if rework and resume:
+        if (rework or recovery) and resume:
             cmd += ["--resume", str(resume)]
         proc = _popen_detached(cmd, workdir)
         entry["pid"] = proc.pid
@@ -1266,7 +1283,7 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
                "--provider", provider,
                "--prompt-file", str(prompt_file), "--log", str(log),
                "--runs", str(RUNS), "--issue", str(num)]
-        if rework and resume:
+        if (rework or recovery) and resume:
             cmd += ["--resume", resume]
         proc = _popen_detached(cmd, workdir)
         entry = {"branch": branch, "model": run_model, "model_cfg": model_cfg,
@@ -1274,7 +1291,7 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
                  "channel": "app-server", "thought": thought, "provider": provider,
                  "reasoning": thought, "pid": proc.pid,
                  "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
-                 "status": "running", "sessionId": resume if (rework and resume) else None}
+                 "status": "running", "sessionId": resume if ((rework or recovery) and resume) else None}
     else:
         # ── env 通道（原配方，回退保底；#131 起供应商经 resolve_provider 持久化轮换）──
         # 每个供应商用各自的 baseURL（CodingPlan/Team1=open.bigmodel.cn，API 池同端点）；
@@ -1292,7 +1309,7 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
         cmd = ["node", ZCODE_CJS, "--cwd", str(workdir),
                "--prompt", framing,
                "--json", "--mode", "yolo"]
-        if rework and resume:
+        if (rework or recovery) and resume:
             cmd += ["--resume", resume]
         with log.open("w", encoding="utf-8") as fh:
             proc = _popen_detached(cmd, workdir, stdout=fh, env=env)
@@ -1319,6 +1336,10 @@ def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str 
     except Exception as exc:  # noqa: BLE001 — HUD 故障不阻断派单（worker 已在跑）
         print(f"[WARN] ensure_hud 失败(不影响 worker): {exc}")
     if AGENT_CLI == "codex":
+        with (RUNS.parent / "heartbeat.log").open("a", encoding="utf-8") as watch_log:
+            _popen_detached([sys.executable, str(Path(__file__).resolve()), "--heartbeat",
+                             str(num), str(proc.pid), entry["startedAt"]],
+                            WORKERS_ROOT, stdout=watch_log)
         print(f"[SPAWNED] issue #{num} pid={proc.pid} channel=codex-exec "
               f"model={run_model} reasoning={entry['reasoning']} "
               f"dispatch_mode={mode_cfg['mode']} log={log}")
@@ -3096,6 +3117,10 @@ def main() -> int:
         print(report)
         print("SELF-TEST:", "PASS" if ok else "FAIL")
         return 0 if ok else 1
+    if sys.argv[1] == "--heartbeat":
+        from seat_heartbeat import watch
+        watch(sys.modules[__name__], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4])
+        return 0
     if sys.argv[1] == "status":
         cmd_status(int(sys.argv[2]) if len(sys.argv) > 2 else None)
         return 0
