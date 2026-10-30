@@ -2,15 +2,13 @@
 
 Microsoft Learn: /windows/win32/procthread/job-objects and
 /windows/win32/api/winnt/ns-winnt-jobobject_extended_limit_information.
-The child inherits the job handle, joins before running the gate, then closes its
-copy. Even parent death before child initialization cannot orphan an active gate.
+Create the gate suspended, assign its entire tree (including venv launchers) to
+an unshared job, then resume its sole initial thread. No child inherits the job
+handle; parent death closes its last handle and terminates the protected tree.
 """
 import ctypes
 import os
-from pathlib import Path
-import runpy
 import subprocess
-import sys
 
 
 def _kernel():
@@ -20,8 +18,12 @@ def _kernel():
         ("CreateJobObjectW", [ctypes.c_void_p, w.LPCWSTR], w.HANDLE),
         ("SetInformationJobObject", [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD], w.BOOL),
         ("AssignProcessToJobObject", [w.HANDLE, w.HANDLE], w.BOOL),
-        ("GetCurrentProcess", [], w.HANDLE),
-        ("SetHandleInformation", [w.HANDLE, w.DWORD, w.DWORD], w.BOOL),
+        ("TerminateJobObject", [w.HANDLE, w.UINT], w.BOOL),
+        ("CreateToolhelp32Snapshot", [w.DWORD, w.DWORD], w.HANDLE),
+        ("Thread32First", [w.HANDLE, ctypes.c_void_p], w.BOOL),
+        ("Thread32Next", [w.HANDLE, ctypes.c_void_p], w.BOOL),
+        ("OpenThread", [w.DWORD, w.BOOL, w.DWORD], w.HANDLE),
+        ("ResumeThread", [w.HANDLE], w.DWORD),
         ("CloseHandle", [w.HANDLE], w.BOOL),
     ):
         fn = getattr(k, name)
@@ -33,6 +35,33 @@ def _check(result):
     if not result:
         raise ctypes.WinError(ctypes.get_last_error())
     return result
+
+
+def _resume(k, pid):
+    from ctypes import wintypes as w
+    class ThreadEntry(ctypes.Structure):
+        _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("tid", w.DWORD),
+                    ("owner", w.DWORD), ("base", w.LONG), ("delta", w.LONG), ("flags", w.DWORD)]
+    snapshot = k.CreateToolhelp32Snapshot(4, 0)  # TH32CS_SNAPTHREAD
+    if snapshot == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        entry = ThreadEntry()
+        entry.size = ctypes.sizeof(entry)
+        found = k.Thread32First(snapshot, ctypes.byref(entry))
+        while found:
+            if entry.owner == pid:
+                thread = _check(k.OpenThread(2, False, entry.tid))  # THREAD_SUSPEND_RESUME
+                try:
+                    if k.ResumeThread(thread) != 1:
+                        raise RuntimeError("gate initial thread was not suspended once")
+                    return
+                finally:
+                    k.CloseHandle(thread)
+            found = k.Thread32Next(snapshot, ctypes.byref(entry))
+        raise RuntimeError("gate initial thread unavailable")
+    finally:
+        k.CloseHandle(snapshot)
 
 
 def run(command, **kwargs):
@@ -56,34 +85,19 @@ def run(command, **kwargs):
         info = Extended()
         info.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         _check(k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)))
-        _check(k.SetHandleInformation(job, 1, 1))  # HANDLE_FLAG_INHERIT
-        startup = subprocess.STARTUPINFO()
-        startup.lpAttributeList = {"handle_list": [job]}
-        return subprocess.run(
-            [command[0], str(Path(__file__).resolve()), "--child", str(job), *command[1:]],
-            startupinfo=startup, close_fds=True, **kwargs)
+        timeout = kwargs.pop("timeout", None)
+        if kwargs.pop("capture_output", False):
+            kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with subprocess.Popen(command, creationflags=4, close_fds=True, **kwargs) as proc:
+            try:
+                _check(k.AssignProcessToJobObject(job, int(proc._handle)))
+                _resume(k, proc.pid)
+                stdout, stderr = proc.communicate(timeout=timeout)
+                return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+            except BaseException:
+                k.TerminateJobObject(job, 1)
+                proc.kill()  # Also covers assignment failure of the suspended child.
+                proc.communicate()
+                raise
     finally:
-        # Closing kills descendants on timeout/exception too, before the gate lock
-        # can be released by _run_gates. No job handle is inherited by descendants.
         k.CloseHandle(job)
-
-
-def main():
-    if len(sys.argv) < 4 or sys.argv[1] != "--child":
-        raise SystemExit("gate_job is an internal gate launcher")
-    k, job = _kernel(), int(sys.argv[2])
-    _check(k.AssignProcessToJobObject(job, k.GetCurrentProcess()))
-    _check(k.CloseHandle(job))
-    args = sys.argv[3:]
-    if args[0] == "-m":
-        sys.argv = args[1:]
-        sys.path[0] = os.getcwd()
-        runpy.run_module(args[1], run_name="__main__", alter_sys=True)
-    else:
-        sys.argv = args
-        sys.path[0] = str(Path(args[0]).resolve().parent)
-        runpy.run_path(args[0], run_name="__main__")
-
-
-if __name__ == "__main__":
-    main()

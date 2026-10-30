@@ -43,7 +43,7 @@ class PrecheckBudgetTests(unittest.TestCase):
             with self.subTest(config=config):
                 if config is not None:
                     self.write_config(config)
-                with patch.object(self.precheck.subprocess, "run") as run:
+                with patch.object(self.precheck.gate_job, "run") as run:
                     run.return_value = subprocess.CompletedProcess([], 0, "", "")
                     self.assertTrue(self.precheck._run_gates(self.root)[0])
                 self.assertEqual(run.call_args.kwargs["timeout"], expected)
@@ -56,7 +56,7 @@ class PrecheckBudgetTests(unittest.TestCase):
         for value in invalid:
             with self.subTest(value=value):
                 self.write_config({"gate_timeout_seconds": value})
-                with patch.object(self.precheck.subprocess, "run") as run:
+                with patch.object(self.precheck.gate_job, "run") as run:
                     ok, note, _tail = self.precheck._run_gates(self.root)
                 self.assertFalse(ok)
                 self.assertIn("gate_timeout_seconds", note)
@@ -66,13 +66,13 @@ class PrecheckBudgetTests(unittest.TestCase):
         for raw in ('{"gate_timeout_seconds":', "[]", "null", "true"):
             with self.subTest(raw=raw):
                 self.config.write_text(raw, encoding="utf-8")
-                with patch.object(self.precheck.subprocess, "run") as run:
+                with patch.object(self.precheck.gate_job, "run") as run:
                     self.assertFalse(self.precheck._run_gates(self.root)[0])
                 run.assert_not_called()
 
     def test_unreadable_config_fails_closed(self):
         self.config.mkdir()
-        with patch.object(self.precheck.subprocess, "run") as run:
+        with patch.object(self.precheck.gate_job, "run") as run:
             self.assertFalse(self.precheck._run_gates(self.root)[0])
         run.assert_not_called()
 
@@ -88,7 +88,7 @@ class PrecheckBudgetTests(unittest.TestCase):
         self.write_config({"gate_timeout_seconds": 7200})
         expired = subprocess.TimeoutExpired(["check_gate.py"], 7200, output="partial")
         with (
-            patch.object(self.precheck.subprocess, "run", side_effect=expired) as run,
+            patch.object(self.precheck.gate_job, "run", side_effect=expired) as run,
             self.assertRaises(subprocess.TimeoutExpired) as raised,
         ):
             self.precheck._run_gates(self.root)
@@ -97,7 +97,7 @@ class PrecheckBudgetTests(unittest.TestCase):
 
     def test_no_gate_keeps_existing_skip_behavior(self):
         self.gate.unlink()
-        with patch.object(self.precheck.subprocess, "run") as run:
+        with patch.object(self.precheck.gate_job, "run") as run:
             self.assertTrue(self.precheck._run_gates(self.root)[0])
         run.assert_not_called()
 

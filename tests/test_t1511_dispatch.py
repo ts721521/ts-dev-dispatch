@@ -215,7 +215,9 @@ class LockTests(unittest.TestCase):
             self.assertTrue(pidfile.exists())
             child_pid = int(pidfile.read_text())
             self.assertTrue(pre._precheck_pid_alive(child_pid))
-            proc.kill()
+            # Kill the actual lock owner, not a Windows venv redirector PID.
+            owner_pid = json.loads(read_metadata(self.root / "gate4c.lock"))["pid"]
+            os.kill(owner_pid, 15)
             proc.communicate(timeout=10)
             deadline = time.monotonic() + 5
             while pre._precheck_pid_alive(child_pid) and time.monotonic() < deadline:
