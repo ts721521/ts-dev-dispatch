@@ -1068,7 +1068,14 @@ def _clear_spawn_liveness(rec: dict) -> dict:
     _launch_retry）最终都经 cmd_spawn 落账，单点清理全覆盖。"""
     rec.pop("liveness", None)
     rec.pop("livenessNagged", None)
+    for key in ("runtimePid", "runtimeStartedAt", "agentPid", "agentStartedAt", "agentLaunching"):
+        rec.pop(key, None)
     return rec
+
+
+def _liveness_api():
+    from types import SimpleNamespace
+    return SimpleNamespace(_pid_alive=_pid_alive)
 
 
 def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str | None,
@@ -1094,7 +1101,8 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
     # 就是同工作树双 worker+runs 覆盖（旧 pid 成孤儿）。patrol 侧排队过滤（A 项）之外
     # 的最后防线。确要重派：先清理/更正 runs 该条再 spawn。
     prev = (load_runs() or {}).get(str(num)) or {}
-    if prev.get("status") == "running" and _pid_alive(prev.get("pid"), prev.get("startedAt")) is not False:
+    if (prev.get("status") in seat_heartbeat.STATUSES
+            and seat_heartbeat.alive(_liveness_api(), prev) is not False):
         print(f"[REFUSE] #{num} 已有在跑或状态未核实的会话 pid={prev.get('pid')}（起={prev.get('startedAt')}）"
               "——拒绝 double-spawn（#187 B1 守卫）；确要重派先清理 runs 该条")
         raise SystemExit(3)

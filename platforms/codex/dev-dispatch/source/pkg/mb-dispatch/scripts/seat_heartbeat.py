@@ -20,6 +20,16 @@ def fetch_comments(api, repo, num):
         page += 1
 
 
+def alive(spawn, entry):
+    states = [spawn._pid_alive(entry.get("pid"), entry.get("startedAt"))]
+    if entry.get("agentLaunching"):
+        states.append(None)  # Crash between Popen and PID publication: never infer no child.
+    for key in ("runtime", "agent"):
+        if entry.get(key + "Pid"):
+            states.append(spawn._pid_alive(entry[key + "Pid"], entry.get(key + "StartedAt")))
+    return True if True in states else None if None in states else False
+
+
 def tick(spawn, num, pid, started_at):
     """Return True only while this exact generation still needs observation."""
     with spawn.codex_runtime._runs_lock(spawn.RUNS.with_name(f".spawn-{num}.dispatch")):
@@ -28,7 +38,7 @@ def tick(spawn, num, pid, started_at):
             return False
         if entry.get("status") not in STATUSES:
             return False
-        if spawn._pid_alive(pid, started_at) is not False:
+        if alive(spawn, entry) is not False:
             return True
         # API failure/unknown liveness never constitutes permission to launch.
         issue = spawn.gitea("GET", f"/repos/{spawn.REPO}/issues/{num}")
@@ -69,7 +79,7 @@ def tick(spawn, num, pid, started_at):
                                     recovery=True)
         except (Exception, SystemExit):
             current = spawn.load_runs().get(str(num), {})
-            if current.get("pid") and spawn._pid_alive(current["pid"], current.get("startedAt")) is not False:
+            if current.get("pid") and alive(spawn, current) is not False:
                 raise  # A launched worker with uncertain activity must not be cleared.
             spawn.gitea("POST", f"/repos/{spawn.REPO}/issues/{num}/comments", {
                 "body": "自动恢复启动失败；本卡额度 1/1 已用尽，请协调人接续。"})

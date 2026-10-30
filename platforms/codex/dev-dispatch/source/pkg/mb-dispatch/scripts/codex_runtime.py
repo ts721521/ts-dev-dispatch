@@ -347,6 +347,8 @@ def run_worker(
     with log_path.open("w", encoding="utf-8") as log:
         try:
             _wait_for_parent_run_entry(runs_path, runs_key)
+            update_run(runs_path, runs_key, {"runtimePid": os.getpid(),
+                       "runtimeStartedAt": time.strftime("%Y-%m-%d %H:%M:%S")})
             attempt_model = model
             attempt_prompt = prompt_text
             for attempt in range(2):
@@ -358,11 +360,15 @@ def run_worker(
                     prompt_stream.write(attempt_prompt)
                     prompt_stream.flush()
                     prompt_stream.seek(0)
+                    update_run(runs_path, runs_key, {"agentLaunching": True})
                     proc = popen(
                         command, cwd=str(cwd), stdin=prompt_stream,
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                         encoding="utf-8", errors="replace",
                     )
+                    if getattr(proc, "pid", None):
+                        update_run(runs_path, runs_key, {"agentPid": proc.pid, "agentLaunching": False,
+                                   "agentStartedAt": time.strftime("%Y-%m-%d %H:%M:%S")})
                     assert proc.stdout is not None
                     for line in proc.stdout:
                         log.write(line)
@@ -387,6 +393,7 @@ def run_worker(
                             error = str(detail)
                             capacity_error = capacity_error or error == CAPACITY_ERROR
                     rc = proc.wait()
+                    update_run(runs_path, runs_key, {"agentLaunching": False})
                     proc.stdout.close()
                 if attempt == 0 and capacity_error and not completed:
                     fallback_from = model

@@ -30,7 +30,10 @@ def definitions(filename, *names):
                  "re": re, "io": io, "tarfile": tarfile, "subprocess": subprocess}
     namespace.update(module.__dict__)
     if "cmd_spawn" in names:
-        names = (*names, "_cmd_spawn_locked")
+        names = (*names, "_cmd_spawn_locked", "_liveness_api")
+        namespace["seat_heartbeat"] = types.SimpleNamespace(
+            STATUSES={"running", "failed", "completed", "dead"},
+            alive=lambda api, entry: api._pid_alive(entry.get("pid"), entry.get("startedAt")))
         namespace.update(RUNS=Path("/synthetic-root/runs.json"),
                          codex_runtime=types.SimpleNamespace(
                              _runs_lock=lambda path: contextlib.nullcontext()))

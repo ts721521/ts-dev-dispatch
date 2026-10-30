@@ -251,6 +251,7 @@ class HeartbeatTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.alive = self.stack.enter_context(patch.object(self.spawn, "_pid_alive", return_value=False))
         self.stack.enter_context(patch.object(self.spawn, "gitea", side_effect=self.api))
+        self.spawn_impl = self.spawn._cmd_spawn_locked
         self.launch = self.stack.enter_context(patch.object(self.spawn, "_cmd_spawn_locked"))
 
     def save(self):
@@ -289,6 +290,27 @@ class HeartbeatTests(unittest.TestCase):
         self.entry["pid"] = 456
         self.save()
         self.assertFalse(self.tick())
+        self.launch.assert_not_called()
+
+    def test_live_or_unknown_runtime_or_agent_prevents_both_spawn_paths(self):
+        for field in ("runtime", "agent"):
+            for state in (True, None):
+                self.entry.update({field + "Pid": 456, field + "StartedAt": self.entry["startedAt"]})
+                self.save()
+                self.alive.side_effect = lambda pid, at, state=state: state if pid == 456 else False
+                self.assertTrue(self.tick())
+                with patch.object(self.spawn, "is_peak", return_value=False), self.assertRaises(SystemExit):
+                    self.spawn_impl(42, True, None, None, None, None)
+                self.entry.pop(field + "Pid")
+                self.entry.pop(field + "StartedAt")
+        self.launch.assert_not_called()
+
+    def test_child_pid_publication_crash_is_unknown_not_dead(self):
+        self.entry["agentLaunching"] = True
+        self.save()
+        self.assertTrue(self.tick())
+        with patch.object(self.spawn, "is_peak", return_value=False), self.assertRaises(SystemExit):
+            self.spawn_impl(42, True, None, None, None, None)
         self.launch.assert_not_called()
 
     def test_old_receipt_does_not_suppress_current_rework(self):
