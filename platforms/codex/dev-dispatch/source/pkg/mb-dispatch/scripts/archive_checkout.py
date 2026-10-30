@@ -47,9 +47,10 @@ def export(anchor, ref, dest, validate):
     if report["excluded_paths"]:
         args += ["--", ".", f":(top,exclude,glob){PATTERN}"]
     # A real file descriptor is the stdout sink, never PIPE/BytesIO or .stdout.
-    with tempfile.TemporaryDirectory(prefix="mb-archive-", dir=dest.parent) as tmp:
-        archive = Path(tmp) / "tree.tar"
-        start = time.monotonic()
+    with tempfile.NamedTemporaryFile(prefix=".mb-archive-", suffix=".tar", dir=dest, delete=False) as tmp:
+        archive = Path(tmp.name)
+    start = time.monotonic()
+    try:
         try:
             with archive.open("wb") as sink:
                 subprocess.run(args, stdout=sink, stderr=subprocess.PIPE,
@@ -64,6 +65,8 @@ def export(anchor, ref, dest, validate):
             for member in members:
                 tf.extract(member, dest)
             report["checkout_bytes"] = sum(m.size for m in members if m.isfile())
+    finally:
+        archive.unlink(missing_ok=True)
     return report
 
 
