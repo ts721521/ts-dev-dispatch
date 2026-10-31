@@ -41,9 +41,17 @@ def _keep_referenced_fixtures(anchor, ref, candidates):
 
 
 def selection(anchor, ref):
-    """Missing ancestry or any change (including rename/delete) forbids trimming."""
+    """Missing ancestry or any change (including rename/delete) forbids trimming.
+
+    Trimming is opt-in (MB_ARCHIVE_TRIM=1): frozen asm dumps double as gate
+    fixtures referenced indirectly through manifests (inputs.json files maps),
+    so a static keep-list cannot be exhaustive - the 2026-10-30/31 accepts lost
+    four frozen-input tests even with referenced files retained. Default is the
+    full export; the 1800s streaming budget covers it."""
     result = {"policy": PATTERN, "excluded_paths": [], "fallback": True,
-              "reason": "ancestry unavailable"}
+              "reason": "trim disabled by default; set MB_ARCHIVE_TRIM=1 to opt in"}
+    if os.environ.get("MB_ARCHIVE_TRIM") != "1":
+        return result
     try:
         base = git(anchor, "merge-base", "origin/main", ref).strip()
         changed = git(anchor, "diff", "--no-renames", "--name-only", "-z", base, ref, "--")

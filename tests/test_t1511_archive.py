@@ -57,10 +57,20 @@ class ArchiveCheckoutTests(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "fixture")
 
-    def export(self, name):
+    def export(self, name, trim="1"):
         dest = self.root / name
         dest.mkdir()
-        return dest, PRE._extract_branch(self.repo, "HEAD", dest)
+        with patch.dict(os.environ, {"MB_ARCHIVE_TRIM": trim or "0"}):
+            return dest, PRE._extract_branch(self.repo, "HEAD", dest)
+
+    def test_trim_disabled_by_default_exports_full_tree(self):
+        # 2026-10-31: frozen asm dumps double as gate fixtures referenced through
+        # manifests; trimming cost four frozen-input tests in the accept extract.
+        # Default (no MB_ARCHIVE_TRIM) must export everything.
+        dest, report = self.export("default-full", trim=None)
+        self.assertTrue(report["fallback"])
+        self.assertIn("trim disabled by default", report["reason"])
+        self.assertTrue((dest / self.frozen).exists())
 
     def test_trimmed_export_and_sparse_gate_keep_conclusion_and_history(self):
         trimmed, small = self.export("small")
@@ -75,7 +85,8 @@ class ArchiveCheckoutTests(unittest.TestCase):
                                     capture_output=True, check=True)
             self.assertIn(b"[PASS] fixture gate", result.stdout)
         clone = self.root / "clone"
-        report = PRE._clone_gate_tree(self.repo, "HEAD", clone, mirror=self.root / "mirror.git")
+        with patch.dict(os.environ, {"MB_ARCHIVE_TRIM": "1"}):
+            report = PRE._clone_gate_tree(self.repo, "HEAD", clone, mirror=self.root / "mirror.git")
         self.assertFalse((clone / self.frozen).exists())
         self.assertEqual(report["excluded_paths"], [self.frozen])
         subprocess.run([sys.executable, "tools/check_gate.py"], cwd=clone, check=True)
@@ -91,7 +102,8 @@ class ArchiveCheckoutTests(unittest.TestCase):
         self.commit()
         exported, report = self.export("json-directory-export")
         clone = self.root / "json-directory-clone"
-        cloned = PRE._clone_gate_tree(self.repo, "HEAD", clone, mirror=self.root / "dir-mirror.git")
+        with patch.dict(os.environ, {"MB_ARCHIVE_TRIM": "1"}):
+            cloned = PRE._clone_gate_tree(self.repo, "HEAD", clone, mirror=self.root / "dir-mirror.git")
         self.assertFalse(report["fallback"])
         self.assertEqual(cloned["excluded_paths"], report["excluded_paths"])
         self.assertEqual((clone / code).read_bytes(), (exported / code).read_bytes())
@@ -103,7 +115,8 @@ class ArchiveCheckoutTests(unittest.TestCase):
         self.commit()
         exported, report = self.export("fixture-kept")
         clone = self.root / "fixture-kept-clone"
-        cloned = PRE._clone_gate_tree(self.repo, "HEAD", clone, mirror=self.root / "kept-mirror.git")
+        with patch.dict(os.environ, {"MB_ARCHIVE_TRIM": "1"}):
+            cloned = PRE._clone_gate_tree(self.repo, "HEAD", clone, mirror=self.root / "kept-mirror.git")
         self.assertFalse(report["fallback"])
         self.assertEqual(report["excluded_paths"], [])
         self.assertEqual(report["kept_fixtures"], [self.frozen])
@@ -130,7 +143,8 @@ class ArchiveCheckoutTests(unittest.TestCase):
                     self.assertEqual((dest / self.frozen).read_bytes(), b"changed")
 
     def test_report_contains_duration_exclusions_and_actual_bytes(self):
-        with patch.object(PRE, "RUNS", self.root / "absent-runs.json"):
+        with patch.object(PRE, "RUNS", self.root / "absent-runs.json"), \
+             patch.dict(os.environ, {"MB_ARCHIVE_TRIM": "1"}):
             meta = {}
             body, _ = PRE.run_precheck(1511, "topic", anchor=self.repo, gates=False,
                                       do_fetch=False, t3_report="", receipt_body="",
