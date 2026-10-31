@@ -70,7 +70,10 @@ class CodexProjectTests(unittest.TestCase):
                     (repo / "tools/check_gate.py").write_text("", encoding="utf-8")
                     with patch.object(sys, "stdout"):
                         precheck = load("generated_precheck", scripts / "precheck.py")
-                    with patch.object(precheck.subprocess, "run") as gate:
+                    # dev.27 起 _run_gates 经 gate_job.run 串行执行门4c（#1511 门禁互斥）；
+                    # 超时契约的打点随之移到 gate_job.run（原 precheck.subprocess.run 打点
+                    # 在新调用链下永不命中——local/full-suite 唯一真实失败，2026-10-31 定位）。
+                    with patch.object(precheck.gate_job, "run") as gate:
                         gate.return_value = subprocess.CompletedProcess([], 0, "", "")
                         self.assertTrue(precheck._run_gates(repo)[0])
                     expected = 7200 if project == "s3d-e3d-modelbridge" else 600

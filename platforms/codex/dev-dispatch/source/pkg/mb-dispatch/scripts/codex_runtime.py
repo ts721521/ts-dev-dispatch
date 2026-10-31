@@ -7,7 +7,6 @@ large work card does not become part of the Windows command line.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -19,6 +18,14 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
+try:
+    from dispatch_lock import file_lock
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from dispatch_lock import file_lock
+    finally:
+        sys.path.pop(0)
 
 DEFAULT_MODEL = "gpt-6.1-sol"
 DEFAULT_FAST_MODEL = "gpt-6-luna"
@@ -292,30 +299,9 @@ def _runs_lock(path: Path):
     """Serialize a runs ledger read-modify-write across threads and processes."""
     identity = os.path.normcase(str(path.resolve()))
     thread_lock = _RUN_LOCKS.setdefault(identity, threading.Lock())
-    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-    lock_root = Path(tempfile.gettempdir()) / "mb-dispatch-runs-locks"
-    lock_root.mkdir(parents=True, exist_ok=True)
-    lock_path = lock_root / f"{digest}.lock"
-    with thread_lock, lock_path.open("a+b") as handle:
-        handle.seek(0, os.SEEK_END)
-        if handle.tell() == 0:
-            handle.write(b"\0")
-            handle.flush()
-        handle.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            handle.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    with thread_lock, file_lock(path.with_name(path.name + ".lock")):
+        yield
+
 
 
 def update_run(path: Path, key: str, updates: dict, *, replace: bool = False) -> None:
@@ -361,6 +347,8 @@ def run_worker(
     with log_path.open("w", encoding="utf-8") as log:
         try:
             _wait_for_parent_run_entry(runs_path, runs_key)
+            update_run(runs_path, runs_key, {"runtimePid": os.getpid(),
+                       "runtimeStartedAt": time.strftime("%Y-%m-%d %H:%M:%S")})
             attempt_model = model
             attempt_prompt = prompt_text
             for attempt in range(2):
@@ -372,11 +360,15 @@ def run_worker(
                     prompt_stream.write(attempt_prompt)
                     prompt_stream.flush()
                     prompt_stream.seek(0)
+                    update_run(runs_path, runs_key, {"agentLaunching": True})
                     proc = popen(
                         command, cwd=str(cwd), stdin=prompt_stream,
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                         encoding="utf-8", errors="replace",
                     )
+                    if getattr(proc, "pid", None):
+                        update_run(runs_path, runs_key, {"agentPid": proc.pid, "agentLaunching": False,
+                                   "agentStartedAt": time.strftime("%Y-%m-%d %H:%M:%S")})
                     assert proc.stdout is not None
                     for line in proc.stdout:
                         log.write(line)
@@ -401,6 +393,7 @@ def run_worker(
                             error = str(detail)
                             capacity_error = capacity_error or error == CAPACITY_ERROR
                     rc = proc.wait()
+                    update_run(runs_path, runs_key, {"agentLaunching": False})
                     proc.stdout.close()
                 if attempt == 0 and capacity_error and not completed:
                     fallback_from = model

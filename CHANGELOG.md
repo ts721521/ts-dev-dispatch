@@ -1,5 +1,14 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.27 — 2026-10-30
+
+- #1511: monitor each new Codex worker every 300 seconds; recover a dead generation without a receipt once, preserving original prompt/session/model/branch, then escalate. Dispatch and ledger locks share stable files across seat TEMP directories.
+- E2 prefers report base_ref/diff_rng and matching spawn snapshots; recomputes against the current branch head and never uses an old right endpoint to conceal new changes.
+- Serialize full precheck gates with a machine-wide `~/.codex/_dispatch/gate4c.lock`, record PID/wait, bound waits to 1800 seconds, and let OS locks release on process death without evicting live owners.
+- Regression evidence includes real Git rebase, process lock contention/death and recovery lifecycle; existing installations and running seats are not hot-patched by registry publication.
+- D: stream Git archives to disk (MB_ARCHIVE_TIMEOUT defaults to 1800s); omit unchanged experiments/*/output/asm/*.json from exports and gate checkouts, with full fallback on any change or unknown ancestry and explicit scope/bytes/timing reports. Preserve full Git objects and review diffs.
+- Build releases from the specified commit's blobs, independent of working-tree CRLF or uncommitted edits; still verify staged bytes against that commit and report the failing build stage.
+
 ## Codex dev-dispatch 0.1.0-dev.26 — 2026-10-27
 
 - Carry the patrol prompt content inside the handover: `PATROL-PLAYBOOK.md` now inlines the v4.2–v4.6 live-template additions (review seat pinned to astra+high by user order, peak-hour guard, label after respawning a worker, T3 collection by report existence, Gitea API traps, temporary-root ruling, housekeep lock-skip norm) and adds a §15 summary of the template structure, its nine copy-block sections, and the version history, so a handover no longer ships a path to the prompt without its content.

@@ -3,14 +3,29 @@ name: ts-dev-dispatch
 description: 在 Codex 中为当前 Git 项目接续工单、派单、独立审查、合并和清理。通用开发调度，使用 Codex 模型，支持包括 ModelBridge 在内的项目。
 metadata:
   platform: codex
-  version: 0.1.0-dev.26
+  version: 0.1.0-dev.27
 ---
 
 # TS-dev-dispatch 通用开发调度
 
 本技能只启动 Codex，模型和登录态由 Codex 提供。不得读取 ZCode 配置、调用 ZCode CLI 或把供应商池作为 Codex 的模型来源。
 
-## 安装与本次更新（0.1.0-dev.26）
+## 安装与本次更新（0.1.0-dev.27）
+
+归档流式落盘；`MB_ARCHIVE_TIMEOUT` 默认 1800 秒。仅裁剪未改动的
+`experiments/*/output/asm/*.json`，任一改动或 merge-base 不可确定均全量回落；
+预检报告列出排除路径、回落、实际字节及耗时。审查 diff 与历史 Git 对象保持完整。
+发布包从指定提交 blob 生成，并逐字节校验；工作树 CRLF 或未提交内容不进入包。
+
+本版 #1511：新派 Codex 执行席每 300 秒检查 PID/startedAt；无本代回执的死亡席位
+按原提示词和 sessionId 自动恢复一次，仍退出则贴卡升级协调人。恢复额度不随手动
+重派清零。进程状态未知、评论 API 失败时保留等待，不据此重复派单。
+E2 优先报告 base_ref/diff_rng 或匹配指纹的 spawn 冻结区间，右端始终复算当前受审头。
+全量预检共用 `~/.codex/_dispatch/gate4c.lock`（不随 TEMP/CODEX_HOME 分裂），
+最长等锁 1800 秒并输出 wait。死亡内核锁立即释放；活席超过 30 分钟不强拆。
+Windows 门禁用 kill-on-close Job Object 保护子进程树；POSIX 保持文件锁互斥，
+尚未认证父进程被杀时的后代清理。登记/发布不替换现场安装，不给已在跑的旧席位补挂监视。
+
 
 其他 AI 的安装、升级、回滚和隔离验证见维护仓 `docs/CODEX-INSTALL.md`；不要直接把本源码目录当已安装技能使用。安装后先运行 `anyinit.py ensure` 生成项目现场，再按现场 `pkg/mb-dispatch/WORKFLOW.md` 执行；巡检与收口的完整操作手册见 `pkg/mb-dispatch/PATROL-PLAYBOOK.md`。
 

@@ -271,11 +271,11 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             for content in (b"{broken", b"[]", b"null", b'"text"', b"\xff"):
                 with self.subTest(content=content):
                     ledger.write_bytes(content)
-                    before = {p.name: p.read_bytes() for p in root.iterdir()}
+                    before = {p.name: p.read_bytes() for p in root.iterdir() if p.name != "runs.json.lock"}
                     with self.assertRaisesRegex(RuntimeError, "ledger"):
                         self.runtime.update_run(ledger, "42", {"status": "failed"})
                     self.assertEqual(
-                        {p.name: p.read_bytes() for p in root.iterdir()}, before
+                        {p.name: p.read_bytes() for p in root.iterdir() if p.name != "runs.json.lock"}, before
                     )
 
     def test_run_update_rejects_read_error_without_treating_it_as_missing(self):
@@ -290,7 +290,7 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             ):
                 self.runtime.update_run(ledger, "42", {"status": "failed"})
             self.assertEqual(ledger.read_bytes(), original)
-            self.assertEqual([p.name for p in root.iterdir()], ["runs.json"])
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["runs.json", "runs.json.lock"])
 
     def test_run_update_creates_missing_ledger_and_preserves_other_valid_records(self):
         with tempfile.TemporaryDirectory() as raw:

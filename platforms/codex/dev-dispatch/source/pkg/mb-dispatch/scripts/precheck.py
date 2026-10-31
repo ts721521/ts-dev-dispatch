@@ -167,7 +167,6 @@ git 锚点默认 MAIN_REPO（与 housekeep 同源）：只 fetch/读引用/archi
 stdlib-only。
 """
 import base64
-import io
 import json
 import os
 import re
@@ -193,10 +192,25 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 try:
     from review_report import T3_REPORT_HEAD, is_review_report
+    import gate_job
+    from dispatch_lock import file_lock
+    from review_binding import binding
 except ModuleNotFoundError:  # importlib file loaders may omit the sibling script directory
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         from review_report import T3_REPORT_HEAD, is_review_report
+        import gate_job
+        from dispatch_lock import file_lock
+        from review_binding import binding
+    finally:
+        sys.path.pop(0)
+
+try:
+    import archive_checkout
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import archive_checkout
     finally:
         sys.path.pop(0)
 
@@ -459,7 +473,7 @@ def _rerun_gate4c_classify(extract: Path, *, absent_probe=None) -> tuple[list[st
     env = {**_gate_env(), "PYTHONIOENCODING": "utf-8",
            "PYTHONPATH": str(extract / "src") + os.pathsep + os.environ.get("PYTHONPATH", "")}
     try:
-        r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+        r = gate_job.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"],
                            cwd=extract, env=env, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=1800)
     except (subprocess.TimeoutExpired, OSError):
@@ -1245,7 +1259,8 @@ def _validated_archive_members(tf: tarfile.TarFile, dest: Path) -> list[tarfile.
     for member in members:
         name = member.name
         if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
-            raise ValueError("precheck archive channel does not support links/special members; original repository unchanged")
+            raise ValueError("precheck archive channel does not support links/special members; "
+                             "original repository unchanged")
         if (not name or "\\" in name or any(ord(c) < 32 or ord(c) == 127 for c in name)
                 or PurePosixPath(name).is_absolute() or PureWindowsPath(name).drive):
             raise ValueError("invalid cross-platform archive member path")
@@ -1278,16 +1293,9 @@ def _validated_archive_members(tf: tarfile.TarFile, dest: Path) -> list[tarfile.
     return members
 
 
-def _extract_branch(anchor: Path, ref: str, dest: Path) -> None:
-    """Export exact branch bytes without checkout; reject the whole unsafe archive."""
-    #1205 三次换代 300→600（多 worker 门禁并行争用下 2GB 级归档实测 >300s；#1152 同型先例）
-    raw = subprocess.run(["git", "-C", str(anchor), "-c", "core.autocrlf=false",
-                          "archive", "--format=tar", ref],
-                         capture_output=True, timeout=600, check=True).stdout
-    with tarfile.open(fileobj=io.BytesIO(raw)) as tf:
-        members = _validated_archive_members(tf, dest)
-        for member in members:
-            tf.extract(member, dest)
+def _extract_branch(anchor: Path, ref: str, dest: Path) -> dict:
+    """Stream a pinned export; retain the full unsafe-member preflight."""
+    return archive_checkout.export(anchor, ref, dest, _validated_archive_members)
 
 
 def _make_indexable(extract: Path, *, anchor: Path | None = None, ref: str | None = None) -> None:
@@ -1362,7 +1370,7 @@ def _precheck_mirror_lock(mirror: Path):
 
 
 def _clone_gate_tree(anchor: Path, revision: str, dest: Path, *,
-                     mirror: Path = PRECHECK_MIRROR) -> None:
+                     mirror: Path = PRECHECK_MIRROR) -> dict:
     """#1453: full persistent object store, borrowed by a disposable pinned checkout.
 
     Fetch all heads/tags, never prune borrowed objects, and retain the selected SHA
@@ -1401,7 +1409,13 @@ def _clone_gate_tree(anchor: Path, revision: str, dest: Path, *,
     # Honor the selected tree's versioned attributes (e.g. native CRLF assets).
     # Never impose an info/attributes override on top of the branch's byte policy.
     _git(dest, "remote", "set-url", "origin", origin)
-    _git(dest, "checkout", "--detach", revision, timeout=600)
+    report = archive_checkout.selection(anchor, revision)
+    archive_checkout.sparse_prepare(dest, report)
+    started = time.monotonic()
+    _git(dest, "checkout", "--detach", revision, timeout=1800)
+    report.update(checkout_seconds=round(time.monotonic() - started, 3),
+                  checkout_bytes=archive_checkout.checkout_size(dest))
+    return report
 
 
 def _run_branch_gates(anchor: Path, revision: str) -> tuple[bool, str, str]:
@@ -1409,8 +1423,9 @@ def _run_branch_gates(anchor: Path, revision: str) -> tuple[bool, str, str]:
     root, owner = _new_precheck_tree(local_temp)
     try:
         clone = root / "gates"
-        _clone_gate_tree(anchor, revision, clone)
-        return _run_gates(clone)
+        report = _clone_gate_tree(anchor, revision, clone)
+        ok, note, tail = _run_gates(clone)
+        return ok, note + "\n" + archive_checkout.describe(report), tail
     finally:
         _remove_precheck_tree(root, root.parent, owner)
 
@@ -1458,7 +1473,19 @@ def _gate_env() -> dict[str, str]:
     return env
 
 
+GATE4C_LOCK = Path.home() / ".codex" / "_dispatch" / "gate4c.lock"
+
+
 def _run_gates(extract: Path, *, g4c_absent_probe=None) -> tuple[bool, str, str]:
+    try:
+        with file_lock(GATE4C_LOCK, announce=lambda msg: print(msg, flush=True)) as waited:
+            ok, note, tail = _run_gates_locked(extract, g4c_absent_probe=g4c_absent_probe)
+            return ok, note + (f" (wait={waited:.1f}s)" if waited else ""), tail
+    except TimeoutError as exc:
+        return False, f"❌ gate4c {exc}", ""
+
+
+def _run_gates_locked(extract: Path, *, g4c_absent_probe=None) -> tuple[bool, str, str]:
     cg = extract / "tools" / "check_gate.py"
     if not cg.exists():
         # 通用包口径：仓库未配置门禁脚本=降级提示不计红（脚本在树则强制真实跑）
@@ -1467,7 +1494,7 @@ def _run_gates(extract: Path, *, g4c_absent_probe=None) -> tuple[bool, str, str]
         timeout = _gate_timeout(extract)
     except (OSError, ValueError, TypeError):
         return False, "❌ FAIL（.codex-dispatch.json: gate_timeout_seconds 配置不可读或无效；须为 600–14400 整数秒）", ""
-    r = subprocess.run([sys.executable, str(cg)], cwd=extract, capture_output=True,
+    r = gate_job.run([sys.executable, str(cg)], cwd=extract, capture_output=True,
                        text=True, encoding="utf-8", errors="replace",
                        timeout=timeout, env=_gate_env())
     if r.returncode == 0:
@@ -1962,7 +1989,10 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
             local_temp = _gate_env()["TEMP"] if sys.platform == "win32" else None
             extract, owner = _new_precheck_tree(local_temp)
             try:
-                _extract_branch(anchor, revision, extract)
+                archive_report = _extract_branch(anchor, revision, extract)
+                details.append(("归档/检出范围", archive_checkout.describe(archive_report)))
+                if out is not None:
+                    out["archive"] = archive_report
                 _make_indexable(extract, anchor=anchor, ref=revision)
                 # ② ruff 逐文件（分支改动 .py；全树由④门1 覆盖）
                 if not pyfiles:
@@ -2083,7 +2113,13 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
                 else:
                     # #489：报告族内全部 sha 参与比对，任一匹配即过（正文+勘误任一
                     # 携带即绑定）；全无 sha=前格式 ⚠；有 sha 全不匹配=过时 ❌
+                    frozen = binding(anchor, branch, num, report, RUNS, _git)
                     shas = DIFF_SHA_RE.findall(report)
+                    if frozen is not None:
+                        shas, diff_sha, frozen_rng = frozen
+                        rng_note = f"冻结基线..当前受审头 {frozen_rng}"
+                        if out is not None:
+                            out.update(diff_sha=diff_sha, diff_rng=frozen_rng)
                     if not shas:
                         rows.append(("⑥ 证据包绑定",
                                      "⚠ 证据包未携带 diff-sha256（E2 前格式）——建议补派"))
