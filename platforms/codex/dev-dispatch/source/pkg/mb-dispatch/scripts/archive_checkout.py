@@ -17,6 +17,29 @@ def git(root, *args):
                           check=True, timeout=1800).stdout.decode("utf-8", errors="strict")
 
 
+def _keep_referenced_fixtures(anchor, ref, candidates):
+    """Frozen files whose basename appears verbatim under tests/ stay in the
+    export: they are gate fixtures, not disposable dumps. The first trim pass
+    dropped asm_manifest/canonical fixtures and cost gate 4c five frozen-input
+    errors (2026-10-30 extract repro). Literal basename scan; any scan failure
+    keeps the file — fail-closed toward the full export, never toward a hole."""
+    kept = set()
+    for path in candidates:
+        base = path.rsplit("/", 1)[-1]
+        if not base:
+            continue
+        try:
+            probe = subprocess.run(
+                ["git", "-C", str(anchor), "grep", "-I", "-q", base, ref, "--", "tests"],
+                capture_output=True, timeout=300, check=False)
+        except (subprocess.SubprocessError, OSError):
+            kept.add(path)
+            continue
+        if probe.returncode == 0:
+            kept.add(path)
+    return kept
+
+
 def selection(anchor, ref):
     """Missing ancestry or any change (including rename/delete) forbids trimming."""
     result = {"policy": PATTERN, "excluded_paths": [], "fallback": True,
@@ -30,7 +53,10 @@ def selection(anchor, ref):
             result["reason"] = "excluded evidence changed"
         else:
             paths = git(anchor, "ls-tree", "-r", "--name-only", "-z", ref).split("\0")
-            result.update(excluded_paths=[p for p in paths if FROZEN.fullmatch(p)],
+            frozen = [p for p in paths if FROZEN.fullmatch(p)]
+            kept = _keep_referenced_fixtures(anchor, ref, frozen)
+            result.update(excluded_paths=[p for p in frozen if p not in kept],
+                          kept_fixtures=sorted(kept),
                           fallback=False, reason="excluded evidence unchanged")
     except (subprocess.SubprocessError, OSError, UnicodeError):
         pass  # Full export remains mandatory; failures of the export itself propagate.
@@ -45,7 +71,8 @@ def export(anchor, ref, dest, validate):
     args = ["git", "-C", str(anchor), "-c", "core.autocrlf=false",
             "archive", "--format=tar", ref]
     if report["excluded_paths"]:
-        args += ["--", ".", f":(top,exclude,glob){PATTERN}"]
+        args += ["--", "."]
+        args += [f":(top,exclude){p}" for p in report["excluded_paths"]]
     # A real file descriptor is the stdout sink, never PIPE/BytesIO or .stdout.
     with tempfile.NamedTemporaryFile(prefix=".mb-archive-", suffix=".tar", dir=dest, delete=False) as tmp:
         archive = Path(tmp.name)

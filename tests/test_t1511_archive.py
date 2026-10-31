@@ -96,6 +96,21 @@ class ArchiveCheckoutTests(unittest.TestCase):
         self.assertEqual(cloned["excluded_paths"], report["excluded_paths"])
         self.assertEqual((clone / code).read_bytes(), (exported / code).read_bytes())
 
+    def test_referenced_frozen_fixture_stays_in_export(self):
+        # #1511 第二轮：tests/ 按名引用的冻结文件是门禁夹具，不得裁剪（2026-10-30
+        # 提取复现：裁掉 asm_manifest/canonical 夹具 → 门4c 五个 frozen-input ERROR）。
+        self.write("tests/test_fixtures.py", b"NEED = 'asm/canonical_t1.json'\n")
+        self.commit()
+        exported, report = self.export("fixture-kept")
+        clone = self.root / "fixture-kept-clone"
+        cloned = PRE._clone_gate_tree(self.repo, "HEAD", clone, mirror=self.root / "kept-mirror.git")
+        self.assertFalse(report["fallback"])
+        self.assertEqual(report["excluded_paths"], [])
+        self.assertEqual(report["kept_fixtures"], [self.frozen])
+        self.assertTrue((exported / self.frozen).exists())
+        self.assertTrue((clone / self.frozen).exists())
+        self.assertEqual(cloned["excluded_paths"], report["excluded_paths"])
+
     def test_changed_deleted_and_renamed_evidence_force_full_export(self):
         for action in ("modify", "delete", "rename"):
             with self.subTest(action=action):
