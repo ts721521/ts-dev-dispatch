@@ -38,3 +38,10 @@ Prefer deletion and existing utilities over new abstractions or dependencies.
 
 After a PR or branch is confirmed merged, preserve required evidence and immediately close out its temporary Git worktree. Remove only the exact non-primary, non-current path when it is clean, unlocked, has no active task, and its `HEAD` is verified reachable from the target branch. Use `git worktree remove <exact-path>` without `--force`, then `git worktree prune`, and delete the merged local branch with `git branch -d`. Never use `git clean`, raw recursive directory deletion, or forced worktree or branch removal. Report `cleanup=removed(<exact-path>)`; otherwise retain it and report `cleanup=retained(<exact-path>: <reason>)`.
 <!-- WORKTREE-CLEANUP:END -->
+
+<!-- ELI5-COMMUNICATION-RULE:START -->
+## 对人沟通与问题解释规范（ELI5 大白话铁律）
+
+- 给用户做汇报、解释 bug 根因、说明改动方案、写发版说明、闭环总结或自动化巡检报告时，**一律先用 ELI5 大白话**（像给没接触过代码的人讲故事一样）：先讲“原先哪里卡住了 / 为什么会这样 / 现在改成什么样 / 你现在要做什么（或不用做什么）”，再补必要的日常类比（例如“把身份证联网查验搬到一进门先做，不用等后台慢动作”、“把后台工牌 IP 藏起来只显示‘官方云端服务’”）。
+- **禁止一上来堆砌英文类名、方法名、十六进制哈希、原始 JSON 键名或命令行参数**让用户自己猜；文件路径（`file://` 链接）、版本号、commit/SHA 与命令回执放在最后的“验证与存档明细”小节即可，和通俗结论分开写。
+<!-- ELI5-COMMUNICATION-RULE:END -->
