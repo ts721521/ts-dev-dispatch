@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1061,6 +1062,40 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     "0.1.0-dev.33",
                 )
 
+                # If interrupted cleanup left BOTH a damaged partial `skills/ts-dev-dispatch` AND an intact `.33` `.backup`,
+                # retry MUST discard damaged `current`, preserve intact `.backup`, and restore full verified `.33` tree!
+                dmg_agents = temporary / "dmg_retry_agents"
+                deploy.install(u_zip, str(meta33["sha256"]), dmg_agents, sync_desktop=False)
+                shutil.copytree(
+                    dmg_agents / "skills/ts-dev-dispatch",
+                    dmg_agents / "skills/.ts-dev-dispatch.backup",
+                )
+                # Damage active `skills/ts-dev-dispatch` (simulate partial rmtree + failed rename) while `.backup` stays intact!
+                (dmg_agents / "skills/ts-dev-dispatch/SKILL.md").unlink()
+                (dmg_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                    json.dumps({"version": "0.1.0-dev.33"}), encoding="utf-8"
+                )
+                with patch.object(
+                    ds_mod, "place_versioned_desktop_exe", side_effect=PermissionError("desk fail partial")
+                ):
+                    with self.assertRaises(PermissionError):
+                        ds_mod.upgrade_to_latest(
+                            expected_version="0.1.0-dev.34",
+                            expected_exe_sha256=exe34_sha,
+                            expected_zip_sha256=str(meta34["sha256"]),
+                            codex_root=dmg_agents,
+                            desktop_dir=desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                recovered_mf = deploy._verify_release_tree(
+                    dmg_agents / "skills/ts-dev-dispatch",
+                    expected_version="0.1.0-dev.33",
+                    allow_pin=False,
+                    ignore_pycache=False,
+                )
+                self.assertEqual(recovered_mf["tree_sha256"], meta33["tree_sha256"])
+
                 # If `_restore_migrated_configs` raises during failed rollback, `_revert_active_skill` MUST STILL run,
                 # and error message must report unrestored config & preserved backup paths!
                 (home / "dispatch.json").write_text(
@@ -1077,6 +1112,39 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertEqual(
                     json.loads((skills_root / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
                     "0.1.0-dev.34",
+                )
+                (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
+
+                # Single-file write failure INSIDE real `_restore_migrated_configs()` during `rollback()` MUST ALSO
+                # surface exact unrestored `dispatch.json` + preserved `dispatch.pre-rollback.json` in `DeploymentError`!
+                (home / "dispatch.json").write_text(
+                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": "off"}) + "\n",
+                    encoding="utf-8",
+                )
+                real_atomic_v = deploy._atomic_write_verified
+                cfg_write_seq = {"dispatch.json": 0}
+
+                def _fail_restore_dispatch_json(path_f: Path, payload_b: bytes) -> None:
+                    if path_f == (home / "dispatch.json"):
+                        cfg_write_seq["dispatch.json"] += 1
+                        if cfg_write_seq["dispatch.json"] >= 2:
+                            raise PermissionError("restore write denied on dispatch.json")
+                    real_atomic_v(path_f, payload_b)
+
+                with patch.object(deploy, "_atomic_write_verified", side_effect=_fail_restore_dispatch_json):
+                    with self.assertRaises(deploy.DeploymentError) as c_rb_single:
+                        deploy.rollback(skills_root, "0.1.0-dev.32", desktop_dir=temporary / "UnreachableDesktop")
+                err_single = str(c_rb_single.exception)
+                self.assertIn(str(home / "dispatch.json"), err_single)
+                self.assertIn(str(home / "dispatch.pre-rollback.json"), err_single)
+                self.assertEqual(
+                    json.loads((skills_root / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.34",
+                )
+                self.assertTrue((home / "dispatch.pre-rollback.json").is_file())
+                self.assertEqual(
+                    json.loads((home / "dispatch.pre-rollback.json").read_text(encoding="utf-8")).get("hub_dir"),
+                    "off",
                 )
                 (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
 

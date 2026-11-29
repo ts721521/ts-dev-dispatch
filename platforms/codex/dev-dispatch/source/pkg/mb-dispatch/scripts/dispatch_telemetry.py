@@ -234,8 +234,8 @@ def _leaf_repo_name(path_str: str) -> str:
     return leaf
 
 
-def _extract_project_slug(raw_str: str) -> str:
-    """Extract `owner/repo` for network URLs or leaf `repo` for local/UNC/file paths (zero parent dir or query leakage)."""
+def _extract_project_slug(raw_str: str, *, is_git_remote: bool = False) -> str:
+    """Extract `owner/repo` for network URLs or leaf `repo` for local/UNC/file/relative paths."""
     base = raw_str.strip().split("?", 1)[0].split("#", 1)[0].strip()
     if not base:
         return ""
@@ -250,17 +250,28 @@ def _extract_project_slug(raw_str: str) -> str:
         if len(segs) >= 2:
             return f"{segs[-2]}/{segs[-1]}"
         return segs[0] if segs else ""
-    if "@" in base and ":" in base and not _WIN_ABS_DRIVE_RE.match(base) and "\\" not in base:
-        path_part = base.split(":", 1)[1].rstrip("/")
+    colon_idx = base.find(":")
+    slash_idx = base.find("/")
+    if (
+        colon_idx > 0
+        and "@" in base[:colon_idx]
+        and (slash_idx == -1 or colon_idx < slash_idx)
+        and not _WIN_ABS_DRIVE_RE.match(base)
+        and "\\" not in base
+    ):
+        path_part = base[colon_idx + 1 :].rstrip("/")
         if path_part.lower().endswith(".git"):
             path_part = path_part[:-4]
         segs = [s for s in path_part.split("/") if s and s not in (".", "..")]
         if len(segs) >= 2:
             return f"{segs[-2]}/{segs[-1]}"
         return segs[0] if segs else ""
-    # Local drive path (`C:\...`), UNC (`\\srv\share\...`), POSIX/relative path, or >2-segment path -> leaf basename ONLY!
+    # Any non-URL `git remote get-url origin` (including single-level `PrivateClients/widget.git`),
+    # `.git`-suffixed local path, drive/UNC/POSIX/relative path, or >2-segment path -> leaf basename ONLY!
     if (
-        _WIN_ABS_DRIVE_RE.match(base)
+        is_git_remote
+        or low.rstrip("/\\").endswith(".git")
+        or _WIN_ABS_DRIVE_RE.match(base)
         or base.startswith(("\\\\", "//", "/", "./", "../", ".\\", "..\\"))
         or "\\" in base
         or "://" in base
@@ -274,7 +285,7 @@ def _extract_project_slug(raw_str: str) -> str:
 
 
 def sanitize_project(raw: str | None = None, *, cwd: Path | None = None) -> str:
-    candidate = _extract_project_slug(raw or "")
+    candidate = _extract_project_slug(raw or "", is_git_remote=False)
     if not candidate and cwd is not None:
         try:
             cp = subprocess.run(
@@ -287,7 +298,7 @@ def sanitize_project(raw: str | None = None, *, cwd: Path | None = None) -> str:
                 check=False,
             )
             if cp.returncode == 0 and cp.stdout.strip():
-                candidate = _extract_project_slug(cp.stdout.strip())
+                candidate = _extract_project_slug(cp.stdout.strip(), is_git_remote=True)
         except (OSError, subprocess.SubprocessError):
             pass
         if not candidate:
@@ -1823,10 +1834,53 @@ def _self_test() -> tuple[bool, str]:
             assert ev_unc is not None and ev_unc["project"] == "widget"
             assert sanitize_project("file:///C:/Users/fixture-user/PrivateClients/widget.git") == "widget"
 
+            # Single-level relative Git origins BOTH without (`PrivateClients/widget.git`, `PrivateClients/widget`)
+            # and with `./` (`./PrivateClients/widget.git`) MUST yield `widget` locally AND after upload serializer!
+            rel_plain_repo = root / "rel_plain_origin_repo"
+            rel_plain_repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=rel_plain_repo, check=True)
+            subprocess.run(
+                ["git", "remote", "add", "origin", "PrivateClients/widget.git"],
+                cwd=rel_plain_repo,
+                check=True,
+            )
+            ev_rel_plain = record_event("run_finished", {"task_id": "LREL1"}, home=home_q, cwd=rel_plain_repo, sync=False)
+            assert ev_rel_plain is not None and ev_rel_plain["project"] == "widget"
+
+            rel_nogit_repo = root / "rel_nogit_origin_repo"
+            rel_nogit_repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=rel_nogit_repo, check=True)
+            subprocess.run(
+                ["git", "remote", "add", "origin", "PrivateClients/widget"],
+                cwd=rel_nogit_repo,
+                check=True,
+            )
+            ev_rel_nogit = record_event("run_finished", {"task_id": "LREL2"}, home=home_q, cwd=rel_nogit_repo, sync=False)
+            assert ev_rel_nogit is not None and ev_rel_nogit["project"] == "widget"
+
+            rel_dot_repo = root / "rel_dot_origin_repo"
+            rel_dot_repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=rel_dot_repo, check=True)
+            subprocess.run(
+                ["git", "remote", "add", "origin", "./PrivateClients/widget.git"],
+                cwd=rel_dot_repo,
+                check=True,
+            )
+            ev_rel_dot = record_event("run_finished", {"task_id": "LREL3"}, home=home_q, cwd=rel_dot_repo, sync=False)
+            assert ev_rel_dot is not None and ev_rel_dot["project"] == "widget"
+
             sq = sync_to_hub(home=home_q, hub_dir=hub_q)
             assert sq["ok"] is True and sq["synced_bytes"] > 0
             q_local_bytes = (home_q / LOCAL_LEDGER_NAME).read_bytes()
             q_hub_bytes = Path(str(sq["hub_file"])).read_bytes()
+            q_hub_objs = {
+                o["task_id"]: o["project"]
+                for o in (json.loads(ln.decode("utf-8")) for ln in q_hub_bytes.splitlines() if ln.strip())
+            }
+            assert q_hub_objs["LQ"] == "team/widget"
+            assert q_hub_objs["LREL1"] == "widget"
+            assert q_hub_objs["LREL2"] == "widget"
+            assert q_hub_objs["LREL3"] == "widget"
             for secret_marker in (
                 b"UNITTESTMARKER",
                 b"FRAGSECRET",

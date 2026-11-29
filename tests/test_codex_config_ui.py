@@ -638,8 +638,8 @@ class CodexConfigUiTests(unittest.TestCase):
             self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_with_hub})
             real_atomic_w = self.ui.codex_runtime._atomic_write_config
 
-            def _atomic_write_then_external_off(target: Path, cfg: dict) -> bytes:
-                written_b = real_atomic_w(target, cfg)
+            def _atomic_write_then_external_off(target: Path, cfg: dict, **aw_kw) -> bytes:
+                written_b = real_atomic_w(target, cfg, **aw_kw)
                 target.write_text('{"hub_dir": "off"}\n', encoding="utf-8")
                 return written_b
 
@@ -656,7 +656,7 @@ class CodexConfigUiTests(unittest.TestCase):
             # Pre-commit failure (`written_cfg_bytes is None`) AFTER external writer saved `off` MUST ALSO preserve `off`!
             self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_with_hub})
 
-            def _external_off_before_ui_write_fails(target: Path, _cfg: dict) -> bytes:
+            def _external_off_before_ui_write_fails(target: Path, _cfg: dict, **_aw_kw) -> bytes:
                 target.write_text('{"hub_dir": "off"}\n', encoding="utf-8")
                 raise OSError("disk full before replace")
 
@@ -667,6 +667,62 @@ class CodexConfigUiTests(unittest.TestCase):
                     self.post_json("/api/apply", {"id": "current", "mode": "flash-all", "config": cfg_with_hub})
                 self.assertEqual(c_pre_fail.exception.code, 400)
             self.assertEqual(self.ui.codex_runtime.load_config().get("hub_dir"), "off")
+
+            # Rolled-back `dispatch.json={}` + `dispatch.pre-rollback.json={"hub_dir":"off"}`:
+            # 1) failed UI save (`set_mode` raises) MUST NOT delete `dispatch.pre-rollback.json` (`resolve_hub_dir` stays None);
+            # 2) if `dispatch.pre-rollback.json` holds `old_hub` and user saves `auto`, unlink failure MUST fail save (400),
+            #    and successful save MUST delete backup and select `auto` default Hub!
+            cfg_file = self.ui.codex_runtime.config_path()
+            pre_rb_file = cfg_file.parent / "dispatch.pre-rollback.json"
+            sim_z_hub = Path(hub_a).resolve() / "sim_default_z_hub"
+            old_hub = Path(hub_a).resolve() / "old_saved_hub"
+            sim_z_hub.mkdir()
+            old_hub.mkdir()
+            cfg_file.write_text("{}\n", encoding="utf-8")
+            pre_rb_file.write_text('{"hub_dir": "off"}\n', encoding="utf-8")
+            clean_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("TS_DISPATCH_HUB_DIR",)
+            }
+            with mock.patch.object(
+                self.ui.dispatch_telemetry, "_is_default_codex_home", return_value=True
+            ), mock.patch.object(
+                self.ui.dispatch_telemetry, "_resolve_windows_unc", return_value=sim_z_hub
+            ), mock.patch.dict(os.environ, clean_env, clear=True):
+                self.assertIsNone(self.ui.dispatch_telemetry.resolve_hub_dir(None, cfg_file.parent))
+                self.assertEqual(self.ui.codex_runtime.load_config().get("hub_dir"), "off")
+                with mock.patch.object(
+                    self.ui.dispatch_mode, "set_mode", side_effect=OSError("mode write failed after replace")
+                ):
+                    with self.assertRaises(urllib.error.HTTPError) as c_rb_off_fail:
+                        self.post_json("/api/apply", {"id": "current", "mode": "flash-all", "config": cfg_cleared})
+                    self.assertEqual(c_rb_off_fail.exception.code, 400)
+                self.assertTrue(pre_rb_file.is_file())
+                self.assertIsNone(self.ui.dispatch_telemetry.resolve_hub_dir(None, cfg_file.parent))
+
+                # Reverse direction: `pre-rollback` holds `old_hub`, user explicitly switches to `auto` (`cfg_cleared`)
+                cfg_file.write_text("{}\n", encoding="utf-8")
+                pre_rb_file.write_text(json.dumps({"hub_dir": str(old_hub)}) + "\n", encoding="utf-8")
+                self.assertEqual(self.ui.dispatch_telemetry.resolve_hub_dir(None, cfg_file.parent), old_hub)
+                real_unlink_p = Path.unlink
+
+                def _fail_pre_rb_unlink(self_p: Path, *ua, **ukw):
+                    if self_p.name == "dispatch.pre-rollback.json":
+                        raise PermissionError("pre-rollback locked")
+                    return real_unlink_p(self_p, *ua, **ukw)
+
+                with mock.patch.object(Path, "unlink", _fail_pre_rb_unlink):
+                    with self.assertRaises(urllib.error.HTTPError) as c_unlk_fail:
+                        self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_cleared})
+                    self.assertEqual(c_unlk_fail.exception.code, 400)
+                self.assertTrue(pre_rb_file.is_file())
+                self.assertEqual(self.ui.dispatch_telemetry.resolve_hub_dir(None, cfg_file.parent), old_hub)
+
+                # Once unlink succeeds, saving `auto` removes `dispatch.pre-rollback.json` and selects `sim_z_hub`!
+                self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_cleared})
+                self.assertFalse(pre_rb_file.exists())
+                self.assertEqual(self.ui.dispatch_telemetry.resolve_hub_dir(None, cfg_file.parent), sim_z_hub)
 
             # Backup-restore failure from `/api/sync-desktop` MUST deliver JSON HTTP 400 with backup path!
             with mock.patch.object(

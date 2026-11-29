@@ -946,24 +946,73 @@ def role_prompt(
     return prompt if prompt.strip() else DEFAULT_ROLE_PROMPTS[role]
 
 
+def _inherit_pre_rollback_hub_dir(target: Path, raw: dict, home: Path) -> dict:
+    """Inherit rolled-back `hub_dir` from `dispatch.pre-rollback.json` when `dispatch.json` lacks `hub_dir`."""
+    if target.name != "dispatch.json" or "hub_dir" in raw:
+        return raw
+    pre_rb = target.parent / "dispatch.pre-rollback.json"
+    try:
+        st_rb = os.lstat(pre_rb)
+    except OSError:
+        return raw
+    import stat as _stat
+
+    if _stat.S_ISLNK(st_rb.st_mode) or not _stat.S_ISREG(st_rb.st_mode):
+        return raw
+    if getattr(st_rb, "st_file_attributes", 0) & 0x400:
+        return raw
+    if getattr(st_rb, "st_nlink", 1) > 1:
+        return raw
+    try:
+        bak_raw = json.loads(pre_rb.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return raw
+    if not isinstance(bak_raw, dict) or "hub_dir" not in bak_raw:
+        return raw
+    hd = bak_raw["hub_dir"]
+    if not isinstance(hd, str):
+        return raw
+    try:
+        validate_config({"hub_dir": hd}, home=home)
+    except ConfigError:
+        return raw
+    merged = dict(raw)
+    merged["hub_dir"] = hd
+    return merged
+
+
 def load_config(path: Path | None = None) -> dict:
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
     try:
         text = target.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return validate_config({}, home=home)
+        return validate_config(_inherit_pre_rollback_hub_dir(target, {}, home), home=home)
     except OSError as exc:
         raise ConfigError(f"无法读取 Codex 派单配置 {target}: {exc}") from exc
     try:
         raw = json.loads(text)
     except ValueError as exc:
         raise ConfigError(f"Codex 派单配置 JSON 损坏 {target}: {exc}") from exc
+    if isinstance(raw, dict):
+        raw = _inherit_pre_rollback_hub_dir(target, raw, home)
     return validate_config(raw, migrate=True, home=home)
 
 
-def _atomic_write_config(target: Path, cfg: dict) -> bytes:
+def _atomic_write_config(
+    target: Path, cfg: dict, *, clean_pre_rollback: bool = True
+) -> bytes:
     target.parent.mkdir(parents=True, exist_ok=True)
+    pre_rb = (target.parent / "dispatch.pre-rollback.json") if target.name == "dispatch.json" else None
+    need_clean_rb = bool(
+        clean_pre_rollback and pre_rb is not None and (pre_rb.exists() or pre_rb.is_symlink())
+    )
+    prev_target_bytes: bytes | None = None
+    if need_clean_rb and target.is_file() and not target.is_symlink():
+        try:
+            prev_target_bytes = target.read_bytes()
+        except OSError:
+            prev_target_bytes = None
     payload = (json.dumps(cfg, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     tmp_name = ""
     try:
@@ -980,13 +1029,28 @@ def _atomic_write_config(target: Path, cfg: dict) -> bytes:
             os.fsync(tf.fileno())
         os.replace(tmp_name, target)
         tmp_name = ""
-        if target.name == "dispatch.json":
-            pre_rb = target.parent / "dispatch.pre-rollback.json"
-            if pre_rb.is_file() and not pre_rb.is_symlink():
+        if need_clean_rb and pre_rb is not None:
+            try:
+                pre_rb.unlink()
+            except OSError:
+                rname = ""
                 try:
-                    pre_rb.unlink(missing_ok=True)
+                    if prev_target_bytes is None:
+                        target.unlink(missing_ok=True)
+                    else:
+                        with tempfile.NamedTemporaryFile(
+                            mode="wb", dir=target.parent, prefix=f".{target.name}.rev.", suffix=".tmp", delete=False
+                        ) as rf:
+                            rname = rf.name
+                            rf.write(prev_target_bytes)
+                            rf.flush()
+                            os.fsync(rf.fileno())
+                        os.replace(rname, target)
+                        rname = ""
                 except OSError:
-                    pass
+                    if rname:
+                        Path(rname).unlink(missing_ok=True)
+                raise
         return payload
     finally:
         if tmp_name:
@@ -1012,23 +1076,27 @@ def save_config(changes: dict, path: Path | None = None) -> dict:
         if "hub_dir" in changes and str(changes.get("hub_dir") or "").strip().lower() in ("", "auto"):
             cfg.pop("hub_dir", None)
         cfg = validate_config(cfg, home=home)
-        _atomic_write_config(target, cfg)
+        _atomic_write_config(target, cfg, clean_pre_rollback=True)
         return cfg
 
 
 def _replace_config_with_bytes(
-    config: dict, path: Path | None = None, *, _already_locked: bool = False
+    config: dict,
+    path: Path | None = None,
+    *,
+    _already_locked: bool = False,
+    _clean_pre_rollback: bool = True,
 ) -> tuple[dict, bytes]:
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
     home.mkdir(parents=True, exist_ok=True)
     if _already_locked:
         cfg = validate_config(config, home=home)
-        written = _atomic_write_config(target, cfg)
+        written = _atomic_write_config(target, cfg, clean_pre_rollback=_clean_pre_rollback)
         return cfg, written
     with file_lock(home / "dispatch-telemetry-sync.lock"):
         cfg = validate_config(config, home=home)
-        written = _atomic_write_config(target, cfg)
+        written = _atomic_write_config(target, cfg, clean_pre_rollback=_clean_pre_rollback)
         return cfg, written
 
 

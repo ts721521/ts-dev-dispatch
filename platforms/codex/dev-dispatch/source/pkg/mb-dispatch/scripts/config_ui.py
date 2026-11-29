@@ -506,10 +506,13 @@ def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -
         mode_attempted = False
         try:
             _, written_cfg_bytes = codex_runtime._replace_config_with_bytes(
-                changes, path=cfg_path, _already_locked=True
+                changes, path=cfg_path, _already_locked=True, _clean_pre_rollback=False
             )
             mode_attempted = True
             dispatch_mode.set_mode(mode, note="profile:" + profile_id)
+            pre_rb = cfg_path.parent / "dispatch.pre-rollback.json"
+            if pre_rb.exists() or pre_rb.is_symlink():
+                pre_rb.unlink()
         except (OSError, ValueError) as exc:
             failures = []
             for path, data in previous.items():

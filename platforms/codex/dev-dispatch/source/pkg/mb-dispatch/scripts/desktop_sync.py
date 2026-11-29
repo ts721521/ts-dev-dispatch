@@ -604,7 +604,8 @@ def find_verified_exe_source(
     return None
 
 
-def _restore_or_unlink_target(target: Path, prev_bytes: bytes | None) -> None:
+def _restore_or_unlink_target(target: Path, prev_bytes: bytes | None) -> str | None:
+    rname = ""
     try:
         if prev_bytes is None:
             target.unlink(missing_ok=True)
@@ -617,8 +618,42 @@ def _restore_or_unlink_target(target: Path, prev_bytes: bytes | None) -> None:
                 rf.flush()
                 os.fsync(rf.fileno())
             os.replace(rname, target)
-    except OSError:
-        pass
+            rname = ""
+        return None
+    except OSError as exc:
+        if rname:
+            try:
+                Path(rname).unlink(missing_ok=True)
+            except OSError:
+                pass
+        return str(exc)
+
+
+def _stage_desktop_salvage_copy(
+    name: str, payload: bytes, desktop_dir: Path | None = None
+) -> str:
+    m = DESKTOP_APP_RE.match(name)
+    ver_hint = m.group(1) if (m and m.group(1)) else "latest"
+    cmd_hint = f"08_正式发布/v{ver_hint}/TS-Dispatch-Config.exe（或运行 desktop_sync.py sync --version {ver_hint}）"
+    cand_dirs: list[Path] = []
+    if desktop_dir is not None and desktop_dir.parent != desktop_dir:
+        cand_dirs.append(desktop_dir.parent / ".ts-dispatch-salvage")
+    if os.environ.get("CODEX_HOME"):
+        cand_dirs.append(Path(os.environ["CODEX_HOME"]).expanduser() / "desktop-salvage")
+    cand_dirs.append(Path(tempfile.gettempdir()))
+    for s_dir in cand_dirs:
+        try:
+            s_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=s_dir, prefix=f"salvage-{name}-", suffix=".exe", delete=False
+            ) as sf:
+                sf.write(payload)
+                sf.flush()
+                os.fsync(sf.fileno())
+                return f"{sf.name} 或 {cmd_hint}"
+        except OSError:
+            continue
+    return cmd_hint
 
 
 def place_versioned_desktop_exe(
@@ -689,8 +724,13 @@ def place_versioned_desktop_exe(
                         raise ValueError("桌面目标文件身份发生变化，拒绝继续")
                 finally:
                     os.close(ver_fd)
-            except BaseException:
-                _restore_or_unlink_target(target, prev_bytes)
+            except BaseException as id_exc:
+                err_id_rev = _restore_or_unlink_target(target, prev_bytes)
+                if err_id_rev is not None and prev_bytes is not None:
+                    src_hint = _stage_desktop_salvage_copy(target.name, prev_bytes, desktop_dir)
+                    raise OSError(
+                        f"{id_exc}；原桌面文件 {target} 恢复失败（{err_id_rev}；可用恢复来源：{src_hint}）"
+                    ) from id_exc
                 raise
             copied = True
         finally:
@@ -705,11 +745,22 @@ def place_versioned_desktop_exe(
     removed_backups: list[tuple[Path, bytes]] = []
     deferred: list[str] = []
 
-    def _revert_desktop_changes() -> None:
+    def _revert_desktop_changes() -> list[str]:
+        failures: list[str] = []
         if copied:
-            _restore_or_unlink_target(target, prev_bytes)
+            err_tgt = _restore_or_unlink_target(target, prev_bytes)
+            if err_tgt is not None:
+                if prev_bytes is not None:
+                    src_hint = _stage_desktop_salvage_copy(target.name, prev_bytes, desktop_dir)
+                    failures.append(f"原桌面文件 {target} 恢复失败（{err_tgt}；可用恢复来源：{src_hint}）")
+                else:
+                    failures.append(f"未完成投放的桌面文件 {target} 回退清理失败（{err_tgt}）")
         for old_path, old_bytes in reversed(removed_backups):
-            _restore_or_unlink_target(old_path, old_bytes)
+            err_old = _restore_or_unlink_target(old_path, old_bytes)
+            if err_old is not None:
+                src_hint = _stage_desktop_salvage_copy(old_path.name, old_bytes, desktop_dir)
+                failures.append(f"已删除桌面程序 {old_path} 补偿恢复失败（{err_old}；可用恢复来源：{src_hint}）")
+        return failures
 
     try:
         for item in sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold()):
@@ -757,8 +808,10 @@ def place_versioned_desktop_exe(
                 if allow_downgrade and is_newer:
                     raise OSError(f"无法移除高版本桌面程序 {item.name}: {exc}") from exc
                 deferred.append(item.name)
-    except BaseException:
-        _revert_desktop_changes()
+    except BaseException as cleanup_exc:
+        rev_failures = _revert_desktop_changes()
+        if rev_failures:
+            raise OSError(f"{cleanup_exc}；{'; '.join(rev_failures)}") from cleanup_exc
         raise
 
     return {
@@ -1519,6 +1572,37 @@ def _self_test() -> tuple[bool, str]:
         assert (desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes() == b34
         assert not (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").exists()
         (desk / "TS-Dispatch-Config-v0.1.0-dev.35.exe").unlink()
+
+        # If `.34` was already deleted when `.35` blocks downgrade AND restoring `.34` onto Desktop ALSO fails,
+        # `place_versioned_desktop_exe` MUST raise `OSError` listing missing `.34` EXE + salvage recovery source!
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.35.exe").write_bytes(b"MZ-v35-locked")
+        real_os_replace = os.replace
+
+        def _deny_restore_34(src_r, dst_r, *ra, **rkw):
+            if Path(dst_r).name == "TS-Dispatch-Config-v0.1.0-dev.34.exe":
+                raise PermissionError("desktop ACL blocked restore of v34")
+            return real_os_replace(src_r, dst_r, *ra, **rkw)
+
+        Path.unlink = _unlink_34_ok_35_locked  # type: ignore[method-assign]
+        os.replace = _deny_restore_34  # type: ignore[assignment]
+        try:
+            try:
+                place_versioned_desktop_exe(src32_exe, s32, "0.1.0-dev.32", desk, allow_downgrade=True)
+                raise AssertionError("should raise OSError when both cleanup and restore fail")
+            except OSError as rev_err:
+                err_txt = str(rev_err)
+                assert "TS-Dispatch-Config-v0.1.0-dev.34.exe" in err_txt
+                assert "可用恢复来源" in err_txt
+                assert "08_正式发布/v0.1.0-dev.34/TS-Dispatch-Config.exe" in err_txt
+        finally:
+            Path.unlink = real_unlink  # type: ignore[method-assign]
+            os.replace = real_os_replace  # type: ignore[assignment]
+        salvage_files = list((root / ".ts-dispatch-salvage").glob("salvage-*0.1.0-dev.34*.exe")) + list(
+            (fake_home / "desktop-salvage").glob("salvage-*0.1.0-dev.34*.exe")
+        )
+        assert salvage_files and salvage_files[0].read_bytes() == b34
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.35.exe").unlink()
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").write_bytes(b34)
 
         # Hardlink/identity `ValueError` on .35 after .33 & .34 were already deleted MUST also restore .33 & .34!
         hl_src = root / "hl_bystander.bin"

@@ -238,7 +238,39 @@ def _verify_release_tree(
     return manifest
 
 
-def _publish_release(release: Path, codex_root: Path) -> Path | None:
+def _is_intact_verified_tree(tree_dir: Path) -> bool:
+    if not tree_dir.is_dir():
+        return False
+    try:
+        _verify_release_tree(tree_dir, allow_pin=False, ignore_pycache=True)
+        return True
+    except DeploymentError:
+        return False
+
+
+def _is_incomplete_tree(tree_dir: Path) -> bool:
+    """Return True if `tree_dir` is missing payload/manifest files (e.g. partial `rmtree` remnant)."""
+    if not tree_dir.is_dir():
+        return True
+    try:
+        _check_payload(tree_dir)
+        manifest = _manifest_from_release(tree_dir)
+    except (DeploymentError, OSError, ValueError, TypeError):
+        return True
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(files, list) or not files:
+        return True
+    for item in files:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            return True
+        if not (tree_dir / item["path"]).is_file():
+            return True
+    return False
+
+
+def _publish_release(
+    release: Path, codex_root: Path, *, prefer_intact_backup: bool = True
+) -> Path | None:
     skills = codex_root / "skills"
     current = skills / SKILL_NAME
     staging = skills / f".{SKILL_NAME}.new"
@@ -257,11 +289,26 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
     try:
         _check_payload(staging)
         if current.exists():
-            if backup.exists():
-                _remove_directory(backup, skills)
             _reject_link(current)
-            os.replace(current, backup)
-            previous = backup
+            if backup.exists():
+                _reject_link(backup)
+                current_damaged = (
+                    (not _is_intact_verified_tree(current))
+                    if prefer_intact_backup
+                    else _is_incomplete_tree(current)
+                )
+                if current_damaged and _is_intact_verified_tree(backup):
+                    # `current` is a damaged partial remnant from an interrupted cleanup while `backup` is intact:
+                    # discard damaged `current` and preserve intact `backup`!
+                    _remove_directory(current, skills)
+                    previous = backup
+                else:
+                    _remove_directory(backup, skills)
+                    os.replace(current, backup)
+                    previous = backup
+            else:
+                os.replace(current, backup)
+                previous = backup
         elif backup.exists():
             # Preserve stranded `.backup` when `current` is absent so retry/compensation can still recover it!
             _reject_link(backup)
@@ -421,7 +468,7 @@ def _sync_desktop_post_install(
     except (DeploymentError, packaging.PackagingError):
         raise
     except Exception as exc:  # noqa: BLE001
-        return {"status": "error", "reason": str(exc)[:120]}
+        return {"status": "error", "reason": str(exc)[:2000]}
     finally:
         if added and scripts_dir in sys.path:
             sys.path.remove(scripts_dir)
@@ -530,12 +577,20 @@ def _read_pre_rollback_cfg(codex_root: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _backup_path_for_target(target_f: Path) -> Path:
+    if target_f.name == "dispatch.json":
+        return target_f.parent / "dispatch.pre-rollback.json"
+    if target_f.name == "dispatch-presets.json":
+        return target_f.parent / "dispatch-presets.pre-rollback.json"
+    return target_f.with_suffix(".pre-rollback.json")
+
+
 def _restore_migrated_configs(
     restores: list[tuple], created_backups: list
-) -> None:
-    """Restore migrated config files under telemetry sync lock without clobbering newer external writes or existing backups!"""
+) -> list[tuple[Path, Path]]:
+    """Restore migrated config files under telemetry sync lock, returning `(failed_target, preserved_backup)` pairs."""
     if not restores and not created_backups:
-        return
+        return []
     first_target = restores[0][0] if restores else None
     first_bak = (
         created_backups[0][0]
@@ -563,19 +618,23 @@ def _restore_migrated_configs(
             except BaseException:  # noqa: BLE001
                 failed_targets.add(target_f)
 
-        if not failed_targets:
-            for b_item in reversed(created_backups):
-                if isinstance(b_item, tuple):
-                    bak_f, prev_bak_bytes = b_item
+        failed_baks = {_backup_path_for_target(tf) for tf in failed_targets}
+        for b_item in reversed(created_backups):
+            if isinstance(b_item, tuple):
+                bak_f, prev_bak_bytes = b_item
+            else:
+                bak_f, prev_bak_bytes = b_item, None
+            if bak_f in failed_baks:
+                # Keep `bak_f` holding `orig_bytes` when `target_f` could not be restored!
+                continue
+            try:
+                if prev_bak_bytes is None:
+                    bak_f.unlink(missing_ok=True)
                 else:
-                    bak_f, prev_bak_bytes = b_item, None
-                try:
-                    if prev_bak_bytes is None:
-                        bak_f.unlink(missing_ok=True)
-                    else:
-                        _atomic_write_verified(bak_f, prev_bak_bytes)
-                except OSError:
-                    pass
+                    _atomic_write_verified(bak_f, prev_bak_bytes)
+            except OSError:
+                pass
+        return [(tf, _backup_path_for_target(tf)) for tf in sorted(failed_targets, key=str)]
 
 
 def _downgrade_config_if_needed(
@@ -827,7 +886,7 @@ def rollback(
         )
 
         pre_rollback_cfg = _read_pre_rollback_cfg(codex_root)
-        previous = _publish_release(release, codex_root)
+        previous = _publish_release(release, codex_root, prefer_intact_backup=False)
         active_skill = codex_root / "skills" / SKILL_NAME
         skills_dir = codex_root / "skills"
 
@@ -851,7 +910,13 @@ def rollback(
             except BaseException as rev_exc:  # noqa: BLE001
                 notes.append(f"active skill revert failed ({previous}): {rev_exc}")
             try:
-                _restore_migrated_configs(cfg_restores, created_baks)
+                failed_pairs = _restore_migrated_configs(cfg_restores, created_baks)
+                if failed_pairs:
+                    unrestored = ", ".join(str(tp[0]) for tp in failed_pairs)
+                    baks = ", ".join(str(tp[1]) for tp in failed_pairs)
+                    notes.append(
+                        f"config restore failed ({unrestored}; backups kept at {baks})"
+                    )
             except BaseException as cfg_exc:  # noqa: BLE001
                 unrestored = ", ".join(str(r[0]) for r in cfg_restores)
                 baks = ", ".join(
@@ -888,6 +953,8 @@ def rollback(
             if desktop_info.get("status") not in ("updated", "up_to_date", "skipped"):
                 extra_note = _revert_skill_and_configs()
                 msg = "rollback desktop configurator unavailable"
+                if desktop_info.get("reason"):
+                    msg = f"{msg}: {desktop_info['reason']}"
                 if extra_note:
                     msg = f"{msg}; {extra_note}"
                 raise DeploymentError(msg)
