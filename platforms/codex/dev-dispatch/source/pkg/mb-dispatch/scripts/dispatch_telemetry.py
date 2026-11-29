@@ -533,22 +533,44 @@ def _read_tail_eids(hub_file: Path, max_tail_bytes: int | None = TAIL_DEDUP_BYTE
         return set()
 
 
-def _read_head_eid(hub_file: Path) -> str:
-    if not hub_file.is_file() or _is_link_or_reparse(hub_file):
-        return ""
+def _sha256_fd_prefix(lf, length: int) -> str | None:
+    if length < 0:
+        return None
     try:
-        with hub_file.open("rb") as fh:
-            head = fh.read(8192)
-        for ln in head.splitlines():
-            try:
-                d = json.loads(ln.decode("utf-8", errors="ignore"))
-                if isinstance(d, dict) and isinstance(d.get("eid"), str) and d["eid"]:
-                    return d["eid"]
-            except ValueError:
-                continue
+        lf.seek(0)
+        hasher = hashlib.sha256()
+        rem = length
+        while rem > 0:
+            chunk = lf.read(min(1024 * 1024, rem))
+            if not chunk:
+                return None
+            hasher.update(chunk)
+            rem -= len(chunk)
+        return hasher.hexdigest()
     except OSError:
-        return ""
-    return ""
+        return None
+
+
+def _sha256_file_prefix(path: Path, length: int) -> str | None:
+    if length < 0:
+        return None
+    if length == 0:
+        return hashlib.sha256(b"").hexdigest()
+    if not path.is_file() or _is_link_or_reparse(path):
+        return None
+    try:
+        with path.open("rb") as fh:
+            hasher = hashlib.sha256()
+            rem = length
+            while rem > 0:
+                chunk = fh.read(min(1024 * 1024, rem))
+                if not chunk:
+                    return None
+                hasher.update(chunk)
+                rem -= len(chunk)
+        return hasher.hexdigest()
+    except OSError:
+        return None
 
 
 def _append_verified_hub_file(hub_file: Path, payload: bytes) -> None:
@@ -635,24 +657,24 @@ def sync_to_hub(
         reject_reparse_chain(local_file)
         reject_reparse_chain(sync_state_file)
 
-        # Acquire sync lock BEFORE resolving hub_dir, and prioritize saved `dispatch.json` over stale caller `cfg`!
-        with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
+        def _current_effective_hub() -> Path | None:
             if hub_dir is not None:
-                target_hub: Path | None = hub_dir
-            elif (eff_home / "dispatch.json").is_file():
-                target_hub = resolve_hub_dir(None, eff_home)
-            else:
-                target_hub = resolve_hub_dir(cfg, eff_home)
+                return hub_dir
+            if (eff_home / "dispatch.json").is_file():
+                return resolve_hub_dir(None, eff_home)
+            return resolve_hub_dir(cfg, eff_home)
+
+        # Acquire sync lock BEFORE resolving hub_dir (shared with codex_runtime.save_config / replace_config)!
+        with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
+            target_hub = _current_effective_hub()
             if target_hub is None:
                 return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "hub_unconfigured"}
 
             reject_reparse_chain(target_hub)
             machines_dir = target_hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR
-            machines_dir.mkdir(parents=True, exist_ok=True)
-            reject_reparse_chain(machines_dir)
             hub_file = machines_dir / f"{mid}.jsonl"
-            reject_reparse_chain(hub_file)
 
+            # Same-parent local CODEX_HOME concurrency guard (distinct hosts/homes use distinct default machine_id)
             hub_key = hashlib.sha256(os.path.normcase(str(hub_file)).encode("utf-8")).hexdigest()[:16]
             shared_parent = eff_home.parent if eff_home.parent != eff_home else eff_home
             with ExitStack() as remote_stack:
@@ -661,13 +683,27 @@ def sync_to_hub(
                         file_lock(shared_parent / f".ts-dispatch-tele-{hub_key}.lock")
                     )
 
+                # Re-verify saved Hub setting after acquiring secondary lock before creating dirs or writing!
+                if hub_dir is None and _current_effective_hub() != target_hub:
+                    return {
+                        "ok": False,
+                        "synced_bytes": 0,
+                        "hub_file": None,
+                        "reason": "hub_changed_or_disabled",
+                    }
+
+                machines_dir.mkdir(parents=True, exist_ok=True)
+                reject_reparse_chain(machines_dir)
+                reject_reparse_chain(hub_file)
+
                 local_fd = open_verified_local_fd(local_file, os.O_RDONLY)
                 with os.fdopen(local_fd, "rb") as lf:
                     total_len = os.fstat(lf.fileno()).st_size
                     hub_size = hub_file.stat().st_size if hub_file.is_file() else 0
-                    cur_head_eid = _read_head_eid(hub_file)
                     offset = 0
+                    prev_hsize = 0
                     full_scan_mode = True
+                    checkpoint_valid = False
                     if not full_resync and sync_state_file.exists():
                         st_fd = open_verified_local_fd(sync_state_file, os.O_RDONLY)
                         try:
@@ -676,32 +712,37 @@ def sync_to_hub(
                             if isinstance(st, dict):
                                 prev_hub = st.get("hub_file")
                                 prev_off = safe_int(st.get("offset"), 0)
-                                prev_hsize = safe_int(st.get("hub_size"), 0)
-                                prev_head = str(st.get("hub_head_eid") or "")
+                                cand_hsize = safe_int(st.get("hub_size"), -1)
+                                prev_local_sha = str(st.get("local_prefix_sha256") or "")
+                                prev_hub_sha = str(st.get("hub_prefix_sha256") or "")
                                 prev_full = bool(st.get("full_scan", False))
                                 if (
                                     prev_hub == str(hub_file)
-                                    and hub_size >= prev_hsize
-                                    and (not prev_head or cur_head_eid == prev_head)
+                                    and 0 < prev_off <= total_len
+                                    and 0 <= cand_hsize <= hub_size
+                                    and len(prev_local_sha) == 64
+                                    and len(prev_hub_sha) == 64
+                                    and _sha256_fd_prefix(lf, prev_off) == prev_local_sha
+                                    and _sha256_file_prefix(hub_file, cand_hsize) == prev_hub_sha
                                 ):
                                     offset = prev_off
+                                    prev_hsize = cand_hsize
                                     full_scan_mode = prev_full and offset < total_len
-                                else:
-                                    offset = 0
-                                    full_scan_mode = True
+                                    checkpoint_valid = True
                         except (OSError, ValueError, TypeError):
                             offset = 0
                             full_scan_mode = True
-                    if offset < 0 or offset > total_len:
-                        offset = 0
-                        full_scan_mode = True
 
-                    tail_eids = _read_tail_eids(
-                        hub_file,
-                        max_tail_bytes=None if (offset == 0 or full_scan_mode) else TAIL_DEDUP_BYTES,
-                    )
+                    dedup_window: int | None
+                    if offset == 0 or full_scan_mode:
+                        dedup_window = None
+                    else:
+                        dedup_window = max(TAIL_DEDUP_BYTES, (hub_size - prev_hsize) + TAIL_DEDUP_BYTES)
+                    tail_eids = _read_tail_eids(hub_file, max_tail_bytes=dedup_window)
 
+                    initial_offset = offset
                     total_synced = 0
+                    aborted_mid_sync = False
                     for _ in range(MAX_SYNC_BATCHES):
                         if offset >= total_len:
                             break
@@ -714,7 +755,6 @@ def sync_to_hub(
                             break
                         consumed = last_nl + 1
                         out_buf = bytearray()
-                        first_written_eid = ""
                         for raw_ln in chunk[:consumed].splitlines():
                             if not raw_ln.strip():
                                 continue
@@ -724,30 +764,46 @@ def sync_to_hub(
                             eid, clean_bytes = validated
                             if eid in tail_eids:
                                 continue
-                            if not first_written_eid:
-                                first_written_eid = eid
                             tail_eids.add(eid)
                             out_buf.extend(clean_bytes)
 
                         if out_buf:
+                            if hub_dir is None and _current_effective_hub() != target_hub:
+                                aborted_mid_sync = True
+                                break
                             _append_verified_hub_file(hub_file, bytes(out_buf))
                             total_synced += len(out_buf)
-                            if not cur_head_eid:
-                                cur_head_eid = _read_head_eid(hub_file) or first_written_eid
                         offset += consumed
+
+                    if (
+                        offset > 0
+                        and (not aborted_mid_sync or total_synced > 0)
+                        and (offset != initial_offset or not checkpoint_valid)
+                    ):
                         still_catching_up = bool(full_scan_mode and offset < total_len)
                         new_hub_size = hub_file.stat().st_size if hub_file.is_file() else 0
-                        _write_sync_checkpoint(
-                            sync_state_file,
-                            {
-                                "hub_file": str(hub_file),
-                                "offset": offset,
-                                "hub_size": new_hub_size,
-                                "hub_head_eid": cur_head_eid,
-                                "full_scan": still_catching_up,
-                                "updated_at": round(time.time(), 3),
-                            },
-                        )
+                        loc_sha = _sha256_fd_prefix(lf, offset)
+                        rem_sha = _sha256_file_prefix(hub_file, new_hub_size)
+                        if loc_sha and rem_sha:
+                            _write_sync_checkpoint(
+                                sync_state_file,
+                                {
+                                    "hub_file": str(hub_file),
+                                    "offset": offset,
+                                    "local_prefix_sha256": loc_sha,
+                                    "hub_size": new_hub_size,
+                                    "hub_prefix_sha256": rem_sha,
+                                    "full_scan": still_catching_up,
+                                    "updated_at": round(time.time(), 3),
+                                },
+                            )
+                    if aborted_mid_sync:
+                        return {
+                            "ok": False,
+                            "synced_bytes": total_synced,
+                            "hub_file": None,
+                            "reason": "hub_changed_or_disabled",
+                        }
                     return {"ok": True, "synced_bytes": total_synced, "hub_file": str(hub_file)}
     except (OSError, ValueError) as exc:
         return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": redact_text(exc, max_len=120)}
@@ -1454,6 +1510,71 @@ def _self_test() -> tuple[bool, str]:
             assert c1["ok"] is True and c2["ok"] is True
             assert c2["synced_bytes"] > 0
             assert f"{11999:012x}".encode("ascii") in (big_rem_dir / f"{mid_big}.jsonl").read_bytes()[-1024:]
+
+            # Switching dispatch.json to `off` after initial target selection (before secondary lock/append) writes 0 bytes!
+            home_race = root / "home_race"
+            home_race.mkdir()
+            hub_race_a = root / "hub_race_a"
+            (home_race / "dispatch.json").write_text(
+                json.dumps({"hub_dir": str(hub_race_a)}) + "\n", encoding="utf-8"
+            )
+            record_event("run_finished", {"task_id": "L-RACE"}, home=home_race, sync=False)
+            real_flock = file_lock
+            from contextlib import contextmanager as _cm
+
+            @_cm
+            def _flip_off_on_second_lock(lp: Path, *a, **kw):
+                if ".ts-dispatch-tele-" in lp.name:
+                    (home_race / "dispatch.json").write_text('{"hub_dir":"off"}\n', encoding="utf-8")
+                with real_flock(lp, *a, **kw):
+                    yield
+
+            globals()["file_lock"] = _flip_off_on_second_lock
+            try:
+                r_race = sync_to_hub(home=home_race)
+            finally:
+                globals()["file_lock"] = real_flock
+            assert r_race["ok"] is False and r_race["synced_bytes"] == 0
+            assert not hub_race_a.exists()
+
+            # Equal-length remote restore `[1, 3]` AND equal-length local replacement `[4, 5]` must NEVER skip missing events!
+            home_rep = root / "home_rep"
+            home_rep.mkdir()
+            hub_rep = root / "hub_rep"
+            mid_rep = machine_id(home_rep)
+
+            def _mk_ev(eid_hex: str, tid: str) -> bytes:
+                return (
+                    f'{{"v":1,"eid":"{eid_hex}","ts":"2026-11-29T00:00:00+08:00","epoch":1795968000.0,'
+                    f'"event":"run_finished","machine":"{mid_rep}","skill_version":"0.1.0-dev.33",'
+                    f'"project":"org/rep","track":"local_card","task_id":"{tid}","role":"worker","tier":"T1",'
+                    f'"dispatch_mode":"flash-all","combo_id":"magpie-triangle","provider":"magpie",'
+                    f'"sandbox_mode":"danger-full-access","model_requested":"mac/group/coding-fast",'
+                    f'"model_actual":"mac/group/coding-fast","reasoning":"medium","is_resume":false,'
+                    f'"auto_review":true,"status":"completed","exit_code":0,"duration_sec":1.0}}\n'
+                ).encode("utf-8")
+
+            ev1 = _mk_ev("aa0000000001", "T001")
+            ev2 = _mk_ev("aa0000000002", "T002")
+            ev3 = _mk_ev("aa0000000003", "T003")
+            ev4 = _mk_ev("aa0000000004", "T004")
+            ev5 = _mk_ev("aa0000000005", "T005")
+            assert len(ev1 + ev2) == len(ev1 + ev3) == len(ev4 + ev5)
+            (home_rep / LOCAL_LEDGER_NAME).write_bytes(ev1 + ev2)
+            s_init = sync_to_hub(home=home_rep, hub_dir=hub_rep)
+            assert s_init["ok"] is True and s_init["synced_bytes"] > 0
+            rep_hub_f = hub_rep / TELEMETRY_SUBDIR / MACHINES_SUBDIR / f"{mid_rep}.jsonl"
+            # Replace remote with equal-length [ev1, ev3] -> must detect and re-upload ev2!
+            rep_hub_f.write_bytes(ev1 + ev3)
+            s_rem_rep = sync_to_hub(home=home_rep, hub_dir=hub_rep)
+            assert s_rem_rep["ok"] is True and s_rem_rep["synced_bytes"] > 0
+            assert b"aa0000000002" in rep_hub_f.read_bytes()
+            # Replace local with equal-length [ev4, ev5] -> must detect and upload ev4 & ev5!
+            (home_rep / LOCAL_LEDGER_NAME).write_bytes(ev4 + ev5)
+            s_loc_rep = sync_to_hub(home=home_rep, hub_dir=hub_rep)
+            assert s_loc_rep["ok"] is True and s_loc_rep["synced_bytes"] > 0
+            rem_after = rep_hub_f.read_bytes()
+            assert b"aa0000000004" in rem_after and b"aa0000000005" in rem_after
 
             raw_local = (home_a / LOCAL_LEDGER_NAME).read_text(encoding="utf-8")
             raw_hub = (hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR / "pc-alpha.jsonl").read_text(encoding="utf-8")

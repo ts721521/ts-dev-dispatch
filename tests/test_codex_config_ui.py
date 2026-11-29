@@ -461,27 +461,144 @@ class CodexConfigUiTests(unittest.TestCase):
                 self.post_json("/api/sync-desktop", {"action": "place"})
             self.assertEqual(c_unpinned_place.exception.code, 400)
 
-        # Older open Configurator (`bundled=0.1.0-dev.33`, `installed=0.1.0-dev.34`) must disable & reject downgrade!
+        # Older open Configurator (`bundled=0.1.0-dev.33`, `installed=0.1.0-dev.34`) must disable & reject downgrade,
+        # INCLUDING when `.34` finishes installing while `.33` was blocked waiting on `.deploy.lock`!
         with tempfile.TemporaryDirectory() as bundle_raw:
             bdir = Path(bundle_raw)
+            fake_agents = Path(self.temp.name) / "fake_agents"
+            # Build a genuine minimal .33 archive so install_bundled_skill reaches _deploy_lock -> _install_unlocked!
+            _b_spec = importlib.util.spec_from_file_location("build_gen_for_ui_race", ROOT / "tools/build_codex_generic.py")
+            assert _b_spec is not None and _b_spec.loader is not None
+            build_mod = importlib.util.module_from_spec(_b_spec)
+            _b_spec.loader.exec_module(build_mod)
+            mini_repo = bdir / "mini_repo"
+            mini_src = mini_repo / "platforms/codex/dev-dispatch/source"
+            (mini_src / "pkg/mb-dispatch/scripts").mkdir(parents=True)
+            for rel_p, body_txt in {
+                "SKILL.md": "# Dispatch\n",
+                "RELEASE.json": json.dumps({"platform": "codex", "version": "0.1.0-dev.33"}),
+                "anyinit.py": "OK = True\n",
+                "pkg/mb-dispatch/WORKFLOW.md": "# WF\n",
+                "pkg/mb-dispatch/scripts/dispatch_mode.py": "MODES = ('tier',)\n",
+                "pkg/mb-dispatch/scripts/spawn.py": "X = 1\n",
+            }.items():
+                fp = mini_src / rel_p
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text(body_txt, encoding="utf-8")
+            for tname in ("codex_generic_deploy.py", "codex_release_packaging.py"):
+                td = mini_repo / "tools" / tname
+                td.parent.mkdir(parents=True, exist_ok=True)
+                td.write_bytes((ROOT / "tools" / tname).read_bytes())
+            import subprocess as _sp
+            _sp.run(["git", "init", "-q"], cwd=mini_repo, check=True)
+            _sp.run(["git", "config", "core.autocrlf", "false"], cwd=mini_repo, check=True)
+            _sp.run(["git", "add", "."], cwd=mini_repo, check=True)
+            _sp.run(["git", "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "m33"], cwd=mini_repo, check=True)
+            c_sha = _sp.run(["git", "rev-parse", "HEAD"], cwd=mini_repo, check=True, capture_output=True, text=True).stdout.strip()
+            z_path = bdir / "ts-dev-dispatch.zip"
+            z_meta = build_mod.build(mini_repo, z_path, version="0.1.0-dev.33", source_commit=c_sha)
             (bdir / "release-info.json").write_text(
-                json.dumps({"version": "0.1.0-dev.33", "sha256": "a" * 64, "tree_sha256": "b" * 64}),
+                json.dumps({"version": "0.1.0-dev.33", "sha256": z_meta["sha256"], "tree_sha256": z_meta["tree_sha256"]}),
                 encoding="utf-8",
             )
-            fake_agents = Path(self.temp.name) / "fake_agents"
+
+            # Start with .32 active so pre-lock check passes, hold `.deploy.lock`, upgrade active to .34, then release lock!
             (fake_agents / "skills/ts-dev-dispatch").mkdir(parents=True)
             (fake_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
-                json.dumps({"version": "0.1.0-dev.34"}), encoding="utf-8"
+                json.dumps({"version": "0.1.0-dev.32"}), encoding="utf-8"
             )
+            entered_lock_wait = threading.Event()
+            release_lock_ev = threading.Event()
+
+            def _hold_deploy_lock():
+                with self.ui.codex_runtime.file_lock(fake_agents / ".deploy.lock"):
+                    entered_lock_wait.set()
+                    release_lock_ev.wait(5.0)
+                    (fake_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                        json.dumps({"version": "0.1.0-dev.34"}), encoding="utf-8"
+                    )
+
+            holder = threading.Thread(target=_hold_deploy_lock, daemon=True)
+            holder.start()
+            self.assertTrue(entered_lock_wait.wait(2.0))
             with mock.patch.object(self.ui, "_bundled_release_dir", return_value=bdir), mock.patch.object(
                 self.ui, "codex_skills_root", return_value=fake_agents
             ):
+                req_err: list[int] = []
+
+                def _call_stale_install():
+                    try:
+                        self.post_json("/api/install-skill", {})
+                    except urllib.error.HTTPError as exc:
+                        req_err.append(exc.code)
+
+                t_req = threading.Thread(target=_call_stale_install, daemon=True)
+                t_req.start()
+                import time as _t
+                _t.sleep(0.08)
+                release_lock_ev.set()
+                holder.join(3.0)
+                t_req.join(5.0)
+                self.assertEqual(req_err, [400])
+                self.assertEqual(
+                    json.loads((fake_agents / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.34",
+                )
+
+                # Queued UI `place` for `.34` blocked on `.deploy.lock` while rollback switches active skill to `.33` MUST reject!
+                fake_desk = bdir / "FakeDesktop"
+                fake_desk.mkdir()
+                (fake_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").write_bytes(b"v34")
+                (fake_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34").mkdir(parents=True)
+                (fake_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34/build-manifest.json").write_text(
+                    json.dumps({
+                        "version": "0.1.0-dev.34",
+                        "config_app": {"sha256": "c" * 64},
+                        "skill_archive": {"sha256": "d" * 64, "tree_sha256": "e" * 64},
+                    }),
+                    encoding="utf-8",
+                )
+                lock_held_2 = threading.Event()
+                rel_lock_2 = threading.Event()
+
+                def _simulate_concurrent_rollback():
+                    with self.ui.codex_runtime.file_lock(fake_agents / ".deploy.lock"):
+                        lock_held_2.set()
+                        rel_lock_2.wait(5.0)
+                        (fake_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                            json.dumps({"version": "0.1.0-dev.33"}), encoding="utf-8"
+                        )
+                        (fake_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").unlink()
+                        (fake_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").write_bytes(b"v33-rolled-back")
+
+                rb_thread = threading.Thread(target=_simulate_concurrent_rollback, daemon=True)
+                rb_thread.start()
+                self.assertTrue(lock_held_2.wait(2.0))
+                place_err: list[int] = []
+                with mock.patch.dict(os.environ, {"TS_DISPATCH_DESKTOP_DIR": str(fake_desk)}):
+                    def _call_queued_place():
+                        try:
+                            self.post_json("/api/sync-desktop", {"action": "place", "expected_version": "0.1.0-dev.34"})
+                        except urllib.error.HTTPError as exc:
+                            place_err.append(exc.code)
+
+                    tp = threading.Thread(target=_call_queued_place, daemon=True)
+                    tp.start()
+                    _t.sleep(0.08)
+                    rel_lock_2.set()
+                    rb_thread.join(3.0)
+                    tp.join(5.0)
+                self.assertEqual(place_err, [400])
+                self.assertTrue((fake_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").is_file())
+                self.assertFalse((fake_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").exists())
+
+                # Also verify skill_install_status() when already .34 > .33
+                (fake_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                    json.dumps({"version": "0.1.0-dev.34"}), encoding="utf-8"
+                )
                 st_newer = self.ui.skill_install_status()
                 self.assertTrue(st_newer["installed_newer"])
                 self.assertFalse(st_newer["can_install"])
-                with self.assertRaises(urllib.error.HTTPError) as c_down:
-                    self.post_json("/api/install-skill", {})
-                self.assertEqual(c_down.exception.code, 400)
 
         # Confirmed upgrade passes exact version + EXE/ZIP digests to upgrade_to_latest
         with mock.patch.object(

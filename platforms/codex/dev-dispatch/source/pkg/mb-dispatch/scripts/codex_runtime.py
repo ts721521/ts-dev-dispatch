@@ -956,37 +956,61 @@ def load_config(path: Path | None = None) -> dict:
     return validate_config(raw, migrate=True, home=home)
 
 
+def _atomic_write_config(target: Path, cfg: dict) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_name = tf.name
+            tf.write(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp_name, target)
+        tmp_name = ""
+    finally:
+        if tmp_name:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def save_config(changes: dict, path: Path | None = None) -> dict:
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
-    cfg = load_config(target)
-    cfg.update(changes)
-    if changes.get("provider") == "auto":
-        cfg.pop("provider", None)
-    if changes.get("auto_review") is True:
-        cfg.pop("auto_review", None)
-    if changes.get("default_gate_profile") == "auto":
-        cfg.pop("default_gate_profile", None)
-    if "hub_dir" in changes and str(changes.get("hub_dir") or "").strip().lower() in ("", "auto"):
-        cfg.pop("hub_dir", None)
-    cfg = validate_config(cfg, home=home)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, target)
-    return cfg
+    home.mkdir(parents=True, exist_ok=True)
+    with file_lock(home / "dispatch-telemetry-sync.lock"):
+        cfg = load_config(target)
+        cfg.update(changes)
+        if changes.get("provider") == "auto":
+            cfg.pop("provider", None)
+        if changes.get("auto_review") is True:
+            cfg.pop("auto_review", None)
+        if changes.get("default_gate_profile") == "auto":
+            cfg.pop("default_gate_profile", None)
+        if "hub_dir" in changes and str(changes.get("hub_dir") or "").strip().lower() in ("", "auto"):
+            cfg.pop("hub_dir", None)
+        cfg = validate_config(cfg, home=home)
+        _atomic_write_config(target, cfg)
+        return cfg
 
 
 def replace_config(config: dict, path: Path | None = None) -> dict:
-    """Atomically replace full saved configuration so cleared optional keys are removed."""
+    """Atomically replace full saved configuration under telemetry sync lock."""
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
-    cfg = validate_config(config, home=home)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, target)
-    return cfg
+    home.mkdir(parents=True, exist_ok=True)
+    with file_lock(home / "dispatch-telemetry-sync.lock"):
+        cfg = validate_config(config, home=home)
+        _atomic_write_config(target, cfg)
+        return cfg
 
 
 def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,

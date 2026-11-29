@@ -191,8 +191,17 @@ def install_bundled_skill() -> dict:
     sha256 = str(info.get("sha256") or "")
     if not sha256:
         raise ValueError("内置技能包缺少完整性校验摘要")
-    import codex_generic_deploy
-    return codex_generic_deploy.install(archive, sha256, root)
+    added_paths = desktop_sync._ensure_deploy_import_paths()
+    try:
+        import codex_generic_deploy
+
+        return codex_generic_deploy.install(archive, sha256, root, forbid_downgrade=True)
+    except codex_generic_deploy.DeploymentError as exc:
+        raise ValueError(str(exc)) from exc
+    finally:
+        for ap in added_paths:
+            if ap in sys.path:
+                sys.path.remove(ap)
 
 
 def builtin_profiles() -> list[dict]:
@@ -455,34 +464,16 @@ def _handle_desktop_sync_action(data: dict, cfg: dict) -> dict:
             cfg=cfg,
         )
     if action == "place":
-        inst_ver = desktop_sync._detect_installed_version(root)
-        if not inst_ver:
-            raise ValueError("请先安装本机技能后再放置对应版本的桌面程序")
-        pinned = desktop_sync._read_pinned_release_manifest(root, inst_ver)
-        if pinned is not None:
-            desk_res = desktop_sync.sync_desktop_for_version(
-                inst_ver,
-                require_pinned=True,
-                codex_root=root,
-                cfg=cfg,
-            )
-        else:
-            exp_ver = str(data.get("expected_version") or "").strip()
-            exp_exe = str(data.get("expected_exe_sha256") or "").strip().lower()
-            if not exp_ver or desktop_sync.validate_version(exp_ver) != inst_ver or not desktop_sync.SHA256_HEX_RE.fullmatch(exp_exe):
-                raise ValueError("首次固定桌面程序需确认当前版本与完整 EXE 校验摘要，请刷新界面确认后重试")
-            desk_res = desktop_sync.sync_desktop_for_version(
-                inst_ver,
-                pinned_exe_sha256=exp_exe,
-                codex_root=root,
-                cfg=cfg,
-            )
-        return {
-            "ok": desk_res.get("status") in ("updated", "up_to_date", "skipped"),
-            "version": inst_ver,
-            "skill_upgraded": False,
-            "desktop": desk_res,
-        }
+        exp_ver = str(data.get("expected_version") or "").strip()
+        exp_exe = str(data.get("expected_exe_sha256") or "").strip().lower()
+        if not exp_ver:
+            raise ValueError("桌面投放请求缺少确认的目标版本，请先刷新界面确认后重试")
+        return desktop_sync.place_for_active_skill(
+            expected_version=exp_ver,
+            expected_exe_sha256=exp_exe or None,
+            codex_root=root,
+            cfg=cfg,
+        )
     if action == "upgrade":
         exp_ver = str(data.get("expected_version") or "").strip()
         exp_exe = str(data.get("expected_exe_sha256") or "").strip()
@@ -502,8 +493,9 @@ def _handle_desktop_sync_action(data: dict, cfg: dict) -> dict:
 
 def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -> None:
     """Restore both preference files after an ordinary save failure."""
+    cfg_path = codex_runtime.config_path()
     previous = {}
-    for path in (codex_runtime.config_path(), dispatch_mode.MODE_FILE):
+    for path in (cfg_path, dispatch_mode.MODE_FILE):
         try:
             previous[path] = path.read_bytes()
         except FileNotFoundError:
@@ -516,13 +508,20 @@ def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -
         for path, data in previous.items():
             temporary = None
             try:
-                if data is None:
-                    path.unlink(missing_ok=True)
-                elif not path.exists() or path.read_bytes() != data:
-                    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-                        temporary = stream.name
-                        stream.write(data)
-                    os.replace(temporary, path)
+                lock_ctx = (
+                    codex_runtime.file_lock(cfg_path.parent / "dispatch-telemetry-sync.lock")
+                    if path == cfg_path
+                    else __import__("contextlib").nullcontext()
+                )
+                with lock_ctx:
+                    if data is None:
+                        path.unlink(missing_ok=True)
+                    elif not path.exists() or path.read_bytes() != data:
+                        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+                            temporary = stream.name
+                            stream.write(data)
+                        os.replace(temporary, path)
+                        temporary = None
             except OSError:
                 failures.append(path.name)
             finally:

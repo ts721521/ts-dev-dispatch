@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -28,6 +29,32 @@ class DeploymentError(RuntimeError):
 SKILL_NAME = "ts-dev-dispatch"
 PREVIOUS_SKILL_NAME = "dev-dispatch"
 LEGACY_SKILL_NAME = "mb-dispatch-any"
+_SEMVER_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?\Z"
+)
+
+
+def _semver_sort_key(version: str) -> tuple:
+    ver = str(version or "").strip()
+    if ver.lower().startswith("v") and len(ver) > 1 and ver[1].isdigit():
+        ver = ver[1:]
+    m = _SEMVER_RE.fullmatch(ver)
+    if m is None:
+        raise DeploymentError(f"invalid semver version: {version!r}")
+    prerelease = m.group(4)
+    if not prerelease:
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 1, ())
+    parts: list[tuple[int, int | str]] = []
+    for ident in prerelease.split("."):
+        if ident.isdigit():
+            if len(ident) > 1 and ident.startswith("0"):
+                raise DeploymentError(f"leading zero in numeric prerelease: {version!r}")
+            parts.append((0, int(ident)))
+        else:
+            parts.append((1, ident))
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0, tuple(parts))
 
 
 def _reject_link(path: Path) -> None:
@@ -77,6 +104,108 @@ def _manifest_from_release(root: Path) -> dict[str, object]:
         raise DeploymentError("release manifest missing") from exc
 
 
+def _read_active_version(codex_root: Path) -> str | None:
+    active = codex_root / "skills" / SKILL_NAME
+    if not active.is_dir():
+        return None
+    _reject_link(active)
+    for fname in ("RELEASE.json", packaging.MANIFEST_NAME):
+        fpath = active / fname
+        if fpath.is_file():
+            try:
+                data = json.loads(_read_verified_single_file(fpath).decode("utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"].strip():
+                    return data["version"].strip()
+            except (OSError, ValueError, TypeError):
+                continue
+    return None
+
+
+def _strip_pycache(tree_dir: Path) -> None:
+    if not tree_dir.exists() and not tree_dir.is_symlink():
+        return
+    _reject_link(tree_dir)
+    pending = [tree_dir]
+    while pending:
+        cur = pending.pop()
+        _reject_link(cur)
+        for entry in list(os.scandir(cur)):
+            p = Path(entry.path)
+            _reject_link(p)
+            st = entry.stat(follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                if entry.name == "__pycache__":
+                    shutil.rmtree(p)
+                else:
+                    pending.append(p)
+            elif stat.S_ISREG(st.st_mode) and entry.name.endswith((".pyc", ".pyo")):
+                p.unlink()
+
+
+def _verify_release_tree(tree_dir: Path, *, allow_pin: bool = True) -> dict[str, object]:
+    """Re-verify every file in `tree_dir` against canonical `MANIFEST.json` before publish/import."""
+    _reject_link(tree_dir)
+    if not tree_dir.is_dir():
+        raise DeploymentError("release tree missing")
+    manifest_file = tree_dir / packaging.MANIFEST_NAME
+    if not manifest_file.is_file():
+        raise DeploymentError("release manifest missing")
+    raw_manifest = _read_verified_single_file(manifest_file)
+    try:
+        parsed = json.loads(raw_manifest.decode("utf-8"), object_pairs_hook=packaging._duplicate_keys)
+        manifest = packaging._validate_manifest(parsed)
+    except (UnicodeDecodeError, ValueError, packaging.PackagingError) as exc:
+        raise DeploymentError("release manifest validation failed") from exc
+    if raw_manifest != packaging._canonical_json(manifest) + b"\n":
+        raise DeploymentError("release manifest is non-canonical")
+    if manifest.get("platform") != "codex" or manifest.get("variant") != "generic":
+        raise DeploymentError("release has the wrong platform or variant")
+
+    actual_files: dict[str, tuple[str, int]] = {}
+    pending = [(tree_dir, "")]
+    while pending:
+        cur_dir, prefix = pending.pop()
+        _reject_link(cur_dir)
+        for entry in sorted(os.scandir(cur_dir), key=lambda e: e.name):
+            rel = f"{prefix}/{entry.name}" if prefix else entry.name
+            ep = Path(entry.path)
+            _reject_link(ep)
+            st = entry.stat(follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                pending.append((ep, rel))
+            elif stat.S_ISREG(st.st_mode):
+                if rel == packaging.MANIFEST_NAME:
+                    continue
+                if allow_pin and rel == "build-manifest.json":
+                    raw_pin = _read_verified_single_file(ep)
+                    try:
+                        pin_obj = json.loads(raw_pin.decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError) as exc:
+                        raise DeploymentError("corrupted build-manifest pin") from exc
+                    s_arc = pin_obj.get("skill_archive") if isinstance(pin_obj, dict) else None
+                    if (
+                        not isinstance(pin_obj, dict)
+                        or str(pin_obj.get("version") or "") != str(manifest["version"])
+                        or not isinstance(s_arc, dict)
+                        or str(s_arc.get("tree_sha256") or "").strip().lower() != str(manifest["tree_sha256"])
+                    ):
+                        raise DeploymentError("pinned build-manifest does not match release tree")
+                    continue
+                data = _read_verified_single_file(ep)
+                actual_files[rel] = (hashlib.sha256(data).hexdigest(), len(data))
+            else:
+                raise DeploymentError("unexpected non-regular entry in release tree")
+
+    expected_files = manifest["files"]
+    if set(actual_files) != set(expected_files):
+        raise DeploymentError("cached release file set does not match MANIFEST.json")
+    for rel, meta in expected_files.items():
+        sha_hex, size = actual_files[rel]
+        if size != meta["size"] or sha_hex != meta["sha256"]:
+            raise DeploymentError(f"cached release file modified: {rel}")
+    return manifest
+
+
 def _publish_release(release: Path, codex_root: Path) -> Path | None:
     skills = codex_root / "skills"
     current = skills / SKILL_NAME
@@ -86,7 +215,11 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
         _reject_link(path)
     if staging.exists():
         raise DeploymentError("Codex staging directory already exists")
-    shutil.copytree(release, staging)
+    shutil.copytree(
+        release,
+        staging,
+        ignore=shutil.ignore_patterns("build-manifest.json", "__pycache__", "*.pyc", "*.pyo"),
+    )
     previous: Path | None = None
     published = False
     try:
@@ -216,10 +349,13 @@ def _sync_desktop_post_install(
     allow_downgrade: bool = False,
     require_pinned: bool = False,
     cfg: dict | None = None,
+    _already_deploy_locked: bool = False,
 ) -> dict[str, object]:
     script = published_skill / "pkg/mb-dispatch/scripts/desktop_sync.py"
     if not script.is_file():
         return {"status": "unavailable"}
+    _strip_pycache(published_skill)
+    _verify_release_tree(published_skill, allow_pin=True)
     scripts_dir = str(script.parent)
     added = False
     if scripts_dir not in sys.path:
@@ -242,7 +378,10 @@ def _sync_desktop_post_install(
             codex_root=codex_root,
             desktop_dir=desktop_dir,
             cfg=cfg,
+            _already_deploy_locked=_already_deploy_locked,
         )
+    except (DeploymentError, packaging.PackagingError):
+        raise
     except Exception as exc:  # noqa: BLE001
         return {"status": "error", "reason": str(exc)[:120]}
     finally:
@@ -427,6 +566,7 @@ def _install_unlocked(
     exe_sha256: str | None = None,
     sync_desktop: bool = True,
     desktop_dir: Path | None = None,
+    forbid_downgrade: bool = False,
 ) -> dict[str, object]:
     skills = codex_root / "skills"
     release_root = codex_root / "skill-releases"
@@ -443,6 +583,13 @@ def _install_unlocked(
     if manifest["platform"] != "codex" or manifest["variant"] != "generic":
         raise DeploymentError("archive is not a Codex generic release")
     version = str(manifest["version"])
+    if forbid_downgrade:
+        active_ver = _read_active_version(codex_root)
+        if active_ver and _semver_sort_key(active_ver) > _semver_sort_key(version):
+            raise DeploymentError(
+                f"本机已安装更高版本技能 v{active_ver}（拒绝由 v{version} 覆盖降级）；"
+                "请使用最新版配置程序，或显式运行 rollback 执行受控回滚"
+            )
     release = store / version
 
     existing_pin_bytes: bytes | None = None
@@ -493,6 +640,7 @@ def _install_unlocked(
             expected_tree_sha256=str(manifest["tree_sha256"]),
             archive=archive,
             desktop_dir=desktop_dir,
+            _already_deploy_locked=True,
         )
         if sync_desktop
         else {"status": "disabled"}
@@ -518,6 +666,7 @@ def install(
     exe_sha256: str | None = None,
     sync_desktop: bool = True,
     desktop_dir: Path | None = None,
+    forbid_downgrade: bool = False,
     _already_locked: bool = False,
 ) -> dict[str, object]:
     codex_root = codex_root.resolve()
@@ -529,6 +678,7 @@ def install(
             exe_sha256=exe_sha256,
             sync_desktop=sync_desktop,
             desktop_dir=desktop_dir,
+            forbid_downgrade=forbid_downgrade,
         )
     with _deploy_lock(codex_root):
         return _install_unlocked(
@@ -538,6 +688,7 @@ def install(
             exe_sha256=exe_sha256,
             sync_desktop=sync_desktop,
             desktop_dir=desktop_dir,
+            forbid_downgrade=forbid_downgrade,
         )
 
 
@@ -555,9 +706,8 @@ def rollback(
             release = codex_root / "skill-releases" / PREVIOUS_SKILL_NAME / version
         if not release.is_dir():
             raise DeploymentError("requested rollback release is unavailable")
-        manifest = _manifest_from_release(release)
-        if manifest.get("platform") != "codex" or manifest.get("variant") != "generic":
-            raise DeploymentError("rollback release has the wrong platform")
+        _strip_pycache(release)
+        manifest = _verify_release_tree(release, allow_pin=True)
 
         pre_rollback_cfg = _read_pre_rollback_cfg(codex_root)
         previous = _publish_release(release, codex_root)
@@ -571,6 +721,7 @@ def rollback(
                 os.replace(previous, active_skill)
 
         try:
+            _verify_release_tree(active_skill, allow_pin=False)
             cfg_migrated, cfg_restores, created_baks = _downgrade_config_if_needed(release, codex_root)
         except BaseException:
             _revert_active_skill()
@@ -582,16 +733,22 @@ def rollback(
             else (previous or active_skill)
         )
         if sync_desktop and (helper_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file():
-            desktop_info = _sync_desktop_post_install(
-                helper_skill,
-                version,
-                codex_root,
-                expected_tree_sha256=str(manifest["tree_sha256"]),
-                desktop_dir=desktop_dir,
-                allow_downgrade=True,
-                require_pinned=False,
-                cfg=pre_rollback_cfg,
-            )
+            try:
+                desktop_info = _sync_desktop_post_install(
+                    helper_skill,
+                    version,
+                    codex_root,
+                    expected_tree_sha256=str(manifest["tree_sha256"]),
+                    desktop_dir=desktop_dir,
+                    allow_downgrade=True,
+                    require_pinned=False,
+                    cfg=pre_rollback_cfg,
+                    _already_deploy_locked=True,
+                )
+            except BaseException:
+                _restore_migrated_configs(cfg_restores, created_baks)
+                _revert_active_skill()
+                raise
             if desktop_info.get("status") not in ("updated", "up_to_date", "skipped"):
                 _restore_migrated_configs(cfg_restores, created_baks)
                 _revert_active_skill()

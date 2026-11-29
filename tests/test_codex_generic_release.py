@@ -677,6 +677,70 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     "0.1.0-dev.33",
                 )
 
+                # Legacy skill (`dev-dispatch` / `mb-dispatch-any`) compensation on failed upgrade_to_latest!
+                leg_agents = temporary / "legacy_only_agents"
+                for leg_dir_name, leg_ver in (("dev-dispatch", "0.1.0-dev.17"), ("mb-dispatch-any", "0.1.0-dev.3")):
+                    ldir = leg_agents / "skills" / leg_dir_name
+                    ldir.mkdir(parents=True)
+                    (ldir / "SKILL.md").write_text(f"legacy {leg_dir_name}", encoding="utf-8")
+                    (ldir / "MANIFEST.json").write_text(
+                        json.dumps({"platform": "codex", "variant": "generic", "version": leg_ver}),
+                        encoding="utf-8",
+                    )
+                with patch.object(
+                    ds_mod,
+                    "place_versioned_desktop_exe",
+                    side_effect=PermissionError("desktop write denied on legacy upgrade"),
+                ):
+                    with self.assertRaises(PermissionError):
+                        ds_mod.upgrade_to_latest(
+                            expected_version="0.1.0-dev.34",
+                            expected_exe_sha256=exe34_sha,
+                            expected_zip_sha256=str(meta34["sha256"]),
+                            codex_root=leg_agents,
+                            desktop_dir=desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                self.assertFalse((leg_agents / "skills/ts-dev-dispatch").exists())
+                self.assertTrue((leg_agents / "skills/dev-dispatch/SKILL.md").is_file())
+                self.assertTrue((leg_agents / "skills/mb-dispatch-any/SKILL.md").is_file())
+
+                # Isolated `CODEX_SKILLS_ROOT` (with `codex_root=None` and default `CODEX_HOME` unset) must NEVER touch real `~/.codex` or real Desktop!
+                iso_user_home = temporary / "real_user_home"
+                real_user_desk = iso_user_home / "Desktop"
+                real_user_codex = iso_user_home / ".codex"
+                real_user_desk.mkdir(parents=True)
+                real_user_codex.mkdir(parents=True)
+                (real_user_desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").write_bytes(b"REAL_USER_DESKTOP_EXE")
+                iso_skills_root = temporary / "isolated_skills_root"
+                iso_env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k not in ("CODEX_HOME", "TS_DISPATCH_DESKTOP_DIR", "TS_DISPATCH_HUB_DIR")
+                }
+                iso_env["CODEX_SKILLS_ROOT"] = str(iso_skills_root)
+                with patch.object(Path, "home", return_value=iso_user_home), patch.object(
+                    ds_mod, "_windows_known_desktop", return_value=real_user_desk
+                ), patch.dict(os.environ, iso_env, clear=True):
+                    iso_inst = deploy.install(u_zip, str(meta33["sha256"]), iso_skills_root)
+                    self.assertEqual(iso_inst["desktop"]["status"], "skipped")
+                    iso_up = ds_mod.upgrade_to_latest(
+                        expected_version="0.1.0-dev.34",
+                        expected_exe_sha256=exe34_sha,
+                        expected_zip_sha256=str(meta34["sha256"]),
+                        codex_root=None,
+                        hub_dir=hub_sim,
+                    )
+                    self.assertTrue(iso_up["ok"])
+                    self.assertEqual(iso_up["desktop"]["status"], "skipped")
+                self.assertEqual(
+                    (real_user_desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").read_bytes(),
+                    b"REAL_USER_DESKTOP_EXE",
+                )
+                self.assertFalse((real_user_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").exists())
+                self.assertEqual(list(real_user_codex.iterdir()), [])
+
                 # Windows known-folder lookup failure must report `unreachable` even if stale %USERPROFILE%\Desktop exists!
                 stale_home = temporary / "win_user"
                 (stale_home / "Desktop").mkdir(parents=True)
@@ -758,6 +822,33 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertTrue(up_res["skill_upgraded"])
                 self.assertEqual(up_res["version"], "0.1.0-dev.34")
                 self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes(), exe34_bytes)
+
+                # Tampered cached release script OR tampered active helper script MUST be rejected on explicit rollback!
+                cached_ds = skills_root / "skill-releases/ts-dev-dispatch/0.1.0-dev.33/pkg/mb-dispatch/scripts/desktop_sync.py"
+                orig_cached_ds = cached_ds.read_bytes()
+                cached_ds.write_bytes(orig_cached_ds + b"\n# VALID_SYNTAX_TAMPER\n")
+                try:
+                    with self.assertRaises(deploy.DeploymentError):
+                        deploy.rollback(skills_root, "0.1.0-dev.33", desktop_dir=desk)
+                    self.assertEqual(
+                        json.loads((skills_root / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                        "0.1.0-dev.34",
+                    )
+                finally:
+                    cached_ds.write_bytes(orig_cached_ds)
+
+                active_ds = skills_root / "skills/ts-dev-dispatch/pkg/mb-dispatch/scripts/desktop_sync.py"
+                orig_active_ds = active_ds.read_bytes()
+                active_ds.write_bytes(orig_active_ds + b"\n# TAMPERED_HELPER\n")
+                try:
+                    with self.assertRaises(deploy.DeploymentError):
+                        deploy.rollback(skills_root, "0.1.0-dev.32", desktop_dir=desk)
+                    self.assertEqual(
+                        json.loads((skills_root / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                        "0.1.0-dev.34",
+                    )
+                finally:
+                    active_ds.write_bytes(orig_active_ds)
 
                 # 5. Unreachable Desktop OR unreachable Hub OR hardlinked presets during rollback must reject & revert atomically!
                 with self.assertRaises(deploy.DeploymentError):
