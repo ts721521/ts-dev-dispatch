@@ -256,11 +256,15 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
     published = False
     try:
         _check_payload(staging)
-        if backup.exists():
-            _remove_directory(backup, skills)
         if current.exists():
+            if backup.exists():
+                _remove_directory(backup, skills)
             _reject_link(current)
             os.replace(current, backup)
+            previous = backup
+        elif backup.exists():
+            # Preserve stranded `.backup` when `current` is absent so retry/compensation can still recover it!
+            _reject_link(backup)
             previous = backup
         os.replace(staging, current)
         published = True
@@ -840,6 +844,24 @@ def rollback(
             _revert_active_skill()
             raise
 
+        def _revert_skill_and_configs() -> str:
+            notes: list[str] = []
+            try:
+                _revert_active_skill()
+            except BaseException as rev_exc:  # noqa: BLE001
+                notes.append(f"active skill revert failed ({previous}): {rev_exc}")
+            try:
+                _restore_migrated_configs(cfg_restores, created_baks)
+            except BaseException as cfg_exc:  # noqa: BLE001
+                unrestored = ", ".join(str(r[0]) for r in cfg_restores)
+                baks = ", ".join(
+                    str(b[0] if isinstance(b, tuple) else b) for b in created_baks
+                )
+                notes.append(
+                    f"config restore failed ({unrestored}; backups kept at {baks}): {cfg_exc}"
+                )
+            return "; ".join(notes)
+
         helper_skill = (
             active_skill
             if (active_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
@@ -858,14 +880,17 @@ def rollback(
                     cfg=pre_rollback_cfg,
                     _already_deploy_locked=True,
                 )
-            except BaseException:
-                _restore_migrated_configs(cfg_restores, created_baks)
-                _revert_active_skill()
+            except BaseException as exc:
+                extra_note = _revert_skill_and_configs()
+                if extra_note:
+                    raise DeploymentError(f"{exc}; {extra_note}") from exc
                 raise
             if desktop_info.get("status") not in ("updated", "up_to_date", "skipped"):
-                _restore_migrated_configs(cfg_restores, created_baks)
-                _revert_active_skill()
-                raise DeploymentError("rollback desktop configurator unavailable")
+                extra_note = _revert_skill_and_configs()
+                msg = "rollback desktop configurator unavailable"
+                if extra_note:
+                    msg = f"{msg}; {extra_note}"
+                raise DeploymentError(msg)
         else:
             desktop_info = {"status": "disabled" if not sync_desktop else "skipped"}
 

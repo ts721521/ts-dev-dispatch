@@ -653,6 +653,41 @@ class CodexConfigUiTests(unittest.TestCase):
                 self.assertEqual(c_mode_fail.exception.code, 400)
             self.assertEqual(self.ui.codex_runtime.load_config().get("hub_dir"), "off")
 
+            # Pre-commit failure (`written_cfg_bytes is None`) AFTER external writer saved `off` MUST ALSO preserve `off`!
+            self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_with_hub})
+
+            def _external_off_before_ui_write_fails(target: Path, _cfg: dict) -> bytes:
+                target.write_text('{"hub_dir": "off"}\n', encoding="utf-8")
+                raise OSError("disk full before replace")
+
+            with mock.patch.object(
+                self.ui.codex_runtime, "_atomic_write_config", side_effect=_external_off_before_ui_write_fails
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as c_pre_fail:
+                    self.post_json("/api/apply", {"id": "current", "mode": "flash-all", "config": cfg_with_hub})
+                self.assertEqual(c_pre_fail.exception.code, 400)
+            self.assertEqual(self.ui.codex_runtime.load_config().get("hub_dir"), "off")
+
+            # Backup-restore failure from `/api/sync-desktop` MUST deliver JSON HTTP 400 with backup path!
+            with mock.patch.object(
+                self.ui.desktop_sync,
+                "upgrade_to_latest",
+                side_effect=OSError("桌面拒绝写入；原技能自动恢复失败（备份已保留于 C:/TestAgents/skills/.ts-dev-dispatch.backup: locked）"),
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as c_bak_msg:
+                    self.post_json(
+                        "/api/sync-desktop",
+                        {
+                            "action": "upgrade",
+                            "expected_version": "0.1.0-dev.34",
+                            "expected_exe_sha256": "a" * 64,
+                            "expected_zip_sha256": "b" * 64,
+                        },
+                    )
+                self.assertEqual(c_bak_msg.exception.code, 400)
+                err_payload = json.loads(c_bak_msg.exception.read().decode("utf-8"))
+                self.assertIn(".ts-dev-dispatch.backup", err_payload["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

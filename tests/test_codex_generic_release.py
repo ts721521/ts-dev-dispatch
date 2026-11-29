@@ -756,27 +756,67 @@ class CodexGenericReleaseTests(unittest.TestCase):
                         iso_skills_root / "skills/ts-dev-dispatch/anyinit.py",
                     )
                     iso_anyinit._sync_desktop_and_hub()
-                    # Also verify full `cmd_ready(site)` passes isolated `eff_home` (NOT `real_user_codex`) to `model_check.inspect_models`!
-                    seen_homes: list[Path] = []
-                    mc_path = iso_skills_root / "skills/ts-dev-dispatch/pkg/mb-dispatch/scripts/model_check.py"
-                    sys.path.insert(0, str(mc_path.parent))
-                    try:
-                        import model_check as _mc_mod
-                        with patch.object(
-                            _mc_mod,
-                            "inspect_models",
-                            side_effect=lambda h: (seen_homes.append(Path(h)), {"status": "blocked", "warnings": ["stop"]})[1],
-                        ):
-                            rc_ready = iso_anyinit.cmd_ready({"repo_local_path": str(repo), "workers_root": str(temporary / "w_iso")})
-                        self.assertEqual(rc_ready, 1)
-                        self.assertEqual(len(seen_homes), 1)
-                        self.assertNotEqual(
-                            os.path.normcase(str(seen_homes[0])),
-                            os.path.normcase(str(real_user_codex)),
-                        )
-                    finally:
-                        sys.path.remove(str(mc_path.parent))
-                        sys.modules.pop("model_check", None)
+                    # Full `cmd_ready(site)` all the way to `return 0` using an isolated-only custom model,
+                    # asserting ZERO reads of `real_user_codex`!
+                    iso_eff_home = iso_skills_root.resolve() / ".codex-isolated"
+                    iso_eff_home.mkdir(parents=True, exist_ok=True)
+                    from datetime import datetime, timezone
+                    (iso_eff_home / "models_cache.json").write_text(
+                        json.dumps({
+                            "fetched_at": datetime.now(timezone.utc).isoformat(),
+                            "models": [
+                                {
+                                    "slug": "iso-only-custom-model",
+                                    "display_name": "Isolated Model",
+                                    "visibility": "list",
+                                    "supported_reasoning_levels": [{"effort": "high"}],
+                                }
+                            ]
+                        }),
+                        encoding="utf-8",
+                    )
+                    (iso_eff_home / "dispatch.json").write_text(
+                        json.dumps({
+                            "fast_model": "iso-only-custom-model",
+                            "standard_model": "iso-only-custom-model",
+                            "strong_model": "iso-only-custom-model",
+                            "single_model": "iso-only-custom-model",
+                            "sandbox_mode": "workspace-write",
+                        })
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    real_read_text = Path.read_text
+                    default_codex_reads: list[str] = []
+                    norm_real_codex = os.path.normcase(str(real_user_codex.resolve()))
+
+                    def _spy_read_text(self_p: Path, *ra, **rkw):
+                        try:
+                            rp_norm = os.path.normcase(str(self_p.resolve()))
+                        except OSError:
+                            rp_norm = os.path.normcase(str(self_p))
+                        if rp_norm == norm_real_codex or rp_norm.startswith(norm_real_codex + os.sep):
+                            default_codex_reads.append(str(self_p))
+                        return real_read_text(self_p, *ra, **rkw)
+
+                    iso_site = {
+                        "agent_cli": "codex",
+                        "staged_skill": True,
+                        "skill_name": "mb-dispatch",
+                        "project_label": "iso",
+                        "gitea_base": "http://127.0.0.1:9",
+                        "gitea_host": "127.0.0.1:9",
+                        "gitea_user": "local",
+                        "repo_name": "iso",
+                        "repo_local_path": str(repo),
+                        "workers_root": str(temporary / "w"),
+                        "product_labels": [],
+                        "local_only": True,
+                    }
+                    with patch.object(Path, "read_text", _spy_read_text):
+                        rc_ready = iso_anyinit.cmd_ready(iso_site)
+                    self.assertEqual(rc_ready, 0)
+                    self.assertEqual(default_codex_reads, [])
                 self.assertEqual(
                     (real_user_desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").read_bytes(),
                     b"REAL_USER_DESKTOP_EXE",
@@ -974,6 +1014,127 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertEqual((home / "dispatch.pre-rollback.json").read_bytes(), prior_bak_bytes)
                 (home / "dispatch.pre-rollback.json").unlink()
                 _ = real_sync_post
+
+                # Stranded `.backup` when `active_dir` was deleted & backup restore failed on attempt 1 MUST survive
+                # attempt 2's `_publish_release` and successfully recover `.33`!
+                retry_agents = temporary / "stranded_backup_agents"
+                deploy.install(u_zip, str(meta33["sha256"]), retry_agents, sync_desktop=False)
+                real_os_replace = os.replace
+
+                def _fail_backup_restore_once(src_p, dst_p):
+                    if str(src_p).endswith(".ts-dev-dispatch.backup") and str(dst_p).endswith("ts-dev-dispatch"):
+                        raise PermissionError("skills dir temporarily locked")
+                    return real_os_replace(src_p, dst_p)
+
+                with patch.object(
+                    ds_mod, "place_versioned_desktop_exe", side_effect=PermissionError("desk fail 1")
+                ), patch.object(ds_mod.os, "replace", side_effect=_fail_backup_restore_once):
+                    with self.assertRaises(OSError) as c_strand:
+                        ds_mod.upgrade_to_latest(
+                            expected_version="0.1.0-dev.34",
+                            expected_exe_sha256=exe34_sha,
+                            expected_zip_sha256=str(meta34["sha256"]),
+                            codex_root=retry_agents,
+                            desktop_dir=desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                self.assertIn(".ts-dev-dispatch.backup", str(c_strand.exception))
+                self.assertFalse((retry_agents / "skills/ts-dev-dispatch").exists())
+                self.assertTrue((retry_agents / "skills/.ts-dev-dispatch.backup").is_dir())
+                # Retry (also failing desktop placement, now with os.replace working) MUST NOT wipe `.backup`, and MUST restore `.33`!
+                with patch.object(
+                    ds_mod, "place_versioned_desktop_exe", side_effect=PermissionError("desk fail 2")
+                ):
+                    with self.assertRaises(PermissionError):
+                        ds_mod.upgrade_to_latest(
+                            expected_version="0.1.0-dev.34",
+                            expected_exe_sha256=exe34_sha,
+                            expected_zip_sha256=str(meta34["sha256"]),
+                            codex_root=retry_agents,
+                            desktop_dir=desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                self.assertEqual(
+                    json.loads((retry_agents / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.33",
+                )
+
+                # If `_restore_migrated_configs` raises during failed rollback, `_revert_active_skill` MUST STILL run,
+                # and error message must report unrestored config & preserved backup paths!
+                (home / "dispatch.json").write_text(
+                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": "off"}) + "\n",
+                    encoding="utf-8",
+                )
+                with patch.object(
+                    deploy, "_restore_migrated_configs", side_effect=deploy.DeploymentError("telemetry lock busy")
+                ):
+                    with self.assertRaises(deploy.DeploymentError) as c_rb_both:
+                        deploy.rollback(skills_root, "0.1.0-dev.32", desktop_dir=temporary / "UnreachableDesktop")
+                self.assertIn("dispatch.json", str(c_rb_both.exception))
+                self.assertIn("dispatch.pre-rollback.json", str(c_rb_both.exception))
+                self.assertEqual(
+                    json.loads((skills_root / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.34",
+                )
+                (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
+
+                # Rollback starting from `hub_dir="off"`: BOTH inside the rollback migration window AND after
+                # rollback to `.32` completes, an in-flight v33 worker calling `sync_to_hub` MUST upload 0 bytes to default Hub!
+                dt_mod = load("dt_for_rb_off", SCRIPTS / "dispatch_telemetry.py")
+                sim_def_user = temporary / "sim_def_user_rb"
+                sim_def_codex = sim_def_user / ".codex"
+                sim_def_agents = sim_def_user / ".agents"
+                sim_def_z = temporary / "sim_def_z_rb"
+                sim_def_desk = temporary / "sim_def_desk_rb"
+                sim_def_codex.mkdir(parents=True)
+                sim_def_z.mkdir(parents=True)
+                sim_def_desk.mkdir(parents=True)
+                (sim_def_z / "08_正式发布/v0.1.0-dev.32").mkdir(parents=True)
+                (sim_def_z / "08_正式发布/v0.1.0-dev.32/TS-Dispatch-Config.exe").write_bytes(exe32_bytes)
+                (sim_def_z / "08_正式发布/v0.1.0-dev.32/build-manifest.json").write_bytes(
+                    (v32_dir / "build-manifest.json").read_bytes()
+                )
+                deploy.install(u_zip, str(meta33["sha256"]), sim_def_agents, sync_desktop=False)
+                deploy.install(v32_zip, str(meta32["sha256"]), sim_def_agents, sync_desktop=False)
+                deploy.install(zip34, str(meta34["sha256"]), sim_def_agents, sync_desktop=False)
+                (sim_def_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.32/build-manifest.json").write_bytes(
+                    (v32_dir / "build-manifest.json").read_bytes()
+                )
+                (sim_def_codex / "dispatch.json").write_text('{"hub_dir": "off"}\n', encoding="utf-8")
+                mid_sync_res: list[dict] = []
+                rb_env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k not in ("CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_TELEMETRY")
+                }
+                with patch.object(Path, "home", return_value=sim_def_user), patch.object(
+                    dt_mod, "_resolve_windows_unc", return_value=sim_def_z
+                ), patch.dict(os.environ, rb_env, clear=True):
+                    ev_seeded = dt_mod.record_event(
+                        "run_finished", {"task_id": "LRB-OFF"}, home=sim_def_codex, sync=False
+                    )
+                    self.assertIsNotNone(ev_seeded)
+                    orig_post_sync = deploy._sync_desktop_post_install
+
+                    def _sync_tele_during_rb_window(*pa, **pkw):
+                        mid_sync_res.append(dt_mod.sync_to_hub(home=sim_def_codex))
+                        return orig_post_sync(*pa, **pkw)
+
+                    with patch.object(deploy, "_sync_desktop_post_install", side_effect=_sync_tele_during_rb_window):
+                        with self.assertRaises(deploy.DeploymentError):
+                            # With `hub_dir="off"`, Hub EXE lookup is also blocked -> rollback aborts & reverts cleanly!
+                            deploy.rollback(sim_def_agents, "0.1.0-dev.32", sync_desktop=True, desktop_dir=sim_def_desk)
+                    # Now complete rollback to `.32` with `sync_desktop=False` and verify an in-flight v33 worker STILL honors `off`!
+                    deploy.rollback(sim_def_agents, "0.1.0-dev.32", sync_desktop=False)
+                    post_rb_res = dt_mod.sync_to_hub(home=sim_def_codex)
+                self.assertEqual(len(mid_sync_res), 1)
+                self.assertFalse(mid_sync_res[0]["ok"])
+                self.assertEqual(mid_sync_res[0]["synced_bytes"], 0)
+                self.assertFalse(post_rb_res["ok"])
+                self.assertEqual(post_rb_res["synced_bytes"], 0)
+                self.assertFalse((sim_def_z / "09_使用统计").exists())
 
                 # 6. Genuine .32 -> .33 -> rollback .32 with custom hub_dir ONLY in dispatch.json + personal preset with hub_dir (P1 #3 & #11)
                 (home / "dispatch.json").write_text(

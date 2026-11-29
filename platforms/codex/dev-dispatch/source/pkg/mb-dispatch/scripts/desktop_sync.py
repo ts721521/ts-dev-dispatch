@@ -1371,7 +1371,7 @@ def upgrade_to_latest(
                     if not had_rel_ver_dir and rel_ver_dir.is_dir() and not _is_link(rel_ver_dir):
                         shutil.rmtree(rel_ver_dir, ignore_errors=True)
                 if restore_errors:
-                    raise RuntimeError(f"{orig_exc}；{'; '.join(restore_errors)}") from orig_exc
+                    raise OSError(f"{orig_exc}；{'; '.join(restore_errors)}") from orig_exc
                 raise
 
             return {

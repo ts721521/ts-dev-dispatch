@@ -159,7 +159,8 @@ def derive_site(root: Path, *, allow_local: bool = True) -> dict:
         except Exception:  # noqa: BLE001
             print(f"[anyinit][warn] {tag} {path} 损坏——忽略该层覆盖")
             return {}
-    machine = _read_ov(MACHINE_OVERRIDES, "机器默认层")
+    eff_home_for_ov, _, _ = _resolve_anyinit_home()
+    machine = _read_ov(eff_home_for_ov / "dispatch" / "site.json", "机器默认层")
     ov = {**machine, **_read_ov(root / ".codex-dispatch.json", "仓库层")}
     labels_ov = _as_list(ov.get("product_labels"))
     if "product_labels" in ov and labels_ov is None:
@@ -384,7 +385,8 @@ def ensure(site: dict) -> int:
             print(f"  [anyinit] 已清理 staging 内 {n_orig} 个 .orig 备份")
 
         # 6) 孤儿现场提示：同一仓库换过 remote/改名后，旧现场静默残留
-        scan_roots = (WORKERS_HOME, MB_HOME / "workers")
+        eff_home_scan, _, _ = _resolve_anyinit_home()
+        scan_roots = (WORKERS_HOME, eff_home_scan / "dispatch" / "workers")
         for scan_root in dict.fromkeys(scan_roots):
             for other in scan_root.iterdir() if scan_root.is_dir() else []:
                 om = other / "_dispatch" / "site-manifest.json"
@@ -499,11 +501,11 @@ def cmd_ready(site: dict) -> int:
             )
         else:
             eff_gate = raw_profile
-        coord_route = rt.role_route("coordinator", mode, "T1", config=cfg)
-        worker_route = rt.role_route("worker", mode, "T1", config=cfg)
-        complex_route = rt.role_route("complex", mode, "T3", config=cfg)
-        review_route = rt.role_route("reviewer", mode, "T1", config=cfg)
-        coord_prompt = rt.role_prompt("coordinator", mode, cfg)
+        coord_route = rt.role_route("coordinator", mode, "T1", config=cfg, home=eff_home)
+        worker_route = rt.role_route("worker", mode, "T1", config=cfg, home=eff_home)
+        complex_route = rt.role_route("complex", mode, "T3", config=cfg, home=eff_home)
+        review_route = rt.role_route("reviewer", mode, "T1", config=cfg, home=eff_home)
+        coord_prompt = rt.role_prompt("coordinator", mode, cfg, home=eff_home)
     finally:
         sys.path.remove(str(staged_scripts))
 

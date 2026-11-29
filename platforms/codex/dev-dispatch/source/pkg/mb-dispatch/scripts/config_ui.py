@@ -503,20 +503,29 @@ def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -
             except FileNotFoundError:
                 previous[path] = None
         written_cfg_bytes: bytes | None = None
+        mode_attempted = False
         try:
             _, written_cfg_bytes = codex_runtime._replace_config_with_bytes(
                 changes, path=cfg_path, _already_locked=True
             )
+            mode_attempted = True
             dispatch_mode.set_mode(mode, note="profile:" + profile_id)
         except (OSError, ValueError) as exc:
             failures = []
             for path, data in previous.items():
                 temporary = None
                 try:
-                    # Only revert `dispatch.json` if it was not superseded by another committed write!
-                    if path == cfg_path and written_cfg_bytes is not None:
-                        if cfg_path.exists() and cfg_path.read_bytes() != written_cfg_bytes:
+                    # Only revert `dispatch.json` when THIS call actually committed `written_cfg_bytes`
+                    # AND no external writer superseded it afterwards!
+                    if path == cfg_path:
+                        if (
+                            written_cfg_bytes is None
+                            or not cfg_path.exists()
+                            or cfg_path.read_bytes() != written_cfg_bytes
+                        ):
                             continue
+                    elif not mode_attempted:
+                        continue
                     if data is None:
                         path.unlink(missing_ok=True)
                     elif not path.exists() or path.read_bytes() != data:
@@ -612,7 +621,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 self._json(dispatch_telemetry.summarize_telemetry(scope=scope, days=days, cfg=cfg))
             else:
                 self._json({"error": "页面不存在"}, HTTPStatus.NOT_FOUND)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             self._json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def do_POST(self) -> None:
@@ -704,7 +713,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
             if base_st_after is not None:
                 result["state"] = _attach_external_state(base_st_after, tele_scope=t_scope)
             self._json(result)
-        except (OSError, ValueError, TypeError) as exc:
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
             self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
 
 

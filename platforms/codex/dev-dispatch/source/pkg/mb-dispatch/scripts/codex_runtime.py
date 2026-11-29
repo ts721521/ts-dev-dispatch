@@ -931,11 +931,17 @@ def validate_config(raw: dict, *, migrate: bool = False, home: Path | None = Non
     return cfg
 
 
-def role_prompt(role: str, mode: str, config: dict | None = None) -> str:
+def role_prompt(
+    role: str, mode: str, config: dict | None = None, *, home: Path | None = None
+) -> str:
     """Return the saved role instruction, falling back to the factory wording."""
     if role not in ROLES or mode not in MODES:
         raise ConfigError(f"非法角色/模式: {role}/{mode}")
-    cfg = load_config() if config is None else validate_config(config)
+    cfg = (
+        load_config((home / "dispatch.json") if home is not None else None)
+        if config is None
+        else validate_config(config, home=home)
+    )
     prompt = cfg.get("modes", {}).get(mode, {}).get(role, {}).get("prompt", "")
     return prompt if prompt.strip() else DEFAULT_ROLE_PROMPTS[role]
 
@@ -974,6 +980,13 @@ def _atomic_write_config(target: Path, cfg: dict) -> bytes:
             os.fsync(tf.fileno())
         os.replace(tmp_name, target)
         tmp_name = ""
+        if target.name == "dispatch.json":
+            pre_rb = target.parent / "dispatch.pre-rollback.json"
+            if pre_rb.is_file() and not pre_rb.is_symlink():
+                try:
+                    pre_rb.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return payload
     finally:
         if tmp_name:
@@ -1026,8 +1039,15 @@ def replace_config(
     return _replace_config_with_bytes(config, path=path, _already_locked=_already_locked)[0]
 
 
-def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,
-               config: dict | None = None) -> tuple[str, int, str]:
+def role_route(
+    role: str,
+    mode: str,
+    tier: str = "T1",
+    escalate: bool = False,
+    config: dict | None = None,
+    *,
+    home: Path | None = None,
+) -> tuple[str, int, str]:
     """Resolve an actual child route, or a recommendation for the main coordinator.
 
     No task is launched here. Escalation steps up through configured slots
@@ -1036,7 +1056,7 @@ def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,
     """
     if role not in ROLES or mode not in MODES or tier not in ("T0", "T1", "T2", "T3"):
         raise ConfigError(f"非法角色/模式/难度: {role}/{mode}/{tier}")
-    cfg = load_config() if config is None else config
+    cfg = load_config((home / "dispatch.json") if home is not None else None) if config is None else config
     turns = {"T0": 60, "T1": 100, "T2": 160, "T3": 120}[tier]
     effort = {"T0": "low", "T1": "medium", "T2": "high", "T3": "high"}[tier]
     slot = "standard_model"
@@ -1078,8 +1098,8 @@ def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,
     explicit_effort = override.get("reasoning", "auto") != "auto"
     if explicit_effort:
         effort = override["reasoning"]
-    validated_model = validate_model(model)
-    effort = align_effort(validated_model, effort, explicit=explicit_effort)
+    validated_model = validate_model(model, home=home)
+    effort = align_effort(validated_model, effort, explicit=explicit_effort, home=home)
     return validated_model, turns, effort
 
 

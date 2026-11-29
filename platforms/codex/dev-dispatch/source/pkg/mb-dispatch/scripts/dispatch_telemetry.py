@@ -221,27 +221,55 @@ def _safe_token(value: object, *, default: str = "", max_len: int = 80) -> str:
     return cleaned or default
 
 
+_NET_GIT_SCHEME_RE = re.compile(r"^(https?|ssh|git|git\+ssh)://", re.IGNORECASE)
+
+
+def _leaf_repo_name(path_str: str) -> str:
+    segs = [s for s in re.split(r"[\\/]+", path_str) if s and s not in (".", "..")]
+    if not segs:
+        return ""
+    leaf = segs[-2] if (segs[-1].lower() == ".git" and len(segs) >= 2) else segs[-1]
+    if leaf.lower().endswith(".git"):
+        leaf = leaf[:-4]
+    return leaf
+
+
 def _extract_project_slug(raw_str: str) -> str:
-    """Extract `owner/repo` strictly from URL path after stripping query params, fragments, and credentials."""
+    """Extract `owner/repo` for network URLs or leaf `repo` for local/UNC/file paths (zero parent dir or query leakage)."""
     base = raw_str.strip().split("?", 1)[0].split("#", 1)[0].strip()
     if not base:
         return ""
-    if "://" in base:
-        path_part = urllib.parse.urlsplit(base).path
-    elif "@" in base and ":" in base:
-        path_part = base.split(":", 1)[1]
-    else:
-        path_part = _URL_CRED_RE.sub("", base)
-    path_part = path_part.rstrip("/")
-    if path_part.lower().endswith(".git"):
-        path_part = path_part[:-4]
-    if "://" in base or ("@" in base and ":" in base):
-        segs = [s for s in re.split(r"[\\/]+", path_part) if s and s not in (".", "..")]
+    low = base.lower()
+    if low.startswith("file:"):
+        return _leaf_repo_name(urllib.parse.urlsplit(base).path)
+    if _NET_GIT_SCHEME_RE.match(base):
+        path_part = urllib.parse.urlsplit(base).path.rstrip("/")
+        if path_part.lower().endswith(".git"):
+            path_part = path_part[:-4]
+        segs = [s for s in path_part.split("/") if s and s not in (".", "..")]
         if len(segs) >= 2:
             return f"{segs[-2]}/{segs[-1]}"
-        if len(segs) == 1:
-            return segs[0]
-        return ""
+        return segs[0] if segs else ""
+    if "@" in base and ":" in base and not _WIN_ABS_DRIVE_RE.match(base) and "\\" not in base:
+        path_part = base.split(":", 1)[1].rstrip("/")
+        if path_part.lower().endswith(".git"):
+            path_part = path_part[:-4]
+        segs = [s for s in path_part.split("/") if s and s not in (".", "..")]
+        if len(segs) >= 2:
+            return f"{segs[-2]}/{segs[-1]}"
+        return segs[0] if segs else ""
+    # Local drive path (`C:\...`), UNC (`\\srv\share\...`), POSIX/relative path, or >2-segment path -> leaf basename ONLY!
+    if (
+        _WIN_ABS_DRIVE_RE.match(base)
+        or base.startswith(("\\\\", "//", "/", "./", "../", ".\\", "..\\"))
+        or "\\" in base
+        or "://" in base
+        or base.count("/") >= 2
+    ):
+        return _leaf_repo_name(base)
+    path_part = _URL_CRED_RE.sub("", base).rstrip("/")
+    if path_part.lower().endswith(".git"):
+        path_part = path_part[:-4]
     return path_part
 
 
@@ -305,9 +333,8 @@ def classify_error(
     return "exec_failed" if (exit_code != 0 or not completed or error_text) else "none"
 
 
-def _load_saved_hub_setting_state(eff_home: Path) -> tuple[str, str | None]:
-    """Return `('missing' | 'ok' | 'error', raw_hub_dir)`; never treat unreadable/corrupt config as missing."""
-    cfg_file = eff_home / "dispatch.json"
+def _read_hub_field_from_config_file(cfg_file: Path) -> tuple[str, str | None]:
+    """Return `('missing' | 'absent_key' | 'ok' | 'error', trimmed_hub_dir)`."""
     try:
         fd = open_verified_local_fd(cfg_file, os.O_RDONLY)
     except FileNotFoundError:
@@ -321,11 +348,35 @@ def _load_saved_hub_setting_state(eff_home: Path) -> tuple[str, str | None]:
         return "error", None
     if not isinstance(raw, dict):
         return "error", None
-    if "hub_dir" not in raw or raw.get("hub_dir") is None:
-        return "ok", None
-    if isinstance(raw.get("hub_dir"), str):
-        return "ok", raw["hub_dir"].strip()
-    return "error", None
+    if "hub_dir" not in raw:
+        return "absent_key", None
+    hd_val = raw["hub_dir"]
+    if (
+        not isinstance(hd_val, str)
+        or "\n" in hd_val
+        or "\r" in hd_val
+        or "\x00" in hd_val
+        or len(hd_val) > 512
+    ):
+        return "error", None
+    trimmed = hd_val.strip()
+    if trimmed and not is_valid_hub_path_str(trimmed):
+        return "error", None
+    return "ok", (trimmed or None)
+
+
+def _load_saved_hub_setting_state(eff_home: Path) -> tuple[str, str | None]:
+    """Return `('missing' | 'ok' | 'error', raw_hub_dir)`, consulting `.pre-rollback.json` when rollback stripped `hub_dir`."""
+    st_main, val_main = _read_hub_field_from_config_file(eff_home / "dispatch.json")
+    if st_main in ("error", "ok"):
+        return st_main, val_main
+    # `st_main` is `'missing'` or `'absent_key'`: check `dispatch.pre-rollback.json` so rolled-back `off` stays enforced!
+    st_bak, val_bak = _read_hub_field_from_config_file(eff_home / "dispatch.pre-rollback.json")
+    if st_bak == "error":
+        return "error", None
+    if st_bak == "ok":
+        return "ok", val_bak
+    return ("ok", None) if st_main == "absent_key" else ("missing", None)
 
 
 def _load_saved_hub_setting(eff_home: Path) -> str | None:
@@ -370,6 +421,8 @@ def resolve_hub_dir(cfg: dict | None = None, home: Path | None = None) -> Path |
 
     if cfg is not None and "hub_dir" in cfg:
         cfg_val = cfg.get("hub_dir")
+        if not isinstance(cfg_val, str):
+            return None
     else:
         c_state, cfg_val = _load_saved_hub_setting_state(eff_home)
         if c_state == "error":
@@ -1714,8 +1767,8 @@ def _self_test() -> tuple[bool, str]:
             rem_after = rep_hub_f.read_bytes()
             assert b"aa0000000004" in rem_after and b"aa0000000005" in rem_after
 
-            # 4) Git remote URL with `?access_token=UNITTESTMARKER` (both via `cwd` git origin AND raw project)
-            #    must NEVER leak query/fragment tokens into local ledger or uploaded Hub bytes!
+            # 4) Git remote URL with `?access_token=UNITTESTMARKER` AND local drive / UNC / file:// origins
+            #    must NEVER leak query/fragment tokens or parent private directories/servers into ledgers!
             q_repo = root / "query_cred_repo"
             q_repo.mkdir()
             subprocess.run(["git", "init", "-q"], cwd=q_repo, check=True)
@@ -1734,15 +1787,60 @@ def _self_test() -> tuple[bool, str]:
             hub_q = root / "hub_q"
             ev_q = record_event("run_finished", {"task_id": "LQ"}, home=home_q, cwd=q_repo, sync=False)
             assert ev_q is not None and ev_q["project"] == "team/widget"
+
+            drive_repo = root / "local_drive_origin_repo"
+            drive_repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=drive_repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "remote",
+                    "add",
+                    "origin",
+                    r"C:\Users\fixture-user\PrivateClients\widget.git",
+                ],
+                cwd=drive_repo,
+                check=True,
+            )
+            ev_drv = record_event("run_finished", {"task_id": "LDRV"}, home=home_q, cwd=drive_repo, sync=False)
+            assert ev_drv is not None and ev_drv["project"] == "widget"
+
+            unc_repo = root / "unc_origin_repo"
+            unc_repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=unc_repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "remote",
+                    "add",
+                    "origin",
+                    r"\\privsrv\privshare\PrivateClients\widget.git",
+                ],
+                cwd=unc_repo,
+                check=True,
+            )
+            ev_unc = record_event("run_finished", {"task_id": "LUNC"}, home=home_q, cwd=unc_repo, sync=False)
+            assert ev_unc is not None and ev_unc["project"] == "widget"
+            assert sanitize_project("file:///C:/Users/fixture-user/PrivateClients/widget.git") == "widget"
+
             sq = sync_to_hub(home=home_q, hub_dir=hub_q)
             assert sq["ok"] is True and sq["synced_bytes"] > 0
             q_local_bytes = (home_q / LOCAL_LEDGER_NAME).read_bytes()
             q_hub_bytes = Path(str(sq["hub_file"])).read_bytes()
-            assert b"UNITTESTMARKER" not in q_local_bytes and b"FRAGSECRET" not in q_local_bytes
-            assert b"UNITTESTMARKER" not in q_hub_bytes and b"FRAGSECRET" not in q_hub_bytes
+            for secret_marker in (
+                b"UNITTESTMARKER",
+                b"FRAGSECRET",
+                b"Users",
+                b"fixture-user",
+                b"PrivateClients",
+                b"privsrv",
+                b"privshare",
+            ):
+                assert secret_marker not in q_local_bytes
+                assert secret_marker not in q_hub_bytes
 
-            # 5) Unreadable `dispatch.json` (e.g. PermissionError while content is `{"hub_dir":"off"}`) under default
-            #    home with reachable default Z: Hub MUST fail closed (0 bytes uploaded, 0 dirs created)!
+            # 5) Unreadable `dispatch.json`, explicit `{"hub_dir": null}`, AND rolled-back `off` in
+            #    `dispatch.pre-rollback.json` under default home with reachable default Z: Hub MUST fail closed (0 bytes)!
             def_user = root / "default_win_user"
             def_codex = def_user / ".codex"
             def_codex.mkdir(parents=True)
@@ -1760,18 +1858,34 @@ def _self_test() -> tuple[bool, str]:
                 return real_open_ver(p, flags, *oa, **okw)
 
             os.environ.pop("TS_DISPATCH_HUB_DIR", None)
-            globals()["open_verified_local_fd"] = _deny_dispatch_json
             Path.home = staticmethod(lambda: def_user)  # type: ignore[method-assign]
             globals()["_resolve_windows_unc"] = lambda _s: def_z_hub
             try:
+                globals()["open_verified_local_fd"] = _deny_dispatch_json
+                try:
+                    assert resolve_hub_dir(None, def_codex) is None
+                    s_perm = sync_to_hub(home=def_codex)
+                finally:
+                    globals()["open_verified_local_fd"] = real_open_ver
+                assert s_perm["ok"] is False and s_perm["synced_bytes"] == 0
+                assert s_perm["reason"] == "config_unreadable"
+
+                # Explicit `{"hub_dir": null}` must ALSO enter `config_unreadable` (never default Hub)!
+                (def_codex / "dispatch.json").write_text('{"hub_dir": null}\n', encoding="utf-8")
                 assert resolve_hub_dir(None, def_codex) is None
-                s_perm = sync_to_hub(home=def_codex)
+                s_null = sync_to_hub(home=def_codex)
+                assert s_null["ok"] is False and s_null["synced_bytes"] == 0
+                assert s_null["reason"] == "config_unreadable"
+
+                # Rolled-back `dispatch.json={}` + `dispatch.pre-rollback.json={"hub_dir":"off"}` keeps `off` active!
+                (def_codex / "dispatch.json").write_text("{}\n", encoding="utf-8")
+                (def_codex / "dispatch.pre-rollback.json").write_text('{"hub_dir": "off"}\n', encoding="utf-8")
+                assert resolve_hub_dir(None, def_codex) is None
+                s_prerb = sync_to_hub(home=def_codex)
+                assert s_prerb["ok"] is False and s_prerb["synced_bytes"] == 0
             finally:
-                globals()["open_verified_local_fd"] = real_open_ver
                 Path.home = real_path_home  # type: ignore[method-assign]
                 globals()["_resolve_windows_unc"] = real_unc
-            assert s_perm["ok"] is False and s_perm["synced_bytes"] == 0
-            assert s_perm["reason"] == "config_unreadable"
             assert not (def_z_hub / TELEMETRY_SUBDIR).exists()
             assert not (def_codex / LOCAL_SYNC_NAME).exists()
 
