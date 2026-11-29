@@ -18,7 +18,7 @@ class PublicIdentityTests(unittest.TestCase):
         self.assertEqual(current["public_name"], current["name"])
         self.assertEqual(current["source_version"], release["version"])
         self.assertIn("version: " + release["version"], skill)
-        self.assertEqual(release["version"], "0.1.0-dev.31")
+        self.assertEqual(release["version"], "0.1.0-dev.32")
         self.assertIsNone(current["loader_path"])
         self.assertTrue(catalog["installation_target"].endswith("skills" + chr(92) + "ts-dev-dispatch"))
         self.assertTrue(current["legacy_loader_path"].endswith("dev-dispatch" + chr(92) + "SKILL.md"))

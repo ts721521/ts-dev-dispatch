@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="20" y1="16" x2="236" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="52%" stop-color="#0D9462"/>
+      <stop offset="100%" stop-color="#065F46"/>
+    </linearGradient>
+    <linearGradient id="tri" x1="128" y1="54" x2="128" y2="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="50%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="38%" r="52%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#bg)"/>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#glow)"/>
+  <rect x="18" y="18" width="220" height="220" rx="50" stroke="#6EE7B7" stroke-opacity="0.48" stroke-width="3"/>
+  <!-- Outer orchestration ring -->
+  <circle cx="128" cy="134" r="72" stroke="#D1FAE5" stroke-opacity="0.24" stroke-width="2.5" stroke-dasharray="10 8"/>
+  <!-- Golden Triangle edges connecting Coordinator (top) -> Fast Worker (bottom-left) -> Deep Reviewer (bottom-right) -->
+  <path d="M128 62 L66 176 L190 176 Z" stroke="url(#tri)" stroke-width="11" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M128 62 L66 176 L190 176 Z" stroke="#FFFBEB" stroke-opacity="0.35" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Center hub spark (automation handoff) -->
+  <circle cx="128" cy="136" r="15" fill="#064E3B" stroke="#FCD34D" stroke-width="4"/>
+  <path d="M128 127 L131 134 L138 136 L131 138 L128 145 L125 138 L118 136 L125 134 Z" fill="#FEF08A"/>
+  <!-- Node 1: Coordinator (Top Gold Hub) -->
+  <circle cx="128" cy="62" r="21" fill="#F59E0B" stroke="#FFFBEB" stroke-width="5"/>
+  <circle cx="128" cy="62" r="8" fill="#FFFBEB"/>
+  <!-- Node 2: Fast Worker (Bottom-Left Mint Lightning) -->
+  <circle cx="66" cy="176" r="20" fill="#34D399" stroke="#ECFDF5" stroke-width="5"/>
+  <path d="M68 164 L59 177 H66 L64 188 L73 175 H66 Z" fill="#064E3B"/>
+  <!-- Node 3: Deep Reviewer (Bottom-Right Gold Check Shield) -->
+  <circle cx="190" cy="176" r="20" fill="#FBBF24" stroke="#FFFBEB" stroke-width="5"/>
+  <path d="M181 176.5 L187.5 183 L200 169" stroke="#78350F" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

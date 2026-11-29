@@ -250,6 +250,32 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 self.assertEqual(self.runtime.worker_route("T3", "flash-all")[0], "mac/group/coding-main")
                 self.assertEqual(self.runtime.review_route("flash-all", "T1")[0], "mac/group/coding-deep")
 
+    def test_probe_scheme_models_parses_live_json_and_errors(self):
+        with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, {"CODEX_HOME": raw}):
+            cfg = self.runtime.validate_config({})
+
+            def fake_runner(cmd, **_kw):
+                model = cmd[cmd.index("-m") + 1]
+                if model == "gpt-6-luna":
+                    return subprocess.CompletedProcess(
+                        cmd, 0,
+                        stdout='{"type":"item.completed","item":{"type":"agent_message","text":"PONG"}}\n{"type":"turn.completed"}\n',
+                        stderr="",
+                    )
+                return subprocess.CompletedProcess(
+                    cmd, 1,
+                    stdout='{"type":"error","message":"429 rate limited"}\n',
+                    stderr="",
+                )
+
+            with mock.patch.object(self.runtime, "codex_executable", return_value="codex"):
+                res = self.runtime.probe_scheme_models(cfg, "flash-all", runner=fake_runner)
+            self.assertFalse(res["ok"])
+            ok_models = {r["model"]: r for r in res["results"]}
+            self.assertTrue(ok_models["gpt-6-luna"]["ok"])
+            self.assertEqual(ok_models["gpt-6-luna"]["reply"], "PONG")
+            self.assertIn("429 rate limited", ok_models["gpt-6-astra"]["error"])
+
     def test_single_model_reviewer_explicit_route_override_wins(self):
         config = self.runtime.validate_config({
             "single_model": "gpt-6-astra",
