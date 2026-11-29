@@ -352,6 +352,8 @@ def spawn_local(
     codex_runtime.update_run(runs_path, cid, {"pid": proc.pid})
     card["status"] = "running"
     card["workdir"] = str(workdir)
+    if rework_file is not None:
+        card["rework_count"] = int(card.get("rework_count") or 0) + 1
     _save_card(cards_dir, card)
     return {**plan, "pid": proc.pid, "log": str(log_path)}
 
@@ -495,6 +497,23 @@ def auto_handoff_local(
         if card.get("auto_reviewed_head") == head_sha:
             return {"triggered": False, "reason": "already-triggered"}
         ok_gates, rows, diff_sha = run_base_gates(repo, base_sha, head_sha, card.get("base_branch", "main"))
+        try:
+            import dispatch_telemetry
+
+            dispatch_telemetry.record_event(
+                "gate_result",
+                {
+                    "track": "local_card",
+                    "task_id": cid,
+                    "ok": ok_gates,
+                    "gate_profile": "standard",
+                    "red_gates": [f"{k}: {v}" for k, v in rows if "❌" in v],
+                    "waived_count": 0,
+                },
+                cwd=repo,
+            )
+        except Exception:  # noqa: BLE001
+            pass
         precheck_md = "\n".join(f"- {k}: {v}" for k, v in rows) + "\n"
         (cards_dir / f"{cid}-precheck.md").write_text(precheck_md, encoding="utf-8")
         card["last_precheck_ok"] = ok_gates
@@ -533,6 +552,23 @@ def accept_local(
         )
     if not ok_gates:
         failed_lines = "; ".join(f"{k}: {v}" for k, v in rows if "❌" in v)
+        try:
+            import dispatch_telemetry
+
+            dispatch_telemetry.record_event(
+                "gate_result",
+                {
+                    "track": "local_card",
+                    "task_id": cid,
+                    "ok": False,
+                    "gate_profile": "standard",
+                    "red_gates": [f"{k}: {v}" for k, v in rows if "❌" in v],
+                    "waived_count": 0,
+                },
+                cwd=repo,
+            )
+        except Exception:  # noqa: BLE001
+            pass
         raise RuntimeError(f"拒绝收口：基础门禁未通过 — {failed_lines}")
 
     if _git(repo, "status", "--porcelain").stdout.strip():
@@ -566,6 +602,33 @@ def accept_local(
     card["merged_commit"] = merged_head
     card["cleaned_worktrees"] = cleaned
     _save_card(cards_dir, card)
+    try:
+        import dispatch_telemetry
+
+        all_runs = codex_runtime._read_runs(runs_path) if runs_path.is_file() else {}
+        w_run = all_runs.get(cid, {})
+        r_run = all_runs.get(f"{cid}-review", {})
+        d_mode = str(w_run.get("dispatchMode") or dispatch_mode.load_mode().get("mode") or "flash-all")
+        cfg = codex_runtime.load_config()
+        matched = codex_runtime.match_active_combo(cfg, d_mode)
+        dispatch_telemetry.record_event(
+            "task_closed",
+            {
+                "track": "local_card",
+                "task_id": cid,
+                "outcome": "merged",
+                "tier": str(card.get("tier") or "T1"),
+                "dispatch_mode": d_mode,
+                "combo_id": matched["id"] if matched else "custom",
+                "worker_model": str(w_run.get("model") or ""),
+                "reviewer_model": str(r_run.get("model") or ""),
+                "rework_count": int(card.get("rework_count") or 0),
+            },
+            cfg=cfg,
+            cwd=repo,
+        )
+    except Exception:  # noqa: BLE001
+        pass
     return {"card_id": cid, "status": "merged", "merged_commit": merged_head, "cleaned": cleaned}
 
 

@@ -21,6 +21,8 @@ UI_SCRIPTS = (
     "config_profiles.py",
     "dispatch_mode.py",
     "dispatch_lock.py",
+    "dispatch_telemetry.py",
+    "desktop_sync.py",
 )
 DEPLOY_TOOLS = (
     "codex_generic_deploy.py",
@@ -151,6 +153,8 @@ def build_green_app(
             "config_profiles",
             "dispatch_mode",
             "dispatch_lock",
+            "dispatch_telemetry",
+            "desktop_sync",
             "codex_generic_deploy",
             "codex_release_packaging",
         ):

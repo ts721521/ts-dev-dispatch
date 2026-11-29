@@ -389,8 +389,8 @@ class CodexGenericReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             temporary = Path(raw)
             repo, commit = create_source_repo(temporary)
-            archive = temporary / "ts-dev-dispatch-0.1.0-dev.32.zip"
-            meta = builder.build(repo, archive, version="0.1.0-dev.32", source_commit=commit)
+            archive = temporary / "ts-dev-dispatch-0.1.0-dev.33.zip"
+            meta = builder.build(repo, archive, version="0.1.0-dev.33", source_commit=commit)
             stage_dir = temporary / "stage"
             entry = app_builder.stage_app_bundle(ROOT, stage_dir, archive, meta)
             self.assertTrue(entry.is_file())
@@ -412,6 +412,41 @@ class CodexGenericReleaseTests(unittest.TestCase):
             self.assertTrue(report["ok"])
             self.assertTrue(report["skill_install"]["can_install"])
             self.assertFalse(report["skill_install"]["up_to_date"])
+
+            desk = temporary / "Desktop"
+            desk.mkdir()
+            (desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").write_bytes(b"old")
+            fake_exe = temporary / "TS-Dispatch-Config.exe"
+            fake_bytes = b"MZ-green-config-v33"
+            fake_sha = hashlib.sha256(fake_bytes).hexdigest()
+            fake_exe.write_bytes(fake_bytes)
+            (temporary / "TS-Dispatch-Config.exe.sha256").write_text(
+                f"{fake_sha}  TS-Dispatch-Config.exe\n", encoding="utf-8"
+            )
+            # Install real repo package into temp skills_root with explicit desktop_dir
+            real_zip = temporary / "real-v33.zip"
+            head_commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True
+            ).stdout.strip()
+            # Copy real desktop_sync + dispatch_telemetry + dispatch_lock into fixture repo so deploy._sync_desktop_post_install runs end-to-end
+            for mod_name in ("dispatch_lock.py", "dispatch_telemetry.py", "desktop_sync.py"):
+                (repo / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts" / mod_name).write_text(
+                    (SCRIPTS / mod_name).read_text(encoding="utf-8"), encoding="utf-8"
+                )
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "add sync"],
+                cwd=repo, check=True,
+            )
+            commit2 = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+            ).stdout.strip()
+            meta2 = builder.build(repo, real_zip, version="0.1.0-dev.33", source_commit=commit2)
+            del head_commit
+            installed = deploy.install(real_zip, str(meta2["sha256"]), skills_root, desktop_dir=desk)
+            self.assertEqual(installed["desktop"]["status"], "updated")
+            self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes(), fake_bytes)
+            self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").exists())
 
 
 if __name__ == "__main__":

@@ -58,6 +58,8 @@ def _check_payload(root: Path) -> None:
     for optional_rel in (
         "pkg/mb-dispatch/scripts/codex_runtime.py",
         "pkg/mb-dispatch/scripts/local_task.py",
+        "pkg/mb-dispatch/scripts/dispatch_telemetry.py",
+        "pkg/mb-dispatch/scripts/desktop_sync.py",
     ):
         opt_path = root / optional_rel
         if opt_path.is_file():
@@ -147,7 +149,46 @@ def _retire_legacy_generic(
     return {"status": "retired", "path": str(target)}
 
 
-def install(archive: Path, sha256: str, codex_root: Path) -> dict[str, object]:
+def _sync_desktop_post_install(
+    published_skill: Path,
+    version: str,
+    archive: Path,
+    codex_root: Path,
+    desktop_dir: Path | None = None,
+) -> dict[str, object]:
+    script = published_skill / "pkg/mb-dispatch/scripts/desktop_sync.py"
+    if not script.is_file():
+        return {"status": "unavailable"}
+    scripts_dir = str(script.parent)
+    added = False
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+        added = True
+    try:
+        import importlib
+
+        mod = importlib.import_module("desktop_sync")
+        return mod.sync_desktop_for_version(
+            version,
+            archive_path=archive,
+            codex_root=codex_root,
+            desktop_dir=desktop_dir,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"status": "skipped", "reason": str(exc)[:120]}
+    finally:
+        if added and scripts_dir in sys.path:
+            sys.path.remove(scripts_dir)
+
+
+def install(
+    archive: Path,
+    sha256: str,
+    codex_root: Path,
+    *,
+    sync_desktop: bool = True,
+    desktop_dir: Path | None = None,
+) -> dict[str, object]:
     codex_root = codex_root.resolve()
     skills = codex_root / "skills"
     release_root = codex_root / "skill-releases"
@@ -180,6 +221,13 @@ def install(archive: Path, sha256: str, codex_root: Path) -> dict[str, object]:
     previous = _publish_release(release, codex_root)
     retired = _retire_legacy_generic(codex_root)
     renamed = _retire_legacy_generic(codex_root, PREVIOUS_SKILL_NAME)
+    desktop_info = (
+        _sync_desktop_post_install(
+            skills / SKILL_NAME, version, archive, codex_root, desktop_dir=desktop_dir
+        )
+        if sync_desktop
+        else {"status": "disabled"}
+    )
     return {
         "version": version,
         "tree_sha256": manifest["tree_sha256"],
@@ -189,6 +237,7 @@ def install(archive: Path, sha256: str, codex_root: Path) -> dict[str, object]:
         "backup": str(previous) if previous else None,
         "legacy": retired,
         "renamed_legacy": renamed,
+        "desktop": desktop_info,
     }
 
 
@@ -218,6 +267,8 @@ def main(argv: list[str] | None = None) -> int:
     install_parser.add_argument("--archive", required=True, type=Path)
     install_parser.add_argument("--sha", required=True)
     install_parser.add_argument("--codex-root", required=True, type=Path)
+    install_parser.add_argument("--desktop-dir", type=Path)
+    install_parser.add_argument("--no-desktop", action="store_true")
     install_parser.add_argument("--execute", action="store_true")
     rollback_parser = sub.add_parser("rollback")
     rollback_parser.add_argument("--version", required=True)
@@ -228,7 +279,13 @@ def main(argv: list[str] | None = None) -> int:
         if not args.execute:
             result = {"operation": args.operation, "would_execute": True}
         elif args.operation == "install":
-            result = install(args.archive, args.sha, args.codex_root)
+            result = install(
+                args.archive,
+                args.sha,
+                args.codex_root,
+                sync_desktop=not args.no_desktop,
+                desktop_dir=args.desktop_dir,
+            )
         else:
             result = rollback(args.codex_root, args.version)
         print(json.dumps({"ok": True, "result": result}, sort_keys=True))

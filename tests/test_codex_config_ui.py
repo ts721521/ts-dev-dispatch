@@ -17,7 +17,14 @@ SCRIPTS = ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
 
 
 def load_ui():
-    names = ("codex_runtime", "config_profiles", "dispatch_mode")
+    names = (
+        "codex_runtime",
+        "config_profiles",
+        "dispatch_mode",
+        "dispatch_lock",
+        "dispatch_telemetry",
+        "desktop_sync",
+    )
     missing = object()
     previous = {name: sys.modules.get(name, missing) for name in names}
     sys.path.insert(0, str(SCRIPTS))
@@ -83,7 +90,14 @@ class CodexConfigUiTests(unittest.TestCase):
         return home / "dispatch.json", home / "dispatch-mode.json"
 
     def test_load_ui_restores_shared_module_identity(self):
-        names = ("codex_runtime", "config_profiles", "dispatch_mode")
+        names = (
+            "codex_runtime",
+            "config_profiles",
+            "dispatch_mode",
+            "dispatch_lock",
+            "dispatch_telemetry",
+            "desktop_sync",
+        )
         before = {name: sys.modules.get(name) for name in names}
         loaded = load_ui()
         self.assertTrue(hasattr(loaded.codex_runtime, "ConfigError"))
@@ -333,10 +347,10 @@ class CodexConfigUiTests(unittest.TestCase):
 
         with mock.patch.object(
             self.ui, "install_bundled_skill",
-            return_value={"version": "0.1.0-dev.32", "directory": str(home / "agents/skills/ts-dev-dispatch")},
+            return_value={"version": "0.1.0-dev.33", "directory": str(home / "agents/skills/ts-dev-dispatch")},
         ):
             installed = self.post_json("/api/install-skill", {})
-        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.32")
+        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.33")
 
     def test_state_exposes_model_combos_and_golden_triangle_preview(self):
         state = self.get_json("/api/state")
@@ -374,6 +388,45 @@ class CodexConfigUiTests(unittest.TestCase):
             probed = self.post_json("/api/probe", {"mode": "flash-all", "config": self.factory()})
         self.assertTrue(probed["ok"])
         self.assertEqual(probed["results"][0]["reply"], "PONG")
+
+    def test_telemetry_api_and_desktop_sync_endpoint(self):
+        with tempfile.TemporaryDirectory() as hub_raw:
+            hub = Path(hub_raw)
+            with mock.patch.dict(
+                os.environ,
+                {"TS_DISPATCH_HUB_DIR": str(hub), "TS_DISPATCH_MACHINE_ID": "test-node"},
+            ):
+                self.ui.dispatch_telemetry.record_event(
+                    "run_finished",
+                    {
+                        "project": "org/demo",
+                        "task_id": "L9",
+                        "role": "worker",
+                        "dispatch_mode": "flash-all",
+                        "combo_id": "magpie-triangle",
+                        "model_actual": "mac/group/coding-fast",
+                        "status": "completed",
+                        "exit_code": 0,
+                        "duration_sec": 18.2,
+                        "output_tokens": 250,
+                        "error_kind": "none",
+                    },
+                )
+                with urllib.request.urlopen(
+                    f"{self.base}/api/telemetry?scope=lan&days=7&token=test-token", timeout=3
+                ) as resp:
+                    tele = json.load(resp)
+                self.assertEqual(tele["scope_effective"], "lan")
+                self.assertEqual(tele["totals"]["runs"], 1)
+                self.assertEqual(tele["by_model"][0]["model"], "mac/group/coding-fast")
+
+        with mock.patch.object(
+            self.ui.desktop_sync,
+            "upgrade_to_latest",
+            return_value={"ok": True, "version": "0.1.0-dev.33", "skill_upgraded": False, "desktop": {"status": "updated", "name": "TS-Dispatch-Config-v0.1.0-dev.33.exe", "path": "C:/Desktop/TS-Dispatch-Config-v0.1.0-dev.33.exe"}},
+        ):
+            synced = self.post_json("/api/sync-desktop", {})
+        self.assertEqual(synced["sync"]["version"], "0.1.0-dev.33")
 
 
 if __name__ == "__main__":

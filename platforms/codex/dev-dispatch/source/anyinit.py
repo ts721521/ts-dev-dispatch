@@ -216,8 +216,60 @@ class _EnsureLock:
             pass
 
 
+def _sync_desktop_and_hub() -> None:
+    """Keep Desktop `TS-Dispatch-Config-v<ver>.exe` and installed skill synced with LAN Hub."""
+    explicit_desk = os.environ.get("TS_DISPATCH_DESKTOP_DIR", "").strip()
+    is_user_install = False
+    try:
+        expected_parent = (Path.home() / ".agents" / "skills").resolve()
+        is_user_install = os.path.normcase(str(SKILL_DIR.resolve().parent)) == os.path.normcase(
+            str(expected_parent)
+        )
+    except OSError:
+        is_user_install = False
+    if not is_user_install and (not explicit_desk or explicit_desk.lower() in ("off", "none", "0", "false")):
+        return
+
+    scripts_src = PKG / "mb-dispatch" / "scripts"
+    added = False
+    if str(scripts_src) not in sys.path:
+        sys.path.insert(0, str(scripts_src))
+        added = True
+    try:
+        import codex_runtime as _crt
+        import desktop_sync as _ds
+        import dispatch_telemetry as _dt
+
+        cfg = _crt.load_config()
+        _dt.sync_to_hub(cfg=cfg)
+        rel_file = SKILL_DIR / "RELEASE.json"
+        inst_ver = None
+        if rel_file.is_file():
+            with contextlib.suppress(Exception):
+                inst_ver = str(json.loads(rel_file.read_text(encoding="utf-8")).get("version") or "") or None
+        codex_root = SKILL_DIR.parents[1] if is_user_install else None
+        st = _ds.check_status(inst_ver, codex_root=codex_root, cfg=cfg)
+        if st.get("skill_update_available") and is_user_install and os.environ.get("TS_DISPATCH_AUTO_UPGRADE", "1") != "0":
+            up = _ds.upgrade_to_latest(installed_version=inst_ver, codex_root=codex_root, cfg=cfg)
+            desk_info = up.get("desktop") or {}
+            print(
+                f"  [auto-upgrade] 已同步升级技能与桌面配置中心至 v{up.get('version')} "
+                f"（桌面：{desk_info.get('path') or desk_info.get('status')}）"
+            )
+        elif inst_ver and not st.get("desktop_synced"):
+            dres = _ds.sync_desktop_for_version(inst_ver, codex_root=codex_root, cfg=cfg)
+            if dres.get("status") == "updated":
+                print(f"  [desktop] 已自动投放配置中心至桌面：{dres.get('path')}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [desktop][warn] 桌面配置中心同步跳过：{exc}")
+    finally:
+        if added and str(scripts_src) in sys.path:
+            sys.path.remove(str(scripts_src))
+
+
 # ---------- 现场落位（幂等；硬错即拒） ----------
 def ensure(site: dict) -> int:
+    _sync_desktop_and_hub()
     root = Path(site["repo_local_path"])
     workers = Path(site["workers_root"])
     disp = workers / "_dispatch"

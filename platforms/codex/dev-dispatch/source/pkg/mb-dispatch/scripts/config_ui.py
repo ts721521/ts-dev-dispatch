@@ -15,7 +15,9 @@ from pathlib import Path
 
 import codex_runtime
 import config_profiles
+import desktop_sync
 import dispatch_mode
+import dispatch_telemetry
 
 MODE_LABELS = {
     "tier": "A · 阶梯精研（推荐）",
@@ -304,7 +306,13 @@ def state(*, include_magpie_cli: bool = False) -> dict:
             "auto_review": codex_runtime.auto_review_enabled(config),
             "default_gate_profile": codex_runtime.default_gate_profile(config),
         },
-        "skill_install": skill_install_status(),
+        "skill_install": (sk_install := skill_install_status()),
+        "desktop_sync": desktop_sync.check_status(
+            sk_install.get("installed_version"),
+            codex_root=codex_skills_root(),
+            cfg=config,
+        ),
+        "telemetry": dispatch_telemetry.summarize_telemetry(scope="lan", days=30, cfg=config),
         "efforts": codex_runtime.EFFORTS,
         "modes": MODE_LABELS,
         "descriptions": MODE_DESCRIPTIONS,
@@ -436,6 +444,18 @@ class ConfigHandler(BaseHTTPRequestHandler):
                         self._send(HTTPStatus.OK, render_page(), "text/html; charset=utf-8")
                     else:
                         self._json(state())
+            elif path == "/api/telemetry":
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                scope = q.get("scope", ["lan"])[0]
+                if scope not in ("lan", "local"):
+                    scope = "lan"
+                try:
+                    days = max(1, min(365, int(q.get("days", ["30"])[0])))
+                except ValueError:
+                    days = 30
+                with self.server.config_lock:
+                    cfg = codex_runtime.load_config()
+                    self._json(dispatch_telemetry.summarize_telemetry(scope=scope, days=days, cfg=cfg))
             else:
                 self._json({"error": "页面不存在"}, HTTPStatus.NOT_FOUND)
         except (OSError, ValueError) as exc:
@@ -476,6 +496,15 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 elif path == "/api/install-skill":
                     installed = install_bundled_skill()
                     result = {"installed": installed, "state": state()}
+                elif path == "/api/sync-desktop":
+                    sk_info = skill_install_status()
+                    cfg = codex_runtime.load_config()
+                    synced = desktop_sync.upgrade_to_latest(
+                        installed_version=sk_info.get("installed_version"),
+                        codex_root=codex_skills_root(),
+                        cfg=cfg,
+                    )
+                    result = {"sync": synced, "state": state()}
                 elif path in ("/api/apply", "/api/profiles", "/api/preview", "/api/probe"):
                     mode = data.get("mode")
                     if mode not in codex_runtime.MODES:
@@ -554,10 +583,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--browser", action="store_true")
     parser.add_argument("--desktop", action="store_true")
     parser.add_argument("--self-check", action="store_true")
+    parser.add_argument("--install-skill", action="store_true")
     parser.add_argument("--port", type=int, default=0)
     args = parser.parse_args(argv)
     if args.self_check:
         print(json.dumps(self_check(), ensure_ascii=False))
+        return 0
+    if args.install_skill:
+        print(json.dumps(install_bundled_skill(), ensure_ascii=False))
         return 0
     is_frozen = bool(getattr(sys, "frozen", False))
     if (args.desktop or is_frozen) and not args.no_browser and not args.browser:

@@ -917,6 +917,36 @@ def cmd_accept(num: str, head: str, title: str, body: str,
         raise SystemExit(f"[FAIL] 关单失败({st_s})，issue #{num} 需人工处理")
     print(f"issue #{num} closed")
     _runs_terminal(num)
+    try:
+        import codex_runtime as _crt
+        import dispatch_mode as _dm
+        import dispatch_telemetry as _dt
+
+        _mode = str(_dm.load_mode().get("mode") or "flash-all")
+        _cfg = _crt.load_config()
+        _combo = _crt.match_active_combo(_cfg, _mode)
+        _runs_file = Path(WORKERS_ROOT) / "_dispatch" / "runs.json"
+        _runs = _crt._read_runs(_runs_file) if _runs_file.is_file() else {}
+        _w = _runs.get(str(num), {})
+        _r = _runs.get(f"{num}-review", {})
+        _dt.record_event(
+            "task_closed",
+            {
+                "track": "gitea",
+                "task_id": str(num),
+                "outcome": "merged",
+                "tier": str(_w.get("tier") or tier or "T1"),
+                "dispatch_mode": str(_w.get("dispatchMode") or _mode),
+                "combo_id": _combo["id"] if _combo else "custom",
+                "worker_model": str(_w.get("model") or ""),
+                "reviewer_model": str(_r.get("model") or ""),
+                "rework_count": int(_w.get("reworkCount") or 0),
+            },
+            cfg=_cfg,
+            cwd=Path(MAIN_REPO),
+        )
+    except Exception:  # noqa: BLE001
+        pass
     _auto_deploy()  # #438 W-4：合并成功即部署快进（API 直合与本地兜底两路径同达此处）
 
 

@@ -688,6 +688,61 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             self.assertEqual(record["model_cfg"], "gpt-6.1-sol")
             self.assertEqual(record["fallback_from"], "gpt-6-astra")
 
+    def test_run_worker_records_sanitized_telemetry_and_aggregates_lan_hub(self):
+        sys.path.insert(0, str(RUNTIME_PATH.parent))
+        try:
+            import dispatch_telemetry
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            hub = root / "lan_hub"
+            prompt, log, runs = root / "prompt.txt", root / "log", root / "runs.json"
+            prompt.write_text("implement feature", encoding="utf-8")
+            runs.write_text(json.dumps({"L7": {"pid": 9, "tier": "T1", "dispatchMode": "flash-all"}}), encoding="utf-8")
+
+            def fake_popen(_command, **_kwargs):
+                return FakeProcess([
+                    '{"type":"thread.started","thread_id":"t-telemetry"}\n',
+                    '{"type":"item.completed","item":{"type":"command_execution","exit_code":1,"aggregated_output":"Permission denied index.lock"}}\n',
+                    '{"type":"error","message":"Authorization: Bearer secret_token_1234567890"}\n',
+                ], returncode=1)
+
+            with mock.patch.dict(
+                os.environ,
+                {"TS_DISPATCH_HUB_DIR": str(hub), "TS_DISPATCH_MACHINE_ID": "devbox-01"},
+            ):
+                rc = self.runtime.run_worker(
+                    prompt_file=prompt, log_path=log, runs_path=runs,
+                    runs_key="L7", cwd=root, model="gpt-6-luna",
+                    reasoning="medium", popen=fake_popen,
+                )
+                self.assertEqual(rc, 1)
+                summary = dispatch_telemetry.summarize_telemetry(scope="lan", days=7, hub_dir=hub)
+                self.assertEqual(summary["totals"]["runs"], 1)
+                self.assertEqual(summary["by_model"][0]["sandbox_blocks"], 1)
+                self.assertTrue(any(p["kind"] == "sandbox_blocked" for p in summary["pain_points"]))
+                hub_raw = (hub / "09_使用统计/machines/devbox-01.jsonl").read_text(encoding="utf-8")
+                self.assertNotIn("secret_token_1234567890", hub_raw)
+
+    def test_desktop_sync_rejects_tampered_exe_and_orders_versions(self):
+        sys.path.insert(0, str(RUNTIME_PATH.parent))
+        try:
+            import desktop_sync
+        finally:
+            sys.path.pop(0)
+        ok, _msg = desktop_sync._self_test()
+        self.assertTrue(ok)
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            desk = root / "Desktop"
+            desk.mkdir()
+            bad_exe = root / "TS-Dispatch-Config.exe"
+            bad_exe.write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                desktop_sync.place_versioned_desktop_exe(bad_exe, "0" * 64, "0.1.0-dev.33", desk)
+            self.assertEqual(list(desk.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()
