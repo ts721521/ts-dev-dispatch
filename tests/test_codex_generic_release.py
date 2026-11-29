@@ -677,7 +677,8 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     "0.1.0-dev.33",
                 )
 
-                # Legacy skill (`dev-dispatch` / `mb-dispatch-any`) compensation on failed upgrade_to_latest!
+                # Legacy skill (`dev-dispatch` / `mb-dispatch-any`) compensation on failed upgrade_to_latest,
+                # EVEN when `pin_file.unlink` ALSO raises PermissionError!
                 leg_agents = temporary / "legacy_only_agents"
                 for leg_dir_name, leg_ver in (("dev-dispatch", "0.1.0-dev.17"), ("mb-dispatch-any", "0.1.0-dev.3")):
                     ldir = leg_agents / "skills" / leg_dir_name
@@ -687,11 +688,18 @@ class CodexGenericReleaseTests(unittest.TestCase):
                         json.dumps({"platform": "codex", "variant": "generic", "version": leg_ver}),
                         encoding="utf-8",
                     )
+                real_p_unlink = Path.unlink
+
+                def _fail_pin_unlink(self_p: Path, *ua, **ukw):
+                    if self_p.name == "build-manifest.json":
+                        raise PermissionError("pin file locked by scanner")
+                    return real_p_unlink(self_p, *ua, **ukw)
+
                 with patch.object(
                     ds_mod,
                     "place_versioned_desktop_exe",
                     side_effect=PermissionError("desktop write denied on legacy upgrade"),
-                ):
+                ), patch.object(Path, "unlink", _fail_pin_unlink):
                     with self.assertRaises(PermissionError):
                         ds_mod.upgrade_to_latest(
                             expected_version="0.1.0-dev.34",
@@ -706,13 +714,22 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertTrue((leg_agents / "skills/dev-dispatch/SKILL.md").is_file())
                 self.assertTrue((leg_agents / "skills/mb-dispatch-any/SKILL.md").is_file())
 
-                # Isolated `CODEX_SKILLS_ROOT` (with `codex_root=None` and default `CODEX_HOME` unset) must NEVER touch real `~/.codex` or real Desktop!
+                # Isolated `CODEX_SKILLS_ROOT` (including `anyinit._sync_desktop_and_hub` / `ready`!) must NEVER
+                # touch real `~/.codex` ledger/hub or real Desktop!
                 iso_user_home = temporary / "real_user_home"
                 real_user_desk = iso_user_home / "Desktop"
                 real_user_codex = iso_user_home / ".codex"
+                real_user_hub = temporary / "real_user_hub_do_not_touch"
                 real_user_desk.mkdir(parents=True)
                 real_user_codex.mkdir(parents=True)
                 (real_user_desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").write_bytes(b"REAL_USER_DESKTOP_EXE")
+                (real_user_codex / "dispatch.json").write_text(
+                    json.dumps({"hub_dir": str(real_user_hub)}) + "\n", encoding="utf-8"
+                )
+                (real_user_codex / "dispatch-telemetry.jsonl").write_text(
+                    '{"v":1,"eid":"112233445566","ts":"2026-11-29T00:00:00+08:00","epoch":1795968000.0,"event":"run_finished","machine":"real-pc","skill_version":"0.1.0-dev.33","project":"org/p","task_id":"T1"}\n',
+                    encoding="utf-8",
+                )
                 iso_skills_root = temporary / "isolated_skills_root"
                 iso_env = {
                     k: v
@@ -734,12 +751,18 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     )
                     self.assertTrue(iso_up["ok"])
                     self.assertEqual(iso_up["desktop"]["status"], "skipped")
+                    iso_anyinit = load(
+                        "iso_anyinit_mod",
+                        iso_skills_root / "skills/ts-dev-dispatch/anyinit.py",
+                    )
+                    iso_anyinit._sync_desktop_and_hub()
                 self.assertEqual(
                     (real_user_desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").read_bytes(),
                     b"REAL_USER_DESKTOP_EXE",
                 )
                 self.assertFalse((real_user_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").exists())
-                self.assertEqual(list(real_user_codex.iterdir()), [])
+                self.assertFalse(real_user_hub.exists())
+                self.assertFalse((real_user_codex / "dispatch-telemetry.sync.json").exists())
 
                 # Windows known-folder lookup failure must report `unreachable` even if stale %USERPROFILE%\Desktop exists!
                 stale_home = temporary / "win_user"
@@ -822,6 +845,24 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertTrue(up_res["skill_upgraded"])
                 self.assertEqual(up_res["version"], "0.1.0-dev.34")
                 self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes(), exe34_bytes)
+
+                # Path-like rollback version must NOT touch external `__pycache__`, and wrong-version directory must be rejected!
+                ext_target = temporary / "outside_dir"
+                (ext_target / "__pycache__").mkdir(parents=True)
+                ext_pyc = ext_target / "__pycache__/keep.pyc"
+                ext_pyc.write_bytes(b"KEEP_ME")
+                with self.assertRaises(deploy.DeploymentError):
+                    deploy.rollback(skills_root, "../../outside_dir", sync_desktop=False)
+                self.assertTrue(ext_pyc.is_file())
+
+                import shutil as _sh
+                wrong_ver_dir = skills_root / "skill-releases/ts-dev-dispatch/0.1.0-dev.99"
+                _sh.copytree(skills_root / "skill-releases/ts-dev-dispatch/0.1.0-dev.32", wrong_ver_dir)
+                try:
+                    with self.assertRaises(deploy.DeploymentError):
+                        deploy.rollback(skills_root, "0.1.0-dev.99", sync_desktop=False)
+                finally:
+                    _sh.rmtree(wrong_ver_dir)
 
                 # Tampered cached release script OR tampered active helper script MUST be rejected on explicit rollback!
                 cached_ds = skills_root / "skill-releases/ts-dev-dispatch/0.1.0-dev.33/pkg/mb-dispatch/scripts/desktop_sync.py"

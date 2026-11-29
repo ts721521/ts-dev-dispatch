@@ -492,28 +492,30 @@ def _handle_desktop_sync_action(data: dict, cfg: dict) -> dict:
 
 
 def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -> None:
-    """Restore both preference files after an ordinary save failure."""
+    """Atomically save config + mode under `dispatch-telemetry-sync.lock`, never clobbering newer external writes."""
     cfg_path = codex_runtime.config_path()
-    previous = {}
-    for path in (cfg_path, dispatch_mode.MODE_FILE):
-        try:
-            previous[path] = path.read_bytes()
-        except FileNotFoundError:
-            previous[path] = None
-    try:
-        codex_runtime.replace_config(changes)
-        dispatch_mode.set_mode(mode, note="profile:" + profile_id)
-    except (OSError, ValueError) as exc:
-        failures = []
-        for path, data in previous.items():
-            temporary = None
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    with codex_runtime.file_lock(cfg_path.parent / "dispatch-telemetry-sync.lock"):
+        previous = {}
+        for path in (cfg_path, dispatch_mode.MODE_FILE):
             try:
-                lock_ctx = (
-                    codex_runtime.file_lock(cfg_path.parent / "dispatch-telemetry-sync.lock")
-                    if path == cfg_path
-                    else __import__("contextlib").nullcontext()
-                )
-                with lock_ctx:
+                previous[path] = path.read_bytes()
+            except FileNotFoundError:
+                previous[path] = None
+        written_cfg_bytes: bytes | None = None
+        try:
+            codex_runtime.replace_config(changes, path=cfg_path, _already_locked=True)
+            written_cfg_bytes = cfg_path.read_bytes()
+            dispatch_mode.set_mode(mode, note="profile:" + profile_id)
+        except (OSError, ValueError) as exc:
+            failures = []
+            for path, data in previous.items():
+                temporary = None
+                try:
+                    # Only revert `dispatch.json` if it was not superseded by another committed write!
+                    if path == cfg_path and written_cfg_bytes is not None:
+                        if cfg_path.exists() and cfg_path.read_bytes() != written_cfg_bytes:
+                            continue
                     if data is None:
                         path.unlink(missing_ok=True)
                     elif not path.exists() or path.read_bytes() != data:
@@ -522,17 +524,17 @@ def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -
                             stream.write(data)
                         os.replace(temporary, path)
                         temporary = None
-            except OSError:
-                failures.append(path.name)
-            finally:
-                if temporary and os.path.exists(temporary):
-                    try:
-                        os.unlink(temporary)
-                    except OSError:
-                        failures.append(path.name + "（临时文件）")
-        if failures:
-            raise OSError(f"{exc}；原配置恢复未完成：{', '.join(failures)}，请检查文件权限") from exc
-        raise
+                except OSError:
+                    failures.append(path.name)
+                finally:
+                    if temporary and os.path.exists(temporary):
+                        try:
+                            os.unlink(temporary)
+                        except OSError:
+                            failures.append(path.name + "（临时文件）")
+            if failures:
+                raise OSError(f"{exc}；原配置恢复未完成：{', '.join(failures)}，请检查文件权限") from exc
+            raise
 
 
 class ConfigHandler(BaseHTTPRequestHandler):

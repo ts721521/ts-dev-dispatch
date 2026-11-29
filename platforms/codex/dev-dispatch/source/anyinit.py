@@ -239,20 +239,20 @@ def _sync_desktop_and_hub() -> None:
         import desktop_sync as _ds
         import dispatch_telemetry as _dt
 
-        cfg = _crt.load_config()
-        _dt.sync_to_hub(cfg=None)
-        rel_file = SKILL_DIR / "RELEASE.json"
-        inst_ver = None
-        if rel_file.is_file():
-            with contextlib.suppress(Exception):
-                inst_ver = str(json.loads(rel_file.read_text(encoding="utf-8")).get("version") or "") or None
-        codex_root = SKILL_DIR.parents[1] if is_user_install else None
-        st = _ds.check_status(inst_ver, codex_root=codex_root, cfg=cfg)
-        if inst_ver and not st.get("desktop_synced"):
-            # Only restore Desktop EXE when pinned locally in skill-releases/<ver>/build-manifest.json
-            dres = _ds.sync_desktop_for_version(
-                inst_ver, require_pinned=True, codex_root=codex_root, cfg=cfg
+        codex_root = SKILL_DIR.parents[1]
+        eff_home, eff_codex_root, _ = _ds._resolve_sync_roots(None, codex_root)
+        cfg = _crt.load_config(eff_home / "dispatch.json")
+        _dt.sync_to_hub(home=eff_home, cfg=None)
+        st = _ds.check_status(None, codex_root=eff_codex_root, cfg=cfg, home=eff_home)
+        if not st.get("desktop_synced"):
+            # Re-verify active version & local pin strictly inside `.deploy.lock` + desktop locks!
+            p_res = _ds.place_for_active_skill(
+                codex_root=eff_codex_root,
+                cfg=cfg,
+                home=eff_home,
+                only_if_pinned=True,
             )
+            dres = p_res.get("desktop") if isinstance(p_res.get("desktop"), dict) else {}
             if dres.get("status") == "updated":
                 print(f"  [desktop] 已自动投放/修复配置中心至桌面：{dres.get('path')}")
         if st.get("skill_update_available") and st.get("hub_latest_version"):

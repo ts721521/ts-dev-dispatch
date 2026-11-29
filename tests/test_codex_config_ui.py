@@ -633,6 +633,19 @@ class CodexConfigUiTests(unittest.TestCase):
             self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_cleared})
             self.assertNotIn("hub_dir", self.ui.codex_runtime.load_config())
 
+            # If mode save fails AFTER an external writer committed `hub_dir="off"`, recovery MUST NOT overwrite `off`!
+            self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_with_hub})
+
+            def _external_off_then_fail_mode(*_a, **_kw):
+                self.ui.codex_runtime.config_path().write_text('{"hub_dir": "off"}\n', encoding="utf-8")
+                raise OSError("mode file locked")
+
+            with mock.patch.object(self.ui.dispatch_mode, "set_mode", side_effect=_external_off_then_fail_mode):
+                with self.assertRaises(urllib.error.HTTPError) as c_mode_fail:
+                    self.post_json("/api/apply", {"id": "current", "mode": "flash-all", "config": cfg_with_hub})
+                self.assertEqual(c_mode_fail.exception.code, 400)
+            self.assertEqual(self.ui.codex_runtime.load_config().get("hub_dir"), "off")
+
 
 if __name__ == "__main__":
     unittest.main()

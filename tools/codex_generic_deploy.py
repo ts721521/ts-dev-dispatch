@@ -121,6 +121,26 @@ def _read_active_version(codex_root: Path) -> str | None:
     return None
 
 
+def _validate_version_token(version: object) -> str:
+    if not isinstance(version, str):
+        raise DeploymentError("invalid rollback version")
+    ver = version.strip()
+    if (
+        not ver
+        or ver != version
+        or "/" in ver
+        or "\\" in ver
+        or ver in {".", ".."}
+        or packaging.VERSION_RE.fullmatch(ver) is None
+    ):
+        raise DeploymentError("invalid rollback version")
+    try:
+        packaging._validate_component(ver)
+    except packaging.PackagingError as exc:
+        raise DeploymentError("invalid rollback version") from exc
+    return ver
+
+
 def _strip_pycache(tree_dir: Path) -> None:
     if not tree_dir.exists() and not tree_dir.is_symlink():
         return
@@ -142,8 +162,14 @@ def _strip_pycache(tree_dir: Path) -> None:
                 p.unlink()
 
 
-def _verify_release_tree(tree_dir: Path, *, allow_pin: bool = True) -> dict[str, object]:
-    """Re-verify every file in `tree_dir` against canonical `MANIFEST.json` before publish/import."""
+def _verify_release_tree(
+    tree_dir: Path,
+    *,
+    expected_version: str | None = None,
+    allow_pin: bool = True,
+    ignore_pycache: bool = False,
+) -> dict[str, object]:
+    """Read-only re-verification of every file in `tree_dir` against canonical `MANIFEST.json`."""
     _reject_link(tree_dir)
     if not tree_dir.is_dir():
         raise DeploymentError("release tree missing")
@@ -160,6 +186,8 @@ def _verify_release_tree(tree_dir: Path, *, allow_pin: bool = True) -> dict[str,
         raise DeploymentError("release manifest is non-canonical")
     if manifest.get("platform") != "codex" or manifest.get("variant") != "generic":
         raise DeploymentError("release has the wrong platform or variant")
+    if expected_version is not None and str(manifest.get("version") or "") != expected_version:
+        raise DeploymentError("release manifest version does not match requested rollback version")
 
     actual_files: dict[str, tuple[str, int]] = {}
     pending = [(tree_dir, "")]
@@ -172,9 +200,13 @@ def _verify_release_tree(tree_dir: Path, *, allow_pin: bool = True) -> dict[str,
             _reject_link(ep)
             st = entry.stat(follow_symlinks=False)
             if stat.S_ISDIR(st.st_mode):
+                if ignore_pycache and entry.name == "__pycache__":
+                    continue
                 pending.append((ep, rel))
             elif stat.S_ISREG(st.st_mode):
                 if rel == packaging.MANIFEST_NAME:
+                    continue
+                if ignore_pycache and entry.name.endswith((".pyc", ".pyo")):
                     continue
                 if allow_pin and rel == "build-manifest.json":
                     raw_pin = _read_verified_single_file(ep)
@@ -354,8 +386,10 @@ def _sync_desktop_post_install(
     script = published_skill / "pkg/mb-dispatch/scripts/desktop_sync.py"
     if not script.is_file():
         return {"status": "unavailable"}
+    # Verify read-only first against MANIFEST.json BEFORE stripping any bytecode caches!
+    _verify_release_tree(published_skill, allow_pin=True, ignore_pycache=True)
     _strip_pycache(published_skill)
-    _verify_release_tree(published_skill, allow_pin=True)
+    _verify_release_tree(published_skill, allow_pin=True, ignore_pycache=False)
     scripts_dir = str(script.parent)
     added = False
     if scripts_dir not in sys.path:
@@ -390,11 +424,9 @@ def _sync_desktop_post_install(
 
 
 @contextmanager
-def _deploy_lock(codex_root: Path, timeout: float = 300.0):
-    """Serialize all `install` and `rollback` mutations on `codex_root`."""
-    _reject_link(codex_root)
-    codex_root.mkdir(parents=True, exist_ok=True)
-    lock_path = codex_root / ".deploy.lock"
+def _verified_mutex(lock_path: Path, timeout: float = 300.0):
+    _reject_link(lock_path.parent)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
     _reject_link(lock_path)
     flags = os.O_CREAT | os.O_RDWR | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(str(lock_path), flags, 0o600)
@@ -409,7 +441,7 @@ def _deploy_lock(codex_root: Path, timeout: float = 300.0):
             or fst.st_nlink > 1
             or (fst.st_ino and lst.st_ino and (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino))
         ):
-            raise DeploymentError("unsafe deploy lock file")
+            raise DeploymentError("unsafe lock file")
     except BaseException:
         os.close(fd)
         raise
@@ -435,7 +467,7 @@ def _deploy_lock(codex_root: Path, timeout: float = 300.0):
                 if exc.errno not in (11, 13, 35, 36):
                     raise
                 if time.monotonic() - started >= timeout:
-                    raise DeploymentError("timed out waiting for deploy lock") from exc
+                    raise DeploymentError("timed out waiting for lock") from exc
                 time.sleep(0.05)
         try:
             yield
@@ -445,6 +477,25 @@ def _deploy_lock(codex_root: Path, timeout: float = 300.0):
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def _deploy_lock(codex_root: Path, timeout: float = 300.0):
+    """Serialize all `install` and `rollback` mutations on `codex_root`."""
+    _reject_link(codex_root)
+    codex_root.mkdir(parents=True, exist_ok=True)
+    with _verified_mutex(codex_root / ".deploy.lock", timeout=timeout):
+        yield
+
+
+@contextmanager
+def _telemetry_sync_lock(home: Path | None, timeout: float = 300.0):
+    if home is None or (not home.exists() and not home.is_symlink()):
+        yield
+        return
+    _reject_link(home)
+    with _verified_mutex(home / "dispatch-telemetry-sync.lock", timeout=timeout):
+        yield
 
 
 def _codex_home_dir(codex_root: Path) -> Path | None:
@@ -478,27 +529,31 @@ def _read_pre_rollback_cfg(codex_root: Path) -> dict | None:
 def _restore_migrated_configs(
     restores: list[tuple[Path, bytes]], created_backups: list[Path]
 ) -> None:
-    """Restore migrated config files; preserve `.pre-rollback.json` backups if ANY restore fails!"""
-    all_restored = True
-    for target_f, orig_bytes in reversed(restores):
-        try:
-            _atomic_write_verified(target_f, orig_bytes)
-            if _read_verified_single_file(target_f) != orig_bytes:
-                all_restored = False
-        except BaseException:  # noqa: BLE001
-            all_restored = False
-    if all_restored:
-        for bak_f in created_backups:
+    """Restore migrated config files under telemetry sync lock; preserve `.pre-rollback.json` if ANY restore fails!"""
+    if not restores and not created_backups:
+        return
+    lock_home = restores[0][0].parent if restores else (created_backups[0].parent if created_backups else None)
+    with _telemetry_sync_lock(lock_home):
+        all_restored = True
+        for target_f, orig_bytes in reversed(restores):
             try:
-                bak_f.unlink(missing_ok=True)
-            except OSError:
-                pass
+                _atomic_write_verified(target_f, orig_bytes)
+                if _read_verified_single_file(target_f) != orig_bytes:
+                    all_restored = False
+            except BaseException:  # noqa: BLE001
+                all_restored = False
+        if all_restored:
+            for bak_f in created_backups:
+                try:
+                    bak_f.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def _downgrade_config_if_needed(
     target_release: Path, codex_root: Path
 ) -> tuple[bool, list[tuple[Path, bytes]], list[Path]]:
-    """Transactionally strip v33+ `hub_dir` from `dispatch.json` and `dispatch-presets.json`."""
+    """Transactionally strip v33+ `hub_dir` from `dispatch.json` and `dispatch-presets.json` under telemetry sync lock."""
     if (target_release / "pkg/mb-dispatch/scripts/dispatch_telemetry.py").is_file():
         return False, [], []
     home = _codex_home_dir(codex_root)
@@ -506,56 +561,70 @@ def _downgrade_config_if_needed(
         return False, [], []
     _reject_link(home)
 
-    plan_updates: list[tuple[Path, Path, bytes, bytes]] = []
+    with _telemetry_sync_lock(home):
+        plan_updates: list[tuple[Path, Path, bytes, bytes]] = []
 
-    cfg_file = home / "dispatch.json"
-    if cfg_file.exists() or cfg_file.is_symlink():
-        raw_cfg = _read_verified_single_file(cfg_file)
-        data = json.loads(raw_cfg.decode("utf-8"))
-        if isinstance(data, dict) and "hub_dir" in data:
-            bak_cfg = home / "dispatch.pre-rollback.json"
-            if bak_cfg.exists() or bak_cfg.is_symlink():
-                _read_verified_single_file(bak_cfg)
-            next_cfg = dict(data)
-            next_cfg.pop("hub_dir", None)
-            new_cfg_bytes = (json.dumps(next_cfg, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-            plan_updates.append((cfg_file, bak_cfg, raw_cfg, new_cfg_bytes))
+        cfg_file = home / "dispatch.json"
+        if cfg_file.exists() or cfg_file.is_symlink():
+            raw_cfg = _read_verified_single_file(cfg_file)
+            data = json.loads(raw_cfg.decode("utf-8"))
+            if isinstance(data, dict) and "hub_dir" in data:
+                bak_cfg = home / "dispatch.pre-rollback.json"
+                if bak_cfg.exists() or bak_cfg.is_symlink():
+                    _read_verified_single_file(bak_cfg)
+                next_cfg = dict(data)
+                next_cfg.pop("hub_dir", None)
+                new_cfg_bytes = (json.dumps(next_cfg, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                plan_updates.append((cfg_file, bak_cfg, raw_cfg, new_cfg_bytes))
 
-    presets_file = home / "dispatch-presets.json"
-    if presets_file.exists() or presets_file.is_symlink():
-        raw_presets = _read_verified_single_file(presets_file)
-        items = json.loads(raw_presets.decode("utf-8"))
-        if isinstance(items, list):
-            changed = False
-            for item in items:
-                if isinstance(item, dict) and isinstance(item.get("config"), dict) and "hub_dir" in item["config"]:
-                    item["config"].pop("hub_dir", None)
-                    changed = True
-            if changed:
-                bak_presets = home / "dispatch-presets.pre-rollback.json"
-                if bak_presets.exists() or bak_presets.is_symlink():
-                    _read_verified_single_file(bak_presets)
-                new_presets_bytes = (json.dumps(items, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-                plan_updates.append((presets_file, bak_presets, raw_presets, new_presets_bytes))
+        presets_file = home / "dispatch-presets.json"
+        if presets_file.exists() or presets_file.is_symlink():
+            raw_presets = _read_verified_single_file(presets_file)
+            items = json.loads(raw_presets.decode("utf-8"))
+            if isinstance(items, list):
+                changed = False
+                for item in items:
+                    if isinstance(item, dict) and isinstance(item.get("config"), dict) and "hub_dir" in item["config"]:
+                        item["config"].pop("hub_dir", None)
+                        changed = True
+                if changed:
+                    bak_presets = home / "dispatch-presets.pre-rollback.json"
+                    if bak_presets.exists() or bak_presets.is_symlink():
+                        _read_verified_single_file(bak_presets)
+                    new_presets_bytes = (json.dumps(items, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                    plan_updates.append((presets_file, bak_presets, raw_presets, new_presets_bytes))
 
-    if not plan_updates:
-        return False, [], []
+        if not plan_updates:
+            return False, [], []
 
-    restores: list[tuple[Path, bytes]] = []
-    created_backups: list[Path] = []
-    try:
-        for target_f, bak_f, orig_bytes, new_bytes in plan_updates:
-            had_bak = bak_f.exists()
-            _atomic_write_verified(bak_f, orig_bytes)
-            if not had_bak:
-                created_backups.append(bak_f)
-            _atomic_write_verified(target_f, new_bytes)
-            restores.append((target_f, orig_bytes))
-    except BaseException as exc:
-        _restore_migrated_configs(restores, created_backups)
-        raise DeploymentError("config migration failed during rollback") from exc
+        restores: list[tuple[Path, bytes]] = []
+        created_backups: list[Path] = []
+        try:
+            for target_f, bak_f, orig_bytes, new_bytes in plan_updates:
+                had_bak = bak_f.exists()
+                _atomic_write_verified(bak_f, orig_bytes)
+                if not had_bak:
+                    created_backups.append(bak_f)
+                _atomic_write_verified(target_f, new_bytes)
+                restores.append((target_f, orig_bytes))
+        except BaseException as exc:
+            all_ok = True
+            for r_tgt, r_orig in reversed(restores):
+                try:
+                    _atomic_write_verified(r_tgt, r_orig)
+                    if _read_verified_single_file(r_tgt) != r_orig:
+                        all_ok = False
+                except BaseException:  # noqa: BLE001
+                    all_ok = False
+            if all_ok:
+                for b_f in created_backups:
+                    try:
+                        b_f.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            raise DeploymentError("config migration failed during rollback") from exc
 
-    return True, restores, created_backups
+        return True, restores, created_backups
 
 
 def _install_unlocked(
@@ -699,15 +768,28 @@ def rollback(
     sync_desktop: bool = True,
     desktop_dir: Path | None = None,
 ) -> dict[str, object]:
+    ver = _validate_version_token(version)
     codex_root = codex_root.resolve()
     with _deploy_lock(codex_root):
-        release = codex_root / "skill-releases" / SKILL_NAME / version
-        if not release.is_dir():
-            release = codex_root / "skill-releases" / PREVIOUS_SKILL_NAME / version
-        if not release.is_dir():
+        release_root = codex_root / "skill-releases"
+        _reject_link(release_root)
+        release: Path | None = None
+        for store_name in (SKILL_NAME, PREVIOUS_SKILL_NAME):
+            store_dir = release_root / store_name
+            if not store_dir.is_dir():
+                continue
+            _reject_link(store_dir)
+            cand = store_dir / ver
+            _reject_link(cand)
+            if cand.is_dir() and cand.parent == store_dir and cand.resolve().parent == store_dir.resolve():
+                release = cand
+                break
+        if release is None:
             raise DeploymentError("requested rollback release is unavailable")
-        _strip_pycache(release)
-        manifest = _verify_release_tree(release, allow_pin=True)
+        # Read-only verify manifest + exact version + every file SHA-256 BEFORE any filesystem modification!
+        manifest = _verify_release_tree(
+            release, expected_version=ver, allow_pin=True, ignore_pycache=True
+        )
 
         pre_rollback_cfg = _read_pre_rollback_cfg(codex_root)
         previous = _publish_release(release, codex_root)
@@ -721,7 +803,7 @@ def rollback(
                 os.replace(previous, active_skill)
 
         try:
-            _verify_release_tree(active_skill, allow_pin=False)
+            _verify_release_tree(active_skill, expected_version=ver, allow_pin=False, ignore_pycache=False)
             cfg_migrated, cfg_restores, created_baks = _downgrade_config_if_needed(release, codex_root)
         except BaseException:
             _revert_active_skill()
@@ -736,7 +818,7 @@ def rollback(
             try:
                 desktop_info = _sync_desktop_post_install(
                     helper_skill,
-                    version,
+                    ver,
                     codex_root,
                     expected_tree_sha256=str(manifest["tree_sha256"]),
                     desktop_dir=desktop_dir,
@@ -757,7 +839,7 @@ def rollback(
             desktop_info = {"status": "disabled" if not sync_desktop else "skipped"}
 
         return {
-            "version": version,
+            "version": str(manifest["version"]),
             "tree_sha256": manifest["tree_sha256"],
             "directory": str(active_skill),
             "backup": str(previous) if previous else None,

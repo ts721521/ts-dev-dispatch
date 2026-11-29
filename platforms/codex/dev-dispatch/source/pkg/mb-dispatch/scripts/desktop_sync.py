@@ -711,54 +711,55 @@ def place_versioned_desktop_exe(
         for old_path, old_bytes in reversed(removed_backups):
             _restore_or_unlink_target(old_path, old_bytes)
 
-    for item in sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold()):
-        if item.name.casefold() == target_name.casefold():
-            continue
-        if not item.is_file() or _is_link(item):
-            continue
-        m = DESKTOP_APP_RE.match(item.name)
-        if not m:
-            continue
-        other_raw = m.group(1)
-        is_newer = False
-        if other_raw is not None:
-            try:
-                other_key = version_sort_key(other_raw)
-            except ValueError:
+    try:
+        for item in sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold()):
+            if item.name.casefold() == target_name.casefold():
                 continue
-            is_newer = other_key > target_key
-            # Never remove a newer version on ordinary concurrent sync; allow on explicit rollback
-            if not allow_downgrade and is_newer:
+            if not item.is_file() or _is_link(item):
                 continue
-        item_bytes: bytes | None = None
-        if allow_downgrade:
+            m = DESKTOP_APP_RE.match(item.name)
+            if not m:
+                continue
+            other_raw = m.group(1)
+            is_newer = False
+            if other_raw is not None:
+                try:
+                    other_key = version_sort_key(other_raw)
+                except ValueError:
+                    continue
+                is_newer = other_key > target_key
+                # Never remove a newer version on ordinary concurrent sync; allow on explicit rollback
+                if not allow_downgrade and is_newer:
+                    continue
+            item_bytes: bytes | None = None
+            if allow_downgrade:
+                try:
+                    item_fd = open_verified_local_fd(item, os.O_RDONLY)
+                    with os.fdopen(item_fd, "rb") as ifh:
+                        item_bytes = ifh.read()
+                except (OSError, ValueError) as exc:
+                    if is_newer:
+                        raise type(exc)(f"无法核验或读取高版本桌面程序 {item.name}: {exc}") from exc
+                    deferred.append(item.name)
+                    continue
             try:
-                item_fd = open_verified_local_fd(item, os.O_RDONLY)
-                with os.fdopen(item_fd, "rb") as ifh:
-                    item_bytes = ifh.read()
-            except OSError as exc:
-                if is_newer:
-                    _revert_desktop_changes()
-                    raise OSError(f"无法读取高版本桌面程序 {item.name}: {exc}") from exc
+                item.unlink()
+                removed.append(item.name)
+                if allow_downgrade and item_bytes is not None:
+                    removed_backups.append((item, item_bytes))
+            except PermissionError as exc:
+                if allow_downgrade and is_newer:
+                    raise PermissionError(
+                        f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚"
+                    ) from exc
                 deferred.append(item.name)
-                continue
-        try:
-            item.unlink()
-            removed.append(item.name)
-            if allow_downgrade and item_bytes is not None:
-                removed_backups.append((item, item_bytes))
-        except PermissionError as exc:
-            if allow_downgrade and is_newer:
-                _revert_desktop_changes()
-                raise PermissionError(
-                    f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚"
-                ) from exc
-            deferred.append(item.name)
-        except OSError as exc:
-            if allow_downgrade and is_newer:
-                _revert_desktop_changes()
-                raise OSError(f"无法移除高版本桌面程序 {item.name}: {exc}") from exc
-            deferred.append(item.name)
+            except OSError as exc:
+                if allow_downgrade and is_newer:
+                    raise OSError(f"无法移除高版本桌面程序 {item.name}: {exc}") from exc
+                deferred.append(item.name)
+    except BaseException:
+        _revert_desktop_changes()
+        raise
 
     return {
         "status": "updated" if copied else "up_to_date",
@@ -885,11 +886,15 @@ def sync_desktop_for_version(
             eff_codex_root.mkdir(parents=True, exist_ok=True)
             lock_stack.enter_context(file_lock(eff_codex_root / ".deploy.lock"))
         lock_stack.enter_context(_desktop_sync_locks(eff_home, desk, lock_base_dir=lock_base))
-        if require_active_match and eff_codex_root is not None:
+        if eff_codex_root is not None and not allow_downgrade:
             active_ver = _detect_installed_version(eff_codex_root)
-            if active_ver != ver:
+            if require_active_match and active_ver != ver:
                 raise ValueError(
                     f"本机活动技能版本已变更为 v{active_ver or '未安装'}，请先刷新界面确认后再投放"
+                )
+            if active_ver is not None and active_ver != ver:
+                raise ValueError(
+                    f"本机活动技能版本为 v{active_ver}，与请求投放版本 v{ver} 不一致"
                 )
         return _sync_desktop_locked(
             ver,
@@ -911,6 +916,7 @@ def place_for_active_skill(
     *,
     expected_version: str | None = None,
     expected_exe_sha256: str | None = None,
+    only_if_pinned: bool = False,
     codex_root: Path | None = None,
     desktop_dir: Path | None = None,
     cfg: dict | None = None,
@@ -925,7 +931,16 @@ def place_for_active_skill(
         explicit_dir=desktop_dir, codex_root=eff_codex_root, home=eff_home
     )
     if desk_mode == "unreachable":
+        if only_if_pinned:
+            return {"ok": False, "version": None, "skill_upgraded": False, "desktop": {"status": "unavailable"}}
         raise ValueError("桌面目录当前不可达，请恢复桌面连接后再试")
+    if desk_mode == "disabled" and only_if_pinned:
+        return {
+            "ok": True,
+            "version": None,
+            "skill_upgraded": False,
+            "desktop": {"status": "skipped", "reason": "desktop_disabled_or_isolated"},
+        }
 
     eff_codex_root.mkdir(parents=True, exist_ok=True)
     lock_base = eff_codex_root if isolated_no_home else None
@@ -934,6 +949,8 @@ def place_for_active_skill(
     ):
         inst_ver = _detect_installed_version(eff_codex_root)
         if not inst_ver:
+            if only_if_pinned:
+                return {"ok": False, "version": None, "skill_upgraded": False, "desktop": {"status": "unpinned"}}
             raise ValueError("请先安装本机技能后再放置对应版本的桌面程序")
         if expected_version is not None and expected_version.strip():
             if validate_version(expected_version) != inst_ver:
@@ -958,6 +975,8 @@ def place_for_active_skill(
                 cfg=cfg,
                 hub_dir=hub_dir,
             )
+        elif only_if_pinned:
+            return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unpinned"}}
         else:
             exp_ver = (expected_version or "").strip()
             exp_exe = (expected_exe_sha256 or "").strip().lower()
@@ -1304,13 +1323,27 @@ def upgrade_to_latest(
                     desk_res = {"status": "skipped", "reason": "desktop_disabled_or_isolated"}
             except BaseException:
                 if not had_pin and pin_file.exists() and not _is_link(pin_file):
-                    pin_file.unlink(missing_ok=True)
+                    try:
+                        pin_file.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 if skill_upgraded:
                     active_dir = eff_codex_root / "skills" / "ts-dev-dispatch"
                     if active_dir.is_dir() and not _is_link(active_dir):
                         shutil.rmtree(active_dir, ignore_errors=True)
+                        if active_dir.exists():
+                            try:
+                                os.replace(
+                                    active_dir,
+                                    eff_codex_root / "skills" / f".ts-dev-dispatch.aborted.{os.getpid()}",
+                                )
+                            except OSError:
+                                pass
                     if installed_backup is not None and installed_backup.is_dir() and not _is_link(installed_backup):
-                        os.replace(installed_backup, active_dir)
+                        try:
+                            os.replace(installed_backup, active_dir)
+                        except OSError:
+                            pass
                     if isinstance(installed_info, dict):
                         for info_key, legacy_name in (
                             ("legacy", "mb-dispatch-any"),
@@ -1326,7 +1359,10 @@ def upgrade_to_latest(
                                     and not orig_legacy.exists()
                                     and not orig_legacy.is_symlink()
                                 ):
-                                    os.replace(retired_path, orig_legacy)
+                                    try:
+                                        os.replace(retired_path, orig_legacy)
+                                    except OSError:
+                                        pass
                     if not had_rel_ver_dir and rel_ver_dir.is_dir() and not _is_link(rel_ver_dir):
                         shutil.rmtree(rel_ver_dir, ignore_errors=True)
                 raise
@@ -1472,6 +1508,20 @@ def _self_test() -> tuple[bool, str]:
                 pass
         finally:
             Path.unlink = real_unlink  # type: ignore[method-assign]
+        assert (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes() == b33
+        assert (desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes() == b34
+        assert not (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").exists()
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.35.exe").unlink()
+
+        # Hardlink/identity `ValueError` on .35 after .33 & .34 were already deleted MUST also restore .33 & .34!
+        hl_src = root / "hl_bystander.bin"
+        hl_src.write_bytes(b"MZ-hardlinked-v35")
+        os.link(hl_src, desk / "TS-Dispatch-Config-v0.1.0-dev.35.exe")
+        try:
+            place_versioned_desktop_exe(src32_exe, s32, "0.1.0-dev.32", desk, allow_downgrade=True)
+            raise AssertionError("should raise ValueError on hardlinked newer EXE")
+        except ValueError:
+            pass
         assert (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes() == b33
         assert (desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes() == b34
         assert not (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").exists()

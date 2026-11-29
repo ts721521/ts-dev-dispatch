@@ -1002,11 +1002,17 @@ def save_config(changes: dict, path: Path | None = None) -> dict:
         return cfg
 
 
-def replace_config(config: dict, path: Path | None = None) -> dict:
+def replace_config(
+    config: dict, path: Path | None = None, *, _already_locked: bool = False
+) -> dict:
     """Atomically replace full saved configuration under telemetry sync lock."""
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
     home.mkdir(parents=True, exist_ok=True)
+    if _already_locked:
+        cfg = validate_config(config, home=home)
+        _atomic_write_config(target, cfg)
+        return cfg
     with file_lock(home / "dispatch-telemetry-sync.lock"):
         cfg = validate_config(config, home=home)
         _atomic_write_config(target, cfg)
