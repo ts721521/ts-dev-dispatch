@@ -1,5 +1,9 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.29 — 2026-11-29
+
+- Support Magpie's `openai_base_url` local-proxy integration mode alongside `model_provider = "magpie"`: detect Magpie catalogs written into `models_cache.json` with epoch-0 (`1970-01-01T00:00:00Z`) sentinel timestamps without triggering false >24h staleness rejections, keep `provider` auto-following `config.toml` on one-click Magpie preset selection, and accept `@`-qualified Magpie model slugs (e.g. `mac/cursor/claude-opus-5-5@1m`).
+
 ## Codex ts-dev-dispatch 0.1.0-dev.28 — 2026-11-29
 
 - Support Magpie local gateway models (`model_provider = "magpie"`, `magpie-models.json` / `magpie models codex`, default `mac/group/coding-fast` / `coding-main` / `coding-deep` tiers) alongside OpenAI GPT-6, automatically aligning reasoning effort to each model's supported levels and avoiding cross-provider session resume mismatches.

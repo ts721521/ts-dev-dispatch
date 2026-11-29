@@ -45,7 +45,18 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
         models_raw = cache.get("models") if isinstance(cache, dict) else None
         if not isinstance(models_raw, list):
             raise ValueError("models 字段必须是列表")
-        if catalog_kind == "openai" or "fetched_at" in cache:
+        if catalog_kind == "openai" and any(
+            isinstance(m, dict) and str(m.get("slug", "")).startswith("mac/")
+            for m in models_raw
+        ):
+            catalog_kind = "magpie"
+            result["catalog_kind"] = "magpie"
+            result["official_check_required"] = False
+            result["official_sources"] = []
+        fetched_raw = cache.get("fetched_at") if isinstance(cache, dict) else None
+        if catalog_kind == "openai" or (
+            isinstance(fetched_raw, str) and not fetched_raw.startswith("1970-01-01")
+        ):
             fetched = datetime.fromisoformat(str(cache["fetched_at"]).replace("Z", "+00:00"))
             age = (now - fetched).total_seconds()
             if catalog_kind == "openai" and (age < 0 or age > 86400):

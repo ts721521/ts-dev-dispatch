@@ -136,7 +136,8 @@ function renderSkillBar() {
 function renderState() {
   $('version').textContent='全局方案 · '+state.version; $('active-name').textContent=state.active.name;
   const ch = state.channel || {};
-  const provName = ch.effective_provider === 'magpie' ? 'Magpie 本地网关' : (ch.effective_provider === 'openai' ? 'OpenAI 官方直连' : (ch.effective_provider || '默认'));
+  const isMagpie = ch.effective_provider === 'magpie' || ch.catalog_kind === 'magpie' || ch.magpie_active;
+  const provName = isMagpie ? 'Magpie 本地网关' : (ch.effective_provider === 'openai' ? 'OpenAI 官方直连' : (ch.effective_provider || '默认'));
   $('channel-pill').textContent = '通道：' + provName;
   $('channel-desc').textContent = '用于后续派单；已启动任务保持原配置。本机 Codex 默认通道：' + (ch.toml_provider || 'openai') + '。';
   $('config-path').textContent='配置位置：'+state.config_path + (ch.catalog_path ? ' · 模型目录：' + ch.catalog_path : '');
@@ -184,7 +185,7 @@ function createControls() {
   });
   $('preset-magpie').addEventListener('click',()=>{
     const p = (state.presets && state.presets.magpie) || {fast_model:'mac/group/coding-fast',standard_model:'mac/group/coding-main',strong_model:'mac/group/coding-deep',single_model:'mac/group/coding-main'};
-    Object.assign(draft.config, p); draft.config.provider = 'magpie'; draft.dirty = true; fill(); schedulePreview();
+    Object.assign(draft.config, p); delete draft.config.provider; draft.dirty = true; fill(); schedulePreview();
     message('已填入 Magpie 推荐三档模型（coding-fast / coding-main / coding-deep），点击“应用此方案”即可生效。');
   });
   $('preset-openai').addEventListener('click',()=>{

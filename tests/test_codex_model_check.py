@@ -84,6 +84,35 @@ class CodexModelCheckTests(unittest.TestCase):
         with self.assertRaises(checker.runtime.ConfigError):
             checker.require_models(self.home, "missing/model")
 
+    def test_magpie_epoch_sentinel_in_models_cache_passes_without_staleness_warning(self):
+        (self.home / "config.toml").write_text(
+            'openai_base_url = "http://127.0.0.1:3425/backend-api/codex"\n',
+            encoding="utf-8",
+        )
+        (self.home / "models_cache.json").write_text(
+            json.dumps({
+                "fetched_at": "1970-01-01T00:00:00Z",
+                "models": [
+                    {"slug": "mac/group/coding-fast", "visibility": "list"},
+                    {"slug": "mac/group/coding-main", "visibility": "list"},
+                    {"slug": "mac/group/coding-deep", "visibility": "list"},
+                    {"slug": "mac/cursor/claude-opus-5-5@1m", "visibility": "list"},
+                    {"slug": "gpt-6-luna", "visibility": "list"},
+                    {"slug": "gpt-6.1-sol", "visibility": "list"},
+                    {"slug": "gpt-6-astra", "visibility": "list"},
+                ],
+            }),
+            encoding="utf-8",
+        )
+        result = checker.inspect_models(self.home, self.now)
+        self.assertEqual(result["provider"], "openai")
+        self.assertEqual(result["catalog_kind"], "magpie")
+        self.assertEqual(result["status"], "local-catalog-checked")
+        self.assertEqual(result["warnings"], [])
+        self.assertNotEqual(result["catalog_fetched_at"], "1970-01-01T00:00:00Z")
+        checked = checker.require_models(self.home, "mac/cursor/claude-opus-5-5@1m")
+        self.assertIn("mac/cursor/claude-opus-5-5@1m", checked["visible_models"])
+
     def test_explicit_reviewer_sol_is_advisory_and_visible_catalog_still_gates(self):
         runtime = checker.runtime
         now = datetime.now(timezone.utc)

@@ -329,10 +329,10 @@ class CodexConfigUiTests(unittest.TestCase):
 
         with mock.patch.object(
             self.ui, "install_bundled_skill",
-            return_value={"version": "0.1.0-dev.28", "directory": str(home / "agents/skills/ts-dev-dispatch")},
+            return_value={"version": "0.1.0-dev.29", "directory": str(home / "agents/skills/ts-dev-dispatch")},
         ):
             installed = self.post_json("/api/install-skill", {})
-        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.28")
+        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.29")
 
 
 if __name__ == "__main__":
