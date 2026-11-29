@@ -1,5 +1,12 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.28 — 2026-11-29
+
+- Support Magpie local gateway models (`model_provider = "magpie"`, `magpie-models.json` / `magpie models codex`, default `mac/group/coding-fast` / `coding-main` / `coding-deep` tiers) alongside OpenAI GPT-6, automatically aligning reasoning effort to each model's supported levels and avoiding cross-provider session resume mismatches.
+- Unify Mode D (`single-model`) so all roles including reviewer default to `single_model` (while keeping explicit reviewer model overrides available), replace hardcoded index escalation with configured slot step-up (`fast` → `standard` → `strong`), and remove the legacy weekday 13:30–18:00 dispatch block on Codex.
+- Streamline `SKILL.md`, `WORKFLOW.md`, and worker/reviewer task prompts: remove self-modifying official-catalog web scraping instructions, deduplicate repeated knowledge-base rules, decouple legacy AVEVA/NAS project text from universal dispatch, and make review checklists proportional to change scope.
+- Upgrade the global Configuration UI (`config_ui.py` / `config_ui.html`) with channel selection, live model refresh, one-click Magpie/OpenAI slot presets, and one-click skill install/upgrade; add `tools/build_codex_config_app.py` to build a portable standalone Windows green executable (`TS-Dispatch-Config.exe`).
+
 ## Codex ts-dev-dispatch 0.1.0-dev.27 — 2026-10-30
 
 - #1511: monitor each new Codex worker every 300 seconds; recover a dead generation without a receipt once, preserving original prompt/session/model/branch, then escalate. Dispatch and ledger locks share stable files across seat TEMP directories.

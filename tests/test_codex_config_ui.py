@@ -181,7 +181,7 @@ class CodexConfigUiTests(unittest.TestCase):
         })
         self.assertEqual(
             {row["model"] for row in preview["rows"]},
-            {"gpt-6.1-sol", "gpt-6-astra"},
+            {"gpt-6-astra"},
         )
         self.assertEqual({row["reasoning"] for row in preview["rows"]}, {"high"})
         self.assertIn(
@@ -291,6 +291,48 @@ class CodexConfigUiTests(unittest.TestCase):
         self.assertNotIn(unsafe, page)
         self.assertIn("\\u003c/script\\u003e", page)
         self.assertIn("\\u0026", page)
+
+    def test_magpie_models_and_one_click_skill_install_endpoint(self):
+        home = Path(self.temp.name)
+        (home / "config.toml").write_text(
+            'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+            encoding="utf-8",
+        )
+        (home / "magpie-models.json").write_text(
+            json.dumps({
+                "models": [
+                    {"slug": "mac/group/coding-fast", "display_name": "Fast Group", "visibility": "list"},
+                    {"slug": "mac/group/coding-main", "display_name": "Main Group", "visibility": "list"},
+                    {"slug": "mac/group/coding-deep", "display_name": "Deep Group", "visibility": "list"},
+                ]
+            }),
+            encoding="utf-8",
+        )
+        state = self.get_json("/api/state")
+        self.assertEqual(state["channel"]["effective_provider"], "magpie")
+        self.assertIn("mac/group/coding-main", state["models"])
+
+        applied = self.post_json("/api/apply", {
+            "id": "current",
+            "mode": "tier",
+            "config": {
+                "provider": "magpie",
+                "fast_model": "mac/group/coding-fast",
+                "standard_model": "mac/group/coding-main",
+                "strong_model": "mac/group/coding-deep",
+                "single_model": "mac/group/coding-main",
+                "modes": {},
+                "sandbox_mode": "workspace-write",
+            },
+        })["state"]
+        self.assertEqual(applied["active"]["config"]["standard_model"], "mac/group/coding-main")
+
+        with mock.patch.object(
+            self.ui, "install_bundled_skill",
+            return_value={"version": "0.1.0-dev.28", "directory": str(home / "agents/skills/ts-dev-dispatch")},
+        ):
+            installed = self.post_json("/api/install-skill", {})
+        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.28")
 
 
 if __name__ == "__main__":

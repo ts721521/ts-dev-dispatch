@@ -1,14 +1,15 @@
-"""Codex-only model configuration and detached worker launcher.
+"""Codex & Magpie model configuration and detached worker launcher.
 
-The launcher uses the existing Codex login state.  It never reads ZCode
-configuration or copies credentials.  Prompts are streamed through stdin so a
-large work card does not become part of the Windows command line.
+The launcher uses the existing Codex CLI / Magpie local gateway state. It never
+reads ZCode configuration or copies credentials. Prompts are streamed through
+stdin so a large work card does not become part of the Windows command line.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,12 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python <3.11 fallback
+    tomllib = None  # type: ignore[assignment]
+
 try:
     from dispatch_lock import file_lock
 except ModuleNotFoundError:
@@ -31,13 +38,39 @@ DEFAULT_MODEL = "gpt-6.1-sol"
 DEFAULT_FAST_MODEL = "gpt-6-luna"
 DEFAULT_STRONG_MODEL = "gpt-6-astra"
 MODELS = (DEFAULT_FAST_MODEL, "gpt-6-sol", DEFAULT_MODEL, DEFAULT_STRONG_MODEL)
+
+MAGPIE_FAST_MODEL = "mac/group/coding-fast"
+MAGPIE_STANDARD_MODEL = "mac/group/coding-main"
+MAGPIE_STRONG_MODEL = "mac/group/coding-deep"
+MAGPIE_MODELS = (MAGPIE_FAST_MODEL, MAGPIE_STANDARD_MODEL, MAGPIE_STRONG_MODEL)
+MAGPIE_LABELS = {
+    MAGPIE_FAST_MODEL: "快速编码分组 (coding-fast)",
+    MAGPIE_STANDARD_MODEL: "日常主力分组 (coding-main)",
+    MAGPIE_STRONG_MODEL: "深度攻坚与审查分组 (coding-deep)",
+}
+OPENAI_LABELS = {
+    DEFAULT_FAST_MODEL: "GPT-6 Luna（快速）",
+    "gpt-6-sol": "GPT-6 Sol（旧兼容）",
+    DEFAULT_MODEL: "GPT-6.1 Sol（主力）",
+    DEFAULT_STRONG_MODEL: "GPT-6 Astra（强模型）",
+}
+
+PROVIDERS = ("auto", "openai", "magpie")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODES = ("tier", "flash-all", "flash-everything", "single-model")
 ROLES = ("coordinator", "worker", "complex", "reviewer")
 CONFIG_KEYS = ("fast_model", "standard_model", "strong_model", "single_model")
 MAX_ROLE_PROMPT_CHARS = 12000
 CAPACITY_ERROR = "Selected model is at capacity. Please try a different model."
+_SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}\Z")
+_SAFE_PROVIDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+_MAGPIE_CLI_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max", "ultra")
+_MAGPIE_EFF_RE = re.compile(
+    r"\s{2,}((?:" + "|".join(_MAGPIE_CLI_EFFORTS) + r")(?:/(?:" + "|".join(_MAGPIE_CLI_EFFORTS) + r"))*)$"
+)
+_MAGPIE_LINE_RE = re.compile(r"^\s+(?P<id>[A-Za-z0-9][A-Za-z0-9._:/+-]*/[A-Za-z0-9._:/+-]+)\s{2,}(?P<rest>\S.*)$")
 _RUN_LOCKS: dict[str, threading.Lock] = {}
+
 DEFAULT_ROLE_PROMPTS = {
     "coordinator": """你是开发协调者，负责把用户目标推进为可验证的交付，不以调度流程替代实际工作。
 先读取项目 AGENTS.md、相关工单/交接和必要代码，确认项目用途、技术栈、现有接口、验收与权限边界；接续已有成果，避免重复派工。
@@ -82,28 +115,294 @@ def config_path() -> Path:
     return codex_home() / "dispatch.json"
 
 
-def validate_model(model: str) -> str:
-    value = str(model or "").strip()
-    if value not in MODELS:
-        raise ConfigError(f"不支持的 Codex GPT-6 模型 {value!r}；可选 {', '.join(MODELS)}")
-    return value
+def read_codex_toml_routing(home: Path | None = None) -> dict[str, str]:
+    """Read only non-secret model_provider and model_catalog_json from config.toml."""
+    target = (home or codex_home()) / "config.toml"
+    if not target.is_file():
+        return {"model_provider": "openai", "model_catalog_json": ""}
+    try:
+        raw_text = target.read_text(encoding="utf-8")
+    except OSError:
+        return {"model_provider": "openai", "model_catalog_json": ""}
+    provider = "openai"
+    catalog_json = ""
+    if tomllib is not None:
+        try:
+            parsed = tomllib.loads(raw_text)
+            raw_provider = parsed.get("model_provider")
+            if isinstance(raw_provider, str) and _SAFE_PROVIDER_RE.fullmatch(raw_provider.strip()):
+                provider = raw_provider.strip()
+            raw_cat = parsed.get("model_catalog_json")
+            if isinstance(raw_cat, str) and raw_cat.strip():
+                catalog_json = raw_cat.strip()
+            del parsed
+            return {"model_provider": provider, "model_catalog_json": catalog_json}
+        except ValueError:
+            pass
+    for line in raw_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            break
+        m_prov = re.match(r'^model_provider\s*=\s*"([^"]+)"', stripped)
+        if m_prov and _SAFE_PROVIDER_RE.fullmatch(m_prov.group(1).strip()):
+            provider = m_prov.group(1).strip()
+        m_cat = re.match(r'^model_catalog_json\s*=\s*"([^"]+)"', stripped)
+        if m_cat and m_cat.group(1).strip():
+            catalog_json = m_cat.group(1).strip()
+    return {"model_provider": provider, "model_catalog_json": catalog_json}
 
 
-def validate_config(raw: dict, *, migrate: bool = False) -> dict:
-    """One schema shared by CLI, configuration UI and actual dispatch."""
-    if not isinstance(raw, dict):
-        raise ConfigError("Codex 派单配置必须是 JSON 对象")
-    unknown = set(raw) - set(CONFIG_KEYS) - {"modes", "sandbox_mode"}
-    if unknown:
-        raise ConfigError(f"未知配置项: {sorted(unknown)}")
-    cfg = {
+def resolve_provider(config: dict | None = None, home: Path | None = None) -> str:
+    """Resolve effective Codex model_provider ('openai', 'magpie', or custom)."""
+    explicit = (config or {}).get("provider", "auto")
+    if isinstance(explicit, str) and explicit != "auto" and _SAFE_PROVIDER_RE.fullmatch(explicit):
+        return explicit
+    return read_codex_toml_routing(home).get("model_provider", "openai")
+
+
+def default_slot_models(provider: str = "openai") -> dict[str, str]:
+    if provider == "magpie":
+        return {
+            "fast_model": MAGPIE_FAST_MODEL,
+            "standard_model": MAGPIE_STANDARD_MODEL,
+            "strong_model": MAGPIE_STRONG_MODEL,
+            "single_model": MAGPIE_STANDARD_MODEL,
+        }
+    return {
         "fast_model": DEFAULT_FAST_MODEL,
         "standard_model": DEFAULT_MODEL,
         "strong_model": DEFAULT_STRONG_MODEL,
         "single_model": DEFAULT_MODEL,
+    }
+
+
+def resolve_catalog_path(home: Path | None = None, provider: str | None = None) -> tuple[Path, str]:
+    """Return (catalog_file_path, catalog_kind) where kind is 'magpie' or 'openai'."""
+    base = home or codex_home()
+    toml_info = read_codex_toml_routing(base)
+    eff_provider = provider if (provider and provider != "auto") else toml_info["model_provider"]
+    cat_setting = toml_info["model_catalog_json"]
+    if eff_provider != "openai":
+        if cat_setting:
+            candidate = Path(cat_setting)
+            return (candidate if candidate.is_absolute() else base / candidate), "magpie"
+        for name in ("magpie-models.json", "magpie-desktop-models.json"):
+            candidate = base / name
+            if candidate.is_file():
+                return candidate, "magpie"
+        return base / "magpie-models.json", "magpie"
+    if cat_setting and not (base / "models_cache.json").is_file():
+        candidate = Path(cat_setting)
+        resolved = candidate if candidate.is_absolute() else base / candidate
+        if resolved.is_file():
+            return resolved, "magpie"
+    return base / "models_cache.json", "openai"
+
+
+def _parse_catalog_file(path: Path) -> dict[str, dict]:
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    models = raw.get("models") if isinstance(raw, dict) else None
+    if not isinstance(models, list):
+        return {}
+    entries: dict[str, dict] = {}
+    for item in models:
+        if not isinstance(item, dict) or item.get("visibility", "list") != "list":
+            continue
+        slug = item.get("slug")
+        if not isinstance(slug, str) or not _SAFE_MODEL_RE.fullmatch(slug) or ".." in slug:
+            continue
+        levels = item.get("supported_reasoning_levels")
+        efforts: list[str] | None = None
+        if isinstance(levels, list):
+            parsed = [
+                lvl["effort"] for lvl in levels
+                if isinstance(lvl, dict) and isinstance(lvl.get("effort"), str)
+                and lvl["effort"] in EFFORTS
+            ]
+            efforts = parsed if parsed else None
+        default_eff = item.get("default_reasoning_level")
+        entries[slug] = {
+            "id": slug,
+            "label": str(item.get("display_name") or slug).strip() or slug,
+            "efforts": efforts,
+            "default_effort": default_eff if default_eff in EFFORTS else None,
+        }
+    return entries
+
+
+def discover_magpie_cli_models() -> dict[str, dict]:
+    """Optional live discovery via `magpie models codex` when requested by UI."""
+    candidates: list[str] = []
+    env_exe = os.environ.get("MDD_MAGPIE_EXE")
+    if env_exe:
+        candidates.append(os.path.expandvars(env_exe))
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            candidates.append(str(Path(local) / "Programs" / "Magpie" / "magpie.exe"))
+        candidates.append(str(Path.home() / "AppData" / "Local" / "Programs" / "Magpie" / "magpie.exe"))
+    which_exe = shutil.which("magpie.exe" if os.name == "nt" else "magpie")
+    if which_exe:
+        candidates.append(which_exe)
+    exe = next((c for c in candidates if c and Path(c).is_file()), None)
+    if not exe:
+        return {}
+    try:
+        cp = subprocess.run(
+            [exe, "models", "codex"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    entries: dict[str, dict] = {}
+    for raw_line in (cp.stdout or "").splitlines():
+        m = _MAGPIE_LINE_RE.match(raw_line)
+        if not m:
+            continue
+        mid, rest = m.group("id"), m.group("rest").rstrip()
+        if ".." in mid or not _SAFE_MODEL_RE.fullmatch(mid):
+            continue
+        em = _MAGPIE_EFF_RE.search(rest)
+        efforts: list[str] | None = None
+        if em:
+            efforts = [e for e in em.group(1).split("/") if e in EFFORTS] or None
+            rest = rest[:em.start()].rstrip()
+        entries[mid] = {"id": mid, "label": rest or mid, "efforts": efforts, "default_effort": None}
+    return entries
+
+
+def catalog_model_map(home: Path | None = None, *, include_magpie_cli: bool = False) -> dict[str, dict]:
+    """Return discovered models from active/local Codex & Magpie catalogs."""
+    base = home or codex_home()
+    merged: dict[str, dict] = {}
+    toml_info = read_codex_toml_routing(base)
+    candidates = [base / "models_cache.json", base / "magpie-models.json", base / "magpie-desktop-models.json"]
+    if toml_info["model_catalog_json"]:
+        custom = Path(toml_info["model_catalog_json"])
+        candidates.append(custom if custom.is_absolute() else base / custom)
+    for path in candidates:
+        merged.update(_parse_catalog_file(path))
+    if include_magpie_cli:
+        for slug, info in discover_magpie_cli_models().items():
+            merged.setdefault(slug, info)
+    return merged
+
+
+def available_model_catalog(home: Path | None = None, *, include_magpie_cli: bool = False) -> list[dict]:
+    """Ordered model metadata list for UI pickers (active provider presets first)."""
+    base = home or codex_home()
+    active_prov = resolve_provider(None, base)
+    discovered = catalog_model_map(base, include_magpie_cli=include_magpie_cli)
+    ordered: dict[str, dict] = {}
+
+    def add_preset(slug: str, label: str, prov: str) -> None:
+        info = discovered.get(slug, {})
+        ordered[slug] = {
+            "id": slug,
+            "label": info.get("label") or label,
+            "provider": prov,
+            "efforts": info.get("efforts") or list(EFFORTS),
+        }
+
+    if active_prov == "magpie":
+        for m in MAGPIE_MODELS:
+            add_preset(m, MAGPIE_LABELS[m], "magpie")
+        for slug, info in discovered.items():
+            if slug not in ordered and slug not in MODELS:
+                ordered[slug] = {
+                    "id": slug,
+                    "label": info["label"],
+                    "provider": "magpie",
+                    "efforts": info.get("efforts") or list(EFFORTS),
+                }
+        for m in MODELS:
+            add_preset(m, OPENAI_LABELS[m], "openai")
+    else:
+        for m in MODELS:
+            add_preset(m, OPENAI_LABELS[m], "openai")
+        for m in MAGPIE_MODELS:
+            add_preset(m, MAGPIE_LABELS[m], "magpie")
+        for slug, info in discovered.items():
+            if slug not in ordered:
+                ordered[slug] = {
+                    "id": slug,
+                    "label": info["label"],
+                    "provider": "magpie" if "/" in slug else active_prov,
+                    "efforts": info.get("efforts") or list(EFFORTS),
+                }
+    return list(ordered.values())
+
+
+def is_supported_model(model: object, home: Path | None = None) -> bool:
+    if not isinstance(model, str):
+        return False
+    value = model.strip()
+    if not value or ".." in value or not _SAFE_MODEL_RE.fullmatch(value):
+        return False
+    if value in MODELS or value in MAGPIE_MODELS or value.startswith("mac/"):
+        return True
+    return value in catalog_model_map(home)
+
+
+def validate_model(model: str, home: Path | None = None) -> str:
+    value = str(model or "").strip()
+    if not is_supported_model(value, home):
+        raise ConfigError(
+            f"不支持或未在当前 Codex/Magpie 目录发现的模型 {value!r}；"
+            f"内置可选 {', '.join((*MODELS, *MAGPIE_MODELS))}"
+        )
+    return value
+
+
+def align_effort(model: str, desired_effort: str, *, explicit: bool = False,
+                 home: Path | None = None) -> str:
+    """Align automatic effort to a model's advertised reasoning levels when present."""
+    if desired_effort not in EFFORTS:
+        raise ConfigError(f"不支持的思考强度 {desired_effort!r}")
+    info = catalog_model_map(home).get(model)
+    supported = info.get("efforts") if info else None
+    if not supported:
+        return desired_effort
+    if desired_effort in supported:
+        return desired_effort
+    if explicit:
+        raise ConfigError(
+            f"模型 {model!r} 当前仅支持思考强度 {', '.join(supported)}，不支持 {desired_effort!r}"
+        )
+    desired_idx = EFFORTS.index(desired_effort)
+    higher = [eff for eff in EFFORTS[desired_idx:] if eff in supported]
+    if higher:
+        return higher[0]
+    lower = [eff for eff in reversed(EFFORTS[:desired_idx]) if eff in supported]
+    return lower[0] if lower else desired_effort
+
+
+def validate_config(raw: dict, *, migrate: bool = False, home: Path | None = None) -> dict:
+    """One schema shared by CLI, configuration UI and actual dispatch."""
+    if not isinstance(raw, dict):
+        raise ConfigError("Codex 派单配置必须是 JSON 对象")
+    unknown = set(raw) - set(CONFIG_KEYS) - {"modes", "sandbox_mode", "provider"}
+    if unknown:
+        raise ConfigError(f"未知配置项: {sorted(unknown)}")
+    provider_raw = raw.get("provider", "auto")
+    if not isinstance(provider_raw, str) or (
+        provider_raw != "auto" and not _SAFE_PROVIDER_RE.fullmatch(provider_raw)
+    ):
+        raise ConfigError(f"不支持的 provider: {provider_raw!r}")
+    eff_provider = provider_raw if provider_raw != "auto" else resolve_provider(None, home)
+    defaults = default_slot_models(eff_provider)
+    cfg: dict = {
+        **defaults,
         "modes": {},
         "sandbox_mode": "workspace-write",
     }
+    if provider_raw != "auto":
+        cfg["provider"] = provider_raw
     sandbox = raw.get("sandbox_mode", "workspace-write")
     if sandbox not in ("read-only", "workspace-write", "danger-full-access"):
         raise ConfigError(f"不支持的 sandbox_mode: {sandbox!r}")
@@ -114,7 +413,7 @@ def validate_config(raw: dict, *, migrate: bool = False) -> dict:
             replacement = LEGACY_MODELS[value]
             print(f"[Codex dispatch] 旧模型 {value} → {replacement}（保存后落盘）", file=sys.stderr)
             value = replacement
-        return validate_model(value)
+        return validate_model(value, home)
 
     for key in CONFIG_KEYS:
         if key in raw:
@@ -144,9 +443,9 @@ def validate_config(raw: dict, *, migrate: bool = False) -> dict:
                 raise ConfigError(f"{mode}/{role}: 不支持的思考强度 {effort!r}")
             if (mode == "single-model" and role != "reviewer"
                     and model not in ("auto", cfg["single_model"])):
-                raise ConfigError("D 模式的角色不能使用不同模型；请修改 single_model")
+                raise ConfigError("D 模式的执行角色不能使用不同模型；请修改 single_model")
             if mode == "single-model" and role != "reviewer":
-                model = "auto"  # One pin only; later single_model edits update every role.
+                model = "auto"  # One pin only; later single_model edits update execution roles.
             normalized = {"model": model, "reasoning": effort}
             if "prompt" in settings:
                 normalized["prompt"] = prompt
@@ -165,24 +464,28 @@ def role_prompt(role: str, mode: str, config: dict | None = None) -> str:
 
 def load_config(path: Path | None = None) -> dict:
     target = path or config_path()
+    home = target.parent if path is not None else codex_home()
     try:
         text = target.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return validate_config({})
+        return validate_config({}, home=home)
     except OSError as exc:
         raise ConfigError(f"无法读取 Codex 派单配置 {target}: {exc}") from exc
     try:
         raw = json.loads(text)
     except ValueError as exc:
         raise ConfigError(f"Codex 派单配置 JSON 损坏 {target}: {exc}") from exc
-    return validate_config(raw, migrate=True)
+    return validate_config(raw, migrate=True, home=home)
 
 
 def save_config(changes: dict, path: Path | None = None) -> dict:
     target = path or config_path()
+    home = target.parent if path is not None else codex_home()
     cfg = load_config(target)
     cfg.update(changes)
-    cfg = validate_config(cfg)
+    if changes.get("provider") == "auto":
+        cfg.pop("provider", None)
+    cfg = validate_config(cfg, home=home)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -194,9 +497,9 @@ def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,
                config: dict | None = None) -> tuple[str, int, str]:
     """Resolve an actual child route, or a recommendation for the main coordinator.
 
-    No task is launched here. Escalation is a caller's diagnosis, not an automatic
-    reaction to a network error. D pins execution roles; reviewers keep tier
-    routing and explicit overrides.
+    No task is launched here. Escalation steps up through configured slots
+    (fast_model -> standard_model -> strong_model). Mode D pins all roles to
+    single_model by default while still honoring an explicit reviewer override.
     """
     if role not in ROLES or mode not in MODES or tier not in ("T0", "T1", "T2", "T3"):
         raise ConfigError(f"非法角色/模式/难度: {role}/{mode}/{tier}")
@@ -223,19 +526,28 @@ def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,
     elif tier == "T0":
         slot = "fast_model"
     override = cfg.get("modes", {}).get(mode, {}).get(role, {})
-    model = override.get("model", "auto")
-    model = cfg[slot] if model == "auto" else model
-    if mode == "single-model" and role != "reviewer":
-        model = cfg["single_model"]
-    elif escalate and override.get("model", "auto") == "auto":
-        # A diagnosed difficult task can skip cheap retries. Never downgrade a
-        # manually chosen stronger model, even if tier aliases were rearranged.
-        target = DEFAULT_STRONG_MODEL if tier in ("T2", "T3") or model == DEFAULT_MODEL else DEFAULT_MODEL
-        model = MODELS[max(MODELS.index(model), MODELS.index(target))]
-        effort = "high"
-    if override.get("reasoning", "auto") != "auto":
+    override_model = override.get("model", "auto")
+    if mode == "single-model":
+        model = cfg["single_model"] if (role != "reviewer" or override_model == "auto") else override_model
+    else:
+        model = cfg[slot] if override_model == "auto" else override_model
+        if escalate and override_model == "auto":
+            target = (
+                cfg["standard_model"]
+                if slot == "fast_model" and tier in ("T0", "T1")
+                else cfg["strong_model"]
+            )
+            if model in MODELS and target in MODELS:
+                model = MODELS[max(MODELS.index(model), MODELS.index(target))]
+            else:
+                model = target
+            effort = "high"
+    explicit_effort = override.get("reasoning", "auto") != "auto"
+    if explicit_effort:
         effort = override["reasoning"]
-    return validate_model(model), turns, effort
+    validated_model = validate_model(model)
+    effort = align_effort(validated_model, effort, explicit=explicit_effort)
+    return validated_model, turns, effort
 
 
 def worker_route(tier: str, mode: str, escalate: bool = False) -> tuple[str, int, str]:
@@ -253,15 +565,19 @@ def codex_executable() -> str:
     return candidate
 
 
-def build_command(model: str, reasoning: str, resume: str | None = None) -> list[str]:
+def build_command(model: str, reasoning: str, resume: str | None = None,
+                  *, provider: str | None = None) -> list[str]:
     model = validate_model(model)
-    if reasoning not in EFFORTS:
-        raise ConfigError(f"不支持的思考强度 {reasoning!r}")
-    sandbox = load_config()["sandbox_mode"]
+    reasoning = align_effort(model, reasoning, explicit=True)
+    cfg = load_config()
+    sandbox = cfg["sandbox_mode"]
+    eff_provider = provider if (provider and provider != "auto") else resolve_provider(cfg)
+    if not _SAFE_PROVIDER_RE.fullmatch(eff_provider):
+        raise ConfigError(f"不支持的 model_provider: {eff_provider!r}")
     common = [
         "--json", "-m", model,
         "-c", f"model_reasoning_effort={reasoning}",
-        "-c", 'model_provider="openai"',
+        "-c", f'model_provider="{eff_provider}"',
     ]
     if resume:
         return [codex_executable(), "exec", "resume", resume, *common,
@@ -303,7 +619,6 @@ def _runs_lock(path: Path):
         yield
 
 
-
 def update_run(path: Path, key: str, updates: dict, *, replace: bool = False) -> None:
     with _runs_lock(path):
         data = _read_runs(path)
@@ -331,11 +646,22 @@ def run_worker(
     *, prompt_file: Path, log_path: Path, runs_path: Path, runs_key: str,
     cwd: Path, model: str, reasoning: str, resume: str | None = None,
     role: str = "worker", fallback_model: str | None = None,
+    provider: str | None = None,
     popen: Callable[..., subprocess.Popen] = subprocess.Popen,
 ) -> int:
     if role not in ROLES:
         raise ConfigError(f"非法角色: {role}")
-    fallback_model = validate_model(fallback_model or load_config()["standard_model"])
+    cfg = load_config()
+    eff_provider = provider if (provider and provider != "auto") else resolve_provider(cfg)
+    if fallback_model == "none":
+        resolved_fallback = ""
+    elif fallback_model:
+        resolved_fallback = validate_model(fallback_model)
+    elif eff_provider != "openai":
+        # Magpie routing groups already pool and fallback across upstream accounts.
+        resolved_fallback = ""
+    else:
+        resolved_fallback = validate_model(cfg["standard_model"])
     log_path.parent.mkdir(parents=True, exist_ok=True)
     thread_id = resume
     prompt_text = prompt_file.read_text(encoding="utf-8")
@@ -355,7 +681,8 @@ def run_worker(
                 completed = False
                 error = ""
                 capacity_error = False
-                command = build_command(attempt_model, reasoning, resume)
+                attempt_effort = align_effort(attempt_model, reasoning, explicit=False)
+                command = build_command(attempt_model, attempt_effort, resume)
                 with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as prompt_stream:
                     prompt_stream.write(attempt_prompt)
                     prompt_stream.flush()
@@ -395,10 +722,11 @@ def run_worker(
                     rc = proc.wait()
                     update_run(runs_path, runs_key, {"agentLaunching": False})
                     proc.stdout.close()
-                if attempt == 0 and capacity_error and not completed:
+                if (attempt == 0 and capacity_error and not completed
+                        and resolved_fallback and resolved_fallback != attempt_model):
                     fallback_from = model
                     fallback_reason = CAPACITY_ERROR
-                    attempt_model = fallback_model
+                    attempt_model = resolved_fallback
                     update_run(runs_path, runs_key, {
                         "fallback_from": fallback_from,
                         "fallback_reason": fallback_reason,
@@ -435,6 +763,24 @@ def run_worker(
         return rc if rc != 0 else (0 if completed else 1)
 
 
+def _model_arg(value: str) -> str:
+    if value == "auto":
+        return value
+    try:
+        return validate_model(value)
+    except ConfigError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _fallback_arg(value: str) -> str:
+    if value == "none":
+        return value
+    try:
+        return validate_model(value)
+    except ConfigError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Codex dispatch runtime")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -442,6 +788,7 @@ def _parser() -> argparse.ArgumentParser:
     config_sub = config.add_subparsers(dest="config_command", required=True)
     config_sub.add_parser("show")
     setter = config_sub.add_parser("set")
+    setter.add_argument("--provider", choices=PROVIDERS)
     setter.add_argument("--fast-model")
     setter.add_argument("--standard-model")
     setter.add_argument("--strong-model")
@@ -449,7 +796,7 @@ def _parser() -> argparse.ArgumentParser:
     setter.add_argument("--sandbox-mode", choices=("read-only", "workspace-write", "danger-full-access"))
     setter.add_argument("--mode", choices=MODES)
     setter.add_argument("--role", choices=ROLES)
-    setter.add_argument("--model", choices=("auto", *MODELS))
+    setter.add_argument("--model", type=_model_arg)
     setter.add_argument("--reasoning", choices=("auto", *EFFORTS))
     setter.add_argument("--prompt")
     role_prompt_cmd = sub.add_parser("role-prompt")
@@ -465,7 +812,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--reasoning", required=True)
     run.add_argument("--role", choices=ROLES, default="worker")
     run.add_argument("--resume")
-    run.add_argument("--fallback-model", choices=MODELS)
+    run.add_argument("--provider")
+    run.add_argument("--fallback-model", type=_fallback_arg)
     return parser
 
 
@@ -480,6 +828,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         changes = {
             key: value for key, value in {
+                "provider": args.provider,
                 "fast_model": args.fast_model,
                 "standard_model": args.standard_model,
                 "strong_model": args.strong_model,
@@ -511,7 +860,7 @@ def main(argv: list[str] | None = None) -> int:
         prompt_file=args.prompt_file, log_path=args.log, runs_path=args.runs,
         runs_key=args.runs_key, cwd=args.cwd, model=args.model,
         reasoning=args.reasoning, resume=args.resume, role=args.role,
-        fallback_model=args.fallback_model,
+        fallback_model=args.fallback_model, provider=args.provider,
     )
 
 

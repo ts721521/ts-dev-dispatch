@@ -56,7 +56,33 @@ class CodexModelCheckTests(unittest.TestCase):
         runtime = checker.runtime
         config = runtime.validate_config({"standard_model": "gpt-6-sol"})
         self.assertEqual(runtime.role_route("worker", "tier", "T1", config=config)[0], "gpt-6-sol")
-        self.assertEqual(runtime.role_route("worker", "tier", "T1", True, config)[0], "gpt-6.1-sol")
+        self.assertEqual(runtime.role_route("worker", "tier", "T1", True, config)[0], "gpt-6-astra")
+
+    def test_magpie_catalog_checks_without_fetched_at_and_gates_visibility(self):
+        (self.home / "config.toml").write_text(
+            'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+            encoding="utf-8",
+        )
+        (self.home / "magpie-models.json").write_text(
+            json.dumps({
+                "models": [
+                    {"slug": "mac/group/coding-fast", "visibility": "list"},
+                    {"slug": "mac/group/coding-main", "visibility": "list"},
+                    {"slug": "mac/group/coding-deep", "visibility": "list"},
+                    {"slug": "anthropic/claude-sonnet-4-5", "visibility": "list"},
+                ]
+            }),
+            encoding="utf-8",
+        )
+        result = checker.inspect_models(self.home, self.now)
+        self.assertEqual(result["provider"], "magpie")
+        self.assertEqual(result["catalog_kind"], "magpie")
+        self.assertEqual(result["status"], "local-catalog-checked")
+        self.assertFalse(result["official_check_required"])
+        checked = checker.require_models(self.home, "anthropic/claude-sonnet-4-5")
+        self.assertIn("anthropic/claude-sonnet-4-5", checked["visible_models"])
+        with self.assertRaises(checker.runtime.ConfigError):
+            checker.require_models(self.home, "missing/model")
 
     def test_explicit_reviewer_sol_is_advisory_and_visible_catalog_still_gates(self):
         runtime = checker.runtime

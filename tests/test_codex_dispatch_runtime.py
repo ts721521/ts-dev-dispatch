@@ -113,16 +113,16 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                             self.assertIn(model, self.runtime.MODELS)
                             self.assertIn(effort, ("low", "medium", "high"))
 
-    def test_single_model_routes_reviewers_by_tier_without_changing_workers(self):
+    def test_single_model_routes_reviewers_to_single_model_by_default(self):
         config = self.runtime.validate_config({
             "standard_model": "gpt-6.1-sol",
             "strong_model": "gpt-6-astra",
             "single_model": "gpt-6-astra",
         })
         expected = {
-            "T0": ("gpt-6.1-sol", 60, "medium"),
-            "T1": ("gpt-6.1-sol", 100, "medium"),
-            "T2": ("gpt-6.1-sol", 160, "high"),
+            "T0": ("gpt-6-astra", 60, "medium"),
+            "T1": ("gpt-6-astra", 100, "medium"),
+            "T2": ("gpt-6-astra", 160, "high"),
             "T3": ("gpt-6-astra", 120, "high"),
         }
         for tier, route in expected.items():
@@ -139,6 +139,70 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             self.runtime.role_route("complex", "single-model", "T3", config=config),
             ("gpt-6-astra", 120, "high"),
         )
+
+    def test_magpie_provider_defaults_catalog_effort_alignment_and_escalation(self):
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+                encoding="utf-8",
+            )
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {
+                            "slug": "mac/group/coding-fast",
+                            "display_name": "快速编码分组",
+                            "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}],
+                        },
+                        {
+                            "slug": "mac/group/coding-main",
+                            "display_name": "日常主力分组",
+                            "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
+                        },
+                        {
+                            "slug": "mac/group/coding-deep",
+                            "display_name": "深度审查分组",
+                            "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "high"}, {"effort": "xhigh"}],
+                        },
+                        {
+                            "slug": "deepseek/deepseek-chat",
+                            "display_name": "DeepSeek Chat",
+                            "visibility": "list",
+                        },
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                cfg = self.runtime.load_config()
+                self.assertEqual(cfg["fast_model"], "mac/group/coding-fast")
+                self.assertEqual(cfg["standard_model"], "mac/group/coding-main")
+                self.assertEqual(cfg["strong_model"], "mac/group/coding-deep")
+                self.assertEqual(cfg["single_model"], "mac/group/coding-main")
+                # T0 on single-model coding-main auto-aligns 'low' -> 'medium'
+                self.assertEqual(
+                    self.runtime.worker_route("T0", "single-model"),
+                    ("mac/group/coding-main", 60, "medium"),
+                )
+                # Escalation steps through configured Magpie slots
+                self.assertEqual(
+                    self.runtime.worker_route("T1", "flash-all", True),
+                    ("mac/group/coding-main", 100, "high"),
+                )
+                self.assertEqual(
+                    self.runtime.worker_route("T1", "tier", True),
+                    ("mac/group/coding-deep", 100, "high"),
+                )
+                # Custom model from magpie-models.json is accepted
+                saved = self.runtime.save_config({"single_model": "deepseek/deepseek-chat"})
+                self.assertEqual(saved["single_model"], "deepseek/deepseek-chat")
+                cmd = self.runtime.build_command("mac/group/coding-main", "high")
+                self.assertIn('model_provider="magpie"', cmd)
+                self.assertNotIn('model_provider="openai"', cmd)
 
     def test_single_model_reviewer_explicit_route_override_wins(self):
         config = self.runtime.validate_config({
