@@ -1082,6 +1082,39 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 )
                 self.assertEqual(kept_34_mf["tree_sha256"], meta34["tree_sha256"])
 
+                # 1b) Uncertain read (`PermissionError` once on `anyinit.py` or `MANIFEST.json`) during rollback MUST
+                #     ALSO preserve active `.34` (never mistake `PermissionError` for an incomplete tree)!
+                real_lstat_p = Path.lstat
+                once_anyinit = {"hit": False}
+
+                def _perm_once_on_active_anyinit(self_p: Path, *la, **lkw):
+                    if (
+                        not once_anyinit["hit"]
+                        and self_p == (both_healthy_agents / "skills/ts-dev-dispatch/anyinit.py")
+                    ):
+                        once_anyinit["hit"] = True
+                        raise PermissionError("transient AV lock on anyinit.py")
+                    return real_lstat_p(self_p, *la, **lkw)
+
+                # Re-seed `.33` backup alongside `.34` active before testing rollback!
+                deploy.install(u_zip, str(meta33["sha256"]), both_healthy_agents, sync_desktop=False)
+                deploy.install(zip34, str(meta34["sha256"]), both_healthy_agents, sync_desktop=False)
+                with patch.object(Path, "lstat", _perm_once_on_active_anyinit):
+                    with self.assertRaises(deploy.DeploymentError):
+                        deploy.rollback(
+                            both_healthy_agents,
+                            "0.1.0-dev.32",
+                            desktop_dir=temporary / "UnreachableDesktop",
+                        )
+                self.assertTrue(once_anyinit["hit"])
+                kept_34_perm_mf = deploy._verify_release_tree(
+                    both_healthy_agents / "skills/ts-dev-dispatch",
+                    expected_version="0.1.0-dev.34",
+                    allow_pin=False,
+                    ignore_pycache=False,
+                )
+                self.assertEqual(kept_34_perm_mf["tree_sha256"], meta34["tree_sha256"])
+
                 # 2) If interrupted cleanup of `.34` left partial `.34` (retaining `.34/RELEASE.json`, missing `SKILL.md`)
                 #    alongside intact `.33` `.backup`:
                 #    - 2a) second desktop failure restores complete `.33`;
@@ -1145,6 +1178,75 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 )
                 self.assertEqual(repaired_34_mf["tree_sha256"], meta34["tree_sha256"])
 
+                # 2c) Config Center UI state -> button action -> `/api/sync-desktop` `upgrade` MUST surface repair
+                #     action (`skill_update_available=True`, `desktop_synced=False`) when active `.34` is damaged!
+                (dmg_ok_agents / "skills/ts-dev-dispatch/SKILL.md").unlink()
+                ui_scripts_src = ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
+                sys.path.insert(0, str(ui_scripts_src))
+                try:
+                    for mod_n in (
+                        "codex_runtime",
+                        "config_profiles",
+                        "dispatch_mode",
+                        "dispatch_lock",
+                        "dispatch_telemetry",
+                        "desktop_sync",
+                        "config_ui",
+                    ):
+                        sys.modules.pop(mod_n, None)
+                    ui_mod_dmg = load("ui_for_dmg_repair", ui_scripts_src / "config_ui.py")
+                    (home / "dispatch.json").write_text(
+                        json.dumps({"sandbox_mode": "workspace-write", "hub_dir": str(hub_sim)}) + "\n",
+                        encoding="utf-8",
+                    )
+                    with patch.object(ui_mod_dmg, "codex_skills_root", return_value=dmg_ok_agents), patch.dict(
+                        os.environ, {"TS_DISPATCH_DESKTOP_DIR": str(desk)}
+                    ):
+                        dmg_state = ui_mod_dmg.state(tele_scope="local")
+                        ds_ui = dmg_state["desktop_sync"]
+                        self.assertTrue(ds_ui["skill_update_available"])
+                        self.assertFalse(ds_ui["desktop_synced"])
+                        self.assertEqual(ds_ui["hub_latest_version"], "0.1.0-dev.34")
+                        # Exact button dispatch rule from `config_ui.html`!
+                        btn_payload = (
+                            {
+                                "action": "upgrade",
+                                "expected_version": ds_ui["hub_latest_version"],
+                                "expected_exe_sha256": ds_ui["hub_latest_exe_sha256"],
+                                "expected_zip_sha256": ds_ui["hub_latest_zip_sha256"],
+                            }
+                            if (ds_ui["skill_update_available"] and ds_ui["hub_latest_version"])
+                            else {"action": "verify"}
+                        )
+                        self.assertEqual(btn_payload["action"], "upgrade")
+                        ui_sync_out = ui_mod_dmg._handle_desktop_sync_action(
+                            btn_payload, dmg_state["active"]["config"]
+                        )
+                        self.assertTrue(ui_sync_out["ok"])
+                        self.assertTrue(ui_sync_out["skill_upgraded"])
+                        healed_state = ui_mod_dmg.state(tele_scope="local")
+                        self.assertFalse(healed_state["desktop_sync"]["skill_update_available"])
+                        self.assertTrue(healed_state["desktop_sync"]["desktop_synced"])
+                finally:
+                    sys.path.remove(str(ui_scripts_src))
+                    for mod_n in (
+                        "codex_runtime",
+                        "config_profiles",
+                        "dispatch_mode",
+                        "dispatch_lock",
+                        "dispatch_telemetry",
+                        "desktop_sync",
+                        "config_ui",
+                    ):
+                        sys.modules.pop(mod_n, None)
+                healed_34_mf = deploy._verify_release_tree(
+                    dmg_ok_agents / "skills/ts-dev-dispatch",
+                    expected_version="0.1.0-dev.34",
+                    allow_pin=False,
+                    ignore_pycache=True,
+                )
+                self.assertEqual(healed_34_mf["tree_sha256"], meta34["tree_sha256"])
+
                 # If `_restore_migrated_configs` raises during failed rollback, `_revert_active_skill` MUST STILL run,
                 # and error message must report unrestored config & preserved backup paths!
                 (home / "dispatch.json").write_text(
@@ -1197,15 +1299,18 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 )
                 (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
 
-                # 4a) Mid-migration failure inside `_downgrade_config_if_needed()` (`dispatch.json` already stripped,
-                #     `dispatch-presets.json` write fails, AND `dispatch.json` restore write ALSO fails) MUST report
-                #     both `dispatch.json` and `dispatch.pre-rollback.json` while keeping `off` in backup!
-                (home / "dispatch.json").write_text(
-                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": "off"}) + "\n",
-                    encoding="utf-8",
-                )
+                # 4a) Mid-migration failure inside `_downgrade_config_if_needed()` WITH a distinct pre-existing
+                #     `dispatch.pre-rollback.json`: when `dispatch-presets.json` write fails AND `dispatch.json` restore
+                #     write ALSO fails, BOTH distinct original contents (`orig_main_4a` AND `prior_bak_4a`) MUST be
+                #     preserved on disk and reported in `DeploymentError`!
+                prior_bak_4a = b'{"hub_dir": "C:\\\\DistinctOlderPreRollback4A"}\n'
+                orig_main_4a = (
+                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": "off"}) + "\n"
+                ).encode("utf-8")
+                (home / "dispatch.pre-rollback.json").write_bytes(prior_bak_4a)
+                (home / "dispatch.json").write_bytes(orig_main_4a)
                 (home / "dispatch-presets.json").write_text(
-                    json.dumps([{"id": "p1", "name": "P", "mode": "tier", "config": {"hub_dir": "off"}}]) + "\n",
+                    json.dumps([{"id": "a" * 32, "name": "P", "mode": "tier", "config": {"hub_dir": "off"}}]) + "\n",
                     encoding="utf-8",
                 )
                 mid_seq = {"main": 0}
@@ -1225,12 +1330,12 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 err_mid = str(c_mid_mig.exception)
                 self.assertIn(str(home / "dispatch.json"), err_mid)
                 self.assertIn(str(home / "dispatch.pre-rollback.json"), err_mid)
-                self.assertEqual(
-                    json.loads((home / "dispatch.pre-rollback.json").read_text(encoding="utf-8")).get("hub_dir"),
-                    "off",
-                )
+                self.assertIn(str(home / "dispatch.pre-rollback.json.prior"), err_mid)
+                self.assertEqual((home / "dispatch.pre-rollback.json").read_bytes(), orig_main_4a)
+                self.assertEqual((home / "dispatch.pre-rollback.json.prior").read_bytes(), prior_bak_4a)
                 self.assertFalse((home / "dispatch-presets.pre-rollback.json").exists())
                 (home / "dispatch-presets.json").unlink(missing_ok=True)
+                (home / "dispatch.pre-rollback.json.prior").unlink(missing_ok=True)
                 (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
 
                 # 4b) When `dispatch.json` restores cleanly after desktop failure, if writing back a pre-existing
@@ -1363,6 +1468,152 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     sys.path.remove(str(v32_scripts))
                     for mod_n in ("codex_runtime", "config_profiles", "dispatch_mode", "config_ui"):
                         sys.modules.pop(mod_n, None)
+
+                # 7. `.33 -> .32 -> .33 -> apply original personal preset` MUST preserve preset's `hub_dir="off"`!
+                deploy.install(u_zip, str(meta33["sha256"]), skills_root, sync_desktop=False)
+                v33_re_scripts = skills_root / "skills/ts-dev-dispatch/pkg/mb-dispatch/scripts"
+                sys.path.insert(0, str(v33_re_scripts))
+                try:
+                    for mod_n in ("codex_runtime", "config_profiles", "dispatch_mode", "dispatch_telemetry", "config_ui"):
+                        sys.modules.pop(mod_n, None)
+                    ui33_a = load("v33_preset_cycle_a", v33_re_scripts / "config_ui.py")
+                    off_cfg = ui33_a.codex_runtime.validate_config({"hub_dir": "off"})
+                    ui33_a._save_configuration(off_cfg, "tier", "current")
+                    off_rec = ui33_a.config_profiles.save_profile("严格离线个人方案", "tier", off_cfg)
+                    off_pid = off_rec["id"]
+                finally:
+                    sys.path.remove(str(v33_re_scripts))
+                    for mod_n in ("codex_runtime", "config_profiles", "dispatch_mode", "dispatch_telemetry", "config_ui"):
+                        sys.modules.pop(mod_n, None)
+
+                # Roll back `.33 -> .32` (strips `hub_dir` from `dispatch.json` & `dispatch-presets.json`), then re-upgrade `.32 -> .33`!
+                deploy.rollback(skills_root, "0.1.0-dev.32", sync_desktop=False)
+                self.assertNotIn(
+                    "hub_dir",
+                    next(
+                        p["config"]
+                        for p in json.loads((home / "dispatch-presets.json").read_text(encoding="utf-8"))
+                        if p["id"] == off_pid
+                    ),
+                )
+                deploy.install(u_zip, str(meta33["sha256"]), skills_root, sync_desktop=False)
+
+                sys.path.insert(0, str(v33_re_scripts))
+                try:
+                    for mod_n in ("codex_runtime", "config_profiles", "dispatch_mode", "dispatch_telemetry", "config_ui"):
+                        sys.modules.pop(mod_n, None)
+                    ui33_b = load("v33_preset_cycle_b", v33_re_scripts / "config_ui.py")
+                    reloaded_profiles = ui33_b.config_profiles.load_profiles()
+                    reloaded_off = next(p for p in reloaded_profiles if p["id"] == off_pid)
+                    self.assertEqual(reloaded_off["config"].get("hub_dir"), "off")
+                    ui33_b._save_configuration(reloaded_off["config"], reloaded_off["mode"], off_pid)
+                    self.assertFalse((home / "dispatch.pre-rollback.json").exists())
+                    with patch.object(
+                        ui33_b.dispatch_telemetry, "_is_default_codex_home", return_value=True
+                    ), patch.object(
+                        ui33_b.dispatch_telemetry, "_resolve_windows_unc", return_value=sim_def_z
+                    ), patch.dict(os.environ, rb_env, clear=True):
+                        self.assertIsNone(ui33_b.dispatch_telemetry.resolve_hub_dir(None, home))
+                finally:
+                    sys.path.remove(str(v33_re_scripts))
+                    for mod_n in ("codex_runtime", "config_profiles", "dispatch_mode", "dispatch_telemetry", "config_ui"):
+                        sys.modules.pop(mod_n, None)
+
+                # 8. Deploy CLI (`deploy.main`) boundary checks:
+                #    - 8a) failed `rollback` CLI surfaces exact unrestored config + preserved backup paths with exit code 2;
+                #    - 8b) `install` CLI with explicit `--desktop-dir` hitting post-replace identity + unlink dual failure
+                #          exits non-zero (2), outputs `ok=false`, and surfaces residual EXE path + cleanup reason!
+                import contextlib
+                import io
+
+                deploy.install(zip34, str(meta34["sha256"]), skills_root, sync_desktop=False)
+                (home / "dispatch.json").write_text(
+                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": "off"}) + "\n",
+                    encoding="utf-8",
+                )
+                cli_seq = {"main": 0}
+
+                def _cli_fail_restore_main(path_f: Path, payload_b: bytes) -> None:
+                    if path_f == (home / "dispatch.json"):
+                        cli_seq["main"] += 1
+                        if cli_seq["main"] >= 2:
+                            raise PermissionError("cli main restore denied")
+                    real_atomic_v(path_f, payload_b)
+
+                buf_rb = io.StringIO()
+                with patch.object(deploy, "_atomic_write_verified", side_effect=_cli_fail_restore_main), contextlib.redirect_stdout(
+                    buf_rb
+                ):
+                    rc_rb = deploy.main(
+                        [
+                            "rollback",
+                            "--version",
+                            "0.1.0-dev.32",
+                            "--codex-root",
+                            str(skills_root),
+                            "--desktop-dir",
+                            str(temporary / "UnreachableDesktop"),
+                            "--execute",
+                        ]
+                    )
+                self.assertEqual(rc_rb, 2)
+                cli_rb_json = json.loads(buf_rb.getvalue())
+                self.assertFalse(cli_rb_json["ok"])
+                self.assertIn(str(home / "dispatch.json"), cli_rb_json["error"])
+                self.assertIn(str(home / "dispatch.pre-rollback.json"), cli_rb_json["error"])
+                (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
+
+                cli_agents = temporary / "cli_install_agents"
+                cli_desk = temporary / "cli_install_desk"
+                cli_desk.mkdir()
+                real_p_unlink = Path.unlink
+
+                def _unlink_deny_cli_33(self_p: Path, *ua, **ukw):
+                    if self_p == (cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe"):
+                        raise PermissionError("cli residual exe locked")
+                    return real_p_unlink(self_p, *ua, **ukw)
+
+                # Swap destination inode right after `os.replace` onto `cli_desk` so real `_sync_desktop_post_install`
+                # triggers post-replace identity mismatch + unlink cleanup failure!
+                bystander_exe = temporary / "cli_swapped_identity.exe"
+                bystander_exe.write_bytes(fake_bytes)
+                real_os_rep_cli = os.replace
+
+                def _swap_after_replace_cli(src_p, dst_p, *ra, **rkw):
+                    res_r = real_os_rep_cli(src_p, dst_p, *ra, **rkw)
+                    if Path(dst_p) == (cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe"):
+                        shutil_mod = __import__("shutil")
+                        bystander_copy = temporary / "cli_swapped_identity_2.exe"
+                        shutil_mod.copy2(bystander_exe, bystander_copy)
+                        real_os_rep_cli(bystander_copy, dst_p)
+                    return res_r
+
+                buf_inst = io.StringIO()
+                with patch.object(os, "replace", side_effect=_swap_after_replace_cli), patch.object(
+                    Path, "unlink", _unlink_deny_cli_33
+                ), contextlib.redirect_stdout(buf_inst):
+                    rc_inst = deploy.main(
+                        [
+                            "install",
+                            "--archive",
+                            str(u_zip),
+                            "--sha",
+                            str(meta33["sha256"]),
+                            "--exe-sha",
+                            fake_sha,
+                            "--codex-root",
+                            str(cli_agents),
+                            "--desktop-dir",
+                            str(cli_desk),
+                            "--execute",
+                        ]
+                    )
+                self.assertEqual(rc_inst, 2)
+                cli_inst_json = json.loads(buf_inst.getvalue())
+                self.assertFalse(cli_inst_json["ok"])
+                self.assertIn(str(cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe"), cli_inst_json["error"])
+                self.assertIn("cli residual exe locked", cli_inst_json["error"])
+                real_p_unlink(cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe", missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -238,32 +238,80 @@ def _verify_release_tree(
     return manifest
 
 
-def _is_intact_verified_tree(tree_dir: Path) -> bool:
-    if not tree_dir.is_dir():
-        return False
+def _classify_tree_health(tree_dir: Path, *, verify_hashes: bool) -> str:
+    """Return `'healthy' | 'damaged' | 'uncertain'`.
+
+    Never classify a transient `OSError` (such as `PermissionError` while scanning an active file)
+    as `'damaged'` — uncertain reads must preserve `current` rather than deleting it!
+    """
     try:
-        _verify_release_tree(tree_dir, allow_pin=False, ignore_pycache=True)
-        return True
+        st_root = tree_dir.lstat()
+    except FileNotFoundError:
+        return "damaged"
+    except OSError:
+        return "uncertain"
+    if stat.S_ISLNK(st_root.st_mode) or packaging._is_link_or_reparse(st_root) or not stat.S_ISDIR(st_root.st_mode):
+        return "damaged"
+
+    for req_rel in ("SKILL.md", "pkg/mb-dispatch/WORKFLOW.md", "anyinit.py", packaging.MANIFEST_NAME):
+        req_p = tree_dir / req_rel
+        try:
+            st_req = req_p.lstat()
+        except FileNotFoundError:
+            return "damaged"
+        except OSError:
+            return "uncertain"
+        if stat.S_ISLNK(st_req.st_mode) or packaging._is_link_or_reparse(st_req) or not stat.S_ISREG(st_req.st_mode):
+            return "damaged"
+
+    if verify_hashes:
+        try:
+            _verify_release_tree(tree_dir, allow_pin=False, ignore_pycache=True)
+            return "healthy"
+        except FileNotFoundError:
+            return "damaged"
+        except OSError:
+            return "uncertain"
+        except DeploymentError:
+            return "damaged"
+
+    try:
+        raw_mf = _read_verified_single_file(tree_dir / packaging.MANIFEST_NAME)
+    except FileNotFoundError:
+        return "damaged"
+    except OSError:
+        return "uncertain"
     except DeploymentError:
-        return False
+        return "damaged"
+    try:
+        manifest = json.loads(raw_mf.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, TypeError):
+        return "damaged"
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(files, dict) or not files:
+        return "damaged"
+    for rel_path in files:
+        if not isinstance(rel_path, str):
+            return "damaged"
+        fp = tree_dir / rel_path
+        try:
+            st_f = fp.lstat()
+        except FileNotFoundError:
+            return "damaged"
+        except OSError:
+            return "uncertain"
+        if stat.S_ISLNK(st_f.st_mode) or packaging._is_link_or_reparse(st_f) or not stat.S_ISREG(st_f.st_mode):
+            return "damaged"
+    return "healthy"
+
+
+def _is_intact_verified_tree(tree_dir: Path) -> bool:
+    return _classify_tree_health(tree_dir, verify_hashes=True) == "healthy"
 
 
 def _is_incomplete_tree(tree_dir: Path) -> bool:
-    """Return True if `tree_dir` is missing payload/manifest files (e.g. partial `rmtree` remnant)."""
-    if not tree_dir.is_dir():
-        return True
-    try:
-        _check_payload(tree_dir)
-        manifest = _manifest_from_release(tree_dir)
-    except (DeploymentError, OSError, ValueError, TypeError):
-        return True
-    files = manifest.get("files") if isinstance(manifest, dict) else None
-    if not isinstance(files, dict) or not files:
-        return True
-    for rel_path in files:
-        if not isinstance(rel_path, str) or not (tree_dir / rel_path).is_file():
-            return True
-    return False
+    """Return True ONLY when `tree_dir` is positively missing/damaged (never on `PermissionError`)."""
+    return _classify_tree_health(tree_dir, verify_hashes=False) == "damaged"
 
 
 def _publish_release(
@@ -290,13 +338,11 @@ def _publish_release(
             _reject_link(current)
             if backup.exists():
                 _reject_link(backup)
-                current_damaged = (
-                    (not _is_intact_verified_tree(current))
-                    if prefer_intact_backup
-                    else _is_incomplete_tree(current)
+                current_state = _classify_tree_health(
+                    current, verify_hashes=prefer_intact_backup
                 )
-                if current_damaged and _is_intact_verified_tree(backup):
-                    # `current` is a damaged partial remnant from an interrupted cleanup while `backup` is intact:
+                if current_state == "damaged" and _is_intact_verified_tree(backup):
+                    # `current` is positively damaged while `backup` is verified intact:
                     # discard damaged `current` and preserve intact `backup`!
                     _remove_directory(current, skills)
                     previous = backup
@@ -583,6 +629,27 @@ def _backup_path_for_target(target_f: Path) -> Path:
     return target_f.with_suffix(".pre-rollback.json")
 
 
+def _salvage_prior_backup_bytes(bak_f: Path, prev_bak_bytes: bytes) -> Path:
+    """Persist `prev_bak_bytes` to `<bak_f>.prior` (or system temp salvage) so prior backup is never lost."""
+    prior_salvage = bak_f.with_name(f"{bak_f.name}.prior")
+    try:
+        _atomic_write_verified(prior_salvage, prev_bak_bytes)
+        if _read_verified_single_file(prior_salvage) == prev_bak_bytes:
+            return prior_salvage
+    except BaseException:  # noqa: BLE001
+        pass
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", prefix=f"salvage-{bak_f.name}-", suffix=".json", delete=False
+        ) as sf:
+            sf.write(prev_bak_bytes)
+            sf.flush()
+            os.fsync(sf.fileno())
+            return Path(sf.name)
+    except OSError:
+        return bak_f
+
+
 def _restore_migrated_configs_unlocked(
     restores: list[tuple], created_backups: list
 ) -> list[tuple[Path, Path]]:
@@ -613,7 +680,11 @@ def _restore_migrated_configs_unlocked(
         else:
             bak_f, prev_bak_bytes = b_item, None
         if bak_f in failed_baks:
-            # Keep `bak_f` holding `orig_bytes` when `target_f` could not be restored!
+            # Keep `bak_f` holding `orig_bytes` when `target_f` could not be restored,
+            # AND also salvage `prev_bak_bytes` if a pre-existing backup was overwritten!
+            if prev_bak_bytes is not None:
+                kept_prior = _salvage_prior_backup_bytes(bak_f, prev_bak_bytes)
+                failures.append((bak_f, kept_prior))
             continue
         if prev_bak_bytes is None:
             try:
@@ -627,14 +698,7 @@ def _restore_migrated_configs_unlocked(
                 if _read_verified_single_file(bak_f) != prev_bak_bytes:
                     raise DeploymentError("backup readback mismatch")
             except BaseException:  # noqa: BLE001
-                prior_salvage = bak_f.with_name(f"{bak_f.name}.prior")
-                kept_at = bak_f
-                try:
-                    _atomic_write_verified(prior_salvage, prev_bak_bytes)
-                    if _read_verified_single_file(prior_salvage) == prev_bak_bytes:
-                        kept_at = prior_salvage
-                except BaseException:  # noqa: BLE001
-                    kept_at = bak_f
+                kept_at = _salvage_prior_backup_bytes(bak_f, prev_bak_bytes)
                 failures.append((bak_f, kept_at))
     return failures
 
@@ -1016,6 +1080,28 @@ def main(argv: list[str] | None = None) -> int:
                 sync_desktop=not args.no_desktop,
                 desktop_dir=args.desktop_dir,
             )
+            d_info = result.get("desktop") if isinstance(result, dict) else None
+            explicit_desktop = not args.no_desktop and (
+                args.desktop_dir is not None or bool(args.exe_sha)
+            )
+            if isinstance(d_info, dict):
+                d_status = d_info.get("status")
+                if d_status == "error" or (
+                    explicit_desktop and d_status not in ("updated", "up_to_date")
+                ):
+                    d_reason = str(d_info.get("reason") or d_status or "desktop sync failed").strip()
+                    print(
+                        json.dumps(
+                            {
+                                "ok": False,
+                                "error": f"Codex generic deployment desktop sync failed: {d_reason}",
+                                "result": result,
+                            },
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        )
+                    )
+                    return 2
         else:
             result = rollback(
                 args.codex_root,
@@ -1023,10 +1109,16 @@ def main(argv: list[str] | None = None) -> int:
                 sync_desktop=not args.no_desktop,
                 desktop_dir=args.desktop_dir,
             )
-        print(json.dumps({"ok": True, "result": result}, sort_keys=True))
+        print(json.dumps({"ok": True, "result": result}, ensure_ascii=False, sort_keys=True))
         return 0
-    except (DeploymentError, OSError, ValueError, TypeError, SyntaxError, packaging.PackagingError):
-        print(json.dumps({"ok": False, "error": "Codex generic deployment rejected"}, sort_keys=True))
+    except (DeploymentError, OSError, ValueError, TypeError, SyntaxError, packaging.PackagingError) as exc:
+        detail = str(exc).strip()
+        err_msg = (
+            f"Codex generic deployment rejected: {detail}"
+            if detail
+            else "Codex generic deployment rejected"
+        )
+        print(json.dumps({"ok": False, "error": err_msg}, ensure_ascii=False, sort_keys=True))
         return 2
 
 

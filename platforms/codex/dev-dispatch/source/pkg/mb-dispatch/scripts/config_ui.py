@@ -158,8 +158,16 @@ def skill_install_status() -> dict:
         except ValueError:
             installed_newer = False
 
+    active_healthy = (
+        desktop_sync._active_skill_is_healthy(root, installed_version)
+        if (installed_version and (target / "MANIFEST.json").exists())
+        else True
+    )
     up_to_date = bool(
-        installed_version and bundled_version and installed_version == bundled_version
+        installed_version
+        and bundled_version
+        and installed_version == bundled_version
+        and active_healthy
         and (not bundled_tree or installed_tree == bundled_tree)
     )
     return {
@@ -195,7 +203,14 @@ def install_bundled_skill() -> dict:
     try:
         import codex_generic_deploy
 
-        return codex_generic_deploy.install(archive, sha256, root, forbid_downgrade=True)
+        inst_res = codex_generic_deploy.install(archive, sha256, root, forbid_downgrade=True)
+        d_res = inst_res.get("desktop") if isinstance(inst_res, dict) else None
+        if isinstance(d_res, dict) and d_res.get("status") == "error":
+            raise ValueError(
+                f"技能 v{inst_res.get('version')} 已安装至 {inst_res.get('directory')}，"
+                f"但桌面程序同步异常：{d_res.get('reason')}"
+            )
+        return inst_res
     except codex_generic_deploy.DeploymentError as exc:
         raise ValueError(str(exc)) from exc
     finally:

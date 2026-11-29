@@ -267,8 +267,11 @@ function renderSkillBar() {
   $('skill-bar').hidden = false;
   const deskText = ds.desktop_app ? (' ｜ 桌面程序：' + ds.desktop_app.name + (ds.desktop_synced ? '（最新）' : '')) : (ds.desktop_dir ? ' ｜ 桌面尚未放置快捷程序' : '');
   if (ds.skill_update_available && ds.hub_latest_version) {
-    $('skill-title').textContent = '🚀 发现局域网新版本 v' + ds.hub_latest_version + '（本机当前 ' + (info.installed_version || '未装') + '）';
-    $('skill-detail').textContent = '点击右侧按钮可一键将本机技能与桌面配置程序同步升至 v' + ds.hub_latest_version + deskText;
+    const sameVerRepair = info.installed_version && ds.hub_latest_version === info.installed_version;
+    $('skill-title').textContent = sameVerRepair
+      ? ('🛠️ 检测到本机技能 v' + ds.hub_latest_version + ' 文件不完整，可从发布中心一键修复')
+      : ('🚀 发现局域网新版本 v' + ds.hub_latest_version + '（本机当前 ' + (info.installed_version || '未装') + '）');
+    $('skill-detail').textContent = '点击右侧按钮可一键将本机技能与桌面配置程序同步' + (sameVerRepair ? '修复至完整 ' : '升至 ') + 'v' + ds.hub_latest_version + deskText;
   } else if (info.installed_newer) {
     $('skill-title').textContent = '本机技能已升级至更高版本（v' + info.installed_version + '）';
     $('skill-detail').textContent = '当前打开的配置窗口为旧版（内置 v' + (info.bundled_version || '-') + '），可关闭后双击桌面最新版程序' + deskText;
@@ -289,7 +292,7 @@ function renderSkillBar() {
   const syncBtn = $('sync-desktop');
   if (syncBtn) {
     syncBtn.hidden = !ds.can_sync_or_upgrade;
-    if (ds.skill_update_available && ds.hub_latest_version) syncBtn.textContent = '🚀 升级至最新版 v' + ds.hub_latest_version;
+    if (ds.skill_update_available && ds.hub_latest_version) syncBtn.textContent = (info.installed_version === ds.hub_latest_version ? '🛠️ 修复技能 v' : '🚀 升级至最新版 v') + ds.hub_latest_version;
     else if (!ds.desktop_synced) syncBtn.textContent = '🖥️ 放置/更新桌面配置程序';
     else syncBtn.textContent = '🖥️ 校验桌面程序';
   }
@@ -658,6 +661,7 @@ if($('sync-desktop'))$('sync-desktop').addEventListener('click',()=>{
     const result=await api('/api/sync-desktop',payload);state=result.state;renderState();
     const s=result.sync||{}, d=s.desktop||{}, st=d.status||'';
     if(st==='updated') message('已更新至 v'+(s.version||state.version)+'：桌面程序已投放为 '+d.name+'。');
+    else if(st==='up_to_date'&&s.skill_upgraded) message('本机技能已修复/更新至完整 v'+(s.version||state.version)+'，桌面程序 '+d.name+' 校验一致。');
     else if(st==='up_to_date') message('只读校验通过：桌面程序 '+d.name+' 与本机固定摘要（v'+(s.version||state.version)+'）完全一致。');
     else if(st==='update_available') message('本机当前桌面程序摘要校验通过；发布中心已出现新版本 v'+d.hub_latest_version+'，界面已更新，请确认后点击升级按钮。');
     else if(st==='mismatch'||st==='unpinned') message('桌面程序只读校验未通过（摘要不一致或尚未固定摘要），可点击“放置/更新桌面配置程序”重新同步。', true);

@@ -1118,11 +1118,19 @@ def check_status(
     if inst_ver is None:
         inst_ver = _detect_installed_version(eff_codex_root)
 
+    active_dir_present = bool(
+        eff_codex_root is not None and (eff_codex_root / "skills" / "ts-dev-dispatch").exists()
+    )
+    active_healthy = (
+        _active_skill_is_healthy(eff_codex_root, inst_ver)
+        if (active_dir_present and inst_ver)
+        else not active_dir_present
+    )
     active_unhealthy_for_hub = bool(
-        installed_version is None
+        active_dir_present
+        and not active_healthy
         and hub_ver
-        and inst_ver == hub_ver
-        and not _active_skill_is_healthy(eff_codex_root, inst_ver)
+        and (inst_ver is None or version_sort_key(hub_ver) >= version_sort_key(inst_ver))
     )
     skill_outdated = bool(
         active_unhealthy_for_hub
@@ -1156,8 +1164,10 @@ def check_status(
         except (OSError, ValueError):
             inst_desk_verified = False
 
-    # Require local pin (`pinned is not None`) before declaring `desktop_synced = True` so `verify` never returns `unpinned`!
-    desk_synced = bool(not skill_outdated and inst_ver and pinned is not None and inst_desk_verified)
+    # Require healthy active tree + local pin (`pinned is not None`) before declaring `desktop_synced = True`!
+    desk_synced = bool(
+        not skill_outdated and active_healthy and inst_ver and pinned is not None and inst_desk_verified
+    )
     return {
         "installed_version": inst_ver,
         "pinned_exe_sha256": pinned["exe_sha256"] if pinned else None,
