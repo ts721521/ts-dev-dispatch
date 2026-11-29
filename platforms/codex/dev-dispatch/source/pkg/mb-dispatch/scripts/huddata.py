@@ -455,6 +455,12 @@ def nudge(num: int) -> None:
 
 
 def model_short(model: str) -> str:
+    if model.startswith("mac/group/"):
+        return model[len("mac/group/"):]
+    if model.startswith("gpt-6.1-"):
+        return "6.1-" + model[len("gpt-6.1-"):]
+    if model.startswith("gpt-6-"):
+        return model[len("gpt-6-"):]
     return model.replace("GLM-5.3-Flash", "Flash").replace("GLM-5.3", "5.3")
 
 

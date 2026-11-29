@@ -56,6 +56,7 @@ OPENAI_LABELS = {
 }
 
 PROVIDERS = ("auto", "openai", "magpie")
+GATE_PROFILES = ("auto", "standard", "strict")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODES = ("tier", "flash-all", "flash-everything", "single-model")
 ROLES = ("coordinator", "worker", "complex", "reviewer")
@@ -420,11 +421,28 @@ def align_effort(model: str, desired_effort: str, *, explicit: bool = False,
     return lower[0] if lower else desired_effort
 
 
+def auto_review_enabled(config: dict | None = None) -> bool:
+    """Return True when worker completion should auto-chain precheck & blind review."""
+    if config is None:
+        config = load_config()
+    return bool(config.get("auto_review", True))
+
+
+def default_gate_profile(config: dict | None = None) -> str:
+    """Return global default precheck gate profile ('auto', 'standard', or 'strict')."""
+    if config is None:
+        config = load_config()
+    val = config.get("default_gate_profile", "auto")
+    return val if val in GATE_PROFILES else "auto"
+
+
 def validate_config(raw: dict, *, migrate: bool = False, home: Path | None = None) -> dict:
     """One schema shared by CLI, configuration UI and actual dispatch."""
     if not isinstance(raw, dict):
         raise ConfigError("Codex 派单配置必须是 JSON 对象")
-    unknown = set(raw) - set(CONFIG_KEYS) - {"modes", "sandbox_mode", "provider"}
+    unknown = set(raw) - set(CONFIG_KEYS) - {
+        "modes", "sandbox_mode", "provider", "auto_review", "default_gate_profile",
+    }
     if unknown:
         raise ConfigError(f"未知配置项: {sorted(unknown)}")
     provider_raw = raw.get("provider", "auto")
@@ -441,6 +459,17 @@ def validate_config(raw: dict, *, migrate: bool = False, home: Path | None = Non
     }
     if provider_raw != "auto":
         cfg["provider"] = provider_raw
+    if "auto_review" in raw:
+        if not isinstance(raw["auto_review"], bool):
+            raise ConfigError("auto_review 必须是布尔值")
+        if raw["auto_review"] is False:
+            cfg["auto_review"] = False
+    if "default_gate_profile" in raw:
+        gp = raw["default_gate_profile"]
+        if gp not in GATE_PROFILES:
+            raise ConfigError(f"不支持的 default_gate_profile: {gp!r}")
+        if gp != "auto":
+            cfg["default_gate_profile"] = gp
     sandbox = raw.get("sandbox_mode", "workspace-write")
     if sandbox not in ("read-only", "workspace-write", "danger-full-access"):
         raise ConfigError(f"不支持的 sandbox_mode: {sandbox!r}")
@@ -523,6 +552,10 @@ def save_config(changes: dict, path: Path | None = None) -> dict:
     cfg.update(changes)
     if changes.get("provider") == "auto":
         cfg.pop("provider", None)
+    if changes.get("auto_review") is True:
+        cfg.pop("auto_review", None)
+    if changes.get("default_gate_profile") == "auto":
+        cfg.pop("default_gate_profile", None)
     cfg = validate_config(cfg, home=home)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(".tmp")
@@ -685,6 +718,7 @@ def run_worker(
     cwd: Path, model: str, reasoning: str, resume: str | None = None,
     role: str = "worker", fallback_model: str | None = None,
     provider: str | None = None,
+    handoff_script: Path | None = None, handoff_target: str | None = None,
     popen: Callable[..., subprocess.Popen] = subprocess.Popen,
 ) -> int:
     if role not in ROLES:
@@ -798,6 +832,21 @@ def run_worker(
             updates["fallback_from"] = fallback_from
             updates["fallback_reason"] = fallback_reason
         update_run(runs_path, runs_key, updates)
+        if rc == 0 and completed and role != "reviewer" and handoff_script and handoff_target:
+            try:
+                handoff_log = runs_path.parent / "auto-handoff.log"
+                with handoff_log.open("a", encoding="utf-8") as hlog:
+                    subprocess.Popen(
+                        [sys.executable, str(handoff_script), "--auto-handoff", str(handoff_target)],
+                        cwd=str(handoff_script.parent),
+                        stdin=subprocess.DEVNULL,
+                        stdout=hlog,
+                        stderr=subprocess.STDOUT,
+                        close_fds=True,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+            except OSError as exc:
+                log.write(f"[auto-handoff-warn] {exc}\n")
         return rc if rc != 0 else (0 if completed else 1)
 
 
@@ -832,6 +881,8 @@ def _parser() -> argparse.ArgumentParser:
     setter.add_argument("--strong-model")
     setter.add_argument("--single-model")
     setter.add_argument("--sandbox-mode", choices=("read-only", "workspace-write", "danger-full-access"))
+    setter.add_argument("--auto-review", choices=("on", "off"))
+    setter.add_argument("--gate-profile", choices=GATE_PROFILES)
     setter.add_argument("--mode", choices=MODES)
     setter.add_argument("--role", choices=ROLES)
     setter.add_argument("--model", type=_model_arg)
@@ -852,6 +903,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--resume")
     run.add_argument("--provider")
     run.add_argument("--fallback-model", type=_fallback_arg)
+    run.add_argument("--handoff-script", type=Path)
+    run.add_argument("--handoff-target")
     return parser
 
 
@@ -872,6 +925,8 @@ def main(argv: list[str] | None = None) -> int:
                 "strong_model": args.strong_model,
                 "single_model": args.single_model,
                 "sandbox_mode": args.sandbox_mode,
+                "auto_review": (args.auto_review == "on") if args.auto_review is not None else None,
+                "default_gate_profile": args.gate_profile,
             }.items() if value is not None
         }
         if args.mode or args.role or args.model or args.reasoning or args.prompt is not None:
@@ -899,6 +954,7 @@ def main(argv: list[str] | None = None) -> int:
         runs_key=args.runs_key, cwd=args.cwd, model=args.model,
         reasoning=args.reasoning, resume=args.resume, role=args.role,
         fallback_model=args.fallback_model, provider=args.provider,
+        handoff_script=args.handoff_script, handoff_target=args.handoff_target,
     )
 
 

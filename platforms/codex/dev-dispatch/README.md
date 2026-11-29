@@ -4,11 +4,12 @@ One universal development-dispatch skill for Git projects, including ModelBridge
 Project-specific build, knowledge-base and verification rules come from each project's AGENTS.md and documentation.
 
 - Source: `source/`
-- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.29`.
+- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.30`.
 - Internal `pkg/mb-dispatch/WORKFLOW.md` is supporting documentation, not a second discoverable skill.
 - Canonical install target: `%USERPROFILE%\.agents\skills\ts-dev-dispatch`
 - Releases: `%USERPROFILE%\.agents\skill-releases\ts-dev-dispatch\<version>`
-- Portable green configurator: built on demand via `tools/build_codex_config_app.py` (`TS-Dispatch-Config.exe`).
+- Portable green configurator: built on demand via `tools/build_codex_config_app.py` (`TS-Dispatch-Config.exe`), with one-click skill install/upgrade, Magpie/OpenAI presets, automatic post-delivery review handoff (`auto_review`), and default gate profile selection (`default_gate_profile`).
+- Dual-track orchestration: quickstart with `anyinit.py ready`; supports both Gitea ticket workflows (`spawn.py` + `api.py`) and ticketless local task card workflows (`local_task.py`) including repositories without a Gitea remote.
 - Version and package hashes: [catalog](../catalog.json).
 
 A/B/C/D support both Magpie local gateway routing (`mac/group/coding-fast`, `mac/group/coding-main`, `mac/group/coding-deep` and custom `magpie-models.json` entries) and OpenAI GPT-6 (`gpt-6-luna`, `gpt-6.1-sol`, `gpt-6-astra`), automatically following `~/.codex/config.toml` or explicit `dispatch.json` provider selection.

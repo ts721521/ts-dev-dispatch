@@ -1013,15 +1013,16 @@ def _liveness_api():
 
 def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str | None,
               thought: str | None, provider_override: str | None,
-              explicit_escalate: bool = False) -> None:
+              explicit_escalate: bool = False, *, auto_review: bool | None = None) -> None:
     with codex_runtime._runs_lock(RUNS.with_name(f".spawn-{num}.dispatch")):
         return _cmd_spawn_locked(num, dry, rework_file, model_override, thought,
-                                 provider_override, explicit_escalate)
+                                 provider_override, explicit_escalate, auto_review=auto_review)
 
 
 def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_override: str | None,
               thought: str | None, provider_override: str | None,
-              explicit_escalate: bool = False, *, recovery: bool = False) -> None:
+              explicit_escalate: bool = False, *, recovery: bool = False,
+              auto_review: bool | None = None) -> None:
     # #289⑧：峰时停派守卫（红队#6 兜底）——gate 侧 #284 已抑制 SPAWN-READY 广告，
     # 手动派单/recover 重派不经 gate，spawn 侧最后一道闸。在跑单不受影响（只拒新派）；
     # patrol recover 撞峰被拒=spawn 失败不计数不置 running（下轮非峰时自然重试）。
@@ -1198,6 +1199,11 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
         prompt_file.write_text(framing, encoding="utf-8")
         codex_cfg_run = codex_runtime.load_config()
         fallback_model = codex_cfg_run["standard_model"] if provider == "openai" else "none"
+        use_auto_review = (
+            prev_entry.get("autoReview", bool(codex_cfg_run.get("auto_review", True)))
+            if recovery
+            else (bool(codex_cfg_run.get("auto_review", True)) if auto_review is None else bool(auto_review))
+        )
         entry = {"branch": branch, "model": run_model, "model_cfg": model_cfg,
                  "tier": tier, "maxTurns": turns, "channel": "codex-exec",
                  "thought": thought or routed_thought, "provider": provider,
@@ -1205,11 +1211,12 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                  "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
                  "status": "running", "sessionId": resume if ((rework or recovery) and resume) else None,
                  "dispatchMode": mode_cfg["mode"], "fallback_model": fallback_model,
-                 "recoveryPrompt": str(prompt_file), "receiptBaselineId": baseline}
+                 "recoveryPrompt": str(prompt_file), "receiptBaselineId": baseline,
+                 "autoReview": use_auto_review}
         if escalate:
             entry["escalated"] = True
         entry = _clear_spawn_liveness({**prev_entry, **entry})
-        for key in ("fallback_from", "fallback_reason", "error"):
+        for key in ("fallback_from", "fallback_reason", "error", "autoReviewTriggered"):
             entry.pop(key, None)
         codex_runtime.update_run(RUNS, str(num), entry, replace=True)
         cmd = [sys.executable, str(Path(__file__).with_name("codex_runtime.py")), "run",
@@ -1219,6 +1226,8 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                "--runs", str(RUNS), "--runs-key", str(num),
                "--provider", provider,
                "--fallback-model", fallback_model]
+        if use_auto_review:
+            cmd += ["--handoff-script", str(Path(__file__).resolve()), "--handoff-target", str(num)]
         if (rework or recovery) and resume:
             cmd += ["--resume", str(resume)]
         # Launch the single-card guardian before any worker can exist unobserved.
@@ -1783,10 +1792,15 @@ def cmd_providers() -> None:
     游标，Flash 交替不变——分账对账入口）。"""
     if AGENT_CLI == "codex":
         cfg = codex_runtime.load_config()
-        print("Codex 模型（provider=openai；配置 ~/.codex/dispatch.json）：")
-        print(f"  fast_model   = {cfg['fast_model']}")
-        print(f"  strong_model = {cfg['strong_model']}")
-        print(f"  single_model = {cfg['single_model']}")
+        prov = codex_runtime.resolve_provider(cfg)
+        _, cat_kind = codex_runtime.resolve_catalog_path(provider=prov)
+        print(f"Codex 模型路由（通道={cat_kind}/{prov}；配置 {codex_runtime.config_path()}）：")
+        print(f"  fast_model     = {cfg['fast_model']}")
+        print(f"  standard_model = {cfg['standard_model']}")
+        print(f"  strong_model   = {cfg['strong_model']}")
+        print(f"  single_model   = {cfg['single_model']}")
+        print(f"  auto_review    = {codex_runtime.auto_review_enabled(cfg)}")
+        print(f"  gate_profile   = {codex_runtime.default_gate_profile(cfg)}")
         return
     v2cfg = load_v2_providers()
     lane53_next = _load_lane_next("lane53_next") % max(len(quota_state.LANE_53), 1)
@@ -3083,6 +3097,55 @@ def self_test() -> tuple[bool, str]:
     return all(ok for _, ok in checks), report
 
 
+def cmd_auto_handoff(num: int) -> dict:
+    """Automatically run mechanical precheck and launch a fresh blind reviewer upon worker delivery."""
+    from dispatch_lock import file_lock
+
+    with file_lock(RUNS.with_name(f".handoff-{num}.lock")):
+        runs = load_runs() or {}
+        entry = runs.get(str(num)) or {}
+        if not entry.get("autoReview"):
+            return {"triggered": False, "reason": "auto-review-disabled"}
+        if entry.get("autoReviewTriggered"):
+            return {"triggered": False, "reason": "already-triggered"}
+        for rkey in (f"{num}-review", f"{num}-review-a", f"{num}-review-b"):
+            rev_entry = runs.get(rkey)
+            if isinstance(rev_entry, dict) and rev_entry.get("status") == "running":
+                if seat_heartbeat.alive(_liveness_api(), rev_entry) is not False:
+                    return {"triggered": False, "reason": "reviewer-already-running"}
+
+        issue = gitea("GET", f"/repos/{REPO}/issues/{num}")
+        labels = {x["name"] if isinstance(x, dict) else x for x in issue.get("labels", [])}
+        if issue.get("state") != "open" or (labels & {"S-阻塞", "S-废单", "S-已合"}):
+            return {"triggered": False, "reason": "issue-closed-or-blocked"}
+
+        comments = seat_heartbeat.fetch_comments(gitea, REPO, num)
+        baseline = int(entry.get("receiptBaselineId") or 0)
+        titles = {f"## 工单 #{num} 交付回执", f"## 工单 #{num} REWORK 回执"}
+        has_new_receipt = any(
+            int(c.get("id") or 0) > baseline
+            and bool((c.get("body") or "").splitlines())
+            and (c.get("body") or "").splitlines()[0].strip() in titles
+            for c in comments
+        )
+        if not has_new_receipt:
+            return {"triggered": False, "reason": "no-new-receipt"}
+
+        codex_runtime.update_run(RUNS, str(num), {"status": "delivered", "autoReviewTriggered": True})
+        scripts_dir = Path(__file__).resolve().parent
+        subprocess.run(
+            [sys.executable, str(scripts_dir / "api.py"), "label", str(num), "S-审查"],
+            cwd=str(MAIN_REPO), capture_output=True, text=True, check=False, timeout=30,
+        )
+        subprocess.run(
+            [sys.executable, str(scripts_dir / "precheck.py"), str(num)],
+            cwd=str(MAIN_REPO), capture_output=True, text=True, check=False, timeout=900,
+        )
+        cmd_review(num, False, None)
+        print(f"[AUTO-HANDOFF] #{num} 已自动完成机械预检并拉起全新独立审查席")
+        return {"triggered": True, "issue": num}
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print(__doc__)
@@ -3095,6 +3158,10 @@ def main() -> int:
     if sys.argv[1] == "--heartbeat":
         from seat_heartbeat import watch
         watch(sys.modules[__name__], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4])
+        return 0
+    if sys.argv[1] == "--auto-handoff":
+        res = cmd_auto_handoff(int(sys.argv[2]))
+        print(json.dumps(res, ensure_ascii=False))
         return 0
     if sys.argv[1] == "status":
         cmd_status(int(sys.argv[2]) if len(sys.argv) > 2 else None)
@@ -3118,10 +3185,9 @@ def main() -> int:
             cfg = dispatch_mode.set_mode(sys.argv[3], note)
             print(f"[MODE] 当前模式：{cfg['mode']}（自 {cfg['since'] or '缺省，未切离默认'}）"
                   + (f" · {cfg['note']}" if cfg["note"] else ""))
-            print("即时生效（下次 spawn 起）；在途单不迁移；A 按难度使用 GPT-6 "
-                  "Luna/Sol/Astra，B 快速执行并重点审查，C 常态全 Luna 且仅显式 "
-                  "--escalate 升档，D 执行固定模型、审查按难度分层；patrol gate "
-                  "[MODE] 横幅可见。"
+            print("即时生效（下次 spawn 起）；在途单不迁移；A 按难度分级选快/主力/强模型，"
+                  "B 快速执行并重点审查，C 常态全快速且仅显式 --escalate 按三级台阶升档，"
+                  "D 全角色默认统一单模型（审查可单独覆盖）；兼容 Magpie 网关与 OpenAI 直连。"
                   "验证哪种更优：spawn.py mode-report")
             return 0
         print(__doc__)
@@ -3193,7 +3259,15 @@ def main() -> int:
     provider = None
     if "--provider" in sys.argv:
         provider = sys.argv[sys.argv.index("--provider") + 1]
-    cmd_spawn(num, dry, rework, model, thought, provider, "--escalate" in sys.argv)
+    auto_rev_arg: bool | None = None
+    if "--auto-review" in sys.argv:
+        auto_rev_arg = True
+    elif "--no-auto-review" in sys.argv:
+        auto_rev_arg = False
+    cmd_spawn(
+        num, dry, rework, model, thought, provider,
+        "--escalate" in sys.argv, auto_review=auto_rev_arg,
+    )
     return 0
 
 

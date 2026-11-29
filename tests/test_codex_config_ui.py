@@ -317,6 +317,8 @@ class CodexConfigUiTests(unittest.TestCase):
             "mode": "tier",
             "config": {
                 "provider": "magpie",
+                "auto_review": False,
+                "default_gate_profile": "standard",
                 "fast_model": "mac/group/coding-fast",
                 "standard_model": "mac/group/coding-main",
                 "strong_model": "mac/group/coding-deep",
@@ -326,13 +328,15 @@ class CodexConfigUiTests(unittest.TestCase):
             },
         })["state"]
         self.assertEqual(applied["active"]["config"]["standard_model"], "mac/group/coding-main")
+        self.assertFalse(applied["orchestration"]["auto_review"])
+        self.assertEqual(applied["orchestration"]["default_gate_profile"], "standard")
 
         with mock.patch.object(
             self.ui, "install_bundled_skill",
-            return_value={"version": "0.1.0-dev.29", "directory": str(home / "agents/skills/ts-dev-dispatch")},
+            return_value={"version": "0.1.0-dev.30", "directory": str(home / "agents/skills/ts-dev-dispatch")},
         ):
             installed = self.post_json("/api/install-skill", {})
-        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.29")
+        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.30")
 
 
 if __name__ == "__main__":

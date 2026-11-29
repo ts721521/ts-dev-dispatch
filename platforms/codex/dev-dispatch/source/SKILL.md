@@ -1,65 +1,62 @@
 ---
 name: ts-dev-dispatch
-description: 在 Codex 中为当前 Git 项目接续工单、派单、独立审查、合并和清理。通用开发调度，支持 Magpie 网关模型与 OpenAI 直连，适用于包括 ModelBridge 在内的各项目。
+description: 多角色开发调度与双盲独立审查技能（支持 Magpie 网关与 OpenAI 直连，兼容 Gitea 工单与免开单本地任务卡双轨编排）。仅在接续/派发工单、多模块并行分工、需独立双盲审查把关、长任务后台推进或无人值守巡检时触发；单文件几分钟可完成的简单修改直接在当前会话完成，不启用本技能。
 metadata:
   platform: codex
-  version: 0.1.0-dev.29
+  version: 0.1.0-dev.30
 ---
 
-# TS-dev-dispatch 通用开发调度
+# TS-dev-dispatch 通用开发调度与双盲编排
 
-本技能通过 Codex CLI 驱动多角色开发与独立审查，自动适配本机 **Magpie 网关（`magpie`）** 或 **OpenAI 直连（`openai`）** 通道；不读取 ZCode 配置，也不拷贝凭据。
+本技能通过 Codex CLI 驱动「执行开发 → 机械预检 → 全新独立双盲审查 → 安全合入收口」闭环，自动适配本机 **Magpie 本地网关** 或 **OpenAI 直连** 通道；不读取 ZCode 配置，也不拷贝凭据。
 
-## 1. 快速启用与核对
+## 0. 自动触发红绿灯（何时用 / 何时不用）
 
-1. **检查本机模型目录（只读）**：
-   ```bash
-   python <本技能目录>/model_check.py
-   ```
-   确认当前生效通道（`magpie` 或 `openai`）、可见模型目录及全局配置状态。
-   - **不要在业务会话中联网抓取官网模型表或自行改写技能源码/全局配置**；若配置中的模型不在当前本机可见目录，如实报告并提示用户通过配置程序（`TS-Dispatch-Config.exe` 或 `python config_ui.py`）调整。
-2. **初始化当前项目现场**：
-   在目标 Git 产品仓库中运行：
-   ```bash
-   python <本技能目录>/anyinit.py ensure
-   ```
-   从输出读取项目工人根 `~/mcw/<project>-<hash>` 与脚本目录，再按 `<工人根>/skill/mb-dispatch/WORKFLOW.md` 执行。现场 `skill/` 是生成物，不要手工修改。
-3. **加载协调者职责**：
-   每次开始新调度，在项目脚本目录运行：
-   ```bash
-   python spawn.py mode show
-   python codex_runtime.py role-prompt --role coordinator --mode <当前模式>
-   ```
-   `worker`、`complex`、`reviewer` 的职责提示词由 `spawn.py` 自动注入任务卡。
+- **应当启用**：
+  1. 处理或接续 Gitea 工单（看板分流、派工、返工、独立审查、合并收口）；
+  2. 用户要求将复杂需求拆解给多个隔离分支并行推进，或要求“做完找独立审查把关”；
+  3. 跨模块疑难故障（`T3`）、后台长耗时任务或无人值守定时巡检。
+- **不要滥用**：
+  - 单文件、边界一目了然、几分钟内即可直接改完并跑通测试的随手小改，**直接在主会话完成**，不要拉起整套调度流水线空耗准备轮次。
 
-## 2. 模式与模型路由（Magpie & OpenAI）
+## 1. 一键点火启动（四合一入口）
 
-全局配置保存在 Codex 目录（默认 `~/.codex`，或 `CODEX_HOME`）：
-- 模型与角色配置：`dispatch.json`
-- 当前激活模式：`dispatch-mode.json`
-- 个人方案库：`dispatch-presets.json`
+进入目标 Git 仓库后，只需运行一条命令即可一次性完成「模型目录核验 + 项目隔离现场铺设 + 读取当前模式与编排开关 + 输出协调者职责守则」：
 
-当本机 `~/.codex/config.toml` 连接了 Magpie（`model_provider = "magpie"`）或在配置中指定 `magpie` 时，推荐三档默认对应 Magpie 路由分组：
-- 快速模型：`mac/group/coding-fast`
-- 主力模型：`mac/group/coding-main`
-- 强模型：`mac/group/coding-deep`
-（也可在配置程序中自由选择 `magpie-models.json` 中的任意具体模型，思考强度按模型支持档位自动对齐。）
-当使用 OpenAI 直连时，默认对应 `gpt-6-luna` / `gpt-6.1-sol` / `gpt-6-astra`。
+```bash
+python <本技能目录>/anyinit.py ready
+```
 
-| 模式 | 执行路由 | 协调 / 独立审查路由 | 能力升档（`--escalate`） |
+- **禁止在业务会话中联网抓取官网模型表或自行改写技能源码/全局配置**；若提示模型不在当前可见目录，引导用户双击打开绿色配置程序 `TS-Dispatch-Config.exe`（或运行 `python config_ui.py`）调整。
+- 现场 `<工人根>/skill/mb-dispatch/` 是每次 `ready` / `ensure` 自动重铺的生成物，切勿手工修改现场脚本。
+- 如需单步排障，仍可分别运行 `model_check.py`、`anyinit.py ensure`、`spawn.py mode show`。
+
+## 2. 双轨编排流水线（远端工单 & 免开单本地任务卡）
+
+根据当前仓库形态与任务性质选择对应轨道（`<脚本目录>` 由 `anyinit.py ready` 输出，位于 `~/mcw/<project>-<hash>/skill/mb-dispatch/scripts`）：
+
+| 编排轨道 | 适用场景 | 核心命令（在 `<脚本目录>` 下运行） | 自动串联（`auto_review`） |
 |---|---|---|---|
-| **A `tier`**（推荐） | T0 快速/low；T1 主力/medium；T2 主力/high；T3 强模型/high | 协调 主力/medium；普通审查 主力/medium（T2 high），T3 强模型/high | 按 快→主力→强 台阶升档 |
-| **B `flash-all`** | 快速模型（T0 low，其余 medium） | 协调 主力/medium；普通审查 主力/high，T3 强模型/high | 按 快→主力→强 台阶升档 |
-| **C `flash-everything`** | 快速模型（T0 low，其余 medium） | 协调 快速/medium；审查 快速/medium（T2/T3 high） | 按 快→主力→强 台阶升档 |
-| **D `single-model`** | 固定使用 `single_model` | 默认跟随 `single_model`；审查也可在方案中单独指定强审模型 | 不自动换模型 |
+| **轨道 1：远端工单模式** | 有 Gitea 远端的正式迭代、多人/多席协同、无人值守巡检 | 看板：`python api.py board`<br>派工：`python spawn.py <工单号>`<br>审查：`python spawn.py review <工单号>`<br>收口：`python api.py accept <工单号> <分支> <标题> <结论>` | 默认开启：工人贴完交付回执退出后，自动运行 `precheck.py` 并拉起全新独立审查席 |
+| **轨道 2：本地任务卡模式** | 无 Gitea 远端仓库、纯本地开发、不想去远端建单的快速拆解与双盲把关 | 建卡：`python local_task.py create --title "..." --goal "..." --acceptance "..."`<br>派工：`python local_task.py spawn <卡号>`<br>看板：`python local_task.py board`<br>收口：`python local_task.py accept <卡号>` | 默认开启：工人在隔离工作树提交完成后，自动冻结 `diff-sha256` 并拉起遮蔽答案的独立双盲审查席 |
 
-主会话自身的模型和思考强度由当前 Codex 会话设置决定，脚本不会篡改运行中的主会话。
+## 3. 模式、模型路由与门禁智能分级
 
-## 3. 核心调度原则
+全局配置保存在 `~/.codex`（或 `CODEX_HOME`）下的 `dispatch.json`、`dispatch-mode.json`、`dispatch-presets.json`，可通过 **`TS-Dispatch-Config.exe`** 一键管理：
 
-- **小事直接做，大事严分工**：边界清晰的小改动直接完成，不为凑角色拆多 Agent；复杂根因/架构问题直接标 `T3`。
-- **先查证后动手**：遇到底层机制、接口契约或专用格式不明时，先查项目 `AGENTS.md`、`knowledge/` 与 `kb-access` 通道，再查官方文档或反编译证据，禁止盲目试错代替查证。
-- **执行与独立审查分离**：审查始终使用全新独立会话，绑定冻结提交与 `diff-sha256` 指纹；返工次数、网络或环境报错不自动触发模型升档，仅在确诊能力瓶颈时显式 `--escalate`。
-- **安全收口**：仅对已确认合并、干净、未锁定且无活跃任务的临时工作树执行 `git worktree remove` 与 `git branch -d`，严禁强删。
+- **Magpie 推荐三档**：`mac/group/coding-fast`（快）/ `mac/group/coding-main`（主力）/ `mac/group/coding-deep`（强），或下拉选择任意目录模型（思考强度自动对齐模型支持档位）；OpenAI 直连默认 `gpt-6-luna` / `gpt-6.1-sol` / `gpt-6-astra`。
+- **A / B / C / D 四种调度方案**：
+  - **A `tier`（推荐）**：按 `T0`–`T3` 难度分级选快/主力/强模型；
+  - **B `flash-all`**：执行优先快速模型，独立审查使用主力/强模型；
+  - **C `flash-everything`**：全角色优先快速模型，确诊能力瓶颈时显式 `--escalate` 按“快→主力→强”升档；
+  - **D `single-model`**：全角色默认统一使用 `single_model`（仍允许单独指定强审查模型），不自动换模型。
+- **收口预检门禁分级（`gate_profile`）**：
+  - `auto`（默认）：同时包含 `knowledge/` 与 `tools/check_gate.py` 的重型知识库项目自动启用 `strict` 全量十一门；普通仓库自动启用 `standard` 通用门禁（语法/ruff、密扫、`diff-sha256` 指纹绑定、主干合流探针、`file:line` 锚点核验），不因缺少 3D 截图或知识库条文误报红项。也可在仓库 `.codex-dispatch.json` 或配置中心显式指定 `standard` / `strict`。
 
-完整安装、升级、回滚说明见维护仓 `docs/CODEX-INSTALL.md`；无人值守巡检与异常收口手册见 `pkg/mb-dispatch/PATROL-PLAYBOOK.md`；历史版本演进见维护仓 `CHANGELOG.md`。
+## 4. 核心研发与安全红线
+
+- **先查证后动手**：底层机制或接口不明时，先查项目 `AGENTS.md`、文档与知识库，禁止盲目试错；返工次数或环境故障不自动升档模型。
+- **真双盲与指纹防篡改**：独立审查始终使用全新会话并遮蔽原卡验收答案，收口前强制校验当前分支 `diff-sha256` 与审查报告一致。
+- **安全收口**：仅对确认已合入、干净、未锁定且无活跃任务的非主工作树执行 `git worktree remove` 与 `git branch -d`，严禁强制删除。
+
+完整安装回滚说明见维护仓 `docs/CODEX-INSTALL.md`；生成现场操作细节见 `<工人根>/skill/mb-dispatch/WORKFLOW.md` 与 `PATROL-PLAYBOOK.md`。

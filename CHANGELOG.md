@@ -1,5 +1,12 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.30 — 2026-11-29
+
+- Tighten automatic trigger boundaries in `SKILL.md` so trivial single-file edits stay in the main session while multi-module, ticketed, or blind-reviewed work invokes the dispatcher; add `anyinit.py ready` four-in-one quickstart (catalog check + project staging + mode/config summary + coordinator role prompt).
+- Add automatic post-delivery orchestration chaining (`auto_review`, default enabled, configurable in `TS-Dispatch-Config.exe` and `dispatch.json` or via `--auto-review` / `--no-auto-review`): worker completion automatically runs mechanical precheck and launches a fresh blind reviewer without waiting for external 20-minute scheduled tasks.
+- Decouple repository initialization and orchestration from mandatory Gitea remotes: `anyinit.py` adapts local/non-Gitea Git repositories automatically (`local_only`), and `local_task.py` provides full ticketless local task card orchestration (`create`, `spawn`, `review`, `board`, `accept`) with isolated worktrees, blind acceptance masking, `diff-sha256` tamper protection, base gates, and safe worktree cleanup.
+- Split precheck gates into universal `standard` vs corpus-heavy `strict` profiles (`gate_profile` in `.codex-dispatch.json` and `default_gate_profile` in `dispatch.json` / `TS-Dispatch-Config.exe`), and sync HUD model/source display, project scaffold templates, deploy payload checks, and documentation across the whole package.
+
 ## Codex ts-dev-dispatch 0.1.0-dev.29 — 2026-11-29
 
 - Support Magpie's `openai_base_url` local-proxy integration mode alongside `model_provider = "magpie"`: detect Magpie catalogs written into `models_cache.json` with epoch-0 (`1970-01-01T00:00:00Z`) sentinel timestamps without triggering false >24h staleness rejections, keep `provider` auto-following `config.toml` on one-click Magpie preset selection, and accept `@`-qualified Magpie model slugs (e.g. `mac/cursor/claude-opus-5-5@1m`).

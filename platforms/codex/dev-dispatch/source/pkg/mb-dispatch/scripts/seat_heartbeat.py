@@ -60,6 +60,11 @@ def tick(spawn, num, pid, started_at):
                 delivered = created >= start
             if delivered:
                 spawn.codex_runtime.update_run(spawn.RUNS, str(num), {"status": "delivered"})
+                if entry.get("autoReview") and hasattr(spawn, "cmd_auto_handoff"):
+                    try:
+                        spawn.cmd_auto_handoff(num)
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"[heartbeat] auto-handoff #{num}: {exc}", flush=True)
                 return False
         spawn.codex_runtime.update_run(spawn.RUNS, str(num), {"status": "dead"})
         if entry.get("autoRecoveries", 0) >= 1:

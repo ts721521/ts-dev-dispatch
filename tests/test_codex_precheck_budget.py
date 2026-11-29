@@ -101,6 +101,18 @@ class PrecheckBudgetTests(unittest.TestCase):
             self.assertTrue(self.precheck._run_gates(self.root)[0])
         run.assert_not_called()
 
+    def test_gate_profile_auto_standard_and_strict_resolution(self):
+        with patch.object(self.precheck, "_IN_SELF_TEST", False):
+            # Repo has tools/check_gate.py but no knowledge/ -> auto resolves to standard
+            self.assertEqual(self.precheck.resolve_gate_profile(self.root), "standard")
+            (self.root / "knowledge").mkdir()
+            # Repo has both knowledge/ and tools/check_gate.py -> auto resolves to strict
+            self.assertEqual(self.precheck.resolve_gate_profile(self.root), "strict")
+            self.write_config({"gate_profile": "standard"})
+            self.assertEqual(self.precheck.resolve_gate_profile(self.root), "standard")
+            self.write_config({"gate_profile": "invalid"})
+            self.assertFalse(self.precheck._run_gates(self.root)[0])
+
 
 if __name__ == "__main__":
     unittest.main()

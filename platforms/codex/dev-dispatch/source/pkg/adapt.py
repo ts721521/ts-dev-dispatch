@@ -78,7 +78,7 @@ TARGET_EXTS = {".py", ".md", ".cmd", ".vbs", ".ps1"}
 
 # 字符白名单（与 bootstrap.validate_site 同口径；adapt 独立运行时的自卫底线）
 _IDENT = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
-_MODEL = r"^[A-Za-z0-9._:/+-]+$"
+_MODEL = r"^[A-Za-z0-9._:@/+-]+$"
 _BAD_LABEL_CHARS = set('"\'`\n\r;()<>')
 _BAD_PATH_CHARS = set('"\'`\n\r;()<>')
 
@@ -149,13 +149,6 @@ def build_rules(site: dict) -> list[tuple[str, str, str]]:
     agent_cli = str(site.get("agent_cli") or "codex").strip().lower()
     if agent_cli != "codex":
         raise SystemExit("Codex 包仅支持 agent_cli=codex")
-    if agent_cli == "claude":
-        rules.append(("SKILL-ROOT", ".agents/skills", ".claude/skills"))
-        rules.append(("SKILL-ROOT-W", ".agents\\skills", ".claude\\skills"))
-    elif agent_cli not in ("codex", "zcode", "manual"):
-        raise SystemExit(f"[adapt] Codex 通用包仅支持 agent_cli=codex: {agent_cli!r}")
-    if agent_cli in ("claude", "manual"):
-        rules.append(("AGENT-CLI", 'AGENT_CLI = "zcode"', f'AGENT_CLI = "{agent_cli}"'))
     # 通用化改写（与源项目解耦）：技能目录名 / schtasks 任务前缀 / HUD 互斥体 / 项目显示名
     # 任务名用**完整 skill_name**（首段作前缀时 alpha-dispatch 与 alpha-ops 会撞名互覆）
     skill = str(site.get("skill_name") or "").strip()
@@ -694,21 +687,19 @@ def self_test() -> tuple[bool, str]:
     ck("㉕HUD 互斥体掺技能名（label 退化仓库名也不跨项目撞）",
        ("HUD-MUTEX", "ModelBridgeHUD-singleton", "dispatch-new-projHUD-singleton")
        in build_rules(siteA))
-    # Cowork 后端：claude 模式技能根连坐 .claude + AGENT_CLI 改写；zcode 模式零触碰
-    rc = dict.fromkeys(["SKILL-ROOT", "SKILL-ROOT-W", "AGENT-CLI"], None)
-    for n, o, nw in build_rules({**siteA, "agent_cli": "claude"}):
-        if n in rc:
-            rc[n] = (o, nw)
+    # Codex 后端单源守卫：非 codex 的 agent_cli 一律拒绝，codex 默认保持零 AGENT_CLI 改写
+    non_codex_rejected = False
+    try:
+        build_rules({**siteA, "agent_cli": "claude"})
+    except SystemExit:
+        non_codex_rejected = True
     zr = build_rules(siteA)
     ck("㉛b local_pools 豁免（本机自用：池 UUID 不中性化，NAS/订阅号仍中性化）",
        not any(n.startswith("SCRUB-UUID") for n, _, _ in build_rules({**siteA, "local_pools": True}))
        and any(n.startswith("SCRUB-UUID") for n, _, _ in build_rules(siteA))
        and any(n == "SCRUB-NAS" for n, _, _ in build_rules({**siteA, "local_pools": True})))
-    ck("㉛Cowork 后端规则（claude：技能根+AGENT_CLI 连坐；zcode：零触碰）",
-       rc["SKILL-ROOT"] == (".agents/skills", ".claude/skills")
-       and rc["SKILL-ROOT-W"] == (".agents\\skills", ".claude\\skills")
-       and rc["AGENT-CLI"] == ('AGENT_CLI = "zcode"', 'AGENT_CLI = "claude"')
-       and not any(n == "AGENT-CLI" for n, _, _ in zr))
+    ck("㉛Codex 后端专属边界（非 codex 显式拒绝；codex 零篡改 AGENT_CLI）",
+       non_codex_rejected and not any(n == "AGENT-CLI" for n, _, _ in zr))
 
     with tempfile.TemporaryDirectory() as td:
         troot = Path(td)

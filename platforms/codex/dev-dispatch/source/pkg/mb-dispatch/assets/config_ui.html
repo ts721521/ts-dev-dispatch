@@ -18,16 +18,17 @@ summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left
 .single-note{grid-column:1/-1;margin:-6px 0 0;font-size:12px;color:var(--muted)}
 </style></head><body><main>
 <header><div><p class="eyebrow">CODEX · MAGPIE DEV DISPATCH</p><h1>选择适合这次工作的方案</h1></div><span class="version" id="version"></span></header>
-<div class="active"><div><span class="badge">● 当前已启用 · 全局</span><span class="pill" id="channel-pill"></span><strong id="active-name"></strong><p id="channel-desc">用于后续派单；已启动的任务保持原配置。</p></div><div class="active-actions"><button class="subtle" id="refresh-models" type="button">刷新本机模型目录</button><button class="link" id="current" type="button">查看当前配置</button></div></div>
+<div class="active"><div><span class="badge">● 当前已启用 · 全局</span><span class="pill" id="channel-pill"></span><span class="pill" id="orch-pill"></span><strong id="active-name"></strong><p id="channel-desc">用于后续派单；已启动的任务保持原配置。</p></div><div class="active-actions"><button class="subtle" id="refresh-models" type="button">刷新本机模型目录</button><button class="link" id="current" type="button">查看当前配置</button></div></div>
 <div class="skill-bar" id="skill-bar" hidden><div><strong id="skill-title">技能安装状态</strong><div class="muted" id="skill-detail"></div></div><button class="subtle" id="install-skill" type="button">一键安装 / 更新技能到本机</button></div>
 <fieldset id="controls"><h2>推荐方案</h2><div class="cards" id="cards"></div>
 <div class="personal"><label for="personal">我的方案</label><select id="personal"><option value="">选择已保存的方案…</option></select></div>
 <section class="panel"><div class="selection"><div><h2 id="selected-name"></h2><p id="selected-description"></p></div><button class="primary" id="apply" type="button">应用此方案</button></div><div class="routes" id="routes"></div>
 <dl class="scheme-guide" id="scheme-guide" aria-label="方案说明"><dt>适合任务</dt><dd id="guide-fit"></dd><dt>默认分工</dt><dd id="guide-team"></dd><dt>使用取舍</dt><dd id="guide-tradeoff"></dd></dl><p class="guide-note" id="guide-note"></p></section>
 <p class="status" id="status" role="status" aria-live="polite">选择方案后点击应用；展开下方可切换 Magpie / OpenAI 模型与角色细节。</p>
-<details class="panel" id="editor"><summary>编辑方案 <small>通道、Magpie / OpenAI 模型、思考强度与角色提示词</small></summary>
+<details class="panel" id="editor"><summary>编辑方案 <small>通道、编排自动化、模型与角色提示词</small></summary>
 <div class="editor-grid"><label class="field">方案名称<input type="text" id="name" maxlength="60" autocomplete="off"></label><label class="field">调度方式<select id="mode"></select></label></div>
 <div class="editor-grid"><label class="field">模型通道 (Provider)<select id="provider"><option value="auto">自动跟随本机 Codex 配置（推荐）</option><option value="magpie">强制使用 Magpie 本地网关 (magpie)</option><option value="openai">强制使用 OpenAI 官方直连 (openai)</option></select></label><label class="field">执行沙箱权限<select id="sandbox-mode"><option value="workspace-write">工作区可写（默认推荐）</option><option value="danger-full-access">完整系统权限（实机编译/外部环境按需开启）</option><option value="read-only">只读模式</option></select></label></div>
+<div class="editor-grid"><label class="field">编排流水线（完工交接）<select id="auto-review"><option value="on">工人交卷后自动跑预检并拉起独立审查（推荐）</option><option value="off">仅执行，由协调员手动触发审查</option></select></label><label class="field">默认收口门禁严格度<select id="gate-profile"><option value="auto">智能分级（普通仓轻量门禁 / 知识库仓全量门禁）</option><option value="standard">通用基础门禁（语法·密扫·合流·指纹，免重型特规）</option><option value="strict">重型全量门禁（强制知识锚与截图取证）</option></select></label></div>
 <div class="preset-bar"><span>快速填入推荐模型槽位：</span><button class="subtle" id="preset-magpie" type="button">填入 Magpie 推荐三档 (coding-fast/main/deep)</button><button class="subtle" id="preset-openai" type="button">填入 OpenAI 默认三档 (Luna/Sol/Astra)</button></div>
 <div class="model-grid" id="tiers"></div><div class="editor-grid" id="single-controls" hidden><label class="field">D 模式单模型<select id="single-model"></select></label><label class="field">D 模式统一思考强度<select id="single-reasoning"></select></label><p class="single-note">协调、执行、复杂任务与独立审查默认均使用所选单模型；审查模型仍可单独覆盖。当前主会话的模型和思考强度由 Codex 任务设置决定。</p></div>
 <div id="role-editors"></div><div class="actions"><button id="save" type="button">保存为我的方案</button><small>保存只更新方案库；点击上方“应用此方案”才用于派单。</small></div>
@@ -135,10 +136,12 @@ function renderSkillBar() {
 }
 function renderState() {
   $('version').textContent='全局方案 · '+state.version; $('active-name').textContent=state.active.name;
-  const ch = state.channel || {};
+  const ch = state.channel || {}, orch = state.orchestration || {};
   const isMagpie = ch.effective_provider === 'magpie' || ch.catalog_kind === 'magpie' || ch.magpie_active;
   const provName = isMagpie ? 'Magpie 本地网关' : (ch.effective_provider === 'openai' ? 'OpenAI 官方直连' : (ch.effective_provider || '默认'));
   $('channel-pill').textContent = '通道：' + provName;
+  const gateText = {auto:'智能门禁',standard:'轻量门禁',strict:'全量门禁'}[orch.default_gate_profile || 'auto'] || '智能门禁';
+  $('orch-pill').textContent = (orch.auto_review !== false ? '自动送审' : '手动送审') + ' · ' + gateText;
   $('channel-desc').textContent = '用于后续派单；已启动任务保持原配置。本机 Codex 默认通道：' + (ch.toml_provider || 'openai') + '。';
   $('config-path').textContent='配置位置：'+state.config_path + (ch.catalog_path ? ' · 模型目录：' + ch.catalog_path : '');
   $('personal').replaceChildren(); option($('personal'),'','选择已保存的方案…');
@@ -217,6 +220,8 @@ function fill() {
   $('name').value=draft.editName; $('mode').value=draft.mode;
   $('provider').value=draft.config.provider||'auto';
   $('sandbox-mode').value=draft.config.sandbox_mode||'workspace-write';
+  $('auto-review').value=draft.config.auto_review===false?'off':'on';
+  $('gate-profile').value=draft.config.default_gate_profile||'auto';
   for(const key of ['fast_model','standard_model','strong_model'])$(key).value=draft.config[key];
   $('single-model').value=draft.config.single_model;
   const rules=draft.config.modes[draft.mode]||{};
@@ -238,6 +243,9 @@ function collect() {
   const prov=$('provider').value;
   if(prov && prov!=='auto') draft.config.provider=prov; else delete draft.config.provider;
   draft.config.sandbox_mode=$('sandbox-mode').value||'workspace-write';
+  if($('auto-review').value==='off') draft.config.auto_review=false; else delete draft.config.auto_review;
+  const gp=$('gate-profile').value;
+  if(gp && gp!=='auto') draft.config.default_gate_profile=gp; else delete draft.config.default_gate_profile;
   for(const key of ['fast_model','standard_model','strong_model'])draft.config[key]=$(key).value;
   draft.config.single_model=$('single-model').value;
   const rules={};

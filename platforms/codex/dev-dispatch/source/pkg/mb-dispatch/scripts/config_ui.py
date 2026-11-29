@@ -236,6 +236,10 @@ def state(*, include_magpie_cli: bool = False) -> dict:
             "catalog_path": str(cat_path),
             "catalog_exists": cat_path.is_file(),
         },
+        "orchestration": {
+            "auto_review": codex_runtime.auto_review_enabled(config),
+            "default_gate_profile": codex_runtime.default_gate_profile(config),
+        },
         "skill_install": skill_install_status(),
         "efforts": codex_runtime.EFFORTS,
         "modes": MODE_LABELS,
