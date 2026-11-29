@@ -389,8 +389,8 @@ class CodexGenericReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             temporary = Path(raw)
             repo, commit = create_source_repo(temporary)
-            archive = temporary / "ts-dev-dispatch-0.1.0-dev.30.zip"
-            meta = builder.build(repo, archive, version="0.1.0-dev.30", source_commit=commit)
+            archive = temporary / "ts-dev-dispatch-0.1.0-dev.31.zip"
+            meta = builder.build(repo, archive, version="0.1.0-dev.31", source_commit=commit)
             stage_dir = temporary / "stage"
             entry = app_builder.stage_app_bundle(ROOT, stage_dir, archive, meta)
             self.assertTrue(entry.is_file())

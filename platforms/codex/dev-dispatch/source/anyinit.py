@@ -426,12 +426,23 @@ def cmd_ready(site: dict) -> int:
             )
         else:
             eff_gate = raw_profile
+        coord_route = rt.role_route("coordinator", mode, "T1", config=cfg)
+        worker_route = rt.role_route("worker", mode, "T1", config=cfg)
+        complex_route = rt.role_route("complex", mode, "T3", config=cfg)
+        review_route = rt.role_route("reviewer", mode, "T1", config=cfg)
         coord_prompt = rt.role_prompt("coordinator", mode, cfg)
     finally:
         sys.path.remove(str(staged_scripts))
 
     print("\n== 调度席一键点火就绪 ==")
     print(f"  当前模式：{mode}（fast={cfg['fast_model']} | standard={cfg['standard_model']} | strong={cfg['strong_model']} | single={cfg['single_model']}）")
+    print(
+        "  角色分工矩阵："
+        f"协调={coord_route[0]}({coord_route[2]}) | "
+        f"执行={worker_route[0]}({worker_route[2]}) | "
+        f"复杂T3={complex_route[0]}({complex_route[2]}) | "
+        f"审查={review_route[0]}({review_route[2]})"
+    )
     print(f"  编排自动化：完工自动预检并拉起独立审查={'开启' if auto_rev else '关闭（手动触发）'} · 收口门禁档位={eff_gate}（配置源={raw_profile}）")
     print(f"  脚本目录：{staged_scripts}")
     if site.get("local_only"):

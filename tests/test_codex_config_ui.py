@@ -333,10 +333,29 @@ class CodexConfigUiTests(unittest.TestCase):
 
         with mock.patch.object(
             self.ui, "install_bundled_skill",
-            return_value={"version": "0.1.0-dev.30", "directory": str(home / "agents/skills/ts-dev-dispatch")},
+            return_value={"version": "0.1.0-dev.31", "directory": str(home / "agents/skills/ts-dev-dispatch")},
         ):
             installed = self.post_json("/api/install-skill", {})
-        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.30")
+        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.31")
+
+    def test_state_exposes_model_combos_and_golden_triangle_preview(self):
+        state = self.get_json("/api/state")
+        combo_ids = [c["id"] for c in state.get("combos", [])]
+        self.assertIn("magpie-triangle", combo_ids)
+        self.assertIn("cross-claude-gpt", combo_ids)
+        self.assertGreaterEqual(len(combo_ids), 9)
+        tri = next(c for c in state["combos"] if c["id"] == "magpie-triangle")
+        cfg = self.factory(
+            fast_model=tri["fast_model"],
+            standard_model=tri["standard_model"],
+            strong_model=tri["strong_model"],
+            single_model=tri["single_model"],
+        )
+        rows = self.post_json("/api/preview", {"mode": "flash-all", "config": cfg})["rows"]
+        by_role = {row["role"]: {r["model"] for r in rows if r["role"] == row["role"]} for row in rows}
+        self.assertEqual(by_role["coordinator"], {"mac/group/coding-main"})
+        self.assertEqual(by_role["worker"], {"mac/group/coding-fast"})
+        self.assertEqual(by_role["reviewer"], {"mac/group/coding-deep"})
 
 
 if __name__ == "__main__":
