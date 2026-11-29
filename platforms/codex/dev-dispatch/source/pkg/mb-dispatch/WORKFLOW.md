@@ -30,11 +30,12 @@
 
 ## 3. 模式、路由与门禁智能分级
 
-全局配置位于 `~/.codex/` 下的 `dispatch.json`、`dispatch-mode.json`、`dispatch-presets.json`（推荐通过 **`TS-Dispatch-Config.exe`** 可视化管理）：
-- **A `tier`（推荐）**：按 `T0`–`T3` 难度分级选快速 / 主力 / 强模型。
-- **B `flash-all`**：执行优先快速模型，独立审查使用主力/强模型。
-- **C `flash-everything`**：全角色优先快速模型，确诊能力瓶颈时显式 `--escalate` 按“快→主力→强”升档。
-- **D `single-model`**：全角色默认统一使用 `single_model`（审查也可单独配置覆盖模型），不自动换模型。
+全局配置位于 `~/.codex/` 下的 `dispatch.json`、`dispatch-mode.json`、`dispatch-presets.json`（推荐通过 **`TS-Dispatch-Config.exe`** 可视化管理，支持 **9 套模型组合** 与 **A/B/C/D 阵型**自由搭配）：
+- **A `tier`（阶梯精研）**：按 `T0`–`T3` 难度分级选快速 / 主力 / 强模型（`T2/T3` 审查走强模型）。
+- **B `flash-all`（黄金三角）**：执行走 `fast`（`coding-fast`）、协调走 `standard`（`coding-main`）、全部独立审查走 `strong`（`coding-deep`）。
+- **C `flash-everything`（极速试验）**：全角色优先快速模型，确诊能力瓶颈时显式 `--escalate` 按“快→主力→强”升档。
+- **D `single-model`（固定单模型）**：全角色默认统一使用 `single_model`（可单独覆盖跨家族强审查模型），不自动换模型。
+- **快速查/切多模型组合**：`python spawn.py combos` 查看本机可用组合，或 `python codex_runtime.py config set --combo magpie-triangle`（如 `cross-claude-gpt`、`cross-gpt-claude`、`cn-speed-deep-guard`、`million-context` 等）。
 - **预检门禁分级（`gate_profile`）**：
   - `auto`（默认）：同时存在 `knowledge/` 与 `tools/check_gate.py` 的重型知识库项目自动启用 `strict` 全量十一门；普通仓库自动使用 `standard` 通用门禁（diff/提交数、语法/ruff、密扫、`diff-sha256` 绑定、合流探针、`file:line` 锚可解析性），不因缺少 3D 截图或知识库条文误报阻断。可通过仓库 `.codex-dispatch.json` 或配置中心显式设定 `standard` / `strict`。
 

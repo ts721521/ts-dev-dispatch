@@ -1,5 +1,11 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.31 — 2026-11-29
+
+- Upgrade Mode B (`flash-all`) and Mode A (`tier`) reviewer routing in `codex_runtime.py`: in Mode B (Golden Triangle), workers run on `fast_model` (`mac/group/coding-fast`), coordinator stays on `standard_model` (`mac/group/coding-main`), and every independent review (`T0`–`T3`) routes to `strong_model` (`mac/group/coding-deep`); in Mode A, `T2`/`T3` reviews route to `strong_model`.
+- Auto-detect Magpie local-proxy configurations (`openai_base_url = http://127.0.0.1:...` or `mac/` catalog entries) in `validate_config()` so fresh configurations and built-in schemes default to Magpie's `coding-fast` / `coding-main` / `coding-deep` tiers instead of legacy OpenAI slots.
+- Add curated 9-combo multi-model orchestration library (`build_model_combos` / `apply_combo_to_config` / `config set --combo` / `spawn.py combos`) covering Magpie 3-group Golden Triangle, T3-direct variant, cross-family Claude ↔ GPT-6.2 adversarial verification combos, DeepSeek/GLM high-throughput combo, GLM+Kimi+Opus 3-family combo, 1M context combo, zero-cost drill combo, and OpenAI native baseline; surface the combo selector and 4-step pipeline visualizer in `TS-Dispatch-Config.exe` (`config_ui.html`) and 4-role lineup output in `anyinit.py ready`.
+
 ## Codex ts-dev-dispatch 0.1.0-dev.30 — 2026-11-29
 
 - Tighten automatic trigger boundaries in `SKILL.md` so trivial single-file edits stay in the main session while multi-module, ticketed, or blind-reviewed work invokes the dispatcher; add `anyinit.py ready` four-in-one quickstart (catalog check + project staging + mode/config summary + coordinator role prompt).

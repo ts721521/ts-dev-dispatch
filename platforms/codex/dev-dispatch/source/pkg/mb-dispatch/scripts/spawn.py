@@ -11,6 +11,7 @@
   python spawn.py review <issue号> --repo <本地Git仓路径> --branch <远端分支>
   python spawn.py mode set tier|flash-all|flash-everything|single-model
   python spawn.py mode show
+  python spawn.py combos                  # 列出内置多模型黄金组合并标注本机可用性
   python spawn.py status [issue号]
   python spawn.py --self-test
 
@@ -3169,6 +3170,9 @@ def main() -> int:
     if sys.argv[1] == "providers":
         cmd_providers()
         return 0
+    if sys.argv[1] == "combos":
+        print(json.dumps(codex_runtime.build_model_combos(), ensure_ascii=False, indent=2))
+        return 0
     if sys.argv[1] == "mode":  # 派单模式切换/查看（A/B/C/D）
         sub = sys.argv[2] if len(sys.argv) > 2 else ""
         if sub == "show":
@@ -3185,10 +3189,11 @@ def main() -> int:
             cfg = dispatch_mode.set_mode(sys.argv[3], note)
             print(f"[MODE] 当前模式：{cfg['mode']}（自 {cfg['since'] or '缺省，未切离默认'}）"
                   + (f" · {cfg['note']}" if cfg["note"] else ""))
-            print("即时生效（下次 spawn 起）；在途单不迁移；A 按难度分级选快/主力/强模型，"
-                  "B 快速执行并重点审查，C 常态全快速且仅显式 --escalate 按三级台阶升档，"
-                  "D 全角色默认统一单模型（审查可单独覆盖）；兼容 Magpie 网关与 OpenAI 直连。"
-                  "验证哪种更优：spawn.py mode-report")
+            print("即时生效（下次 spawn 起）；在途单不迁移；A 阶梯精研选快/主力/强模型，"
+                  "B 黄金三角（fast 干活 + coding-main 协调 + coding-deep 全量严审），"
+                  "C 常态全快速且仅显式 --escalate 按三级台阶升档，"
+                  "D 全角色默认统一单模型（审查可单独覆盖异构模型）；兼容 Magpie 网关与 OpenAI 直连。"
+                  "查看可用多模型组合：spawn.py combos · 切换：codex_runtime.py config set --combo <id>")
             return 0
         print(__doc__)
         return 2

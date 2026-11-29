@@ -98,7 +98,8 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 self.assertEqual(self.runtime.worker_route("T2", "tier"), ("gpt-6.1-sol", 160, "high"))
                 self.assertEqual(self.runtime.worker_route("T3", "tier"), ("gpt-6-astra", 120, "high"))
                 self.assertEqual(self.runtime.worker_route("T3", "flash-all")[0], "gpt-6-luna")
-                self.assertEqual(self.runtime.review_route("flash-all")[0], "gpt-6.1-sol")
+                self.assertEqual(self.runtime.review_route("flash-all")[0], "gpt-6-astra")
+                self.assertEqual(self.runtime.review_route("tier", "T2")[0], "gpt-6-astra")
                 self.assertEqual(self.runtime.review_route("tier", "T3")[0], "gpt-6-astra")
                 self.assertEqual(self.runtime.review_route("flash-everything")[0], "gpt-6-luna")
                 self.assertEqual(
@@ -188,6 +189,12 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                     self.runtime.worker_route("T0", "single-model"),
                     ("mac/group/coding-main", 60, "medium"),
                 )
+                # Test Golden Triangle routing under Mode B (flash-all):
+                # worker=coding-fast, coordinator=coding-main, reviewer(T0-T3)=coding-deep
+                self.assertEqual(self.runtime.role_route("coordinator", "flash-all", "T1")[0], "mac/group/coding-main")
+                self.assertEqual(self.runtime.worker_route("T1", "flash-all")[0], "mac/group/coding-fast")
+                self.assertEqual(self.runtime.review_route("flash-all", "T0")[0], "mac/group/coding-deep")
+                self.assertEqual(self.runtime.review_route("flash-all", "T1")[0], "mac/group/coding-deep")
                 # Escalation steps through configured Magpie slots
                 self.assertEqual(
                     self.runtime.worker_route("T1", "flash-all", True),
@@ -203,6 +210,45 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 cmd = self.runtime.build_command("mac/group/coding-main", "high")
                 self.assertIn('model_provider="magpie"', cmd)
                 self.assertNotIn('model_provider="openai"', cmd)
+
+    def test_magpie_local_proxy_defaults_and_combo_cli_matrix(self):
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                'openai_base_url = "http://127.0.0.1:3425/backend-api/codex"\n',
+                encoding="utf-8",
+            )
+            (home / "models_cache.json").write_text(
+                json.dumps({
+                    "fetched_at": "1970-01-01T00:00:00Z",
+                    "models": [
+                        {"slug": "mac/group/coding-fast", "visibility": "list"},
+                        {"slug": "mac/group/coding-main", "visibility": "list"},
+                        {"slug": "mac/group/coding-deep", "visibility": "list"},
+                        {"slug": "mac/cursor/composer-2.5", "visibility": "list"},
+                        {"slug": "mac/auto/claude-sonnet-5-5", "visibility": "list"},
+                        {"slug": "mac/auto/gpt-6.2-astra", "visibility": "list"},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                # Local Magpie proxy should default slots to Magpie coding-* tiers
+                cfg = self.runtime.load_config()
+                self.assertEqual(cfg["fast_model"], "mac/group/coding-fast")
+                self.assertEqual(cfg["standard_model"], "mac/group/coding-main")
+                self.assertEqual(cfg["strong_model"], "mac/group/coding-deep")
+                combos = {c["id"]: c for c in self.runtime.build_model_combos()}
+                self.assertTrue(combos["magpie-triangle"]["available"])
+                self.assertTrue(combos["cross-claude-gpt"]["available"])
+                rc = self.runtime.main(["config", "set", "--combo", "cross-claude-gpt", "--mode", "single-model"])
+                self.assertEqual(rc, 0)
+                self.assertEqual(self.runtime.review_route("single-model")[0], "mac/auto/gpt-6.2-astra")
+                rc2 = self.runtime.main(["config", "set", "--combo", "magpie-triangle-t3main", "--mode", "flash-all"])
+                self.assertEqual(rc2, 0)
+                self.assertEqual(self.runtime.worker_route("T1", "flash-all")[0], "mac/group/coding-fast")
+                self.assertEqual(self.runtime.worker_route("T3", "flash-all")[0], "mac/group/coding-main")
+                self.assertEqual(self.runtime.review_route("flash-all", "T1")[0], "mac/group/coding-deep")
 
     def test_single_model_reviewer_explicit_route_override_wins(self):
         config = self.runtime.validate_config({

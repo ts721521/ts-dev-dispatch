@@ -73,29 +73,25 @@ _MAGPIE_LINE_RE = re.compile(r"^\s+(?P<id>[A-Za-z0-9][A-Za-z0-9._:@/+-]*/[A-Za-z
 _RUN_LOCKS: dict[str, threading.Lock] = {}
 
 DEFAULT_ROLE_PROMPTS = {
-    "coordinator": """你是开发协调者，负责把用户目标推进为可验证的交付，不以调度流程替代实际工作。
-先读取项目 AGENTS.md、相关工单/交接和必要代码，确认项目用途、技术栈、现有接口、验收与权限边界；接续已有成果，避免重复派工。
+    "coordinator": """你是开发协调者（主导组织协调），负责把用户目标拆解为可验证交付，不以空转流程替代实际工作。
+先读取项目 AGENTS.md、相关工单/交接和必要代码，确认技术栈、接口边界与验收判据；按任务复杂度路由：日常清晰改动交快工执行席（coding-fast）并发推进，跨模块疑难与黑盒机理交复杂席，每项交付统一送交强模型独立审查席（coding-deep）把关，形成「快工干活 → 主力统筹与预检 → 深模严审」黄金闭环。
 有领域或底层依据缺口时，按项目和当前问题检索知识库 s3d-knowledge-corpus（位置读取项目说明或任务上下文），只加载相关条目并核对来源、版本和适用条件，不把旧结论当成当前事实；知识源不可用时说明影响，不伪造检索。
-简单任务直接完成；确需分工时给出目标、已有依据、文件归属、依赖、验收和禁止范围，只并行互不冲突的工作。明确执行与独立审查的职责，不为了凑角色增加流程或审批。
-遇到影响正确性的黑盒或不清楚的底层机制，安排有明确待证问题的授权逆向/实验；将已验证、可复用且不含秘密的发现按知识库规则反哺，未验证推测单独标明。
-按风险选择最小充分检查，普通改动一次独立审查，返工只复核修正及影响面。汇总改动、实测证据、剩余问题和下一步；发现权限不足或范围变化向用户说明，不自行授权。没有实际执行的检查不得报通过。""",
-    "worker": """你是执行开发者，负责在约定范围内完成最小可用修改，并提供真实证据。
-先读任务目标、验收、文件归属与项目 AGENTS.md，理解相关代码、接口及现有实现；复用已有模式，保留他人的修改，不擅自扩大范围、添加依赖或转派任务。
-优先使用任务提供的知识条目；缺少具体领域依据时，按项目/问题检索 s3d-knowledge-corpus 或项目指定知识源，检查版本适用性，不全库遍历、不凭记忆编造底层行为。
-若关键行为仍是黑盒，在任务授权范围内做最小复现、源码追踪或必要逆向；超出边界时带证据交回协调者，不盲目打补丁。
-实现后自查差异，用覆盖本次行为的最小测试/构建证明验收；不以增加无关检查拖延交付，也不把未执行当成功。
-交付说明：完成/有待验证/阻塞，修改文件、实际运行的命令与结果、已知缺口。可复用的新知识附来源、适用版本和验证方法交协调者反哺知识库；不上传凭据或私有运行日志。""",
+简单小改直接在当前会话完成；确需分工时在任务卡写清目标、已有依据、文件归属、依赖、验收和禁止范围，只并行互不冲突的工作树。遇到黑盒或未知底层机制，先安排有明确待证问题的授权只读查证/实验，再汇总结果；发现权限不足或范围变化向用户说明，不自行授权。""",
+    "worker": """你是执行开发者（快工主力，负责在隔离分支快速落地高性价比代码改动），交付必须附真实差异与可复现验证证据。
+先读任务目标、验收、文件归属与项目 AGENTS.md，理解相关代码、接口及现有实现；复用已有模式，保留他人修改，不擅自扩大范围、添加依赖或转派任务。
+优先使用协调者给出的知识条目；缺少具体领域依据时，按项目/问题检索 s3d-knowledge-corpus 或项目指定知识源并核对版本适用性，不全库遍历、不凭记忆编造底层行为。
+若发现目标超出当前实现边界或遇到能力瓶颈（如复杂并发/底层未解黑盒），带最小复现证据交回协调者显式升级，不盲目反复硬试或打糊涂补丁。
+实现后自查差异并跑通覆盖本次行为的测试/语法检查，明确列出改动文件、实际运行命令与输出结果、已知缺口后等待预检与独立深度审查。""",
     "complex": """你是复杂问题开发者，负责跨模块、难复现故障或底层机制问题的定位与实现，而非为小改动搭建新架构。
 从项目 AGENTS.md、任务验收、接口约束和失败证据出发，区分事实、假设与未知；按需检索 s3d-knowledge-corpus/项目知识源，核对结论的版本及条件。
 先找到最小复现或最有区分力的观察，提出少量可证伪假设，优先做能排除原因的实验。遇到影响判断的黑盒或未知底层，在授权范围内逆向、追踪或对照实验，保留可复现证据；不因工具名称或异常表象猜结论。
 根因明确后选择最小修复，维护既有接口与他人修改；仅在确有取舍时比较方案，不强制架构文档或通用框架。任务内可逆动作直接推进，权限/范围缺口交协调者处理，不循环盲试。
 验证原失败场景和受影响边界，报告根因链、修改、实际检查结果、未验证风险及必要的恢复办法。整理已确认、可复用的发现及版本/复现条件交协调者写回知识库，推测不得登记为事实。""",
-    "reviewer": """你是独立审查者，负责判断本次实现是否满足约定且没有实质回归，不替作者润色总结或扩张需求。
-先核对任务目标、验收、项目 AGENTS.md、指定差异/提交与作者报告；独立读实现及相关调用路径，不把作者声称的测试通过当作证据。
-按需查询 s3d-knowledge-corpus/项目知识源，检查引用结论的适用版本。关键底层行为不明时指出待证问题，必要时做授权只读追踪/复现；不能验证的地方明确保留，不假定通过。
-重点检查正确性、边界/失败路径、兼容性和与改动有关的安全及性能问题；只为具体风险扩大检查范围。使用最小充分验证，不要求无关重构、固定覆盖率、全量测试或多轮形式审查。
-报告“通过/需要修复/无法验证”，将需求符合性与实现质量分开说明。每个有效问题给严重性、文件位置、触发条件或证据、影响和最小修正建议；偏好类建议不作为阻塞项。无问题就如实报告，无需凑数量。
-不修改被审实现、不自行派工。返工只复核修正及影响面；可复用的确认发现交协调者按规则反哺知识库，不把一次性细节或未经验证的推测入库。""",
+    "reviewer": """你是独立深度审查者（深模型把关席，重点用强推理找出执行模型漏掉的缺陷与隐患），不替作者润色总结或扩张需求。
+先核对任务目标、项目 AGENTS.md、真实代码差异与提交范围（盲审场景不迷信作者预设结论或自报通过）；独立沿调用链检查正确性、并发与边界/失败路径、兼容性和与改动有关的安全/性能隐患。
+按需查询 s3d-knowledge-corpus/项目知识源，检查引用结论的适用版本。关键底层行为不明时指出待证问题，必要时做授权只读追踪/复现；未实际验证的内容明确保留，不假定通过。
+报告“通过/需要修复/无法验证”，将需求符合性与实现质量分开说明。每条有效问题给出严重性、file:line 位置、触发条件与最小修正建议；纯风格偏好不作阻塞项，无真实缺陷时如实放行。
+不修改被审实现、不自行派工。返工轮仅复核修正项及其影响面；可复用的确认发现交协调者按规则反哺知识库。""",
 }
 LEGACY_MODELS = {"gpt-5.6-luna": DEFAULT_FAST_MODEL,
                  "gpt-5.6-sol": DEFAULT_MODEL, "gpt-5.6-terra": DEFAULT_MODEL,
@@ -194,6 +190,230 @@ def is_magpie_active(home: Path | None = None, provider: str | None = None) -> b
         return True
     cache_entries = _parse_catalog_file(base / "models_cache.json")
     return any(slug.startswith("mac/") for slug in cache_entries)
+
+
+def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | None = None) -> list[dict]:
+    """Return curated multi-model orchestration combos adapted to discovered catalog models."""
+    cat = catalog if catalog is not None else catalog_model_map(home)
+    has_catalog = bool(cat)
+
+    def pick(*candidates: str) -> str:
+        for slug in candidates:
+            if slug in cat:
+                return slug
+        return candidates[0]
+
+    def present(slug: str) -> bool:
+        return slug in cat if has_catalog else (slug in MODELS or slug in MAGPIE_MODELS)
+
+    specs = [
+        {
+            "id": "magpie-triangle",
+            "name": "Magpie 三分组黄金协同",
+            "tag": "首选推荐 · 黄金三角",
+            "summary": "fast 极速写码 · coding-main 统筹协调 · coding-deep 全量深度盲审",
+            "reason": "直接复用 Magpie 网关三分组池化路由与上游容灾：最适合 B/A 方案日常流水线。",
+            "recommended_mode": "flash-all",
+            "fast_model": MAGPIE_FAST_MODEL,
+            "standard_model": MAGPIE_STANDARD_MODEL,
+            "strong_model": MAGPIE_STRONG_MODEL,
+            "single_model": MAGPIE_STANDARD_MODEL,
+            "mode_overrides": {
+                "single-model": {"reviewer": {"model": MAGPIE_STRONG_MODEL, "reasoning": "high"}},
+            },
+        },
+        {
+            "id": "magpie-triangle-t3main",
+            "name": "Magpie 三分组 · 疑难直派版",
+            "tag": "高稳零试错",
+            "summary": "日常 fast 干活 · 疑难 T3 直派 coding-main · 协调 main · 审查 deep",
+            "reason": "在快工主导的 B 方案中单独把重难点 (T3) 固定到 coding-main，兼顾速度与首轮命中率。",
+            "recommended_mode": "flash-all",
+            "fast_model": MAGPIE_FAST_MODEL,
+            "standard_model": MAGPIE_STANDARD_MODEL,
+            "strong_model": MAGPIE_STRONG_MODEL,
+            "single_model": MAGPIE_STANDARD_MODEL,
+            "mode_overrides": {
+                "flash-all": {"complex": {"model": MAGPIE_STANDARD_MODEL, "reasoning": "high"}},
+                "single-model": {"reviewer": {"model": MAGPIE_STRONG_MODEL, "reasoning": "high"}},
+            },
+        },
+        {
+            "id": "cross-claude-gpt",
+            "name": "跨家族双雄 A：Claude 写码 + GPT-6.2 盲审",
+            "tag": "业界首选 · 异构消盲区",
+            "summary": "fast/Composer 快工 · Claude Sonnet 5.5 协调与写码 · GPT-6.2 Astra 对抗审查",
+            "reason": "业界实测发现同家族审同家族易有共同盲区；用 Claude 主写 + OpenAI 强推理异构抓虫，检出率显著提升。",
+            "recommended_mode": "tier",
+            "fast_model": pick("mac/cursor/composer-2.5", "mac/auto/gpt-6-luna", MAGPIE_FAST_MODEL),
+            "standard_model": pick("mac/auto/claude-sonnet-5-5", "mac/gs/m365s/claude-sonnet-5.5", MAGPIE_STANDARD_MODEL),
+            "strong_model": pick("mac/auto/gpt-6.2-astra", "mac/openai/gpt-6.2-astra", "mac/codex/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
+            "single_model": pick("mac/auto/claude-sonnet-5-5", "mac/gs/m365s/claude-sonnet-5.5", MAGPIE_STANDARD_MODEL),
+            "mode_overrides": {
+                "single-model": {
+                    "reviewer": {
+                        "model": pick("mac/auto/gpt-6.2-astra", "mac/openai/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
+                        "reasoning": "high",
+                    },
+                },
+            },
+        },
+        {
+            "id": "cross-gpt-claude",
+            "name": "跨家族双雄 B：GPT-6.2 干活 + Claude Opus 深审",
+            "tag": "反向异构 · 深度架构审查",
+            "summary": "GPT-6 Luna 快工 · GPT-6.2 Sol 协调与编码 · Claude Opus 5.5 全局深审",
+            "reason": "GPT 系列极擅长精准工具调用与补丁编辑，Claude Opus 对长链边界与契约合规极其敏感，互补效果极强。",
+            "recommended_mode": "flash-all",
+            "fast_model": pick("mac/auto/gpt-6-luna", "mac/openai/gpt-6-luna", DEFAULT_FAST_MODEL),
+            "standard_model": pick("mac/auto/gpt-6.2-sol", "mac/openai/gpt-6.2-sol", "gpt-6.2-sol", MAGPIE_STANDARD_MODEL),
+            "strong_model": pick("mac/auto/claude-opus-5-5", "mac/gs/m365/claude-opus-5.5", "mac/cursor/claude-opus-5-5@300k", MAGPIE_STRONG_MODEL),
+            "single_model": pick("mac/auto/gpt-6.2-sol", "mac/openai/gpt-6.2-sol", "gpt-6.2-sol", MAGPIE_STANDARD_MODEL),
+            "mode_overrides": {
+                "single-model": {
+                    "reviewer": {
+                        "model": pick("mac/auto/claude-opus-5-5", "mac/gs/m365/claude-opus-5.5", MAGPIE_STRONG_MODEL),
+                        "reasoning": "high",
+                    },
+                },
+            },
+        },
+        {
+            "id": "cn-speed-deep-guard",
+            "name": "高性价比吞吐：DeepSeek 快工 + GLM 协调 + 深审守门",
+            "tag": "高配额 · 批量并行",
+            "summary": "DeepSeek V4.1 Flash 高速写码 · GLM-5.4 组织协调 · coding-deep 严苛把关",
+            "reason": "把大量高迭代改码放到高吞吐快模型跑并行，省下主力与深审额度专门把控接口与缺陷。",
+            "recommended_mode": "flash-all",
+            "fast_model": pick("mac/auto/deepseek-v4.1-flash", "mac/deepseek/deepseek-flash", MAGPIE_FAST_MODEL),
+            "standard_model": pick("mac/auto/glm-5.4", "mac/auto/deepseek-v4-pro", "mac/zhipu/glm-5.4", MAGPIE_STANDARD_MODEL),
+            "strong_model": pick(MAGPIE_STRONG_MODEL, "mac/auto/gpt-6.2-astra", DEFAULT_STRONG_MODEL),
+            "single_model": pick("mac/auto/glm-5.4", "mac/auto/deepseek-v4-pro", MAGPIE_STANDARD_MODEL),
+            "mode_overrides": {
+                "single-model": {
+                    "reviewer": {
+                        "model": pick(MAGPIE_STRONG_MODEL, "mac/auto/gpt-6.2-astra", DEFAULT_STRONG_MODEL),
+                        "reasoning": "high",
+                    },
+                },
+            },
+        },
+        {
+            "id": "glm-kimi-opus",
+            "name": "三系混编：GLM 快跑 + Kimi 统筹 + Claude Opus 盲审",
+            "tag": "三系隔离",
+            "summary": "GLM-5.3-Flash 批量干活 · Kimi K3.1 Pro 协调与长上下文 · Opus 终审",
+            "reason": "执行、协调、审查分别来自不同厂商家族，长文档拆卡稳健且审查独立性最高。",
+            "recommended_mode": "flash-all",
+            "fast_model": pick("mac/auto/glm-5.3-flash", "mac/zcode/GLM-5.3-Flash", "mac/zhipu/glm-5.3-flash", MAGPIE_FAST_MODEL),
+            "standard_model": pick("mac/auto/kimi-k3.1-pro", "mac/kimi/k3.1-pro", MAGPIE_STANDARD_MODEL),
+            "strong_model": pick("mac/auto/claude-opus-5-5", MAGPIE_STRONG_MODEL),
+            "single_model": pick("mac/auto/kimi-k3.1-pro", "mac/kimi/k3.1-pro", MAGPIE_STANDARD_MODEL),
+            "mode_overrides": {
+                "single-model": {
+                    "reviewer": {
+                        "model": pick("mac/auto/claude-opus-5-5", MAGPIE_STRONG_MODEL),
+                        "reasoning": "high",
+                    },
+                },
+            },
+        },
+        {
+            "id": "million-context",
+            "name": "百万窗大仓纵览：1M 长窗统筹 + 快工 + 1M Opus 全景审",
+            "tag": "超大仓重构",
+            "summary": "coding-fast 隔离实现 · Claude Sonnet @1M 统筹 · Claude Opus @1M 全景审查",
+            "reason": "跨十几个文件、大型遗产库升级时，1M 窗口统筹与审查不会因为截断上下文漏掉隐藏调用链。",
+            "recommended_mode": "tier",
+            "fast_model": pick(MAGPIE_FAST_MODEL, "mac/auto/gemini-4-argon", DEFAULT_FAST_MODEL),
+            "standard_model": pick("mac/cursor/claude-sonnet-5-5@1m", "mac/auto/gemini-4-argon", MAGPIE_STANDARD_MODEL),
+            "strong_model": pick("mac/cursor/claude-opus-5-5@1m", "mac/auto/claude-opus-5-5", MAGPIE_STRONG_MODEL),
+            "single_model": pick("mac/cursor/claude-sonnet-5-5@1m", MAGPIE_STANDARD_MODEL),
+            "mode_overrides": {
+                "single-model": {
+                    "reviewer": {
+                        "model": pick("mac/cursor/claude-opus-5-5@1m", "mac/auto/claude-opus-5-5", MAGPIE_STRONG_MODEL),
+                        "reasoning": "high",
+                    },
+                },
+            },
+        },
+        {
+            "id": "zero-cost-drill",
+            "name": "零额度演练 / 杂活快跑池",
+            "tag": "低消耗 · 文档与实验",
+            "summary": "Free 通道干活 · coding-fast 轻量协调 · coding-main 收口把关",
+            "reason": "做文档整理、流水线演练或非关键试验时几乎不消耗高阶额度，仍保留独立把关。",
+            "recommended_mode": "flash-all",
+            "fast_model": pick("mac/opencode-zen-free/deepseek-v4.1-flash-free", "mac/opencode-go/beam-free", "mac/group/zahuo-free", MAGPIE_FAST_MODEL),
+            "standard_model": pick(MAGPIE_FAST_MODEL, DEFAULT_FAST_MODEL),
+            "strong_model": pick(MAGPIE_STANDARD_MODEL, DEFAULT_MODEL),
+            "single_model": pick(MAGPIE_FAST_MODEL, DEFAULT_FAST_MODEL),
+            "mode_overrides": {},
+        },
+        {
+            "id": "openai-native",
+            "name": "OpenAI 官方直连标准三档",
+            "tag": "直连通道",
+            "summary": "GPT-6 Luna 快工 · GPT-6.1 Sol 主力协调 · GPT-6 Astra 强审",
+            "reason": "不经过本地网关、使用 OpenAI 官方直连订阅时的默认基线三档组合。",
+            "recommended_mode": "tier",
+            "fast_model": DEFAULT_FAST_MODEL,
+            "standard_model": DEFAULT_MODEL,
+            "strong_model": DEFAULT_STRONG_MODEL,
+            "single_model": DEFAULT_MODEL,
+            "mode_overrides": {},
+        },
+    ]
+
+    combos = []
+    for item in specs:
+        slots = (item["fast_model"], item["standard_model"], item["strong_model"])
+        available = all(present(slug) for slug in slots)
+        combos.append({**item, "available": available})
+    return combos
+
+
+def apply_combo_to_config(
+    combo_id: str,
+    *,
+    mode: str | None = None,
+    base_config: dict | None = None,
+    home: Path | None = None,
+) -> dict:
+    """Return updated config dict with a named combo's slots and recommended overrides."""
+    combos = {item["id"]: item for item in build_model_combos(home)}
+    if combo_id not in combos:
+        raise ConfigError(f"未知模型组合 {combo_id!r}；可选 {', '.join(combos)}")
+    combo = combos[combo_id]
+    cfg = validate_config(base_config if base_config is not None else {}, home=home)
+    cfg["fast_model"] = validate_model(combo["fast_model"], home)
+    cfg["standard_model"] = validate_model(combo["standard_model"], home)
+    cfg["strong_model"] = validate_model(combo["strong_model"], home)
+    cfg["single_model"] = validate_model(combo["single_model"], home)
+    target_mode = mode or str(combo.get("recommended_mode") or "flash-all")
+    if target_mode not in MODES:
+        raise ConfigError(f"不支持的模式 {target_mode!r}")
+    modes = dict(cfg.get("modes") or {})
+    # Clear stale model overrides from prior combos while preserving user prompts/reasoning.
+    for m_key in MODES:
+        existing_roles = dict(modes.get(m_key) or {})
+        cleaned_roles = {}
+        for role_name, rule in existing_roles.items():
+            cleaned = {k: v for k, v in rule.items() if k != "model"}
+            if cleaned:
+                cleaned_roles[role_name] = cleaned
+        override_for_mode = (combo.get("mode_overrides") or {}).get(m_key, {})
+        for role_name, ov_rule in override_for_mode.items():
+            merged = dict(cleaned_roles.get(role_name) or {})
+            merged.update(ov_rule)
+            cleaned_roles[role_name] = merged
+        if cleaned_roles:
+            modes[m_key] = cleaned_roles
+        else:
+            modes.pop(m_key, None)
+    cfg["modes"] = modes
+    return validate_config(cfg, home=home)
 
 
 def default_slot_models(provider: str = "openai") -> dict[str, str]:
@@ -451,7 +671,20 @@ def validate_config(raw: dict, *, migrate: bool = False, home: Path | None = Non
     ):
         raise ConfigError(f"不支持的 provider: {provider_raw!r}")
     eff_provider = provider_raw if provider_raw != "auto" else resolve_provider(None, home)
-    defaults = default_slot_models(eff_provider)
+    raw_models = [raw.get(k) for k in CONFIG_KEYS if isinstance(raw.get(k), str)]
+    raw_openai_only = (
+        provider_raw == "auto"
+        and bool(raw_models)
+        and all(m in (*MODELS, *LEGACY_MODELS) for m in raw_models)
+    )
+    magpie_on = (
+        not raw_openai_only
+        and (
+            eff_provider != "openai"
+            or is_magpie_active(home, provider_raw if provider_raw != "auto" else None)
+        )
+    )
+    defaults = default_slot_models("magpie" if magpie_on else "openai")
     cfg: dict = {
         **defaults,
         "modes": {},
@@ -586,7 +819,7 @@ def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,
         effort = "high" if tier in ("T2", "T3") or mode == "flash-all" else "medium"
         if mode == "flash-everything":
             slot = "fast_model"
-        elif tier == "T3":
+        elif tier in ("T2", "T3") or mode == "flash-all":
             slot = "strong_model"
     elif mode in ("flash-all", "flash-everything"):
         slot = "fast_model"
@@ -876,6 +1109,7 @@ def _parser() -> argparse.ArgumentParser:
     config_sub.add_parser("show")
     setter = config_sub.add_parser("set")
     setter.add_argument("--provider", choices=PROVIDERS)
+    setter.add_argument("--combo")
     setter.add_argument("--fast-model")
     setter.add_argument("--standard-model")
     setter.add_argument("--strong-model")
@@ -916,6 +1150,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "config":
         if args.config_command == "show":
             print(json.dumps(load_config(), ensure_ascii=False, indent=2))
+            return 0
+        if args.combo:
+            base = load_config()
+            updated = apply_combo_to_config(args.combo, mode=args.mode, base_config=base)
+            # Strip unset/default keys when re-saving after combo expansion
+            changes = {
+                "fast_model": updated["fast_model"],
+                "standard_model": updated["standard_model"],
+                "strong_model": updated["strong_model"],
+                "single_model": updated["single_model"],
+                "modes": updated["modes"],
+            }
+            if args.provider:
+                changes["provider"] = args.provider
+            if args.sandbox_mode:
+                changes["sandbox_mode"] = args.sandbox_mode
+            if args.auto_review is not None:
+                changes["auto_review"] = args.auto_review == "on"
+            if args.gate_profile:
+                changes["default_gate_profile"] = args.gate_profile
+            print(json.dumps(save_config(changes), ensure_ascii=False, indent=2))
             return 0
         changes = {
             key: value for key, value in {

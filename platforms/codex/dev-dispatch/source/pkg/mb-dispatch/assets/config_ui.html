@@ -13,16 +13,35 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 fieldset{border:0;padding:0;margin:0;min-width:0}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.card{position:relative;display:block;cursor:pointer;background:white;border:1px solid var(--line);border-radius:12px;padding:18px 16px;min-height:155px;transition:border-color .12s,background .12s}.card:has(input:checked){border:2px solid var(--blue);padding:17px 15px;background:#f0f5ff}.card input{position:absolute;right:13px;top:16px;accent-color:var(--blue)}.card .letter{font-size:24px;font-weight:700;color:var(--blue)}.card strong{display:block;margin:6px 0;font-size:14px}.card p{font-size:12px;color:var(--muted);margin:0}.personal{display:flex;align-items:center;gap:16px;margin:18px 0 24px;flex-wrap:wrap}.personal label{white-space:nowrap;font-weight:600;font-size:13px}.personal select{max-width:390px}
 select,input[type=text],textarea{width:100%;padding:9px 11px;border:1px solid #c9d3e1;background:#fff;color:inherit;border-radius:7px}label.field{display:grid;gap:6px;font-size:13px;font-weight:500}textarea{resize:vertical;min-height:130px;font-size:13px;line-height:1.6;font-weight:400}section.panel,details.panel{background:white;border:1px solid var(--line);border-radius:12px;margin:18px 0;padding:22px}.selection{display:flex;justify-content:space-between;align-items:center;gap:18px}.selection h2{margin-bottom:0}.selection p{margin:3px 0 0;font-size:13px;color:var(--muted)}.routes{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:20px}.route{border-left:3px solid #dce7fc;padding-left:12px;font-size:13px}.route strong{display:block;margin:2px 0;font-size:14px;word-break:break-word}.route small{display:block;font-size:11px}
 summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left:12px}.editor-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:18px 0}.model-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:16px 0}.preset-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0 14px;font-size:12px;color:var(--muted)}.role-editor{padding:16px 0;border-top:1px solid var(--line)}.role-controls{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:12px 0}.role-editor details{margin-top:12px}.role-editor details summary{font-size:13px;font-weight:400;color:var(--blue)}.role-editor textarea{margin-top:10px}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:20px}.actions small{flex:1}.status{min-height:26px;font-size:13px;color:#245d42;margin:12px 0}.status.error{color:#a12525}.toolbar{display:flex;gap:14px;justify-content:flex-end;flex-wrap:wrap}.footnote{font-size:12px;color:var(--muted);margin:20px 0}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px}td,th{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line)}[hidden]{display:none!important}
-@media(max-width:760px){main{margin-top:22px;padding:0 16px 30px}.cards,.routes{grid-template-columns:repeat(2,1fr)}.model-grid{grid-template-columns:1fr}.selection,.active,.skill-bar{align-items:flex-start;flex-direction:column}.selection h2{font-size:17px}header{gap:8px}h1{font-size:24px}.version{font-size:11px}.editor-grid,.role-controls{grid-template-columns:1fr}}
+@media(max-width:760px){main{margin-top:22px;padding:0 16px 30px}.cards,.routes,.combos,.pipeline{grid-template-columns:1fr}.model-grid{grid-template-columns:1fr}.selection,.active,.skill-bar{align-items:flex-start;flex-direction:column}.selection h2{font-size:17px}header{gap:8px}h1{font-size:24px}.version{font-size:11px}.editor-grid,.role-controls{grid-template-columns:1fr}}
+.combos{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:10px 0 20px}
+.combo-card{cursor:pointer;background:white;border:1px solid var(--line);border-radius:11px;padding:13px 14px;display:flex;flex-direction:column;gap:6px;transition:border-color .12s,background .12s}
+.combo-card:hover{border-color:#779bda;background:#f8faff}
+.combo-card.active-combo{border:2px solid var(--blue);padding:12px 13px;background:#f0f5ff}
+.combo-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.combo-head strong{font-size:13px;line-height:1.35}
+.combo-tag{font-size:11px;padding:2px 7px;border-radius:999px;background:#eef3ff;color:#234ea6;white-space:nowrap;font-weight:600}
+.combo-slots{font-size:12px;color:#2e3d54;line-height:1.45}
+.combo-reason{font-size:11px;color:var(--muted);line-height:1.45}
+.combo-meta{display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-top:auto;padding-top:4px;color:var(--muted)}
+.combo-ready{color:#216b46;font-weight:600}
+.combo-wait{color:#8c5a13}
+.pipeline{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:16px;padding:12px;border-radius:10px;background:#f6f9ff;border:1px solid #d9e4fa}
+.pipe-step{font-size:12px;line-height:1.45;padding-right:8px;border-right:1px dashed #c8d7f5}
+.pipe-step:last-child{border-right:0;padding-right:0}
+.pipe-step span{display:block;font-size:11px;color:var(--muted)}
+.pipe-step strong{display:block;font-size:13px;color:#173776;word-break:break-word;margin:2px 0}
 .scheme-guide{border-top:1px solid var(--line);margin:20px 0 0;padding-top:16px;display:grid;grid-template-columns:84px minmax(0,1fr);gap:8px 12px;font-size:13px}.scheme-guide dt{font-weight:600}.scheme-guide dd{margin:0;color:var(--muted)}.guide-note{font-size:12px;color:var(--muted);margin:12px 0 0}
 .single-note{grid-column:1/-1;margin:-6px 0 0;font-size:12px;color:var(--muted)}
 </style></head><body><main>
 <header><div><p class="eyebrow">CODEX · MAGPIE DEV DISPATCH</p><h1>选择适合这次工作的方案</h1></div><span class="version" id="version"></span></header>
 <div class="active"><div><span class="badge">● 当前已启用 · 全局</span><span class="pill" id="channel-pill"></span><span class="pill" id="orch-pill"></span><strong id="active-name"></strong><p id="channel-desc">用于后续派单；已启动的任务保持原配置。</p></div><div class="active-actions"><button class="subtle" id="refresh-models" type="button">刷新本机模型目录</button><button class="link" id="current" type="button">查看当前配置</button></div></div>
 <div class="skill-bar" id="skill-bar" hidden><div><strong id="skill-title">技能安装状态</strong><div class="muted" id="skill-detail"></div></div><button class="subtle" id="install-skill" type="button">一键安装 / 更新技能到本机</button></div>
-<fieldset id="controls"><h2>推荐方案</h2><div class="cards" id="cards"></div>
+<fieldset id="controls"><h2>① 选择协同阵型（A / B / C / D 方案）</h2><div class="cards" id="cards"></div>
+<h2>② 选择模型分配组合 <small>（四种方案均支持多种组合自由搭配，点击即切换预览）</small></h2>
+<div class="combos" id="combos"></div>
 <div class="personal"><label for="personal">我的方案</label><select id="personal"><option value="">选择已保存的方案…</option></select></div>
-<section class="panel"><div class="selection"><div><h2 id="selected-name"></h2><p id="selected-description"></p></div><button class="primary" id="apply" type="button">应用此方案</button></div><div class="routes" id="routes"></div>
+<section class="panel"><div class="selection"><div><h2 id="selected-name"></h2><p id="selected-description"></p></div><button class="primary" id="apply" type="button">应用此方案</button></div><div class="pipeline" id="pipeline"></div><div class="routes" id="routes"></div>
 <dl class="scheme-guide" id="scheme-guide" aria-label="方案说明"><dt>适合任务</dt><dd id="guide-fit"></dd><dt>默认分工</dt><dd id="guide-team"></dd><dt>使用取舍</dt><dd id="guide-tradeoff"></dd></dl><p class="guide-note" id="guide-note"></p></section>
 <p class="status" id="status" role="status" aria-live="polite">选择方案后点击应用；展开下方可切换 Magpie / OpenAI 模型与角色细节。</p>
 <details class="panel" id="editor"><summary>编辑方案 <small>通道、编排自动化、模型与角色提示词</small></summary>
@@ -53,24 +72,24 @@ const drafts = new Map(); let selected = 'current', draft, previewRequest = 0, t
 const effortLabel = {auto:'推荐',low:'轻量',medium:'标准',high:'深入',xhigh:'更深入',max:'最大'};
 const modeGuides = {
   tier: {
-    fit:'日常功能开发、常规修复，以及同时包含简单和复杂任务的项目；不确定选哪种时，先选 A。',
-    team:'协调由主力档负责；简单执行用快速档，普通及较难执行用主力档，复杂任务用强模型档。独立审查按任务难度使用主力档或强模型档。',
-    tradeoff:'质量与速度均衡，避免所有任务都消耗最重模型。已知难题应直接按复杂任务分配，不必先让小模型试错。'
+    fit:'日常功能开发、疑难攻坚与简单改动混合的项目；不确定选哪种阵型时先选 A。',
+    team:'主力模型负责组织协调与日常实现；快速模型负责简单快改；强模型负责疑难根因 (T3) 与高难度审查。',
+    tradeoff:'按难度阶梯分配算力，质量与成本最均衡。'
   },
   'flash-all': {
-    fit:'边界清楚的批量修改、常规实现，希望执行快一些，同时保留较强独立审查的任务。',
-    team:'执行和复杂任务默认使用快速档；协调用主力档，独立审查用主力档，复杂项审查用强模型档。',
-    tradeoff:'执行侧偏速度，审查侧保质量；确诊是模型能力不足后可按快→主力→强三级显式升档。'
+    fit:'最契合 Magpie 三分组黄金协同：快速写码 + 主力统筹协调 + 强模型全量深度审查（含跨家族异构组合）。',
+    team:'快速模型做隔离写码执行，主力模型做调度拆卡、预检统筹与合流把关，强模型负责全部任务的独立盲审。',
+    tradeoff:'用快速模型大幅提速并降耗，用强模型守住每一单的审查质量底线；遇到硬骨头仍可显式升档。'
   },
   'flash-everything': {
-    fit:'低风险、验收明确的小任务、文档整理或快速试验；优先采用快速模型的工作。',
-    team:'协调、执行、复杂任务和独立审查默认都用快速档，仍保留各自职责，审查使用独立会话。',
-    tradeoff:'不等于取消审查。遇到复杂根因或高风险改动，先评估是否切换 A；确认能力不足后才显式升档。'
+    fit:'低风险小改、文档整理、快速试验与零额度演练；优先全流程极速低消耗。',
+    team:'协调、执行与独立审查均优先快速模型，依然保留独立双盲审查会话，不省掉质量门禁。',
+    tradeoff:'不适合高风险重构或疑难根因；确诊能力不足时再显式逐级升档。'
   },
   'single-model': {
-    fit:'希望统一使用同一个模型（例如固定某个 Magpie 分组或特定模型），或对比单模型表现的项目。',
-    team:'协调、执行、复杂任务与独立审查默认均使用所选单模型；也可在下方为独立审查单独指定强审模型。当前主会话模型仍由 Codex 任务设置决定。',
-    tradeoff:'全角色模型统一，思考强度仍按难度分级，不自动换模型；能力不足时由你调整模型或方案。'
+    fit:'希望固定同一模型执行（或做成「固定模型写码 + 指定跨家族强模型专职审查」的两强对冲模式）。',
+    team:'协调、执行、复杂任务与独立审查默认锁定所选单模型；也可在下方为独立审查单独覆盖另一家族的强审查模型。',
+    tradeoff:'执行侧完全一致、便于对比或跑满单一高速渠道，仍保留分级思考强度与独立盲审。'
   }
 };
 function catalogMap() {
@@ -80,8 +99,72 @@ function catalogMap() {
 }
 function shortModel(model) {
   if (model.startsWith('mac/group/')) return model.replace('mac/group/', '');
+  if (model.startsWith('mac/auto/')) return model.replace('mac/auto/', '');
+  if (model.startsWith('mac/cursor/')) return model.replace('mac/cursor/', '');
   if (model.startsWith('gpt-6')) return model.replace('gpt-6-', '').replace('gpt-6.1-', '6.1-').toUpperCase();
   return model;
+}
+function comboMatchesDraft(combo) {
+  if (!draft || !draft.config) return false;
+  return draft.config.fast_model === combo.fast_model
+    && draft.config.standard_model === combo.standard_model
+    && draft.config.strong_model === combo.strong_model
+    && draft.config.single_model === combo.single_model;
+}
+function applyCombo(combo) {
+  if (!draft) return;
+  draft.config.fast_model = combo.fast_model;
+  draft.config.standard_model = combo.standard_model;
+  draft.config.strong_model = combo.strong_model;
+  draft.config.single_model = combo.single_model;
+  draft.config.modes = draft.config.modes || {};
+  for (const m of Object.keys(state.modes || {})) {
+    const curRoles = draft.config.modes[m] || {};
+    const nextRoles = {};
+    for (const [r, rule] of Object.entries(curRoles)) {
+      const cleaned = {...rule};
+      delete cleaned.model;
+      if (Object.keys(cleaned).length) nextRoles[r] = cleaned;
+    }
+    const ov = (combo.mode_overrides && combo.mode_overrides[m]) || {};
+    for (const [r, ovRule] of Object.entries(ov)) {
+      nextRoles[r] = {...(nextRoles[r] || {}), ...ovRule};
+    }
+    if (Object.keys(nextRoles).length) draft.config.modes[m] = nextRoles;
+    else delete draft.config.modes[m];
+  }
+  draft.dirty = true;
+  fill();
+  renderCombos();
+  schedulePreview();
+  message('已切换模型组合：' + combo.name + '（已同步到当前方案，点击“应用此方案”即生效）。');
+}
+function renderCombos() {
+  const host = $('combos');
+  if (!host) return;
+  host.replaceChildren();
+  (state.combos || []).forEach(combo => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'combo-card' + (comboMatchesDraft(combo) ? ' active-combo' : '');
+    const head = document.createElement('div'); head.className = 'combo-head';
+    const title = document.createElement('strong'); title.textContent = combo.name;
+    const tag = document.createElement('span'); tag.className = 'combo-tag'; tag.textContent = combo.tag || '组合';
+    head.append(title, tag);
+    const slots = document.createElement('div'); slots.className = 'combo-slots';
+    slots.textContent = '快工 ' + shortModel(combo.fast_model) + ' · 协调 ' + shortModel(combo.standard_model) + ' · 审查 ' + shortModel(combo.strong_model);
+    const reason = document.createElement('div'); reason.className = 'combo-reason'; reason.textContent = combo.reason || combo.summary || '';
+    const meta = document.createElement('div'); meta.className = 'combo-meta';
+    const st = document.createElement('span');
+    st.className = combo.available ? 'combo-ready' : 'combo-wait';
+    st.textContent = combo.available ? '● 本机目录已就绪' : '○ 按需渠道';
+    const rec = document.createElement('span');
+    rec.textContent = '推荐阵型：' + (state.modes[combo.recommended_mode] ? state.modes[combo.recommended_mode][0] : 'A/B');
+    meta.append(st, rec);
+    btn.append(head, slots, reason, meta);
+    btn.addEventListener('click', () => applyCombo(combo));
+    host.append(btn);
+  });
 }
 function modelOptionLabel(model) {
   const entry = catalogMap().get(model);
@@ -236,7 +319,7 @@ function fill() {
   $('personal').value=personal()?selected:'';
   document.querySelectorAll('[name=preset]').forEach(radio=>{radio.checked=radio.value===selected;});
   $('copy').hidden=$('delete').hidden=!personal(); $('save').textContent=personal()?'保存方案修改':'保存为我的方案';
-  updateModeControls();syncSingleReasoning();
+  updateModeControls();syncSingleReasoning();renderCombos();
 }
 function collect() {
   const oldMode=draft.mode, mode=$('mode').value; draft.editName=$('name').value;
@@ -270,6 +353,26 @@ function schedulePreview(){
   },120);
 }
 function renderPreview(rows){
+  const pipe=$('pipeline');
+  if(pipe){
+    pipe.replaceChildren();
+    const coord=[...new Set(rows.filter(r=>r.role==='coordinator').map(r=>shortModel(r.model)))].join(' / ');
+    const worker=[...new Set(rows.filter(r=>r.role==='worker'||r.role==='complex').map(r=>shortModel(r.model)))].join(' / ');
+    const review=[...new Set(rows.filter(r=>r.role==='reviewer').map(r=>shortModel(r.model)))].join(' / ');
+    const steps=[
+      ['① 组织协调与拆卡', coord || '-', '判断复杂度、定验收边界并分配隔离分支'],
+      ['② 隔离实现与自检', worker || '-', '快工主力推进日常改动；遇黑盒显式升级'],
+      ['③ 机械门禁与指纹冻结', 'precheck · SHA-256', '自动语法/密扫/合流探针 + 遮蔽原卡答案'],
+      ['④ 独立深度盲审', review || '-', '强模型全新只读会话交叉捉虫再合入']
+    ];
+    steps.forEach(([label,model,desc])=>{
+      const d=document.createElement('div'); d.className='pipe-step';
+      const s=document.createElement('span'); s.textContent=label;
+      const st=document.createElement('strong'); st.textContent=model;
+      const sm=document.createElement('span'); sm.textContent=desc;
+      d.append(s,st,sm); pipe.append(d);
+    });
+  }
   $('routes').replaceChildren(); $('preview').replaceChildren();
   for(const [role,label] of Object.entries(state.roles)){
     const matches=rows.filter(r=>r.role===role), block=document.createElement('div');block.className='route';

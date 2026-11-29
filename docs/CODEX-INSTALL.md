@@ -1,6 +1,6 @@
 # Codex `ts-dev-dispatch` 安装、升级与回滚指南
 
-> 适用版本：`0.1.0-dev.30`
+> 适用版本：`0.1.0-dev.31`
 > 目标读者：在其他工作区/机器上使用 Codex（直连或接入 Magpie 网关）的用户与 AI。
 > 本技能是开发调度工具，不是 ModelBridge 产品本体；支持远端 Gitea 工单与免开单本地任务卡双轨编排。
 
@@ -8,7 +8,7 @@
 
 从本仓 Gitea Releases 下载单文件绿色配置程序 **`TS-Dispatch-Config.exe`**，双击直接打开独立桌面窗口：
 1. 若本机尚未安装或需升级技能，点击顶部 **“一键安装 / 更新技能到本机”**（自动校验内置发布包摘要并安装到 `~/.agents/skills/ts-dev-dispatch`，旧版自动备份）；
-2. 选择 **A / B / C / D 方案**，兼容 Magpie 两种接入形态（`model_provider = "magpie"` 或 `openai_base_url` 本机网关代理），可一键填入推荐三档或自由选择目录中的任意模型，也可在“编辑方案”中调整 **完工自动送审（`auto_review`）** 与 **默认收口门禁严格度（`default_gate_profile`）**；
+2. 选择 **A / B / C / D 四种协同阵型** 并从 **9 套内置模型分配组合** 中点选（例如 **Magpie 三分组黄金协同**：`coding-fast` 干活 + `coding-main` 协调 + `coding-deep` 全量严审，以及 Claude/GPT 跨家族盲审等组合），顶部实时预览四步流水线与角色分工；也可展开“编辑方案”调整 **完工自动送审（`auto_review`）** 与 **默认收口门禁严格度（`default_gate_profile`）**；
 3. 点击 **“应用此方案”** 即完成全局配置，关闭窗口即可使用；
 4. 进入任意目标 Git 仓库运行 **`python <技能目录>/anyinit.py ready`**，一条命令即可完成模型核验、现场铺设、模式加载与协调者守则输出（无 Gitea 远端仓库自动启用 `local_task.py` 本地任务卡模式）。
 

@@ -18,16 +18,16 @@ import config_profiles
 import dispatch_mode
 
 MODE_LABELS = {
-    "tier": "A · 均衡分级",
-    "flash-all": "B · 快速执行、重点审查",
-    "flash-everything": "C · 全快速、允许升级",
-    "single-model": "D · 固定单模型",
+    "tier": "A · 阶梯精研（推荐）",
+    "flash-all": "B · 黄金三角（快工·主力协调·深审）",
+    "flash-everything": "C · 极速试验（全快跑·可升级）",
+    "single-model": "D · 固定单模型（可选异构审查）",
 }
 MODE_DESCRIPTIONS = {
-    "tier": "日常开发推荐，按任务难度分配快速、主力与强模型。",
-    "flash-all": "执行优先速度，独立审查使用更强模型把关。",
-    "flash-everything": "各角色优先快速模型，确诊难题可显式升档。",
-    "single-model": "默认全角色统一使用所选单模型，审查也可单独指定强模型。",
+    "tier": "协调与主力写码用主力模型、简单用快速模型、复杂与高难审查用强模型；不确定选哪种时先选 A。",
+    "flash-all": "精准落位「fast 干活 + coding-main 协调统筹 + coding-deep 全量严审」，兼顾高速度与强把关。",
+    "flash-everything": "协调、执行与独立审查均优先快速模型，适合低风险批量杂活；确诊能力不足再手动升档。",
+    "single-model": "默认全角色统一锁定所选单模型，仍支持在下方单独指定跨家族强审查模型。",
 }
 ROLE_LABELS = {
     "coordinator": "协调",
@@ -225,6 +225,7 @@ def state(*, include_magpie_cli: bool = False) -> dict:
             "magpie": codex_runtime.default_slot_models("magpie"),
             "openai": codex_runtime.default_slot_models("openai"),
         },
+        "combos": codex_runtime.build_model_combos(),
         "channel": {
             "configured_provider": explicit_prov,
             "toml_provider": toml_info["model_provider"],
