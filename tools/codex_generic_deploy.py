@@ -55,6 +55,13 @@ def _check_payload(root: Path) -> None:
     ):
         source = (root / relative).read_text(encoding="utf-8")
         compile(source, str(root / relative), "exec")
+    for optional_rel in (
+        "pkg/mb-dispatch/scripts/codex_runtime.py",
+        "pkg/mb-dispatch/scripts/local_task.py",
+    ):
+        opt_path = root / optional_rel
+        if opt_path.is_file():
+            compile(opt_path.read_text(encoding="utf-8"), str(opt_path), "exec")
 
 
 def _manifest_from_release(root: Path) -> dict[str, object]:

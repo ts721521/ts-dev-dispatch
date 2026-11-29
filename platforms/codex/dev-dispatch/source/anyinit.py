@@ -109,22 +109,46 @@ def _as_list(v) -> list | None:
     return v if isinstance(v, list) else None
 
 
-def derive_site(root: Path) -> dict:
+def _local_repo_slug(root: Path) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", root.name).strip("-._")
+    if not cleaned or not cleaned[0].isalnum():
+        cleaned = f"repo-{cleaned or 'local'}"
+    return cleaned[:30]
+
+
+def derive_site(root: Path, *, allow_local: bool = True) -> dict:
     r = run(["git", "-C", str(root), "remote", "get-url", "origin"])
-    if r.returncode != 0 or not r.stdout.strip():
-        raise SystemExit(f"[anyinit] 仓库 {root} 无 origin 远端——调度体系需要 Gitea 远端；"
-                         "请先 git remote add origin <你的Gitea仓库URL>（http(s) 或 git@ 形态；"
-                         "本地路径/ssh:// 不支持）")
-    raw = r.stdout.strip()
-    rem = parse_remote(raw)
+    raw = r.stdout.strip() if r.returncode == 0 else ""
+    rem = parse_remote(raw) if raw else {}
+    local_only = False
     if not rem:
-        raise SystemExit(f"[anyinit] 无法解析远端 URL: {raw!r}——支持 http(s)://[user@]host[:port]/"
-                         "owner/repo 与 git@host[:port]:owner/repo 形态；ssh:///file:///本地盘符路径"
-                         "被拒绝（Gitea API 需要 http 端点）")
-    if re.search(r"@\S+:\d+:", raw):
-        print("[anyinit][warn] 远端形如 git@host:端口:owner/repo——SCP 语法无端口位，"
-              "git 实际 clone 会失败；若确需端口请用 ssh:// 或 http(s):// 形态")
-    workers = worker_root(rem)
+        if not allow_local:
+            if not raw:
+                raise SystemExit(
+                    f"[anyinit] 仓库 {root} 无 origin 远端——远端工单模式需要 Gitea 远端；"
+                    "请先 git remote add origin <Gitea仓库URL>，或改用本地任务卡模式。"
+                )
+            raise SystemExit(
+                f"[anyinit] 无法解析远端 URL: {raw!r}——远端模式支持 http(s):// 与 git@ 形态。"
+            )
+        local_only = True
+        slug = _local_repo_slug(root)
+        digest = hashlib.sha256(
+            os.path.normcase(str(root.resolve())).encode("utf-8")
+        ).hexdigest()[:8]
+        workers = WORKERS_HOME / f"local-{slug[:16].lower()}-{digest}"
+        rem = {
+            "user": "local",
+            "host": "127.0.0.1:9",
+            "base": "http://127.0.0.1:9",
+            "owner": "local",
+            "repo": slug,
+        }
+    else:
+        if re.search(r"@\S+:\d+:", raw):
+            print("[anyinit][warn] 远端形如 git@host:端口:owner/repo——SCP 语法无端口位，"
+                  "git 实际 clone 会失败；若确需端口请用 ssh:// 或 http(s):// 形态")
+        workers = worker_root(rem)
     # 仅项目元信息允许覆盖；模式和模型由 Codex 全局配置控制。
     def _read_ov(path: Path, tag: str) -> dict:
         if not path.is_file():
@@ -153,6 +177,8 @@ def derive_site(root: Path) -> dict:
         "workers_root": str(workers),
         "product_labels": labels_ov or [],
     }
+    if local_only:
+        site["local_only"] = True
     return site
 
 
@@ -299,20 +325,24 @@ def ensure(site: dict) -> int:
                     print(f"  [anyinit][warn] 检测到本仓库的旧现场 {other}（登记为 {prev.get('repo')}）"
                           "——换过 remote 后的孤儿现场，确认无用可整目录删除")
 
-        # 7) 复用包内 bootstrap：标签 + 文档骨架（validate 已在步 0 过——此处只做动作）
-        try:
-            stl, evl = bootstrap.step_labels(site, dry=False)
-            print(f"  [{stl}] Gitea 标签：{evl}")
-        except Exception as exc:  # noqa: BLE001 — 标签失败不阻断（WARN 口径），下次 ensure 自愈
-            print(f"  [WARN] Gitea 标签：{type(exc).__name__}——可重跑自愈")
-        stsc, evsc = bootstrap.step_scaffold(site, dry=False)
-        print(f"  [{stsc}] 文档骨架：{evsc}")
+        # 7) 复用包内 bootstrap：标签 + 文档骨架（本地无远端模式自动跳过远端标签与仓库内骨架写入）
+        if site.get("local_only"):
+            print("  [SKIP] 本地无 Gitea 远端模式：跳过远端标签与 docs/ 骨架，使用 local_task.py 本地任务卡编排")
+        else:
+            try:
+                stl, evl = bootstrap.step_labels(site, dry=False)
+                print(f"  [{stl}] Gitea 标签：{evl}")
+            except Exception as exc:  # noqa: BLE001 — 标签失败不阻断（WARN 口径），下次 ensure 自愈
+                print(f"  [WARN] Gitea 标签：{type(exc).__name__}——可重跑自愈")
+            stsc, evsc = bootstrap.step_scaffold(site, dry=False)
+            print(f"  [{stsc}] 文档骨架：{evsc}")
 
         # 8) 占用登记放最后（审查 L P3-8：全步骤成功才登记——尾步失败不会留下
         #    "已登记但半损"的现场；失败路径由 validate/adapt 分支各自拒绝）
         manifest.write_text(json.dumps({
             "repo": sig, "gitea_base": site["gitea_base"],
             "repo_local_path": str(root), "skill_name": "mb-dispatch",
+            "local_only": bool(site.get("local_only")),
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
             "tool": "dev-dispatch(user-level)"}, ensure_ascii=False, indent=2),
             encoding="utf-8")
@@ -325,17 +355,97 @@ def ensure(site: dict) -> int:
     finally:
         lock.release()
 
+    scripts_dir = workers / "skill" / "mb-dispatch" / "scripts"
     print("== 现场就绪 ==")
-    print(f"  项目：{sig}（{site['gitea_base']}）")
-    print(f"  工人根：{workers}（skill\\ 为生成物，每次 ensure 重铺——手改会丢）")
-    print(f"  脚本：{workers / 'skill' / 'mb-dispatch' / 'scripts'}")
-    print(f"  激活：Codex 本仓库会话说「激活调度席」→ 按 {workers / 'skill' / 'mb-dispatch' / 'WORKFLOW.md'} 执行")
-    print(f"  巡检任务名：{site['repo_name']}-patrol-gate / {site['repo_name']}-patrol-sentinel（patrol 排障文案里的 mb-patrol-* 为历史名，按本行查询）")
+    if site.get("local_only"):
+        print(f"  项目：{root.name}（纯本地 Git 模式 · 免远端工单）")
+        print(f"  工人根：{workers}（skill\\ 为生成物，每次 ensure/ready 重铺——手改会丢）")
+        print(f"  脚本：{scripts_dir}")
+        print(f"  编排入口：python {scripts_dir / 'local_task.py'} create / spawn / board / accept")
+    else:
+        print(f"  项目：{sig}（{site['gitea_base']}）")
+        print(f"  工人根：{workers}（skill\\ 为生成物，每次 ensure/ready 重铺——手改会丢）")
+        print(f"  脚本：{scripts_dir}")
+        print(f"  双轨编排：远端工单走 spawn.py + api.py；免开单本地拆解走 local_task.py；流程见 {workers / 'skill' / 'mb-dispatch' / 'WORKFLOW.md'}")
+        print(f"  巡检任务名：{site['repo_name']}-patrol-gate / {site['repo_name']}-patrol-sentinel（按需无人值守启用）")
+    return 0
+
+
+def cmd_ready(site: dict) -> int:
+    """Four-in-one quickstart: catalog check + ensure + mode/config summary + coordinator role prompt."""
+    scripts_src = PKG / "mb-dispatch" / "scripts"
+    sys.path.insert(0, str(scripts_src))
+    try:
+        import codex_runtime
+        import model_check
+
+        audit = model_check.inspect_models(codex_runtime.codex_home())
+        if audit.get("status") != "local-catalog-checked":
+            print("== 模型目录核验未通过 ==")
+            for w in audit.get("warnings", []):
+                print(f"  [WARN] {w}")
+            print("  请打开绿色配置程序 TS-Dispatch-Config.exe（或运行 config_ui.py）刷新/调整模型配置后再启动。")
+            return 1
+        print(
+            f"[model_check] PASS · 通道={audit.get('catalog_kind')}/{audit.get('provider')} "
+            f"· 可见模型={len(audit.get('visible_models', []))} 个"
+        )
+        for note in audit.get("notes", []):
+            print(f"  [NOTE] {note}")
+    finally:
+        sys.path.remove(str(scripts_src))
+
+    rc = ensure(site)
+    if rc != 0:
+        return rc
+
+    staged_scripts = Path(site["workers_root"]) / "skill" / "mb-dispatch" / "scripts"
+    sys.path.insert(0, str(staged_scripts))
+    try:
+        import codex_runtime as rt
+        import dispatch_mode as dm
+
+        mode_info = dm.load_mode()
+        mode = mode_info["mode"]
+        cfg = rt.load_config()
+        auto_rev = rt.auto_review_enabled(cfg)
+        repo_path = Path(site["repo_local_path"])
+        repo_cfg_file = repo_path / ".codex-dispatch.json"
+        repo_gp = None
+        if repo_cfg_file.is_file():
+            with contextlib.suppress(Exception):
+                raw_rc = json.loads(repo_cfg_file.read_text(encoding="utf-8"))
+                if isinstance(raw_rc, dict) and raw_rc.get("gate_profile") in rt.GATE_PROFILES:
+                    repo_gp = raw_rc["gate_profile"]
+        raw_profile = repo_gp or rt.default_gate_profile(cfg)
+        if raw_profile == "auto":
+            eff_gate = (
+                "strict"
+                if (repo_path / "knowledge").is_dir() and (repo_path / "tools" / "check_gate.py").is_file()
+                else "standard"
+            )
+        else:
+            eff_gate = raw_profile
+        coord_prompt = rt.role_prompt("coordinator", mode, cfg)
+    finally:
+        sys.path.remove(str(staged_scripts))
+
+    print("\n== 调度席一键点火就绪 ==")
+    print(f"  当前模式：{mode}（fast={cfg['fast_model']} | standard={cfg['standard_model']} | strong={cfg['strong_model']} | single={cfg['single_model']}）")
+    print(f"  编排自动化：完工自动预检并拉起独立审查={'开启' if auto_rev else '关闭（手动触发）'} · 收口门禁档位={eff_gate}（配置源={raw_profile}）")
+    print(f"  脚本目录：{staged_scripts}")
+    if site.get("local_only"):
+        print("  当前轨道：纯本地任务卡模式（仓库未配 Gitea HTTP 远端）→ 使用 python local_task.py create / spawn / board / accept")
+    else:
+        print("  当前轨道：Gitea 远端工单（spawn.py / api.py） + 本地任务卡（local_task.py）双轨就绪")
+    print("\n## 协调者职责守则\n" + coord_prompt)
     return 0
 
 
 # ---------- 离线自检 ----------
 def self_test() -> tuple[bool, str]:
+    import tempfile
+
     # The executable integration suite uses temporary Git repositories and network stubs.
     rem = parse_remote("https://example.invalid/team/widget.git")
     root = worker_root(rem)
@@ -343,7 +453,15 @@ def self_test() -> tuple[bool, str]:
     assert root != worker_root({**rem, "host": "another.invalid"})
     assert root == worker_root(rem)
     assert parse_remote("file:///C:/repo.git") == {}
-    return True, "Codex project isolation and remote parsing passed"
+    with tempfile.TemporaryDirectory() as td:
+        local_repo = Path(td) / "my_local_app"
+        local_repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(local_repo)], check=True)
+        local_site = derive_site(local_repo)
+        assert local_site.get("local_only") is True
+        assert local_site["agent_cli"] == "codex"
+        assert local_site["repo_name"] == "my_local_app"
+    return True, "Codex project isolation, remote parsing and local-repo fallback passed"
 
 def _runtime_procs(site: dict) -> list[dict]:
     """本项目运行件盘点：HUD（按本项目 hud.py 路径匹配）+ 在跑工人（runs.json status=running）。"""
@@ -434,8 +552,8 @@ def cmd_start(site: dict) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="dev-dispatch 项目自适应初始化器")
-    ap.add_argument("cmd", nargs="?", choices=("ensure", "status", "stop", "start"),
-                    help="ensure=初始化/校验现场；status=只读状态；stop=停运行件（保账本）；start=恢复运行")
+    ap.add_argument("cmd", nargs="?", choices=("ready", "ensure", "status", "stop", "start"),
+                    help="ready=四合一点火就绪；ensure=初始化/校验现场；status=只读状态；stop=停运行件；start=恢复运行")
     ap.add_argument("--kill-workers", action="store_true",
                     help="stop 时连在跑工人会话一起杀（默认不杀——丢进度，确认才用）")
     ap.add_argument("--self-test", action="store_true")
@@ -450,6 +568,8 @@ def main() -> int:
         print("[anyinit] 当前目录不在任何 git 仓库里——请在项目仓库（或其子目录）运行。")
         return 1
     site = derive_site(root)
+    if args.cmd == "ready":
+        return cmd_ready(site)
     if args.cmd == "status":
         w = Path(site["workers_root"])
         mf = w / "_dispatch" / "site-manifest.json"
@@ -458,7 +578,7 @@ def main() -> int:
         return 0
     if args.cmd in ("stop", "start"):
         if not (Path(site["workers_root"]) / "_dispatch" / "site-manifest.json").is_file():
-            print(f"[anyinit] 该项目尚未初始化（无现场）——先跑 ensure。")
+            print("[anyinit] 该项目尚未初始化（无现场）——先跑 ready 或 ensure。")
             return 1
         return cmd_stop(site, args.kill_workers) if args.cmd == "stop" else cmd_start(site)
     subprocess.run([sys.executable, str(SKILL_DIR / "model_check.py")], check=True)

@@ -1447,19 +1447,57 @@ def _ruff_changed(extract: Path, pyfiles: list[str]) -> list[str] | None:
     return bad
 
 
-def _gate_timeout(extract: Path) -> int:
-    """Read the checked branch's bounded budget; no machine-wide override."""
+GATE_PROFILES = ("auto", "standard", "strict")
+_IN_SELF_TEST = False
+
+
+def _read_repo_dispatch_config(extract: Path) -> dict:
     try:
         raw = (extract / ".codex-dispatch.json").read_text(encoding="utf-8")
     except FileNotFoundError:
-        return 600
+        return {}
     config = json.loads(raw)
     if not isinstance(config, dict):
         raise TypeError("gate configuration must be an object")
+    if "gate_profile" in config and config["gate_profile"] not in GATE_PROFILES:
+        raise ValueError("gate_profile must be 'auto', 'standard', or 'strict'")
+    return config
+
+
+def _gate_timeout(extract: Path) -> int:
+    """Read the checked branch's bounded budget; no machine-wide override."""
+    config = _read_repo_dispatch_config(extract)
     seconds = config.get("gate_timeout_seconds", 600)
     if type(seconds) is not int or not 600 <= seconds <= 14400:
         raise ValueError("gate_timeout_seconds must be an integer in [600, 14400]")
     return seconds
+
+
+def resolve_gate_profile(extract: Path, explicit: str | None = None) -> str:
+    """Resolve 'standard' (universal base gates) vs 'strict' (heavy corpus/render gates)."""
+    if explicit in ("standard", "strict"):
+        return explicit
+    repo_gp = None
+    try:
+        cfg = _read_repo_dispatch_config(extract)
+        repo_gp = cfg.get("gate_profile")
+    except (OSError, ValueError, TypeError):
+        repo_gp = None
+    if repo_gp in ("standard", "strict"):
+        return repo_gp
+    global_gp = "auto"
+    try:
+        import codex_runtime as _rt
+        global_gp = _rt.default_gate_profile()
+    except Exception:  # noqa: BLE001
+        global_gp = "auto"
+    if global_gp in ("standard", "strict"):
+        return global_gp
+    if _IN_SELF_TEST:
+        return "strict"
+    if (extract / "knowledge").is_dir() and (extract / "tools" / "check_gate.py").is_file():
+        return "strict"
+    return "standard"
 
 
 def _gate_env() -> dict[str, str]:
@@ -1914,7 +1952,8 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
                  tier: str = "",
                  out: dict | None = None, enforce_t3: bool = False,
                  pr_lookup=None, waiver_path: Path | None = None,
-                 waiver_state: str | None = None) -> tuple[str, bool]:
+                 waiver_state: str | None = None,
+                 gate_profile: str | None = None) -> tuple[str, bool]:
     """跑九项机械预检（⑧ #351 M-C 起；⑨ #404 知识锚点对照 #620 起强制），返回（评论 body,
     有无红项）。任何一步故障都折算为红项不抛出。
     #195 A2：receipt_body/t3_report None 时在线拉取（self-test 显式传参保持离线）；
@@ -2151,14 +2190,16 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
                 # ⑦ 审查链级（#195 E1）：内容门控三级——建议分流由 gate 依此渲染
                 rows.append(("⑦ 审查链级", f"**{chain}**" + (f"（{'、'.join(chain_signals)}）" if chain_signals else "")
                              + "；全链=precheck+T3 证据包+裁决 / 中链=主对话顺带审 / 免=直过+10% 抽检"))
-                # ⑧ 渲染物取证（#351 M-C）：可渲染交付而回执+T3 报告全无渲染取证字样 → 红
-                # （标记不打回）——视觉验收缺门三连击（2026-09-02）：机器判据全绿+诚实登记
-                # ≠用户可接受，产出可渲染物的交付没人渲染过；红项迫使调度席裁决
-                # 「声明的限制是否可接受」而非把诚实登记当免责。
+                eff_profile = resolve_gate_profile(extract, gate_profile)
+                if out is not None:
+                    out["gate_profile"] = eff_profile
+                # ⑧ 渲染物取证（#351 M-C）：strict 模式强制，standard 通用模式仅作提示不阻断收口
                 vis_doc = (body or "") + "\n" + (report or "")
                 m_sig = VISUAL_SIGNAL_RE.search(vis_doc)
                 wv8 = waivers.get("⑧")
-                if not m_sig:
+                if eff_profile == "standard":
+                    rows.append(("⑧ 渲染物取证", "⚪ 通用门禁模式（standard）免强制截图红门（需强制可设 gate_profile=strict）"))
+                elif not m_sig:
                     rows.append(("⑧ 渲染物取证", "— 未检出可渲染交付信号（不适用）"))
                 elif VISUAL_EVIDENCE_RE.search(vis_doc):
                     rows.append(("⑧ 渲染物取证",
@@ -2226,7 +2267,9 @@ def run_precheck(num: int, branch: str, *, anchor: Path = MAIN_REPO, gates: bool
                 sig9 = added_code_lines(patch_u0)
                 if out is not None:
                     out["kb_sig"] = len(sig9)
-                if not sig9:
+                if eff_profile == "standard":
+                    rows.append(("⑨ 知识锚点对照", "⚪ 通用门禁模式（standard）免强制知识锚红门（重型知识库项目可设 gate_profile=strict）"))
+                elif not sig9:
                     rows.append(("⑨ 知识锚点对照", "— 未检出字段/格式访问新增行（不适用）"))
                 elif KB_ANCHOR_DECL_RE.search(vis_doc) or KB_NO_COVER_RE.search(vis_doc):
                     rows.append(("⑨ 知识锚点对照",
@@ -2377,6 +2420,7 @@ def self_test() -> tuple[bool, str]:
     orig_receipt_fn = globals()["_fetch_receipt_body"]
     globals()["_fetch_comments"] = lambda n: []
     globals()["_fetch_receipt_body"] = lambda n: ""
+    globals()["_IN_SELF_TEST"] = True
     with tempfile.TemporaryDirectory(prefix="mb-precheck-selftest-") as tmp:
         root = Path(tmp)
         origin, anchor = root / "origin", root / "anchor"
@@ -3495,10 +3539,15 @@ def self_test() -> tuple[bool, str]:
                                        receipt_body="## 工单 #999 交付回执\n知识锚点："
                                                    "已检索 3 处无覆盖，登记新黑盒待逆向前置\n",
                                        t3_report="", tier="T2")
+        body_std, red_std = run_precheck(999, "t999-kb", anchor=anchor, gates=False,
+                                         receipt_body="", t3_report="", tier="T2",
+                                         gate_profile="standard")
         checks += [
             ("⑨ 无声明 → ❌ 拒绝收口（#620 转强制，KB_ANCHOR_ENFORCE=True）",
              "❌ 字段/格式访问信号 1 行（fmt.py:L1）" in body_k0
              and "拒绝收口" in body_k0 and red_k0 is True),
+            ("⑨ standard 通用门禁模式不强制阻断无知识库仓库（⚪ 通用门禁模式）",
+             "⚪ 通用门禁模式（standard）" in body_std and red_std is False),
             ("⑨ 回执带知识锚点声明 → ✅ 不计红",
              "✅ 字段/格式访问信号 1 行" in body_k1 and red_k1 is False),
             ("⑨ 查无覆盖声明同样放行（登记新黑盒口径）",
@@ -3605,6 +3654,7 @@ def self_test() -> tuple[bool, str]:
     globals()["_issue_state_online"] = orig_state_fn  # #338：恢复在线 state 查询
     globals()["_fetch_comments"] = orig_fetch_fn  # #1058 M-3：恢复在线拉取
     globals()["_fetch_receipt_body"] = orig_receipt_fn
+    globals()["_IN_SELF_TEST"] = False
     report = "===== 脏分支预检评论样例 =====\n" + body + "\n===== 预检断言 =====\n" + "\n".join(
         f"  [{'PASS' if ok else 'FAIL'}] {name}" for name, ok in checks)
     return not fails, report

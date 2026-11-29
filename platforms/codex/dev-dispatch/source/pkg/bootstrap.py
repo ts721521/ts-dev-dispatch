@@ -53,7 +53,7 @@ LABEL_COLOR = {"S-排队": "2da44e", "S-审查": "9e6a03", "S-已合": "8250df",
                "S-阻塞": "bf8700", "S-废单": "cf222e"}
 
 _IDENT = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
-_MODEL = r"^[A-Za-z0-9._:/+-]+$"
+_MODEL = r"^[A-Za-z0-9._:@/+-]+$"
 _BAD_CHARS = set('"\'`\n\r;()<>')
 _BASE_RE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?$")
 
@@ -447,10 +447,10 @@ def step_verify(site: dict, dry: bool) -> tuple[str, str]:
     vpy = repo / ".venv" / "Scripts" / "python.exe"
     py = str(vpy) if vpy.exists() else sys.executable
     if dry:
-        return "OK", "干跑：将跑 3 个脚本自检（api/spawn/precheck）"
+        return "OK", "干跑：将跑 4 个脚本自检（api/spawn/precheck/local_task）"
     results = []
     overall = "OK"
-    for s in ("api.py", "spawn.py", "precheck.py"):
+    for s in ("api.py", "spawn.py", "precheck.py", "local_task.py"):
         r = run([py, str(repo / _root / "skills" / skill_dir / "scripts" / s), "--self-test"], timeout=300)
         out = (r.stdout or "") + (r.stderr or "")
         if r.returncode == 0:

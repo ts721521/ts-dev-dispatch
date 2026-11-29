@@ -88,6 +88,26 @@ class CodexProjectTests(unittest.TestCase):
             self.assertEqual(mode.MODE_FILE, Path(raw) / "dispatch-mode.json")
             self.assertEqual(mode.load_mode()["mode"], "single-model")
 
+    def test_local_repo_without_remote_and_local_task_card_lifecycle(self):
+        init = load("codex_init_local_test", SOURCE / "anyinit.py")
+        local_task = load("local_task_test", SOURCE / "pkg/mb-dispatch/scripts/local_task.py")
+        ok, report = local_task.self_test()
+        self.assertTrue(ok, report)
+        with tempfile.TemporaryDirectory() as raw:
+            temp = Path(raw)
+            repo = temp / "localrepo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            with patch.object(init, "WORKERS_HOME", temp / "w"), \
+                 patch.object(init, "MACHINE_OVERRIDES", temp / "site.json"):
+                site = init.derive_site(repo)
+                self.assertTrue(site.get("local_only"))
+                site["workers_root"] = str(temp / "w")
+                self.assertEqual(init.ensure(site), 0)
+                manifest = json.loads((temp / "w/_dispatch/site-manifest.json").read_text(encoding="utf-8"))
+                self.assertTrue(manifest["local_only"])
+                self.assertTrue((temp / "w/skill/mb-dispatch/scripts/local_task.py").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

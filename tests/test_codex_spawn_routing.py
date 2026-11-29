@@ -258,6 +258,34 @@ class CodexSpawnRoutingTests(unittest.TestCase):
             ("low", "medium", "high", "xhigh", "max"),
         )
 
+    def test_auto_handoff_runs_precheck_and_launches_fresh_reviewer_on_new_receipt(self):
+        root = Path(self.isolated_home.name).resolve()
+        runs_path = root / "runs.json"
+        runs_path.write_text(json.dumps({
+            "42": {
+                "branch": "t42-gpt6-routing",
+                "status": "completed",
+                "autoReview": True,
+                "receiptBaselineId": 5,
+            }
+        }), encoding="utf-8")
+        comments = [{"id": 6, "body": "## 工单 #42 交付回执\nall passed"}]
+        with mock.patch.object(self.spawn, "RUNS", runs_path), \
+             mock.patch.object(self.spawn, "MAIN_REPO", root), \
+             mock.patch.object(self.spawn, "gitea", side_effect=lambda method, path, payload=None: (
+                 comments if "/comments" in path else self.issue
+             )), \
+             mock.patch.object(self.spawn.subprocess, "run") as subproc, \
+             mock.patch.object(self.spawn, "cmd_review") as review, \
+             contextlib.redirect_stdout(io.StringIO()):
+            first = self.spawn.cmd_auto_handoff(42)
+            second = self.spawn.cmd_auto_handoff(42)
+        self.assertTrue(first["triggered"])
+        self.assertFalse(second["triggered"])
+        self.assertEqual(second["reason"], "already-triggered")
+        self.assertEqual(subproc.call_count, 2)
+        review.assert_called_once_with(42, False, None)
+
     @contextlib.contextmanager
     def review_fixture(self, *, paths="", runs=None):
         root = Path(self.isolated_home.name).resolve()
