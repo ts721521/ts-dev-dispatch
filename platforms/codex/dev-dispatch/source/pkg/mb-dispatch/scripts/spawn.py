@@ -1206,7 +1206,8 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
             else (bool(codex_cfg_run.get("auto_review", True)) if auto_review is None else bool(auto_review))
         )
         entry = {"branch": branch, "model": run_model, "model_cfg": model_cfg,
-                 "tier": tier, "maxTurns": turns, "channel": "codex-exec",
+                 "tier": tier, "role": "complex" if tier == "T3" else "worker",
+                 "maxTurns": turns, "channel": "codex-exec",
                  "thought": thought or routed_thought, "provider": provider,
                  "reasoning": thought or routed_thought, "pid": None,
                  "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -1214,6 +1215,35 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                  "dispatchMode": mode_cfg["mode"], "fallback_model": fallback_model,
                  "recoveryPrompt": str(prompt_file), "receiptBaselineId": baseline,
                  "autoReview": use_auto_review}
+        if rework:
+            entry["reworkCount"] = int(prev_entry.get("reworkCount") or 0) + 1
+            try:
+                import dispatch_telemetry as _dt
+
+                _matched_c = codex_runtime.match_active_combo(codex_cfg_run, mode_cfg["mode"])
+                _prev_rev = (
+                    (codex_runtime._read_runs(RUNS) if RUNS.is_file() else {}).get(f"{num}-review")
+                    or {}
+                )
+                _dt.record_event(
+                    "review_verdict",
+                    {
+                        "track": "gitea",
+                        "task_id": str(num),
+                        "tier": tier,
+                        "dispatch_mode": mode_cfg["mode"],
+                        "combo_id": _matched_c["id"] if _matched_c else "custom",
+                        "verdict": "REWORK",
+                        "worker_model": str(prev_entry.get("model") or run_model),
+                        "worker_role": str(prev_entry.get("role") or ("complex" if tier == "T3" else "worker")),
+                        "reviewer_model": str(_prev_rev.get("model") or ""),
+                        "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rework or "")),
+                    },
+                    cfg=codex_cfg_run,
+                    cwd=workdir,
+                )
+            except Exception:  # noqa: BLE001
+                pass
         if escalate:
             entry["escalated"] = True
         entry = _clear_spawn_liveness({**prev_entry, **entry})

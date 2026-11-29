@@ -217,8 +217,7 @@ class _EnsureLock:
 
 
 def _sync_desktop_and_hub() -> None:
-    """Keep Desktop `TS-Dispatch-Config-v<ver>.exe` and installed skill synced with LAN Hub."""
-    explicit_desk = os.environ.get("TS_DISPATCH_DESKTOP_DIR", "").strip()
+    """Sync telemetry & restore pinned Desktop `TS-Dispatch-Config-v<ver>.exe` for user installs."""
     is_user_install = False
     try:
         expected_parent = (Path.home() / ".agents" / "skills").resolve()
@@ -227,7 +226,7 @@ def _sync_desktop_and_hub() -> None:
         )
     except OSError:
         is_user_install = False
-    if not is_user_install and (not explicit_desk or explicit_desk.lower() in ("off", "none", "0", "false")):
+    if not is_user_install and os.environ.get("TS_DISPATCH_ALLOW_SOURCE_SYNC") != "1":
         return
 
     scripts_src = PKG / "mb-dispatch" / "scripts"
@@ -249,17 +248,18 @@ def _sync_desktop_and_hub() -> None:
                 inst_ver = str(json.loads(rel_file.read_text(encoding="utf-8")).get("version") or "") or None
         codex_root = SKILL_DIR.parents[1] if is_user_install else None
         st = _ds.check_status(inst_ver, codex_root=codex_root, cfg=cfg)
-        if st.get("skill_update_available") and is_user_install and os.environ.get("TS_DISPATCH_AUTO_UPGRADE", "1") != "0":
-            up = _ds.upgrade_to_latest(installed_version=inst_ver, codex_root=codex_root, cfg=cfg)
-            desk_info = up.get("desktop") or {}
-            print(
-                f"  [auto-upgrade] 已同步升级技能与桌面配置中心至 v{up.get('version')} "
-                f"（桌面：{desk_info.get('path') or desk_info.get('status')}）"
+        if inst_ver and not st.get("desktop_synced"):
+            # Only restore Desktop EXE when pinned locally in skill-releases/<ver>/build-manifest.json
+            dres = _ds.sync_desktop_for_version(
+                inst_ver, require_pinned=True, codex_root=codex_root, cfg=cfg
             )
-        elif inst_ver and not st.get("desktop_synced"):
-            dres = _ds.sync_desktop_for_version(inst_ver, codex_root=codex_root, cfg=cfg)
             if dres.get("status") == "updated":
-                print(f"  [desktop] 已自动投放配置中心至桌面：{dres.get('path')}")
+                print(f"  [desktop] 已自动投放/修复配置中心至桌面：{dres.get('path')}")
+        if st.get("skill_update_available") and st.get("hub_latest_version"):
+            print(
+                f"  [update-hint] 局域网发布中心已发布新版本 v{st['hub_latest_version']}"
+                "（可打开桌面配置中心点击“🚀 升级至最新版”一键同步）"
+            )
     except Exception as exc:  # noqa: BLE001
         print(f"  [desktop][warn] 桌面配置中心同步跳过：{exc}")
     finally:
@@ -307,6 +307,8 @@ def ensure(site: dict) -> int:
             shutil.rmtree(stage_mops)
         shutil.copytree(PKG / "mb-dispatch", stage_skill,
                         ignore=shutil.ignore_patterns("__pycache__"))
+        if (SKILL_DIR / "RELEASE.json").is_file():
+            shutil.copy2(SKILL_DIR / "RELEASE.json", stage_skill / "RELEASE.json")
         shutil.copytree(PKG / "machine-ops", stage_mops)
         disp.mkdir(parents=True, exist_ok=True)
 
@@ -517,13 +519,28 @@ def self_test() -> tuple[bool, str]:
     assert root == worker_root(rem)
     assert parse_remote("file:///C:/repo.git") == {}
     with tempfile.TemporaryDirectory() as td:
-        local_repo = Path(td) / "my_local_app"
-        local_repo.mkdir()
-        subprocess.run(["git", "init", "-q", str(local_repo)], check=True)
-        local_site = derive_site(local_repo)
-        assert local_site.get("local_only") is True
-        assert local_site["agent_cli"] == "codex"
-        assert local_site["repo_name"] == "my_local_app"
+        old_env = {
+            k: os.environ.get(k)
+            for k in ("CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_DESKTOP_DIR", "TS_DISPATCH_TELEMETRY")
+        }
+        os.environ["CODEX_HOME"] = str(Path(td) / "codex_home")
+        os.environ["TS_DISPATCH_HUB_DIR"] = "off"
+        os.environ["TS_DISPATCH_DESKTOP_DIR"] = "off"
+        os.environ["TS_DISPATCH_TELEMETRY"] = "off"
+        try:
+            local_repo = Path(td) / "my_local_app"
+            local_repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(local_repo)], check=True)
+            local_site = derive_site(local_repo)
+            assert local_site.get("local_only") is True
+            assert local_site["agent_cli"] == "codex"
+            assert local_site["repo_name"] == "my_local_app"
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
     return True, "Codex project isolation, remote parsing and local-repo fallback passed"
 
 def _runtime_procs(site: dict) -> list[dict]:

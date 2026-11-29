@@ -44,31 +44,79 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _git_blob(repo: Path, commit: str, rel_posix: str, *, optional: bool = False) -> bytes | None:
+    cp = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "-e", f"{commit}:{rel_posix}"],
+        capture_output=True,
+        check=False,
+    )
+    if cp.returncode != 0:
+        if optional:
+            return None
+        raise RuntimeError(f"missing committed file {rel_posix} at {commit}")
+    out = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "blob", f"{commit}:{rel_posix}"],
+        capture_output=True,
+        check=True,
+    )
+    return out.stdout
+
+
 def stage_app_bundle(
     repo: Path,
     stage_dir: Path,
     archive_path: Path,
     archive_meta: dict[str, object],
+    *,
+    source_commit: str | None = None,
 ) -> Path:
-    source_root = repo / "platforms" / "codex" / "dev-dispatch" / "source"
-    scripts_dir = source_root / "pkg" / "mb-dispatch" / "scripts"
-    assets_dir = source_root / "pkg" / "mb-dispatch" / "assets"
-    tools_dir = repo / "tools"
-
+    source_prefix = "platforms/codex/dev-dispatch/source"
     stage_dir.mkdir(parents=True, exist_ok=True)
-    for name in UI_SCRIPTS:
-        shutil.copy2(scripts_dir / name, stage_dir / name)
-    for name in DEPLOY_TOOLS:
-        shutil.copy2(tools_dir / name, stage_dir / name)
-    shutil.copy2(source_root / "RELEASE.json", stage_dir / "RELEASE.json")
-
     staged_assets = stage_dir / "assets"
     staged_assets.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(assets_dir / "config_ui.html", staged_assets / "config_ui.html")
-    for optional_asset in ("logo.svg", "app.ico"):
-        src_asset = assets_dir / optional_asset
-        if src_asset.is_file():
-            shutil.copy2(src_asset, staged_assets / optional_asset)
+
+    if source_commit is not None:
+        for name in UI_SCRIPTS:
+            data = _git_blob(repo, source_commit, f"{source_prefix}/pkg/mb-dispatch/scripts/{name}")
+            assert data is not None
+            (stage_dir / name).write_bytes(data)
+        for name in DEPLOY_TOOLS:
+            data = _git_blob(repo, source_commit, f"tools/{name}")
+            assert data is not None
+            (stage_dir / name).write_bytes(data)
+        rel_bytes = _git_blob(repo, source_commit, f"{source_prefix}/RELEASE.json")
+        assert rel_bytes is not None
+        rel_info = json.loads(rel_bytes.decode("utf-8"))
+        if str(rel_info.get("version") or "") != str(archive_meta.get("version") or ""):
+            raise RuntimeError(
+                f"RELEASE.json version {rel_info.get('version')!r} at {source_commit} "
+                f"does not match requested build version {archive_meta.get('version')!r}"
+            )
+        (stage_dir / "RELEASE.json").write_bytes(rel_bytes)
+        html_bytes = _git_blob(repo, source_commit, f"{source_prefix}/pkg/mb-dispatch/assets/config_ui.html")
+        assert html_bytes is not None
+        (staged_assets / "config_ui.html").write_bytes(html_bytes)
+        for optional_asset in ("logo.svg", "app.ico"):
+            opt_bytes = _git_blob(
+                repo, source_commit, f"{source_prefix}/pkg/mb-dispatch/assets/{optional_asset}", optional=True
+            )
+            if opt_bytes is not None:
+                (staged_assets / optional_asset).write_bytes(opt_bytes)
+    else:
+        source_root = repo / "platforms" / "codex" / "dev-dispatch" / "source"
+        scripts_dir = source_root / "pkg" / "mb-dispatch" / "scripts"
+        assets_dir = source_root / "pkg" / "mb-dispatch" / "assets"
+        tools_dir = repo / "tools"
+        for name in UI_SCRIPTS:
+            shutil.copy2(scripts_dir / name, stage_dir / name)
+        for name in DEPLOY_TOOLS:
+            shutil.copy2(tools_dir / name, stage_dir / name)
+        shutil.copy2(source_root / "RELEASE.json", stage_dir / "RELEASE.json")
+        shutil.copy2(assets_dir / "config_ui.html", staged_assets / "config_ui.html")
+        for optional_asset in ("logo.svg", "app.ico"):
+            src_asset = assets_dir / optional_asset
+            if src_asset.is_file():
+                shutil.copy2(src_asset, staged_assets / optional_asset)
 
     bundled = stage_dir / "bundled_release"
     bundled.mkdir(parents=True, exist_ok=True)
@@ -114,7 +162,9 @@ def build_green_app(
     with tempfile.TemporaryDirectory(prefix="ts-config-app-build-", dir=output_dir) as raw_tmp:
         tmp = Path(raw_tmp)
         stage_dir = tmp / "stage"
-        entry = stage_app_bundle(repo, stage_dir, zip_path, archive_meta)
+        entry = stage_app_bundle(
+            repo, stage_dir, zip_path, archive_meta, source_commit=source_commit
+        )
         dist_dir = tmp / "dist"
         work_dir = tmp / "work"
         spec_dir = tmp / "spec"
@@ -197,12 +247,13 @@ def build_green_app(
             raise RuntimeError(f"unexpected self-check report: {smoke_report}")
 
     exe_sha = _sha256(exe_output)
-    return {
+    zip_sha = str(archive_meta["sha256"])
+    manifest = {
         "version": version,
         "source_commit": source_commit,
         "skill_archive": {
             "path": str(zip_path),
-            "sha256": archive_meta["sha256"],
+            "sha256": zip_sha,
             "tree_sha256": archive_meta["tree_sha256"],
             "size": zip_path.stat().st_size,
         },
@@ -213,6 +264,17 @@ def build_green_app(
             "self_check": smoke_report,
         },
     }
+    (output_dir / "build-manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    (output_dir / f"{zip_path.name}.sha256").write_text(
+        f"{zip_sha}  {zip_path.name}\n", encoding="utf-8"
+    )
+    (output_dir / f"{exe_output.name}.sha256").write_text(
+        f"{exe_sha}  {exe_output.name}\n", encoding="utf-8"
+    )
+    return manifest
 
 
 def main(argv: list[str] | None = None) -> int:

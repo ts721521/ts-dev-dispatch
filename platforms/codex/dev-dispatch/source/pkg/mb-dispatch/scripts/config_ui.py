@@ -234,7 +234,7 @@ def _version_string() -> str:
     return "开发版"
 
 
-def state(*, include_magpie_cli: bool = False) -> dict:
+def state(*, include_magpie_cli: bool = False, tele_scope: str = "lan") -> dict:
     config = codex_runtime.load_config()
     saved = dispatch_mode.load_mode()
     profiles = builtin_profiles() + config_profiles.load_profiles()
@@ -307,12 +307,8 @@ def state(*, include_magpie_cli: bool = False) -> dict:
             "default_gate_profile": codex_runtime.default_gate_profile(config),
         },
         "skill_install": (sk_install := skill_install_status()),
-        "desktop_sync": desktop_sync.check_status(
-            sk_install.get("installed_version"),
-            codex_root=codex_skills_root(),
-            cfg=config,
-        ),
-        "telemetry": dispatch_telemetry.summarize_telemetry(scope="lan", days=30, cfg=config),
+        "desktop_sync": _safe_desktop_status(sk_install.get("installed_version"), config),
+        "telemetry": _safe_telemetry_summary(tele_scope, config),
         "efforts": codex_runtime.EFFORTS,
         "modes": MODE_LABELS,
         "descriptions": MODE_DESCRIPTIONS,
@@ -321,6 +317,66 @@ def state(*, include_magpie_cli: bool = False) -> dict:
         "version": _version_string(),
         "config_path": str(codex_runtime.config_path()),
     }
+
+
+def _safe_desktop_status(installed_version: str | None, config: dict) -> dict:
+    try:
+        return desktop_sync.check_status(
+            installed_version,
+            codex_root=codex_skills_root(),
+            cfg=config,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "installed_version": installed_version,
+            "desktop_dir": None,
+            "desktop_app": None,
+            "desktop_synced": False,
+            "desktop_verified": False,
+            "hub_latest_version": None,
+            "skill_update_available": False,
+            "can_sync_or_upgrade": False,
+            "error": str(exc)[:120],
+        }
+
+
+def _safe_telemetry_summary(scope: str, config: dict) -> dict:
+    eff_scope = scope if scope in ("lan", "local") else "lan"
+    try:
+        return dispatch_telemetry.summarize_telemetry(scope=eff_scope, days=30, cfg=config)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "scope_requested": eff_scope,
+            "scope_effective": "local",
+            "hub_dir": None,
+            "hub_connected": False,
+            "days": 30,
+            "totals": {
+                "events": 0,
+                "runs": 0,
+                "completed_runs": 0,
+                "failed_runs": 0,
+                "ok_rate": None,
+                "merged_tasks": 0,
+                "first_pass_merges": 0,
+                "accept_reviews": 0,
+                "rework_reviews": 0,
+                "review_accept_rate": None,
+                "avg_duration_sec": None,
+                "total_input_tokens": 0,
+                "total_output_tokens": 0,
+                "machines_count": 0,
+                "projects_count": 0,
+                "machines": [],
+                "projects": [],
+            },
+            "by_model": [],
+            "by_combo": [],
+            "gate_hotspots": [],
+            "pain_points": [],
+            "recent_failures": [],
+            "error": str(exc)[:120],
+        }
 
 
 def preview(config: dict, mode: str) -> dict:
@@ -363,7 +419,7 @@ def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -
         except FileNotFoundError:
             previous[path] = None
     try:
-        codex_runtime.save_config(changes)
+        codex_runtime.replace_config(changes)
         dispatch_mode.set_mode(mode, note="profile:" + profile_id)
     except (OSError, ValueError) as exc:
         failures = []
@@ -439,11 +495,15 @@ class ConfigHandler(BaseHTTPRequestHandler):
             if path == "/health":
                 self._json({"app": "codex-dev-dispatch"})
             elif path in ("/", "/api/state"):
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                t_scope = q.get("tele_scope", ["lan"])[0]
+                if t_scope not in ("lan", "local"):
+                    t_scope = "lan"
                 with self.server.config_lock:
                     if path == "/":
                         self._send(HTTPStatus.OK, render_page(), "text/html; charset=utf-8")
                     else:
-                        self._json(state())
+                        self._json(state(tele_scope=t_scope))
             elif path == "/api/telemetry":
                 q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 scope = q.get("scope", ["lan"])[0]
@@ -453,9 +513,8 @@ class ConfigHandler(BaseHTTPRequestHandler):
                     days = max(1, min(365, int(q.get("days", ["30"])[0])))
                 except ValueError:
                     days = 30
-                with self.server.config_lock:
-                    cfg = codex_runtime.load_config()
-                    self._json(dispatch_telemetry.summarize_telemetry(scope=scope, days=days, cfg=cfg))
+                cfg = codex_runtime.load_config()
+                self._json(dispatch_telemetry.summarize_telemetry(scope=scope, days=days, cfg=cfg))
             else:
                 self._json({"error": "页面不存在"}, HTTPStatus.NOT_FOUND)
         except (OSError, ValueError) as exc:
@@ -473,6 +532,16 @@ class ConfigHandler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise TypeError("配置请求必须是对象")
+            t_scope = data.get("tele_scope") if data.get("tele_scope") in ("lan", "local") else "lan"
+            if path == "/api/probe":
+                if getattr(self.server, "desktop_mode", False):
+                    self.server.last_ping = __import__("time").monotonic()
+                mode = data.get("mode")
+                if mode not in codex_runtime.MODES:
+                    raise ValueError("请选择 A/B/C/D 调度方式")
+                config = codex_runtime.validate_config(data.get("config"))
+                self._json(codex_runtime.probe_scheme_models(config, mode))
+                return
             with self.server.config_lock:
                 if getattr(self.server, "desktop_mode", False):
                     self.server.last_ping = __import__("time").monotonic()
@@ -490,12 +559,12 @@ class ConfigHandler(BaseHTTPRequestHandler):
                     result = {"closing": True}
                 elif path == "/api/delete":
                     config_profiles.delete_profile(data.get("id"))
-                    result = {"state": state()}
+                    result = {"state": state(tele_scope=t_scope)}
                 elif path == "/api/refresh-models":
-                    result = {"state": state(include_magpie_cli=True)}
+                    result = {"state": state(include_magpie_cli=True, tele_scope=t_scope)}
                 elif path == "/api/install-skill":
                     installed = install_bundled_skill()
-                    result = {"installed": installed, "state": state()}
+                    result = {"installed": installed, "state": state(tele_scope=t_scope)}
                 elif path == "/api/sync-desktop":
                     sk_info = skill_install_status()
                     cfg = codex_runtime.load_config()
@@ -504,21 +573,19 @@ class ConfigHandler(BaseHTTPRequestHandler):
                         codex_root=codex_skills_root(),
                         cfg=cfg,
                     )
-                    result = {"sync": synced, "state": state()}
-                elif path in ("/api/apply", "/api/profiles", "/api/preview", "/api/probe"):
+                    result = {"sync": synced, "state": state(tele_scope=t_scope)}
+                elif path in ("/api/apply", "/api/profiles", "/api/preview"):
                     mode = data.get("mode")
                     if mode not in codex_runtime.MODES:
                         raise ValueError("请选择 A/B/C/D 调度方式")
                     config = codex_runtime.validate_config(data.get("config"))
-                    if path == "/api/probe":
-                        result = codex_runtime.probe_scheme_models(config, mode)
-                    elif path == "/api/preview":
+                    if path == "/api/preview":
                         result = preview(config, mode)
                     elif path == "/api/profiles":
                         record = config_profiles.save_profile(
                             data.get("name"), mode, config, data.get("id")
                         )
-                        result = {"profile": record, "state": state()}
+                        result = {"profile": record, "state": state(tele_scope=t_scope)}
                     else:
                         profile_id = data.get("id", "current")
                         allowed = (
@@ -528,7 +595,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                         if not isinstance(profile_id, str) or profile_id not in allowed:
                             raise ValueError("方案已变更，请重新选择")
                         _save_configuration(config, mode, profile_id)
-                        result = {"state": state()}
+                        result = {"state": state(tele_scope=t_scope)}
                 else:
                     self._json({"error": "操作不存在"}, HTTPStatus.NOT_FOUND)
                     return

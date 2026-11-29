@@ -505,6 +505,7 @@ def probe_scheme_models(
         try:
             import dispatch_telemetry
 
+            saved_cfg = load_config((home / "dispatch.json") if home is not None else None)
             matched = match_active_combo(cfg, mode, home=home)
             dispatch_telemetry.record_event(
                 "probe_finished",
@@ -522,13 +523,12 @@ def probe_scheme_models(
                             "error_kind": dispatch_telemetry.classify_error(
                                 r["error"], exit_code=0 if r["ok"] else 1, completed=bool(r["ok"])
                             ),
-                            "error": r["error"],
                         }
                         for r in results
                     ],
                 },
                 home=home,
-                cfg=cfg,
+                cfg=saved_cfg,
             )
         except Exception:  # noqa: BLE001
             pass
@@ -870,10 +870,22 @@ def validate_config(raw: dict, *, migrate: bool = False, home: Path | None = Non
     cfg["sandbox_mode"] = sandbox
     if "hub_dir" in raw:
         hd = raw["hub_dir"]
-        if not isinstance(hd, str) or "\n" in hd or "\r" in hd or len(hd) > 512:
+        if not isinstance(hd, str) or "\n" in hd or "\r" in hd or "\x00" in hd or len(hd) > 512:
             raise ConfigError("hub_dir 必须是单行路径字符串")
-        if hd.strip() and hd.strip() != "auto":
-            cfg["hub_dir"] = hd.strip()
+        trimmed_hd = hd.strip()
+        if trimmed_hd and trimmed_hd.lower() != "auto":
+            if trimmed_hd.lower() in ("off", "none"):
+                cfg["hub_dir"] = "off"
+            else:
+                is_unc = (trimmed_hd.startswith("\\\\") or trimmed_hd.startswith("//")) and len(
+                    [p for p in re.split(r"[\\/]+", trimmed_hd[2:]) if p]
+                ) >= 2
+                is_win_abs = bool(re.match(r"^[A-Za-z]:[\\/]", trimmed_hd))
+                is_posix_abs = os.name != "nt" and trimmed_hd.startswith("/")
+                parts = [p for p in re.split(r"[\\/]+", trimmed_hd) if p]
+                if not (is_unc or is_win_abs or is_posix_abs) or ".." in parts:
+                    raise ConfigError("hub_dir 必须是绝对盘符路径（如 Z:\\...）、UNC 共享路径（\\\\server\\share）或 off")
+                cfg["hub_dir"] = trimmed_hd
 
     def model_value(value):
         if migrate and isinstance(value, str) and value in LEGACY_MODELS:
@@ -956,9 +968,21 @@ def save_config(changes: dict, path: Path | None = None) -> dict:
         cfg.pop("auto_review", None)
     if changes.get("default_gate_profile") == "auto":
         cfg.pop("default_gate_profile", None)
-    if "hub_dir" in changes and str(changes.get("hub_dir") or "").strip() in ("", "auto"):
+    if "hub_dir" in changes and str(changes.get("hub_dir") or "").strip().lower() in ("", "auto"):
         cfg.pop("hub_dir", None)
     cfg = validate_config(cfg, home=home)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, target)
+    return cfg
+
+
+def replace_config(config: dict, path: Path | None = None) -> dict:
+    """Atomically replace full saved configuration so cleared optional keys are removed."""
+    target = path or config_path()
+    home = target.parent if path is not None else codex_home()
+    cfg = validate_config(config, home=home)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -1211,10 +1235,27 @@ def run_worker(
                             completed = True
                             usage = event.get("usage") or {}
                             if isinstance(usage, dict):
-                                in_tokens += int(usage.get("input_tokens") or 0)
-                                cached_tokens += int(usage.get("cached_input_tokens") or 0)
-                                out_tokens += int(usage.get("output_tokens") or 0)
-                                rsn_tokens += int(usage.get("reasoning_output_tokens") or 0)
+                                for u_key, target_name in (
+                                    ("input_tokens", "in"),
+                                    ("cached_input_tokens", "cached"),
+                                    ("output_tokens", "out"),
+                                    ("reasoning_output_tokens", "rsn"),
+                                ):
+                                    raw_u = usage.get(u_key)
+                                    if isinstance(raw_u, bool):
+                                        continue
+                                    try:
+                                        parsed_u = max(0, int(raw_u)) if raw_u is not None else 0
+                                    except (TypeError, ValueError):
+                                        parsed_u = 0
+                                    if target_name == "in":
+                                        in_tokens += parsed_u
+                                    elif target_name == "cached":
+                                        cached_tokens += parsed_u
+                                    elif target_name == "out":
+                                        out_tokens += parsed_u
+                                    else:
+                                        rsn_tokens += parsed_u
                         elif ev_type in ("turn.failed", "error"):
                             completed = False
                             detail = event.get("message") or event.get("error") or event
@@ -1310,9 +1351,7 @@ def run_worker(
                     "commands_failed": commands_failed,
                     "policy_rejections": policy_rejections,
                     "fallback_from": fallback_from,
-                    "fallback_reason": fallback_reason,
                     "error_kind": err_kind,
-                    "error_excerpt": error,
                 },
                 cfg=cfg,
                 cwd=cwd,
@@ -1326,17 +1365,20 @@ def run_worker(
                     if verdicts:
                         all_runs = _read_runs(runs_path)
                         w_entry = all_runs.get(base_cid, {})
+                        w_tier = str(w_entry.get("tier") or run_entry.get("tier") or "T1")
+                        w_role = str(w_entry.get("role") or ("complex" if w_tier == "T3" else "worker"))
                         anchors = len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rep_txt))
                         dispatch_telemetry.record_event(
                             "review_verdict",
                             {
                                 "track": track,
                                 "task_id": base_cid,
-                                "tier": str(run_entry.get("tier") or "T1"),
+                                "tier": w_tier,
                                 "dispatch_mode": d_mode,
                                 "combo_id": matched["id"] if matched else "custom",
                                 "verdict": verdicts[-1].upper(),
                                 "worker_model": str(w_entry.get("model") or ""),
+                                "worker_role": w_role,
                                 "reviewer_model": attempt_model,
                                 "anchor_count": anchors,
                             },

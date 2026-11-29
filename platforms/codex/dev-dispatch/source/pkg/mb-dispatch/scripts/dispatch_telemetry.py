@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
 """Zero-token mechanical telemetry ledger and LAN central aggregator for AI meta-review.
 
-Design guarantees:
-1. Zero AI token overhead & sub-millisecond local write: records sanitized lifecycle metrics
-   (`run_finished`, `review_verdict`, `gate_result`, `task_closed`, `probe_finished`) to
-   `<CODEX_HOME>/dispatch-telemetry.jsonl` at process boundary.
-2. Lock-free multi-machine LAN aggregation on shared storage (`09_使用统计/machines/<machine>.jsonl`):
-   every machine appends exclusively to its own per-host JSONL file with byte-offset catch-up,
-   avoiding SMB shared-SQLite corruption while letting any workstation or AI meta-reviewer
-   aggregate all LAN machines in milliseconds.
-3. Strict secret & content privacy: never stores source code, prompts, or credentials; all text
-   snippets pass through `redact_text` and length caps before touching disk.
+Security & reliability invariants:
+1. Strict schema allowlist & zero prose leakage: never stores source code, prompts, or raw
+   stderr/exception text; only vetted identifiers, enums, and numeric counters are persisted.
+2. Symlink/reparse rejection & crash-safe O(delta) sync: rejects links across local and LAN
+   paths, repairs truncated local tail lines under lock, and streams bounded validated records
+   to `<hub_dir>/09_使用统计/machines/<machine>.jsonl` outside the local append lock with
+   tail-`eid` deduplication.
+3. Read/write separation & hermetic tests: `load_events` / `summarize_telemetry` are strictly
+   read-only (never mutating shares on view), require absolute/UNC `hub_dir`, respect saved
+   `dispatch.json` `hub_dir` across all entry points, and stay isolated under non-default homes.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import os
 import platform
 import re
 import secrets
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -33,16 +34,111 @@ MACHINES_SUBDIR = "machines"
 LOCAL_LEDGER_NAME = "dispatch-telemetry.jsonl"
 LOCAL_SYNC_NAME = "dispatch-telemetry.sync.json"
 DEFAULT_Z_HUB = r"Z:\10_Projects\mb-dispatch-maintenance"
+MAX_SYNC_BATCH_BYTES = 1024 * 1024
+REPARSE_POINT = 0x400
+
+ALLOWED_EVENTS = frozenset(
+    {"run_finished", "review_verdict", "gate_result", "task_closed", "probe_finished"}
+)
+ALLOWED_ERROR_KINDS = frozenset(
+    {
+        "none",
+        "sandbox_blocked",
+        "rate_limit_429",
+        "quota_402",
+        "capacity",
+        "timeout",
+        "no_turn_completed",
+        "exec_failed",
+        "probe_failed",
+    }
+)
 
 _URL_CRED_RE = re.compile(r"(https?://)[^/\s@]+@")
-_BEARER_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
-_SK_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b")
+_BEARER_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}")
+_SK_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{10,}\b")
 _KV_SECRET_RE = re.compile(
     r"(?i)\b(api[_-]?key|secret|password|passwd|(?:[a-z0-9_-]*[_-])?token|private[_-]?key|authorization)"
-    r"(\s*[:=]\s*[\"']?)[A-Za-z0-9_./+=-]{6,}([\"']?)"
+    r"(\s*[:=]\s*[\"']?)[A-Za-z0-9_./+=-]{4,}([\"']?)"
 )
 _SAFE_HOST_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _SAFE_PROJ_RE = re.compile(r"[^A-Za-z0-9._/-]+")
+_SAFE_TOKEN_RE = re.compile(r"[^A-Za-z0-9._:@/+-]+")
+_WIN_ABS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def safe_int(value: object, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value == value else default
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return default
+    return default
+
+
+def safe_float(value: object, default: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        f = float(value)
+        return f if f == f and f not in (float("inf"), float("-inf")) else default
+    if isinstance(value, str):
+        try:
+            f = float(value.strip())
+            return f if f == f and f not in (float("inf"), float("-inf")) else default
+        except ValueError:
+            return default
+    return default
+
+
+def is_valid_hub_path_str(raw: str) -> bool:
+    """Require an explicit absolute drive path (`C:\\...`, `/...`) or UNC path (`\\\\srv\\share`)."""
+    val = raw.strip()
+    if not val or "\n" in val or "\r" in val or "\x00" in val or len(val) > 512:
+        return False
+    if val.lower() in ("off", "none", "auto"):
+        return True
+    if val.startswith("\\\\") or val.startswith("//"):
+        parts = [p for p in re.split(r"[\\/]+", val[2:]) if p]
+        return len(parts) >= 2 and ".." not in parts
+    if _WIN_ABS_DRIVE_RE.match(val):
+        parts = [p for p in re.split(r"[\\/]+", val[3:]) if p]
+        return ".." not in parts
+    if os.name != "nt" and val.startswith("/"):
+        parts = [p for p in val.split("/") if p]
+        return ".." not in parts
+    return False
+
+
+def _is_link_or_reparse(path: Path) -> bool:
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & REPARSE_POINT)
+
+
+def reject_reparse_chain(path: Path) -> None:
+    """Check path and existing parents before `.resolve()` so links cannot redirect writes."""
+    cur = path
+    chain: list[Path] = []
+    while True:
+        chain.append(cur)
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    for node in reversed(chain):
+        if (node.exists() or node.is_symlink()) and _is_link_or_reparse(node):
+            raise ValueError(f"拒绝符号链接或重解析点路径: {node}")
 
 
 def _codex_home(home: Path | None = None) -> Path:
@@ -62,15 +158,22 @@ def _is_default_codex_home(home: Path) -> bool:
 
 
 def _skill_version() -> str:
+    """Read RELEASE.json only from bounded package locations (`../RELEASE.json` or `../../../RELEASE.json`)."""
     here = Path(__file__).resolve()
-    for anc in (here.parent, *here.parents):
-        rel = anc / "RELEASE.json"
-        if rel.is_file():
+    candidates = [here.parent / "RELEASE.json", here.parent.parent / "RELEASE.json"]
+    if len(here.parents) >= 3:
+        candidates.append(here.parents[2] / "RELEASE.json")
+    meipass = getattr(__import__("sys"), "_MEIPASS", None)
+    if meipass:
+        candidates.insert(0, Path(meipass) / "RELEASE.json")
+    for rel in candidates:
+        if rel.is_file() and not _is_link_or_reparse(rel):
             try:
                 data = json.loads(rel.read_text(encoding="utf-8"))
-                ver = str(data.get("version") or "").strip()
-                if ver:
-                    return ver
+                if isinstance(data, dict):
+                    ver = str(data.get("version") or "").strip()
+                    if ver:
+                        return _SAFE_TOKEN_RE.sub("", ver)[:48] or "unknown"
             except (OSError, ValueError, TypeError):
                 pass
     return "unknown"
@@ -92,7 +195,7 @@ def machine_id() -> str:
     return f"{clean_host}-{short_hash}"
 
 
-def redact_text(value: object, *, max_len: int = 240) -> str:
+def redact_text(value: object, *, max_len: int = 160) -> str:
     text = str(value or "")
     if not text:
         return ""
@@ -106,9 +209,25 @@ def redact_text(value: object, *, max_len: int = 240) -> str:
     return text
 
 
+def _safe_token(value: object, *, default: str = "", max_len: int = 80) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return default
+    cleaned = _SAFE_TOKEN_RE.sub("-", raw).strip("-")[:max_len]
+    return cleaned or default
+
+
 def sanitize_project(raw: str | None = None, *, cwd: Path | None = None) -> str:
     candidate = (raw or "").strip()
-    if not candidate and cwd is not None:
+    if candidate:
+        url = _URL_CRED_RE.sub("", candidate).rstrip("/")
+        if url.endswith(".git"):
+            url = url[:-4]
+        if "://" in candidate or "@" in candidate:
+            parts = [p for p in re.split(r"[:/]+", url) if p and p not in ("http", "https", "ssh", "git")]
+            if len(parts) >= 2:
+                candidate = f"{parts[-2]}/{parts[-1]}"
+    elif cwd is not None:
         try:
             cp = subprocess.run(
                 ["git", "-C", str(cwd), "remote", "get-url", "origin"],
@@ -131,6 +250,8 @@ def sanitize_project(raw: str | None = None, *, cwd: Path | None = None) -> str:
         if not candidate:
             candidate = cwd.resolve().name
     cleaned = _SAFE_PROJ_RE.sub("-", candidate).strip("./-")
+    if ".." in cleaned:
+        cleaned = cleaned.replace("..", "-")
     return cleaned[:64] or "unknown"
 
 
@@ -169,8 +290,20 @@ def classify_error(
     return "exec_failed" if (exit_code != 0 or not completed or error_text) else "none"
 
 
+def _load_saved_hub_setting(eff_home: Path) -> str | None:
+    cfg_file = eff_home / "dispatch.json"
+    if not cfg_file.is_file() or _is_link_or_reparse(cfg_file):
+        return None
+    try:
+        raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("hub_dir"), str):
+            return raw["hub_dir"].strip()
+    except (OSError, ValueError, TypeError):
+        return None
+    return None
+
+
 def _resolve_windows_unc(path_str: str) -> Path:
-    """Resolve mapped drive path (e.g. Z:\\...) to UNC share dynamically when available."""
     p = Path(path_str)
     if os.name != "nt" or len(path_str) < 2 or path_str[1] != ":":
         return p
@@ -192,37 +325,221 @@ def _resolve_windows_unc(path_str: str) -> Path:
 
 
 def resolve_hub_dir(cfg: dict | None = None, home: Path | None = None) -> Path | None:
-    """Return central LAN hub directory, or None when disabled/isolated in tests."""
+    """Return central LAN hub directory, respecting saved `dispatch.json` & test isolation."""
+    eff_home = _codex_home(home)
+
     env_val = os.environ.get("TS_DISPATCH_HUB_DIR")
     if env_val is not None:
         trimmed = env_val.strip()
         if not trimmed or trimmed.lower() in ("off", "none", "0", "false"):
             return None
-        return Path(trimmed).expanduser()
+        if not is_valid_hub_path_str(trimmed):
+            return None
+        return Path(trimmed)
 
-    cfg_val = (cfg or {}).get("hub_dir")
+    cfg_val = (cfg or {}).get("hub_dir") if cfg is not None else _load_saved_hub_setting(eff_home)
+    if cfg_val is None and cfg is not None:
+        # If caller passed a partial dict without hub_dir, still check if disk explicitly set "off"
+        disk_val = _load_saved_hub_setting(eff_home)
+        if disk_val and disk_val.lower() in ("off", "none"):
+            return None
     if isinstance(cfg_val, str) and cfg_val.strip():
         trimmed = cfg_val.strip()
         if trimmed.lower() in ("off", "none"):
             return None
-        return Path(trimmed).expanduser()
+        if trimmed.lower() != "auto":
+            if not is_valid_hub_path_str(trimmed):
+                return None
+            return Path(trimmed)
 
-    eff_home = _codex_home(home)
     if not _is_default_codex_home(eff_home):
         return None
 
     if os.name == "nt":
         resolved = _resolve_windows_unc(DEFAULT_Z_HUB)
         try:
-            if resolved.exists() or resolved.parent.exists():
+            if resolved.is_dir() and not _is_link_or_reparse(resolved):
                 return resolved
         except OSError:
             pass
     return None
 
 
-def local_ledger_path(home: Path | None = None) -> Path:
-    return _codex_home(home) / LOCAL_LEDGER_NAME
+def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dict[str, object]:
+    """Strict per-event field allowlist: no raw error text or arbitrary objects ever persist."""
+    if event_type == "run_finished":
+        ek = _safe_token(payload.get("error_kind"), default="none", max_len=32)
+        if ek not in ALLOWED_ERROR_KINDS:
+            ek = "exec_failed"
+        return {
+            "track": _safe_token(payload.get("track"), default="gitea", max_len=24),
+            "task_id": _safe_token(payload.get("task_id"), default="", max_len=48),
+            "role": _safe_token(payload.get("role"), default="worker", max_len=24),
+            "tier": _safe_token(payload.get("tier"), default="T1", max_len=8),
+            "dispatch_mode": _safe_token(payload.get("dispatch_mode"), default="unknown", max_len=32),
+            "combo_id": _safe_token(payload.get("combo_id"), default="custom", max_len=48),
+            "provider": _safe_token(payload.get("provider"), default="openai", max_len=32),
+            "sandbox_mode": _safe_token(payload.get("sandbox_mode"), default="workspace-write", max_len=32),
+            "model_requested": _safe_token(payload.get("model_requested"), default="unknown", max_len=80),
+            "model_actual": _safe_token(payload.get("model_actual"), default="unknown", max_len=80),
+            "reasoning": _safe_token(payload.get("reasoning"), default="medium", max_len=16),
+            "is_resume": bool(payload.get("is_resume", False)),
+            "auto_review": bool(payload.get("auto_review", False)),
+            "status": "completed" if payload.get("status") == "completed" else "failed",
+            "exit_code": safe_int(payload.get("exit_code"), 0),
+            "duration_sec": round(max(0.0, safe_float(payload.get("duration_sec"), 0.0)), 2),
+            "input_tokens": max(0, safe_int(payload.get("input_tokens"), 0)),
+            "cached_input_tokens": max(0, safe_int(payload.get("cached_input_tokens"), 0)),
+            "output_tokens": max(0, safe_int(payload.get("output_tokens"), 0)),
+            "reasoning_tokens": max(0, safe_int(payload.get("reasoning_tokens"), 0)),
+            "commands_run": max(0, safe_int(payload.get("commands_run"), 0)),
+            "commands_failed": max(0, safe_int(payload.get("commands_failed"), 0)),
+            "policy_rejections": max(0, safe_int(payload.get("policy_rejections"), 0)),
+            "fallback_from": _safe_token(payload.get("fallback_from"), default="", max_len=80),
+            "error_kind": ek,
+        }
+    if event_type == "review_verdict":
+        verdict = str(payload.get("verdict") or "").strip().upper()
+        if verdict not in ("ACCEPT", "REWORK"):
+            verdict = "INVALID"
+        return {
+            "track": _safe_token(payload.get("track"), default="gitea", max_len=24),
+            "task_id": _safe_token(payload.get("task_id"), default="", max_len=48),
+            "tier": _safe_token(payload.get("tier"), default="T1", max_len=8),
+            "dispatch_mode": _safe_token(payload.get("dispatch_mode"), default="unknown", max_len=32),
+            "combo_id": _safe_token(payload.get("combo_id"), default="custom", max_len=48),
+            "verdict": verdict,
+            "worker_model": _safe_token(payload.get("worker_model"), default="", max_len=80),
+            "worker_role": _safe_token(payload.get("worker_role"), default="worker", max_len=24),
+            "reviewer_model": _safe_token(payload.get("reviewer_model"), default="", max_len=80),
+            "anchor_count": max(0, safe_int(payload.get("anchor_count"), 0)),
+        }
+    if event_type == "gate_result":
+        clean_gates: list[str] = []
+        for g in (payload.get("red_gates") if isinstance(payload.get("red_gates"), list) else [])[:12]:
+            # Keep only gate header label before ':' so file snippets/secrets never enter
+            head = str(g or "").split(":", 1)[0].strip()
+            head = redact_text(head, max_len=48)
+            if head:
+                clean_gates.append(head)
+        return {
+            "track": _safe_token(payload.get("track"), default="gitea", max_len=24),
+            "task_id": _safe_token(payload.get("task_id"), default="", max_len=48),
+            "ok": bool(payload.get("ok", False)),
+            "gate_profile": _safe_token(payload.get("gate_profile"), default="standard", max_len=24),
+            "red_gates": clean_gates,
+            "waived_count": max(0, safe_int(payload.get("waived_count"), 0)),
+        }
+    if event_type == "task_closed":
+        return {
+            "track": _safe_token(payload.get("track"), default="gitea", max_len=24),
+            "task_id": _safe_token(payload.get("task_id"), default="", max_len=48),
+            "outcome": "merged" if payload.get("outcome") == "merged" else "rejected",
+            "tier": _safe_token(payload.get("tier"), default="T1", max_len=8),
+            "dispatch_mode": _safe_token(payload.get("dispatch_mode"), default="unknown", max_len=32),
+            "combo_id": _safe_token(payload.get("combo_id"), default="custom", max_len=48),
+            "worker_model": _safe_token(payload.get("worker_model"), default="", max_len=80),
+            "reviewer_model": _safe_token(payload.get("reviewer_model"), default="", max_len=80),
+            "rework_count": max(0, safe_int(payload.get("rework_count"), 0)),
+        }
+    if event_type == "probe_finished":
+        clean_probes: list[dict[str, object]] = []
+        raw_probes = payload.get("probes")
+        if isinstance(raw_probes, list):
+            for pr in raw_probes[:12]:
+                if not isinstance(pr, dict):
+                    continue
+                ek = _safe_token(pr.get("error_kind"), default="probe_failed", max_len=32)
+                if ek not in ALLOWED_ERROR_KINDS:
+                    ek = "probe_failed"
+                clean_probes.append(
+                    {
+                        "model": _safe_token(pr.get("model"), default="unknown", max_len=80),
+                        "effort": _safe_token(pr.get("effort"), default="medium", max_len=16),
+                        "ok": bool(pr.get("ok", False)),
+                        "seconds": round(max(0.0, safe_float(pr.get("seconds"), 0.0)), 2),
+                        "error_kind": "none" if pr.get("ok") else ek,
+                    }
+                )
+        return {
+            "track": "probe",
+            "dispatch_mode": _safe_token(payload.get("dispatch_mode"), default="unknown", max_len=32),
+            "combo_id": _safe_token(payload.get("combo_id"), default="custom", max_len=48),
+            "ok": bool(payload.get("ok", False)),
+            "probes": clean_probes,
+        }
+    raise ValueError(f"不支持的事件类型: {event_type!r}")
+
+
+def _validate_record_for_sync(raw_line: bytes) -> tuple[str, bytes] | None:
+    """Validate and re-serialize a local JSONL line before uploading to LAN hub."""
+    try:
+        obj = json.loads(raw_line.decode("utf-8", errors="strict"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(obj, dict) or obj.get("v") != 1:
+        return None
+    ev_type = obj.get("event")
+    eid = obj.get("eid")
+    if ev_type not in ALLOWED_EVENTS or not isinstance(eid, str) or not re.fullmatch(r"[0-9a-f]{12}", eid):
+        return None
+    try:
+        norm = _normalize_event_payload(ev_type, obj)
+    except ValueError:
+        return None
+    rebuilt = {
+        "v": 1,
+        "eid": eid,
+        "ts": _safe_token(obj.get("ts"), default="", max_len=40),
+        "epoch": round(max(0.0, safe_float(obj.get("epoch"), 0.0)), 3),
+        "event": ev_type,
+        "machine": _SAFE_HOST_RE.sub("-", str(obj.get("machine") or ""))[:48] or "host",
+        "skill_version": _safe_token(obj.get("skill_version"), default="unknown", max_len=48),
+        "project": sanitize_project(str(obj.get("project") or "")),
+        **norm,
+    }
+    return eid, (json.dumps(rebuilt, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def _read_tail_eids(hub_file: Path, max_tail_bytes: int = 16384) -> set[str]:
+    if not hub_file.is_file():
+        return set()
+    try:
+        size = hub_file.stat().st_size
+        if size <= 0:
+            return set()
+        with hub_file.open("rb") as fh:
+            fh.seek(max(0, size - max_tail_bytes))
+            tail = fh.read()
+        eids: set[str] = set()
+        for ln in tail.splitlines():
+            try:
+                d = json.loads(ln.decode("utf-8", errors="ignore"))
+                if isinstance(d, dict) and isinstance(d.get("eid"), str):
+                    eids.add(d["eid"])
+            except ValueError:
+                continue
+        return eids
+    except OSError:
+        return set()
+
+
+def _repair_truncated_tail(ledger: Path) -> None:
+    """Ensure local ledger ends on a clean newline before appending a new JSONL line."""
+    if not ledger.is_file():
+        return
+    size = ledger.stat().st_size
+    if size <= 0:
+        return
+    with ledger.open("r+b") as fh:
+        fh.seek(size - 1)
+        if fh.read(1) == b"\n":
+            return
+        scan = min(size, 65536)
+        fh.seek(size - scan)
+        buf = fh.read(scan)
+        nl = buf.rfind(b"\n")
+        fh.truncate((size - scan + nl + 1) if nl >= 0 else 0)
 
 
 def sync_to_hub(
@@ -230,8 +547,9 @@ def sync_to_hub(
     home: Path | None = None,
     cfg: dict | None = None,
     hub_dir: Path | None = None,
+    full_resync: bool = False,
 ) -> dict[str, object]:
-    """Incrementally append unsynced local JSONL lines to `<hub>/09_使用统计/machines/<machine>.jsonl`."""
+    """Stream validated local JSONL records to `<hub>/09_使用统计/machines/<machine>.jsonl` outside append lock."""
     eff_home = _codex_home(home)
     local_file = eff_home / LOCAL_LEDGER_NAME
     if not local_file.is_file():
@@ -244,43 +562,85 @@ def sync_to_hub(
     sync_state_file = eff_home / LOCAL_SYNC_NAME
     mid = machine_id()
     try:
+        reject_reparse_chain(local_file)
+        reject_reparse_chain(sync_state_file)
+        reject_reparse_chain(target_hub)
         machines_dir = target_hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR
         machines_dir.mkdir(parents=True, exist_ok=True)
+        reject_reparse_chain(machines_dir)
         hub_file = machines_dir / f"{mid}.jsonl"
+        reject_reparse_chain(hub_file)
 
-        with file_lock(eff_home / "dispatch-telemetry.lock"):
-            raw_bytes = local_file.read_bytes()
-            total_len = len(raw_bytes)
+        with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
+            total_len = local_file.stat().st_size
+            hub_size = hub_file.stat().st_size if hub_file.is_file() else 0
             offset = 0
-            if sync_state_file.is_file():
+            if not full_resync and sync_state_file.is_file():
                 try:
                     st = json.loads(sync_state_file.read_text(encoding="utf-8"))
-                    if st.get("hub_file") == str(hub_file) and isinstance(st.get("offset"), int):
-                        offset = st["offset"]
+                    if isinstance(st, dict):
+                        prev_hub = st.get("hub_file")
+                        prev_off = safe_int(st.get("offset"), 0)
+                        prev_hsize = safe_int(st.get("hub_size"), 0)
+                        if prev_hub == str(hub_file):
+                            offset = prev_off
+                            if hub_size < prev_hsize:
+                                offset = 0
+                        elif prev_hub and not full_resync:
+                            # Switching Hub destination only streams newly generated events unless --full
+                            offset = min(prev_off, total_len)
                 except (OSError, ValueError, TypeError):
                     offset = 0
-            if offset < 0 or offset > total_len or (offset > 0 and not hub_file.is_file()):
+            if offset < 0 or offset > total_len:
                 offset = 0
-            chunk = raw_bytes[offset:]
+
+            with local_file.open("rb") as lf:
+                lf.seek(offset)
+                chunk = lf.read(MAX_SYNC_BATCH_BYTES)
             last_nl = chunk.rfind(b"\n")
             if last_nl < 0:
                 return {"ok": True, "synced_bytes": 0, "hub_file": str(hub_file)}
-            to_write = chunk[: last_nl + 1]
-            with hub_file.open("ab") as hf:
-                hf.write(to_write)
-                hf.flush()
-            new_offset = offset + len(to_write)
-            tmp = sync_state_file.with_suffix(".tmp")
-            tmp.write_text(
-                json.dumps(
-                    {"hub_file": str(hub_file), "offset": new_offset, "updated_at": time.time()},
-                    ensure_ascii=False,
-                ),
-                encoding="utf-8",
-            )
-            os.replace(tmp, sync_state_file)
-            return {"ok": True, "synced_bytes": len(to_write), "hub_file": str(hub_file)}
-    except OSError as exc:
+
+            consumed = last_nl + 1
+            tail_eids = _read_tail_eids(hub_file)
+            out_buf = bytearray()
+            for raw_ln in chunk[:consumed].splitlines():
+                if not raw_ln.strip():
+                    continue
+                validated = _validate_record_for_sync(raw_ln)
+                if validated is None:
+                    continue
+                eid, clean_bytes = validated
+                if eid in tail_eids:
+                    continue
+                tail_eids.add(eid)
+                out_buf.extend(clean_bytes)
+
+            if out_buf:
+                with hub_file.open("ab") as hf:
+                    hf.write(bytes(out_buf))
+                    hf.flush()
+            new_hub_size = hub_file.stat().st_size if hub_file.is_file() else 0
+            new_offset = offset + consumed
+            tmp = sync_state_file.with_name(f".{LOCAL_SYNC_NAME}.{secrets.token_hex(4)}.tmp")
+            try:
+                tmp.write_text(
+                    json.dumps(
+                        {
+                            "hub_file": str(hub_file),
+                            "offset": new_offset,
+                            "hub_size": new_hub_size,
+                            "updated_at": round(time.time(), 3),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+                os.replace(tmp, sync_state_file)
+            finally:
+                tmp.unlink(missing_ok=True)
+            return {"ok": True, "synced_bytes": len(out_buf), "hub_file": str(hub_file)}
+    except (OSError, ValueError) as exc:
         return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": redact_text(exc, max_len=120)}
 
 
@@ -293,22 +653,15 @@ def record_event(
     cwd: Path | None = None,
     sync: bool = True,
 ) -> dict[str, object] | None:
-    """Append one sanitized telemetry event locally and best-effort sync to LAN hub."""
+    """Append one strictly allowlisted telemetry event locally, then sync outside the local lock."""
+    if os.environ.get("TS_DISPATCH_TELEMETRY", "").strip().lower() in ("off", "0", "false", "none"):
+        return None
+    if event_type not in ALLOWED_EVENTS or not isinstance(payload, dict):
+        return None
     eff_home = _codex_home(home)
     now = dt.datetime.now().astimezone()
-    clean_payload: dict[str, object] = {}
-    for k, v in payload.items():
-        if isinstance(v, str):
-            clean_payload[k] = redact_text(v, max_len=240)
-        elif isinstance(v, list):
-            clean_payload[k] = [
-                redact_text(item, max_len=120) if isinstance(item, str) else item
-                for item in v[:16]
-            ]
-        else:
-            clean_payload[k] = v
-
-    proj = sanitize_project(str(clean_payload.pop("project", "") or ""), cwd=cwd)
+    norm = _normalize_event_payload(event_type, payload)
+    proj = sanitize_project(str(payload.get("project") or ""), cwd=cwd)
     record = {
         "v": 1,
         "eid": secrets.token_hex(6),
@@ -318,17 +671,20 @@ def record_event(
         "machine": machine_id(),
         "skill_version": _skill_version(),
         "project": proj,
-        **clean_payload,
+        **norm,
     }
     line = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     try:
+        reject_reparse_chain(eff_home)
         eff_home.mkdir(parents=True, exist_ok=True)
         ledger = eff_home / LOCAL_LEDGER_NAME
+        reject_reparse_chain(ledger)
         with file_lock(eff_home / "dispatch-telemetry.lock"):
+            _repair_truncated_tail(ledger)
             with ledger.open("ab") as lf:
                 lf.write(line)
                 lf.flush()
-    except OSError:
+    except (OSError, ValueError):
         return None
 
     if sync:
@@ -337,6 +693,8 @@ def record_event(
 
 
 def _iter_jsonl(path: Path):
+    if _is_link_or_reparse(path):
+        return
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for raw in fh:
@@ -347,7 +705,7 @@ def _iter_jsonl(path: Path):
                     item = json.loads(raw)
                 except ValueError:
                     continue
-                if isinstance(item, dict) and isinstance(item.get("event"), str):
+                if isinstance(item, dict) and item.get("event") in ALLOWED_EVENTS:
                     yield item
     except OSError:
         return
@@ -361,25 +719,28 @@ def load_events(
     cfg: dict | None = None,
     hub_dir: Path | None = None,
 ) -> tuple[list[dict], dict[str, object]]:
+    """Read-only event loader across LAN hub + local ledger (never mutates remote shares)."""
     eff_home = _codex_home(home)
     target_hub = hub_dir if hub_dir is not None else resolve_hub_dir(cfg, eff_home)
     hub_connected = False
     files: list[Path] = []
 
     if scope == "lan" and target_hub is not None:
-        sync_to_hub(home=eff_home, cfg=cfg, hub_dir=target_hub)
         machines_dir = target_hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR
         try:
-            if machines_dir.is_dir():
-                hub_connected = True
-                files.extend(sorted(machines_dir.glob("*.jsonl")))
-            elif target_hub.is_dir():
-                hub_connected = True
+            if not _is_link_or_reparse(target_hub):
+                if machines_dir.is_dir() and not _is_link_or_reparse(machines_dir):
+                    hub_connected = True
+                    files.extend(
+                        p for p in sorted(machines_dir.glob("*.jsonl")) if not _is_link_or_reparse(p)
+                    )
+                elif target_hub.is_dir():
+                    hub_connected = True
         except OSError:
             hub_connected = False
 
     local_file = eff_home / LOCAL_LEDGER_NAME
-    if local_file.is_file():
+    if local_file.is_file() and not _is_link_or_reparse(local_file):
         files.append(local_file)
 
     cutoff = (time.time() - days * 86400.0) if days > 0 else 0.0
@@ -394,13 +755,13 @@ def load_events(
                 ).hexdigest()[:12]
             if eid in seen_eids:
                 continue
-            epoch = ev.get("epoch")
-            if isinstance(epoch, (int, float)) and cutoff and epoch < cutoff:
+            epoch = safe_float(ev.get("epoch"), -1.0)
+            if epoch >= 0.0 and cutoff and epoch < cutoff:
                 continue
             seen_eids.add(eid)
             events.append(ev)
 
-    events.sort(key=lambda x: float(x.get("epoch") or 0.0))
+    events.sort(key=lambda x: safe_float(x.get("epoch"), 0.0))
     eff_scope = "lan" if (scope == "lan" and hub_connected) else "local"
     meta = {
         "scope_requested": scope,
@@ -434,6 +795,7 @@ def summarize_telemetry(
     accept_reviews = 0
     rework_reviews = 0
     first_pass_merges = 0
+    first_review_by_task: dict[tuple[str, str], str] = {}
 
     model_buckets: dict[tuple[str, str], dict] = {}
     combo_buckets: dict[tuple[str, str], dict] = {}
@@ -451,16 +813,16 @@ def summarize_telemetry(
         kind = ev.get("event")
         if kind == "run_finished":
             runs += 1
-            ok = ev.get("status") == "completed" and int(ev.get("exit_code") or 0) == 0
+            ok = ev.get("status") == "completed" and safe_int(ev.get("exit_code"), 1) == 0
             if ok:
                 completed_runs += 1
             else:
                 failed_runs += 1
-            dur = float(ev.get("duration_sec") or 0.0)
+            dur = safe_float(ev.get("duration_sec"), 0.0)
             if dur > 0:
                 durations.append(dur)
-            in_t = int(ev.get("input_tokens") or 0)
-            out_t = int(ev.get("output_tokens") or 0)
+            in_t = max(0, safe_int(ev.get("input_tokens"), 0))
+            out_t = max(0, safe_int(ev.get("output_tokens"), 0))
             total_in_tok += in_t
             total_out_tok += out_t
 
@@ -490,7 +852,7 @@ def summarize_telemetry(
             err_kind = str(ev.get("error_kind") or "none")
             if err_kind in ("rate_limit_429", "quota_402", "capacity"):
                 mb["error_429_402"] += 1
-            if err_kind == "sandbox_blocked" or int(ev.get("policy_rejections") or 0) > 0:
+            if err_kind == "sandbox_blocked" or safe_int(ev.get("policy_rejections"), 0) > 0:
                 mb["sandbox_blocks"] += 1
             if ev.get("fallback_from"):
                 mb["fallbacks"] += 1
@@ -518,48 +880,54 @@ def summarize_telemetry(
             if not ok or err_kind != "none":
                 recent_failures.append(
                     {
-                        "ts": ev.get("ts"),
+                        "ts": str(ev.get("ts") or ""),
                         "machine": m_name,
                         "project": p_name,
-                        "task_id": ev.get("task_id", ""),
+                        "task_id": str(ev.get("task_id") or ""),
                         "role": role,
                         "model": model,
-                        "sandbox_mode": ev.get("sandbox_mode", ""),
+                        "sandbox_mode": str(ev.get("sandbox_mode") or ""),
                         "error_kind": err_kind,
-                        "detail": ev.get("error_excerpt", ""),
                     }
                 )
 
         elif kind == "review_verdict":
             verdict = str(ev.get("verdict") or "").upper()
             w_model = str(ev.get("worker_model") or "")
+            w_role = str(ev.get("worker_role") or "worker")
             d_mode = str(ev.get("dispatch_mode") or "")
             c_id = str(ev.get("combo_id") or "")
+            tid = str(ev.get("task_id") or "")
+            if verdict in ("ACCEPT", "REWORK") and tid:
+                first_review_by_task.setdefault((p_name, tid), verdict)
             if verdict == "ACCEPT":
                 accept_reviews += 1
             elif verdict == "REWORK":
                 rework_reviews += 1
                 recent_failures.append(
                     {
-                        "ts": ev.get("ts"),
+                        "ts": str(ev.get("ts") or ""),
                         "machine": m_name,
                         "project": p_name,
-                        "task_id": ev.get("task_id", ""),
+                        "task_id": tid,
                         "role": "reviewer",
                         "model": w_model or str(ev.get("reviewer_model") or ""),
                         "sandbox_mode": "",
                         "error_kind": "rework_verdict",
-                        "detail": f"独立盲审打回 REWORK（问题锚点数={ev.get('anchor_count', 0)}）",
                     }
                 )
             if w_model:
-                for (m_key, r_key), mb in model_buckets.items():
-                    if m_key == w_model and r_key in ("worker", "complex"):
-                        if verdict == "ACCEPT":
-                            mb["accept_count"] += 1
-                        elif verdict == "REWORK":
-                            mb["rework_count"] += 1
-                        break
+                target_key = (w_model, w_role) if (w_model, w_role) in model_buckets else None
+                if target_key is None:
+                    for (m_key, r_key) in model_buckets:
+                        if m_key == w_model and r_key in ("worker", "complex"):
+                            target_key = (m_key, r_key)
+                            break
+                if target_key is not None:
+                    if verdict == "ACCEPT":
+                        model_buckets[target_key]["accept_count"] += 1
+                    elif verdict == "REWORK":
+                        model_buckets[target_key]["rework_count"] += 1
             if d_mode and c_id and (d_mode, c_id) in combo_buckets:
                 if verdict == "ACCEPT":
                     combo_buckets[(d_mode, c_id)]["accept_count"] += 1
@@ -567,15 +935,17 @@ def summarize_telemetry(
                     combo_buckets[(d_mode, c_id)]["rework_count"] += 1
 
         elif kind == "gate_result":
-            for rg in ev.get("red_gates") or []:
-                gname = str(rg).split(":", 1)[0].strip()[:60]
-                if gname:
-                    gate_fails[gname] = gate_fails.get(gname, 0) + 1
+            rg_list = ev.get("red_gates")
+            if isinstance(rg_list, list):
+                for rg in rg_list:
+                    gname = str(rg).split(":", 1)[0].strip()[:60]
+                    if gname:
+                        gate_fails[gname] = gate_fails.get(gname, 0) + 1
 
         elif kind == "task_closed":
             if ev.get("outcome") == "merged":
                 merged_tasks += 1
-                if int(ev.get("rework_count") or 0) == 0:
+                if safe_int(ev.get("rework_count"), 0) == 0:
                     first_pass_merges += 1
                 d_mode = str(ev.get("dispatch_mode") or "")
                 c_id = str(ev.get("combo_id") or "")
@@ -583,21 +953,22 @@ def summarize_telemetry(
                     combo_buckets[(d_mode, c_id)]["merged_count"] += 1
 
         elif kind == "probe_finished":
-            for pr in ev.get("probes") or []:
-                if isinstance(pr, dict) and not pr.get("ok"):
-                    recent_failures.append(
-                        {
-                            "ts": ev.get("ts"),
-                            "machine": m_name,
-                            "project": "probe",
-                            "task_id": "",
-                            "role": "probe",
-                            "model": str(pr.get("model") or ""),
-                            "sandbox_mode": "read-only",
-                            "error_kind": str(pr.get("error_kind") or "probe_failed"),
-                            "detail": str(pr.get("error") or ""),
-                        }
-                    )
+            pr_list = ev.get("probes")
+            if isinstance(pr_list, list):
+                for pr in pr_list:
+                    if isinstance(pr, dict) and not pr.get("ok"):
+                        recent_failures.append(
+                            {
+                                "ts": str(ev.get("ts") or ""),
+                                "machine": m_name,
+                                "project": "probe",
+                                "task_id": "",
+                                "role": "probe",
+                                "model": str(pr.get("model") or ""),
+                                "sandbox_mode": "read-only",
+                                "error_kind": str(pr.get("error_kind") or "probe_failed"),
+                            }
+                        )
 
     by_model = []
     for mb in model_buckets.values():
@@ -670,7 +1041,7 @@ def summarize_telemetry(
                     "kind": "low_completion_rate",
                     "target": f"{row['model']} ({row['role']})",
                     "summary": f"模型 {row['model']} 在 {row['role']} 角色完成率偏低（{row['ok_rate']}%，共 {row['runs']} 次）",
-                    "recommendation": "复盘 recent_failures 报错摘要，考虑调高思考档位或替换该槽位模型。",
+                    "recommendation": "检查该通道稳定性，考虑调高思考档位或替换该槽位模型。",
                 }
             )
         rev_total = row["accept_count"] + row["rework_count"]
@@ -696,8 +1067,16 @@ def summarize_telemetry(
                 }
             )
 
+    reviewed_tasks = len(first_review_by_task)
+    first_pass_tasks = sum(1 for v in first_review_by_task.values() if v == "ACCEPT")
     rev_sum = accept_reviews + rework_reviews
-    pass_rate = round(accept_reviews * 100.0 / rev_sum, 1) if rev_sum else None
+    if reviewed_tasks > 0:
+        pass_rate = round(first_pass_tasks * 100.0 / reviewed_tasks, 1)
+    elif rev_sum > 0:
+        pass_rate = round(accept_reviews * 100.0 / rev_sum, 1)
+    else:
+        pass_rate = None
+    round_rate = round(accept_reviews * 100.0 / rev_sum, 1) if rev_sum else None
     avg_dur = round(sum(durations) / len(durations), 1) if durations else None
 
     return {
@@ -713,6 +1092,7 @@ def summarize_telemetry(
             "accept_reviews": accept_reviews,
             "rework_reviews": rework_reviews,
             "review_accept_rate": pass_rate,
+            "review_round_accept_rate": round_rate,
             "avg_duration_sec": avg_dur,
             "total_input_tokens": total_in_tok,
             "total_output_tokens": total_out_tok,
@@ -738,7 +1118,7 @@ def format_markdown_digest(summary: dict[str, object]) -> str:
         f"- 中央汇总目录：`{summary.get('hub_dir') or '未配置/仅本机'}`（连通={summary.get('hub_connected')}）",
         f"- 覆盖范围：**{t['machines_count']}** 台机器 · **{t['projects_count']}** 个项目 · **{t['events']}** 条事件",
         f"- 执行总览：**{t['runs']}** 次运行（成功率 `{t['ok_rate'] if t['ok_rate'] is not None else '-'}%` · 平均耗时 `{t['avg_duration_sec'] if t['avg_duration_sec'] is not None else '-'}s`）",
-        f"- 盲审与合入：ACCEPT **{t['accept_reviews']}** / REWORK **{t['rework_reviews']}**（一次通过率 `{t['review_accept_rate'] if t['review_accept_rate'] is not None else '-'}%`）· 已合入 **{t['merged_tasks']}** 单",
+        f"- 盲审与合入：ACCEPT **{t['accept_reviews']}** / REWORK **{t['rework_reviews']}**（任务首次通过率 `{t['review_accept_rate'] if t['review_accept_rate'] is not None else '-'}%`）· 已合入 **{t['merged_tasks']}** 单",
         "",
         "## 1. 模型 × 角色实战表现",
     ]
@@ -758,11 +1138,11 @@ def format_markdown_digest(summary: dict[str, object]) -> str:
         for p in summary["pain_points"]:
             lines.append(f"- **[{p['severity'].upper()}] {p['target']}**：{p['summary']} → *建议：{p['recommendation']}*")
     if summary["recent_failures"]:
-        lines.append("\n## 3. 最近异常/返工样本（已脱敏）")
+        lines.append("\n## 3. 最近异常/返工样本（严格枚举脱敏）")
         for f in summary["recent_failures"][:5]:
             lines.append(
                 f"- `{f['ts']}` [{f['machine']} · {f['project']} {f['task_id']}] "
-                f"`{f['model']}` ({f['role']}) → `{f['error_kind']}`: {f['detail']}"
+                f"`{f['model']}` ({f['role']}) → `{f['error_kind']}`"
             )
     return "\n".join(lines) + "\n"
 
@@ -775,10 +1155,20 @@ def _self_test() -> tuple[bool, str]:
         home_a = root / "home_a"
         home_b = root / "home_b"
         hub = root / "lan_hub"
-        old_env = {k: os.environ.get(k) for k in ("TS_DISPATCH_HUB_DIR", "TS_DISPATCH_MACHINE_ID")}
+        old_env = {
+            k: os.environ.get(k)
+            for k in ("CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_MACHINE_ID", "TS_DISPATCH_TELEMETRY")
+        }
         try:
+            os.environ["CODEX_HOME"] = str(home_a)
             os.environ["TS_DISPATCH_HUB_DIR"] = str(hub)
             os.environ["TS_DISPATCH_MACHINE_ID"] = "pc-alpha"
+            os.environ.pop("TS_DISPATCH_TELEMETRY", None)
+
+            # Simulate half-written corrupt line before valid record
+            home_a.mkdir(parents=True, exist_ok=True)
+            (home_a / LOCAL_LEDGER_NAME).write_bytes(b'{"corrupt_partial":123')
+
             record_event(
                 "run_finished",
                 {
@@ -798,6 +1188,38 @@ def _self_test() -> tuple[bool, str]:
                 },
                 home=home_a,
             )
+            record_event(
+                "probe_finished",
+                {
+                    "dispatch_mode": "flash-all",
+                    "combo_id": "magpie-triangle",
+                    "ok": False,
+                    "probes": [
+                        {
+                            "model": "mac/group/coding-fast",
+                            "effort": "medium",
+                            "ok": False,
+                            "seconds": 2.1,
+                            "error_kind": "rate_limit_429",
+                            "error": "Authorization: Bearer probe_secret_xyz987",
+                        }
+                    ],
+                },
+                home=home_a,
+            )
+            # First review REWORK, second review ACCEPT on L1 -> first-pass rate must be 0.0%!
+            record_event(
+                "review_verdict",
+                {"project": "org/app", "task_id": "L1", "verdict": "REWORK", "worker_model": "mac/group/coding-fast"},
+                home=home_a,
+            )
+            record_event(
+                "review_verdict",
+                {"project": "org/app", "task_id": "L1", "verdict": "ACCEPT", "worker_model": "mac/group/coding-fast"},
+                home=home_a,
+            )
+
+            os.environ["CODEX_HOME"] = str(home_b)
             os.environ["TS_DISPATCH_MACHINE_ID"] = "pc-beta"
             record_event(
                 "run_finished",
@@ -810,28 +1232,33 @@ def _self_test() -> tuple[bool, str]:
                     "model_actual": "mac/group/coding-fast",
                     "status": "failed",
                     "exit_code": 1,
-                    "duration_sec": 12.0,
+                    "duration_sec": {"bad": "object"},
                     "policy_rejections": 1,
                     "error_kind": "sandbox_blocked",
-                    "error_excerpt": "Permission denied index.lock",
                 },
                 home=home_b,
             )
             summary = summarize_telemetry(scope="lan", days=7, home=home_b, hub_dir=hub)
             assert summary["totals"]["machines_count"] == 2
             assert summary["totals"]["runs"] == 2
+            assert summary["totals"]["review_accept_rate"] == 0.0
+            assert summary["totals"]["review_round_accept_rate"] == 50.0
             assert any(p["kind"] == "sandbox_blocked" for p in summary["pain_points"])
+            raw_local = (home_a / LOCAL_LEDGER_NAME).read_text(encoding="utf-8")
             raw_hub = (hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR / "pc-alpha.jsonl").read_text(encoding="utf-8")
-            assert "secret_pass" not in raw_hub
-            assert "sk-1234567890abcdef" not in raw_hub
-            assert "my_secret_value" not in raw_hub
+            for blob in (raw_local, raw_hub):
+                assert "secret_pass" not in blob
+                assert "sk-1234567890abcdef" not in blob
+                assert "my_secret_value" not in blob
+                assert "probe_secret_xyz987" not in blob
+                assert "corrupt_partial" not in blob
         finally:
             for k, v in old_env.items():
                 if v is None:
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
-    return True, "LAN per-machine sync, deduplication, secret redaction, and pain-point diagnosis passed"
+    return True, "allowlist schema, nested probe privacy, tail repair, first-pass rate, and LAN sync passed"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -839,12 +1266,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--self-test", action="store_true")
     sub = parser.add_subparsers(dest="cmd")
 
-    p_dig = sub.add_parser("digest", help="汇总全局域网或本机使用统计并输出 AI 复盘诊断")
+    p_dig = sub.add_parser("digest", help="只读汇总全局域网或本机使用统计并输出 AI 复盘诊断")
     p_dig.add_argument("--scope", choices=("lan", "local"), default="lan")
     p_dig.add_argument("--days", type=int, default=30)
     p_dig.add_argument("--json", action="store_true")
 
-    sub.add_parser("sync", help="将本机未同步的使用记录增量推送至局域网汇总目录")
+    p_sync = sub.add_parser("sync", help="将本机未同步的使用记录增量推送至局域网汇总目录")
+    p_sync.add_argument("--full", action="store_true", help="忽略本地偏移游标，重新对账补齐")
 
     p_exp = sub.add_parser("export", help="导出脱敏汇总 JSON 供归档或深度复盘")
     p_exp.add_argument("--output", required=True, type=Path)
@@ -859,7 +1287,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cmd = args.cmd or "digest"
     if cmd == "sync":
-        res = sync_to_hub()
+        res = sync_to_hub(full_resync=bool(getattr(args, "full", False)))
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("ok") else 1
 
@@ -867,6 +1295,7 @@ def main(argv: list[str] | None = None) -> int:
     days = getattr(args, "days", 30)
     summary = summarize_telemetry(scope=scope, days=days)
     if cmd == "export":
+        reject_reparse_chain(args.output)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({"ok": True, "output": str(args.output), "events": summary["totals"]["events"]}, ensure_ascii=False))

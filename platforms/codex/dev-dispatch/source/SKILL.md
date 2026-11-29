@@ -27,7 +27,7 @@ metadata:
 python <本技能目录>/anyinit.py ready
 ```
 
-- **禁止在业务会话中联网抓取官网模型表或自行改写技能源码/全局配置**；若提示模型不在当前可见目录，引导用户双击桌面上的绿色配置程序 `TS-Dispatch-Config-v<版本号>.exe`（每次安装、`anyinit.py ready`/`ensure` 会自动校验并同步最新版到本机桌面，自动清理旧版图标）。
+- **禁止在业务会话中联网抓取官网模型表或自行改写技能源码/全局配置**；若提示模型不在当前可见目录，引导用户双击桌面上的绿色配置程序 `TS-Dispatch-Config-v<版本号>.exe`（每次安装自动校验 `build-manifest.json` 摘要并投放带版本号桌面程序、清理旧版副本；`anyinit.py ready`/`ensure` 按本机已固化清单自愈桌面程序并提示可用新版本）。
 - 现场 `<工人根>/skill/mb-dispatch/` 是每次 `ready` / `ensure` 自动重铺的生成物，切勿手工修改现场脚本。
 - **局域网集中 AI 复盘账本**：底层执行、预检门禁、独立盲审与合入收口均零 Token 无感落盘脱敏指标，并按机器名增量同步至局域网共享中心 `09_使用统计/machines/<machine>.jsonl`。对技能做集中复盘优化时，直接运行 `python <脚本目录>/dispatch_telemetry.py digest --scope lan` 获取跨机器成功率、返工率、门禁热点与异常处方。
 - 如需单步排障，仍可分别运行 `model_check.py`、`anyinit.py ensure`、`spawn.py mode show`。

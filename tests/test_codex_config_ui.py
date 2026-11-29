@@ -425,8 +425,20 @@ class CodexConfigUiTests(unittest.TestCase):
             "upgrade_to_latest",
             return_value={"ok": True, "version": "0.1.0-dev.33", "skill_upgraded": False, "desktop": {"status": "updated", "name": "TS-Dispatch-Config-v0.1.0-dev.33.exe", "path": "C:/Desktop/TS-Dispatch-Config-v0.1.0-dev.33.exe"}},
         ):
-            synced = self.post_json("/api/sync-desktop", {})
+            synced = self.post_json("/api/sync-desktop", {"tele_scope": "local"})
         self.assertEqual(synced["sync"]["version"], "0.1.0-dev.33")
+        self.assertEqual(synced["state"]["telemetry"]["scope_requested"], "local")
+
+        # Set hub_dir -> apply -> clear hub_dir -> apply -> verify removed from disk (#8)
+        with tempfile.TemporaryDirectory() as hub_a:
+            cfg_with_hub = self.factory(hub_dir=str(Path(hub_a).resolve()))
+            self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_with_hub})
+            self.assertEqual(self.ui.codex_runtime.load_config().get("hub_dir"), str(Path(hub_a).resolve()))
+
+            cfg_cleared = self.factory()
+            self.assertNotIn("hub_dir", cfg_cleared)
+            self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_cleared})
+            self.assertNotIn("hub_dir", self.ui.codex_runtime.load_config())
 
 
 if __name__ == "__main__":

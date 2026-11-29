@@ -295,12 +295,13 @@ let teleScope = 'lan';
 function renderTelemetry(tele) {
   if (!tele || !tele.totals) return;
   const t = tele.totals;
+  const reqScope = tele.scope_requested || teleScope;
   const isLan = tele.scope_effective === 'lan';
-  $('tele-lan').classList.toggle('qactive', teleScope === 'lan');
-  $('tele-local').classList.toggle('qactive', teleScope === 'local');
+  $('tele-lan').classList.toggle('qactive', reqScope === 'lan');
+  $('tele-local').classList.toggle('qactive', reqScope === 'local');
   $('tele-hub-meta').textContent = isLan
     ? ('当前展示：全局域网集中汇总（目录：' + (tele.hub_dir || '-') + ' · 近 ' + (tele.days || 30) + ' 天）')
-    : ('当前展示：仅本机使用账本' + (teleScope === 'lan' && !tele.hub_connected ? '（局域网汇总目录暂未连接，已自动回退本机）' : '') + ' · 近 ' + (tele.days || 30) + ' 天');
+    : ('当前展示：仅本机使用账本' + (reqScope === 'lan' && !tele.hub_connected ? '（局域网汇总目录暂未连接，已自动回退本机）' : '') + ' · 近 ' + (tele.days || 30) + ' 天');
   const kpis = $('tele-kpis');
   kpis.replaceChildren();
   [
@@ -561,7 +562,8 @@ function collect() {
   if(mode!==oldMode){draft.mode=mode;fill();}else syncSingleReasoning();
 }
 async function api(path,data){
-  const response=await fetch(path+'?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data||{})});
+  const payload=data?{...data,tele_scope:teleScope}:{tele_scope:teleScope};
+  const response=await fetch(path+'?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   const result=await response.json(); if(!response.ok)throw new Error(result.error||'操作未完成');return result;
 }
 function schedulePreview(){
@@ -603,10 +605,9 @@ function renderPreview(rows){
 }
 async function perform(action){
   if(busy)return;busy=true;$('controls').disabled=$('current').disabled=$('refresh-models').disabled=true;
-  if($('install-skill'))$('install-skill').disabled=true;
-  if($('probe'))$('probe').disabled=true;
+  ['install-skill','sync-desktop','probe','tele-lan','tele-local','tele-refresh'].forEach(k=>{if($(k))$(k).disabled=true;});
   try{await action();}catch(error){message('操作失败：'+error.message+'。编辑草稿已保留，可重试。',true);}
-  finally{busy=false;$('controls').disabled=$('current').disabled=$('refresh-models').disabled=false;if($('install-skill'))$('install-skill').disabled=false;if($('probe'))$('probe').disabled=false;updateModeControls();}
+  finally{busy=false;$('controls').disabled=$('current').disabled=$('refresh-models').disabled=false;['install-skill','sync-desktop','probe','tele-lan','tele-local','tele-refresh'].forEach(k=>{if($(k))$(k).disabled=false;});updateModeControls();}
 }
 $('probe').addEventListener('click',()=>perform(async()=>{
   collect();
@@ -630,11 +631,18 @@ $('install-skill').addEventListener('click',()=>perform(async()=>{
   const dinfo=(result.installed&&result.installed.desktop)||{};
   message('技能 v'+(result.installed.version||'')+' 已成功安装到 '+result.installed.directory+(dinfo.path?('，桌面程序已同步为 '+dinfo.name):'')+'。');
 }));
-if($('sync-desktop'))$('sync-desktop').addEventListener('click',()=>perform(async()=>{
-  const result=await api('/api/sync-desktop',{});state=result.state;renderState();
-  const s=result.sync||{}, d=s.desktop||{};
-  message('已同步至 v'+(s.version||state.version)+'：'+(d.path?('桌面已更新为 '+d.name):('状态 '+(d.status||'完成')))+'。');
-}));
+if($('sync-desktop'))$('sync-desktop').addEventListener('click',()=>{
+  const ds=state.desktop_sync||{};
+  if(ds.skill_update_available&&ds.hub_latest_version&&!confirm('确认从受控局域网发布中心（08_正式发布）同步升级本机技能与桌面程序至 v'+ds.hub_latest_version+'？'))return;
+  perform(async()=>{
+    const result=await api('/api/sync-desktop',{});state=result.state;renderState();
+    const s=result.sync||{}, d=s.desktop||{}, st=d.status||'';
+    if(st==='updated') message('已更新至 v'+(s.version||state.version)+'：桌面程序已投放为 '+d.name+'。');
+    else if(st==='up_to_date') message('校验通过：桌面程序 '+d.name+' 与技能 v'+(s.version||state.version)+' 已是最新且摘要一致。');
+    else if(st==='unavailable') message('未能投放桌面程序：当前未连接局域网发布中心或未找到对应版本的校验清单。', true);
+    else message('桌面同步已跳过（当前环境隔离或未启用桌面目录）。');
+  });
+});
 $('tele-lan').addEventListener('click',()=>perform(()=>fetchTelemetry('lan')));
 $('tele-local').addEventListener('click',()=>perform(()=>fetchTelemetry('local')));
 $('tele-refresh').addEventListener('click',()=>perform(async()=>{await fetchTelemetry(teleScope);message('已刷新使用统计与 AI 复盘诊断数据。');}));

@@ -925,25 +925,49 @@ def cmd_accept(num: str, head: str, title: str, body: str,
         _mode = str(_dm.load_mode().get("mode") or "flash-all")
         _cfg = _crt.load_config()
         _combo = _crt.match_active_combo(_cfg, _mode)
-        _runs_file = Path(WORKERS_ROOT) / "_dispatch" / "runs.json"
-        _runs = _crt._read_runs(_runs_file) if _runs_file.is_file() else {}
+        _runs = _crt._read_runs(RUNS_JSON) if RUNS_JSON.is_file() else {}
         _w = _runs.get(str(num), {})
-        _r = _runs.get(f"{num}-review", {})
+        _r = (
+            _runs.get(f"{num}-review")
+            or _runs.get(f"{num}-review-a")
+            or {}
+        )
+        _w_tier = str(_w.get("tier") or tier or "T1")
+        _w_role = str(_w.get("role") or ("complex" if _w_tier == "T3" else "worker"))
+        _d_mode = str(_w.get("dispatchMode") or _mode)
+        _c_id = _combo["id"] if _combo else "custom"
+        _dt.record_event(
+            "review_verdict",
+            {
+                "project": REPO,
+                "track": "gitea",
+                "task_id": str(num),
+                "tier": _w_tier,
+                "dispatch_mode": _d_mode,
+                "combo_id": _c_id,
+                "verdict": "ACCEPT",
+                "worker_model": str(_w.get("model") or ""),
+                "worker_role": _w_role,
+                "reviewer_model": str(_r.get("model") or ""),
+                "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", body or "")),
+            },
+            cfg=_cfg,
+        )
         _dt.record_event(
             "task_closed",
             {
+                "project": REPO,
                 "track": "gitea",
                 "task_id": str(num),
                 "outcome": "merged",
-                "tier": str(_w.get("tier") or tier or "T1"),
-                "dispatch_mode": str(_w.get("dispatchMode") or _mode),
-                "combo_id": _combo["id"] if _combo else "custom",
+                "tier": _w_tier,
+                "dispatch_mode": _d_mode,
+                "combo_id": _c_id,
                 "worker_model": str(_w.get("model") or ""),
                 "reviewer_model": str(_r.get("model") or ""),
                 "rework_count": int(_w.get("reworkCount") or 0),
             },
             cfg=_cfg,
-            cwd=Path(MAIN_REPO),
         )
     except Exception:  # noqa: BLE001
         pass

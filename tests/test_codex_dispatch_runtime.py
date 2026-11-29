@@ -725,6 +725,25 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 hub_raw = (hub / "09_使用统计/machines/devbox-01.jsonl").read_text(encoding="utf-8")
                 self.assertNotIn("secret_token_1234567890", hub_raw)
 
+                # Non-numeric usage counts must not mark a completed run failed (#24)
+                def non_numeric_usage_popen(_command, **_kwargs):
+                    return FakeProcess([
+                        '{"type":"thread.started","thread_id":"t-ok"}\n',
+                        '{"type":"turn.completed","usage":{"input_tokens":"n/a","output_tokens":null}}\n',
+                    ], returncode=0)
+
+                rc_ok = self.runtime.run_worker(
+                    prompt_file=prompt, log_path=log, runs_path=runs,
+                    runs_key="L7", cwd=root, model="gpt-6-luna",
+                    reasoning="medium", popen=non_numeric_usage_popen,
+                )
+                self.assertEqual(rc_ok, 0)
+                self.assertEqual(json.loads(runs.read_text(encoding="utf-8"))["L7"]["status"], "completed")
+
+                # Relative hub_dir must be rejected (#23)
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.validate_config({"hub_dir": "relative/path"})
+
     def test_desktop_sync_rejects_tampered_exe_and_orders_versions(self):
         sys.path.insert(0, str(RUNTIME_PATH.parent))
         try:

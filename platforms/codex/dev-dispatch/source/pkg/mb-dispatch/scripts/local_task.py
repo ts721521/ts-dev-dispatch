@@ -507,9 +507,10 @@ def auto_handoff_local(
                     "task_id": cid,
                     "ok": ok_gates,
                     "gate_profile": "standard",
-                    "red_gates": [f"{k}: {v}" for k, v in rows if "❌" in v],
+                    "red_gates": [k for k, v in rows if "❌" in v],
                     "waived_count": 0,
                 },
+                cfg=codex_runtime.load_config(),
                 cwd=repo,
             )
         except Exception:  # noqa: BLE001
@@ -562,9 +563,10 @@ def accept_local(
                     "task_id": cid,
                     "ok": False,
                     "gate_profile": "standard",
-                    "red_gates": [f"{k}: {v}" for k, v in rows if "❌" in v],
+                    "red_gates": [k for k, v in rows if "❌" in v],
                     "waived_count": 0,
                 },
+                cfg=codex_runtime.load_config(),
                 cwd=repo,
             )
         except Exception:  # noqa: BLE001
@@ -669,6 +671,26 @@ def self_test() -> tuple[bool, str]:
     checks: list[tuple[str, bool]] = []
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
+        old_env = {
+            k: os.environ.get(k)
+            for k in ("CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_DESKTOP_DIR", "TS_DISPATCH_TELEMETRY")
+        }
+        os.environ["CODEX_HOME"] = str(root / "codex_home")
+        os.environ["TS_DISPATCH_HUB_DIR"] = "off"
+        os.environ["TS_DISPATCH_DESKTOP_DIR"] = "off"
+        os.environ["TS_DISPATCH_TELEMETRY"] = "off"
+        try:
+            return _run_self_test_body(root, checks)
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+def _run_self_test_body(root: Path, checks: list[tuple[str, bool]]) -> tuple[bool, str]:
+    if True:
         repo = root / "repo"
         workers = root / "workers"
         repo.mkdir()

@@ -9,8 +9,8 @@
 从本仓 Gitea Releases 或局域网发布中心（`Z:\10_Projects\mb-dispatch-maintenance\08_正式发布\v0.1.0-dev.33\`）获取单文件绿色配置程序 **`TS-Dispatch-Config.exe`**（AI 自动安装时可直接运行 `"TS-Dispatch-Config.exe" --install-skill`，或走下方 `codex_generic_deploy.py install`——安装器与 `anyinit.py ready` 会自动校验 SHA-256 并将最新版 **`TS-Dispatch-Config-v0.1.0-dev.33.exe`** 投放到本机桌面、自动清理旧版桌面程序）：
 1. 双击桌面上的 **`TS-Dispatch-Config-v0.1.0-dev.33.exe`** 打开独立窗口；若局域网发布中心有更新版本，顶部状态栏会自动提示 **“一键升级至最新版（同步更新技能与桌面程序）”**；
 2. 选择 **A / B / C / D 四种协同阵型** 或顶部 **5 个一键场景胶囊** 并搭配 **9 套内置模型组合**，点击 **“应用此方案”** 即可生效（下方「📊 使用统计与 AI 集中复盘看板」实时展示全局域网与本机的模型成功率、一次通过率与痛点诊断）；
-3. 进入任意目标 Git 仓库运行 **`python <技能目录>/anyinit.py ready`**，一条命令即可完成「检查并自动追平最新桌面配置中心与技能 + 模型核验 + 现场铺设 + 协调者守则输出」；
-4. 需要集中复盘全网使用记录优化本技能时，AI 直接运行 **`python <技能脚本目录>/dispatch_telemetry.py digest --scope lan`** 即可读取 `09_使用统计/machines/*.jsonl` 跨机器脱敏汇总与根因处方。
+3. 进入任意目标 Git 仓库运行 **`python <技能目录>/anyinit.py ready`**，一条命令即可完成「桌面已装版本程序摘要校验/自愈与新版提示 + 模型核验 + 现场铺设 + 协调者守则输出」；
+4. 需要集中复盘全网使用记录优化本技能时，AI 直接运行 **`python <技能脚本目录>/dispatch_telemetry.py digest --scope lan`** 即可读取 `09_使用统计/machines/*.jsonl` 跨机器脱敏汇总与根因处方（共享盘权限建议：`08_正式发布` 仅发布管理员可写、全员只读；`09_使用统计/machines` 允许开发机追加写入各自机器账本）。
 
 ## 1. 支持范围与前置条件
 

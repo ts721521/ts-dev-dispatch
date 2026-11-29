@@ -152,9 +152,13 @@ def _retire_legacy_generic(
 def _sync_desktop_post_install(
     published_skill: Path,
     version: str,
-    archive: Path,
     codex_root: Path,
+    *,
+    expected_tree_sha256: str | None = None,
+    archive: Path | None = None,
     desktop_dir: Path | None = None,
+    allow_downgrade: bool = False,
+    require_pinned: bool = False,
 ) -> dict[str, object]:
     script = published_skill / "pkg/mb-dispatch/scripts/desktop_sync.py"
     if not script.is_file():
@@ -167,9 +171,14 @@ def _sync_desktop_post_install(
     try:
         import importlib
 
+        for m_name in ("dispatch_telemetry", "desktop_sync"):
+            sys.modules.pop(m_name, None)
         mod = importlib.import_module("desktop_sync")
         return mod.sync_desktop_for_version(
             version,
+            require_pinned=require_pinned,
+            allow_downgrade=allow_downgrade,
+            expected_tree_sha256=expected_tree_sha256,
             archive_path=archive,
             codex_root=codex_root,
             desktop_dir=desktop_dir,
@@ -179,6 +188,33 @@ def _sync_desktop_post_install(
     finally:
         if added and scripts_dir in sys.path:
             sys.path.remove(scripts_dir)
+
+
+def _downgrade_config_if_needed(target_release: Path) -> bool:
+    """Strip v33+ `hub_dir` key (after backup) when rolling back to a pre-v33 skill."""
+    if (target_release / "pkg/mb-dispatch/scripts/dispatch_telemetry.py").is_file():
+        return False
+    home_raw = os.environ.get("CODEX_HOME")
+    home = Path(home_raw).expanduser() if home_raw else Path.home() / ".codex"
+    cfg_file = home / "dispatch.json"
+    if not cfg_file.is_file():
+        return False
+    try:
+        _reject_link(cfg_file)
+        raw_bytes = cfg_file.read_bytes()
+        data = json.loads(raw_bytes.decode("utf-8"))
+        if not isinstance(data, dict) or "hub_dir" not in data:
+            return False
+        bak = home / "dispatch.pre-rollback.json"
+        _reject_link(bak)
+        bak.write_bytes(raw_bytes)
+        data.pop("hub_dir", None)
+        tmp = cfg_file.with_suffix(".rollback.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, cfg_file)
+        return True
+    except (DeploymentError, OSError, ValueError, TypeError):
+        return False
 
 
 def install(
@@ -223,7 +259,12 @@ def install(
     renamed = _retire_legacy_generic(codex_root, PREVIOUS_SKILL_NAME)
     desktop_info = (
         _sync_desktop_post_install(
-            skills / SKILL_NAME, version, archive, codex_root, desktop_dir=desktop_dir
+            skills / SKILL_NAME,
+            version,
+            codex_root,
+            expected_tree_sha256=str(manifest["tree_sha256"]),
+            archive=archive,
+            desktop_dir=desktop_dir,
         )
         if sync_desktop
         else {"status": "disabled"}
@@ -241,7 +282,13 @@ def install(
     }
 
 
-def rollback(codex_root: Path, version: str) -> dict[str, object]:
+def rollback(
+    codex_root: Path,
+    version: str,
+    *,
+    sync_desktop: bool = True,
+    desktop_dir: Path | None = None,
+) -> dict[str, object]:
     codex_root = codex_root.resolve()
     release = codex_root / "skill-releases" / SKILL_NAME / version
     if not release.is_dir():
@@ -252,11 +299,33 @@ def rollback(codex_root: Path, version: str) -> dict[str, object]:
     if manifest.get("platform") != "codex" or manifest.get("variant") != "generic":
         raise DeploymentError("rollback release has the wrong platform")
     previous = _publish_release(release, codex_root)
+    cfg_migrated = _downgrade_config_if_needed(release)
+    active_skill = codex_root / "skills" / SKILL_NAME
+    helper_skill = (
+        active_skill
+        if (active_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
+        else (previous or active_skill)
+    )
+    desktop_info = (
+        _sync_desktop_post_install(
+            helper_skill,
+            version,
+            codex_root,
+            expected_tree_sha256=str(manifest["tree_sha256"]),
+            desktop_dir=desktop_dir,
+            allow_downgrade=True,
+            require_pinned=True,
+        )
+        if sync_desktop
+        else {"status": "disabled"}
+    )
     return {
         "version": version,
         "tree_sha256": manifest["tree_sha256"],
-        "directory": str(codex_root / "skills" / SKILL_NAME),
+        "directory": str(active_skill),
         "backup": str(previous) if previous else None,
+        "config_migrated": cfg_migrated,
+        "desktop": desktop_info,
     }
 
 
@@ -273,6 +342,8 @@ def main(argv: list[str] | None = None) -> int:
     rollback_parser = sub.add_parser("rollback")
     rollback_parser.add_argument("--version", required=True)
     rollback_parser.add_argument("--codex-root", required=True, type=Path)
+    rollback_parser.add_argument("--desktop-dir", type=Path)
+    rollback_parser.add_argument("--no-desktop", action="store_true")
     rollback_parser.add_argument("--execute", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -287,7 +358,12 @@ def main(argv: list[str] | None = None) -> int:
                 desktop_dir=args.desktop_dir,
             )
         else:
-            result = rollback(args.codex_root, args.version)
+            result = rollback(
+                args.codex_root,
+                args.version,
+                sync_desktop=not args.no_desktop,
+                desktop_dir=args.desktop_dir,
+            )
         print(json.dumps({"ok": True, "result": result}, sort_keys=True))
         return 0
     except (DeploymentError, OSError, ValueError, TypeError, SyntaxError, packaging.PackagingError):
