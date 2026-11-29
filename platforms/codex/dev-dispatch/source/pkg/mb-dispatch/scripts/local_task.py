@@ -316,8 +316,10 @@ def spawn_local(
     prev_entry = prev_runs.get(cid, {})
     resume = prev_entry.get("sessionId") if (rework_file and prev_entry.get("provider") == provider) else None
 
+    worker_role = "complex" if card["tier"] == "T3" else "worker"
     entry = {
         "kind": "local-worker",
+        "role": worker_role,
         "branch": card["branch"],
         "model": model,
         "model_cfg": model,
@@ -340,6 +342,7 @@ def spawn_local(
     cmd = [
         sys.executable, str(Path(__file__).with_name("codex_runtime.py")), "run",
         "--cwd", str(workdir), "--model", model, "--reasoning", effort,
+        "--role", worker_role,
         "--prompt-file", str(prompt_file), "--log", str(log_path),
         "--runs", str(runs_path), "--runs-key", cid,
         "--provider", provider, "--fallback-model", fallback_model,
@@ -510,8 +513,9 @@ def auto_handoff_local(
                     "red_gates": [k for k, v in rows if "❌" in v],
                     "waived_count": 0,
                 },
-                cfg=codex_runtime.load_config(),
+                cfg=None,
                 cwd=repo,
+                sync=False,
             )
         except Exception:  # noqa: BLE001
             pass
@@ -522,7 +526,13 @@ def auto_handoff_local(
         card["auto_reviewed_head"] = head_sha
         _save_card(cards_dir, card)
         rev = review_local(cid, repo_override=repo, workers_override=workers)
-        return {"triggered": True, "precheck_ok": ok_gates, "review": rev}
+    try:
+        import dispatch_telemetry as _dt_post
+
+        _dt_post.sync_to_hub()
+    except Exception:  # noqa: BLE001
+        pass
+    return {"triggered": True, "precheck_ok": ok_gates, "review": rev}
 
 
 def accept_local(

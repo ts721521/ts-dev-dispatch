@@ -1177,6 +1177,7 @@ def run_worker(
     commands_failed = 0
     policy_rejections = 0
     attempt_model = model
+    last_agent_text = ""
     with log_path.open("w", encoding="utf-8") as log:
         try:
             _wait_for_parent_run_entry(runs_path, runs_key)
@@ -1223,14 +1224,17 @@ def run_worker(
                             update_run(runs_path, runs_key, {"sessionId": thread_id})
                         elif ev_type == "item.completed":
                             item = event.get("item") or {}
-                            if isinstance(item, dict) and item.get("type") == "command_execution":
-                                commands_run += 1
-                                ex_code = item.get("exit_code")
-                                if isinstance(ex_code, int) and ex_code != 0:
-                                    commands_failed += 1
-                                agg = str(item.get("aggregated_output") or "").lower()
-                                if "permission denied" in agg or "access to the path" in agg:
-                                    policy_rejections += 1
+                            if isinstance(item, dict):
+                                if item.get("type") == "command_execution":
+                                    commands_run += 1
+                                    ex_code = item.get("exit_code")
+                                    if isinstance(ex_code, int) and ex_code != 0:
+                                        commands_failed += 1
+                                    agg = str(item.get("aggregated_output") or "").lower()
+                                    if "permission denied" in agg or "access to the path" in agg:
+                                        policy_rejections += 1
+                                elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+                                    last_agent_text = item["text"]
                         elif ev_type == "turn.completed":
                             completed = True
                             usage = event.get("usage") or {}
@@ -1246,7 +1250,7 @@ def run_worker(
                                         continue
                                     try:
                                         parsed_u = max(0, int(raw_u)) if raw_u is not None else 0
-                                    except (TypeError, ValueError):
+                                    except (TypeError, ValueError, OverflowError):
                                         parsed_u = 0
                                     if target_name == "in":
                                         in_tokens += parsed_u
@@ -1353,14 +1357,20 @@ def run_worker(
                     "fallback_from": fallback_from,
                     "error_kind": err_kind,
                 },
-                cfg=cfg,
+                cfg=None,
                 cwd=cwd,
             )
-            if role == "reviewer" and rc == 0 and completed and str(runs_key).endswith("-review"):
-                base_cid = str(runs_key)[: -len("-review")]
-                rep_file = runs_path.parent / "local_cards" / f"{base_cid}-review.md"
-                if rep_file.is_file():
-                    rep_txt = rep_file.read_text(encoding="utf-8", errors="replace")
+            if role == "reviewer" and rc == 0 and completed:
+                m_rev = re.match(r"^(.+)-review(?:-[ab])?\Z", str(runs_key))
+                if m_rev:
+                    base_cid = m_rev.group(1)
+                    rep_txt = ""
+                    if track == "local_card":
+                        rep_file = runs_path.parent / "local_cards" / f"{base_cid}-review.md"
+                        if rep_file.is_file():
+                            rep_txt = rep_file.read_text(encoding="utf-8", errors="replace")
+                    if not rep_txt and last_agent_text:
+                        rep_txt = last_agent_text
                     verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)
                     if verdicts:
                         all_runs = _read_runs(runs_path)
@@ -1368,6 +1378,12 @@ def run_worker(
                         w_tier = str(w_entry.get("tier") or run_entry.get("tier") or "T1")
                         w_role = str(w_entry.get("role") or ("complex" if w_tier == "T3" else "worker"))
                         anchors = len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rep_txt))
+                        rev_anchor = str(
+                            thread_id
+                            or run_entry.get("diff_sha256")
+                            or run_entry.get("startedAt")
+                            or runs_key
+                        )
                         dispatch_telemetry.record_event(
                             "review_verdict",
                             {
@@ -1382,8 +1398,9 @@ def run_worker(
                                 "reviewer_model": attempt_model,
                                 "anchor_count": anchors,
                             },
-                            cfg=cfg,
+                            cfg=None,
                             cwd=cwd,
+                            eid_seed=f"verdict|{track}|{base_cid}|{rev_anchor}",
                         )
         except Exception:  # noqa: BLE001
             pass

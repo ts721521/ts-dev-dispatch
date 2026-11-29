@@ -220,13 +220,13 @@ def _sync_desktop_and_hub() -> None:
     """Sync telemetry & restore pinned Desktop `TS-Dispatch-Config-v<ver>.exe` for user installs."""
     is_user_install = False
     try:
-        expected_parent = (Path.home() / ".agents" / "skills").resolve()
+        skills_base = Path(os.environ.get("CODEX_SKILLS_ROOT") or (Path.home() / ".agents")) / "skills"
         is_user_install = os.path.normcase(str(SKILL_DIR.resolve().parent)) == os.path.normcase(
-            str(expected_parent)
+            str(skills_base.resolve())
         )
     except OSError:
         is_user_install = False
-    if not is_user_install and os.environ.get("TS_DISPATCH_ALLOW_SOURCE_SYNC") != "1":
+    if not is_user_install:
         return
 
     scripts_src = PKG / "mb-dispatch" / "scripts"

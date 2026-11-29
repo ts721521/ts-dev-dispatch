@@ -388,127 +388,244 @@ class CodexGenericReleaseTests(unittest.TestCase):
         app_builder = load("build_codex_config_app", ROOT / "tools/build_codex_config_app.py")
         with tempfile.TemporaryDirectory() as raw:
             temporary = Path(raw)
-            repo, commit = create_source_repo(temporary)
-            archive = temporary / "ts-dev-dispatch-0.1.0-dev.33.zip"
-            meta = builder.build(repo, archive, version="0.1.0-dev.33", source_commit=commit)
-            stage_dir = temporary / "stage"
-            entry = app_builder.stage_app_bundle(ROOT, stage_dir, archive, meta)
-            self.assertTrue(entry.is_file())
-            self.assertTrue((stage_dir / "bundled_release/ts-dev-dispatch.zip").is_file())
-
             skills_root = temporary / "agents"
             home = temporary / "codex_home"
             home.mkdir()
-            env = {
-                **os.environ,
-                "CODEX_HOME": str(home),
-                "CODEX_SKILLS_ROOT": str(skills_root),
-            }
-            check = subprocess.run(
-                [sys.executable, str(entry), "--self-check"],
-                env=env, capture_output=True, text=True, encoding="utf-8", check=True,
-            )
-            report = json.loads(check.stdout.strip())
-            self.assertTrue(report["ok"])
-            self.assertTrue(report["skill_install"]["can_install"])
-            self.assertFalse(report["skill_install"]["up_to_date"])
-
             desk = temporary / "Desktop"
             desk.mkdir()
-            (desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").write_bytes(b"old")
 
-            # Build pre-v33 (0.1.0-dev.32) package WITHOUT dispatch_telemetry.py first for rollback verification
-            v32_dir = temporary / "rel32"
-            v32_dir.mkdir()
-            v32_zip = v32_dir / "ts-dev-dispatch-0.1.0-dev.32.zip"
-            meta32 = builder.build(repo, v32_zip, version="0.1.0-dev.32", source_commit=commit)
-            exe32_bytes = b"MZ-green-config-v32"
-            exe32_sha = hashlib.sha256(exe32_bytes).hexdigest()
-            (v32_dir / "TS-Dispatch-Config.exe").write_bytes(exe32_bytes)
-            (v32_dir / "build-manifest.json").write_text(
-                json.dumps(
-                    {
-                        "version": "0.1.0-dev.32",
-                        "config_app": {"sha256": exe32_sha},
-                        "skill_archive": {"sha256": meta32["sha256"], "tree_sha256": meta32["tree_sha256"]},
-                    }
-                ),
-                encoding="utf-8",
-            )
-            deploy.install(v32_zip, str(meta32["sha256"]), skills_root, sync_desktop=False)
+            with patch.dict(
+                os.environ,
+                {
+                    "CODEX_HOME": str(home),
+                    "CODEX_SKILLS_ROOT": str(skills_root),
+                    "TS_DISPATCH_TELEMETRY": "off",
+                },
+            ):
+                os.environ.pop("TS_DISPATCH_HUB_DIR", None)
+                repo, _init_commit = create_source_repo(temporary)
 
-            # Copy real desktop_sync + dispatch_telemetry + dispatch_lock into fixture repo for 0.1.0-dev.33
-            for mod_name in ("dispatch_lock.py", "dispatch_telemetry.py", "desktop_sync.py"):
-                (repo / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts" / mod_name).write_text(
-                    (SCRIPTS / mod_name).read_text(encoding="utf-8"), encoding="utf-8"
+                # 1. Build genuine 0.1.0-dev.32 fixture from `main` (pre-v33, no hub_dir in validate_config, no local pin)
+                v32_src = repo / "platforms/codex/dev-dispatch/source"
+                for rel_p in (
+                    "RELEASE.json",
+                    "SKILL.md",
+                    "anyinit.py",
+                    "model_check.py",
+                    "pkg/mb-dispatch/WORKFLOW.md",
+                    "pkg/mb-dispatch/assets/config_ui.html",
+                    "pkg/mb-dispatch/scripts/codex_runtime.py",
+                    "pkg/mb-dispatch/scripts/config_profiles.py",
+                    "pkg/mb-dispatch/scripts/config_ui.py",
+                    "pkg/mb-dispatch/scripts/config_launcher.py",
+                    "pkg/mb-dispatch/scripts/dispatch_mode.py",
+                    "pkg/mb-dispatch/scripts/dispatch_lock.py",
+                    "pkg/mb-dispatch/scripts/spawn.py",
+                ):
+                    blob = subprocess.run(
+                        ["git", "-C", str(ROOT), "cat-file", "blob", f"main:platforms/codex/dev-dispatch/source/{rel_p}"],
+                        check=True, capture_output=True,
+                    ).stdout
+                    dst = v32_src / rel_p
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(blob)
+                for tool_name in ("codex_generic_deploy.py", "codex_release_packaging.py"):
+                    t_dst = repo / "tools" / tool_name
+                    t_dst.parent.mkdir(parents=True, exist_ok=True)
+                    t_dst.write_bytes((ROOT / "tools" / tool_name).read_bytes())
+                subprocess.run(["git", "add", "."], cwd=repo, check=True)
+                subprocess.run(
+                    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "v32 real"],
+                    cwd=repo, check=True,
                 )
-            subprocess.run(["git", "add", "."], cwd=repo, check=True)
-            subprocess.run(
-                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "add sync"],
-                cwd=repo, check=True,
-            )
-            commit2 = subprocess.run(
-                ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
-            ).stdout.strip()
+                commit32 = subprocess.run(
+                    ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+                ).stdout.strip()
 
-            # Negative check (#6): mixing v32 manifest/EXE alongside v33 ZIP must NOT place v32 EXE as v33!
-            mixed_dir = temporary / "mixed"
-            mixed_dir.mkdir()
-            mixed_zip = mixed_dir / "ts-dev-dispatch-0.1.0-dev.33.zip"
-            meta33 = builder.build(repo, mixed_zip, version="0.1.0-dev.33", source_commit=commit2)
-            (mixed_dir / "TS-Dispatch-Config.exe").write_bytes(exe32_bytes)
-            (mixed_dir / "build-manifest.json").write_text(
-                (v32_dir / "build-manifest.json").read_text(encoding="utf-8"), encoding="utf-8"
-            )
-            mixed_inst = deploy.install(mixed_zip, str(meta33["sha256"]), skills_root, desktop_dir=desk)
-            self.assertEqual(mixed_inst["desktop"]["status"], "unavailable")
-            self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists())
+                v32_dir = temporary / "rel32"
+                v32_dir.mkdir()
+                v32_zip = v32_dir / "ts-dev-dispatch-0.1.0-dev.32.zip"
+                meta32 = builder.build(repo, v32_zip, version="0.1.0-dev.32", source_commit=commit32)
+                exe32_bytes = b"MZ-green-config-v32"
+                exe32_sha = hashlib.sha256(exe32_bytes).hexdigest()
+                (v32_dir / "TS-Dispatch-Config.exe").write_bytes(exe32_bytes)
+                (v32_dir / "build-manifest.json").write_text(
+                    json.dumps(
+                        {
+                            "version": "0.1.0-dev.32",
+                            "config_app": {"sha256": exe32_sha},
+                            "skill_archive": {"sha256": meta32["sha256"], "tree_sha256": meta32["tree_sha256"]},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                # Genuine pre-v33 install: creates NO local build-manifest.json pin in skill-releases/0.1.0-dev.32!
+                deploy.install(v32_zip, str(meta32["sha256"]), skills_root, sync_desktop=False)
+                self.assertFalse(
+                    (skills_root / "skill-releases/ts-dev-dispatch/0.1.0-dev.32/build-manifest.json").exists()
+                )
 
-            # Valid v33 manifest binding version + zip + tree + exe
-            v33_dir = temporary / "rel33"
-            v33_dir.mkdir()
-            real_zip = v33_dir / "ts-dev-dispatch-0.1.0-dev.33.zip"
-            real_zip.write_bytes(mixed_zip.read_bytes())
-            fake_bytes = b"MZ-green-config-v33"
-            fake_sha = hashlib.sha256(fake_bytes).hexdigest()
-            (v33_dir / "TS-Dispatch-Config.exe").write_bytes(fake_bytes)
-            (v33_dir / "build-manifest.json").write_text(
-                json.dumps(
-                    {
-                        "version": "0.1.0-dev.33",
-                        "config_app": {"sha256": fake_sha},
-                        "skill_archive": {"sha256": meta33["sha256"], "tree_sha256": meta33["tree_sha256"]},
-                    }
-                ),
-                encoding="utf-8",
-            )
-            # Pin v32 manifest in release store as well so rollback can restore v32 EXE
-            (skills_root / "skill-releases/ts-dev-dispatch/0.1.0-dev.32/build-manifest.json").write_bytes(
-                (v32_dir / "build-manifest.json").read_bytes()
-            )
-            hub_sim = temporary / "hub"
-            hub_rel32 = hub_sim / "08_正式发布/v0.1.0-dev.32"
-            hub_rel32.mkdir(parents=True)
-            (hub_rel32 / "TS-Dispatch-Config.exe").write_bytes(exe32_bytes)
-            (hub_rel32 / "build-manifest.json").write_bytes((v32_dir / "build-manifest.json").read_bytes())
+                # 2. Commit current 0.1.0-dev.33 working source into fixture repo and test git-blob stage_app_bundle (#21)
+                cur_src = ROOT / "platforms/codex/dev-dispatch/source"
+                for src_file in cur_src.rglob("*"):
+                    if src_file.is_file():
+                        rel = src_file.relative_to(cur_src)
+                        target_f = v32_src / rel
+                        target_f.parent.mkdir(parents=True, exist_ok=True)
+                        target_f.write_bytes(src_file.read_bytes())
+                subprocess.run(["git", "add", "."], cwd=repo, check=True)
+                subprocess.run(
+                    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "v33 current"],
+                    cwd=repo, check=True,
+                )
+                commit33 = subprocess.run(
+                    ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+                ).stdout.strip()
 
-            installed = deploy.install(real_zip, str(meta33["sha256"]), skills_root, desktop_dir=desk)
-            self.assertEqual(installed["desktop"]["status"], "updated")
-            self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes(), fake_bytes)
-            self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").exists())
+                archive33 = temporary / "ts-dev-dispatch-0.1.0-dev.33.zip"
+                meta33 = builder.build(repo, archive33, version="0.1.0-dev.33", source_commit=commit33)
+                stage_dir = temporary / "stage"
+                entry = app_builder.stage_app_bundle(
+                    repo, stage_dir, archive33, meta33, source_commit=commit33
+                )
+                self.assertTrue(entry.is_file())
+                self.assertTrue((stage_dir / "bundled_release/ts-dev-dispatch.zip").is_file())
 
-            # Rollback .33 -> .32 strips incompatible hub_dir and restores v32 Desktop EXE (#11)
-            (home / "dispatch.json").write_text(
-                json.dumps({"sandbox_mode": "workspace-write", "hub_dir": str(hub_sim)}),
-                encoding="utf-8",
-            )
-            with patch.dict(os.environ, {"CODEX_HOME": str(home), "TS_DISPATCH_HUB_DIR": str(hub_sim)}):
+                check = subprocess.run(
+                    [sys.executable, str(entry), "--self-check"],
+                    env={**os.environ}, capture_output=True, text=True, encoding="utf-8", check=True,
+                )
+                report = json.loads(check.stdout.strip())
+                self.assertTrue(report["ok"])
+                self.assertTrue(report["skill_install"]["can_install"])
+                self.assertFalse(report["skill_install"]["up_to_date"])
+
+                (desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").write_bytes(b"old")
+
+                # 3. Negative check: mismatched skill_archive.sha256 (even with matching tree_sha256 + EXE!) must fail & NOT write pin (P1 #2)
+                bad_zip_dir = temporary / "bad_zip_sha"
+                bad_zip_dir.mkdir()
+                bz_zip = bad_zip_dir / "ts-dev-dispatch-0.1.0-dev.33.zip"
+                bz_zip.write_bytes(archive33.read_bytes())
+                fake_bytes = b"MZ-green-config-v33"
+                fake_sha = hashlib.sha256(fake_bytes).hexdigest()
+                (bad_zip_dir / "TS-Dispatch-Config.exe").write_bytes(fake_bytes)
+                (bad_zip_dir / "build-manifest.json").write_text(
+                    json.dumps(
+                        {
+                            "version": "0.1.0-dev.33",
+                            "config_app": {"sha256": fake_sha},
+                            "skill_archive": {"sha256": "f" * 64, "tree_sha256": meta33["tree_sha256"]},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                bad_inst = deploy.install(bz_zip, str(meta33["sha256"]), skills_root, desktop_dir=desk)
+                self.assertEqual(bad_inst["desktop"]["status"], "unavailable")
+                self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists())
+                self.assertFalse(
+                    (skills_root / "skill-releases/ts-dev-dispatch/0.1.0-dev.33/build-manifest.json").exists()
+                )
+
+                # 4. Single-file frozen green EXE install must synthesize & pin build-manifest.json so subsequent ready repairs Desktop! (P1 #2)
+                self_exe = temporary / "Downloaded-TS-Dispatch-Config.exe"
+                self_exe.write_bytes(fake_bytes)
+                with patch.object(sys, "frozen", True, create=True), \
+                     patch.object(sys, "_MEIPASS", str(stage_dir), create=True), \
+                     patch.object(sys, "executable", str(self_exe)):
+                    frozen_inst = deploy.install(
+                        stage_dir / "bundled_release/ts-dev-dispatch.zip",
+                        str(meta33["sha256"]),
+                        skills_root,
+                        desktop_dir=desk,
+                    )
+                self.assertEqual(frozen_inst["desktop"]["status"], "updated")
+                self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes(), fake_bytes)
+                self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").exists())
+                pin33 = skills_root / "skill-releases/ts-dev-dispatch/0.1.0-dev.33/build-manifest.json"
+                self.assertTrue(pin33.is_file())
+
+                # Simulate user deleting Desktop EXE, then repairing strictly from local pin + Hub (`require_pinned=True` like anyinit ready)
+                hub_sim = temporary / "hub_custom"
+                hub_rel32 = hub_sim / "08_正式发布/v0.1.0-dev.32"
+                hub_rel33 = hub_sim / "08_正式发布/v0.1.0-dev.33"
+                hub_rel32.mkdir(parents=True)
+                hub_rel33.mkdir(parents=True)
+                (hub_rel32 / "TS-Dispatch-Config.exe").write_bytes(exe32_bytes)
+                (hub_rel32 / "build-manifest.json").write_bytes((v32_dir / "build-manifest.json").read_bytes())
+                (hub_rel33 / "TS-Dispatch-Config.exe").write_bytes(fake_bytes)
+                (hub_rel33 / "build-manifest.json").write_bytes(pin33.read_bytes())
+
+                (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").unlink()
+                ds_mod = load("desktop_sync_test_mod", SCRIPTS / "desktop_sync.py")
+                repaired = ds_mod.sync_desktop_for_version(
+                    "0.1.0-dev.33",
+                    require_pinned=True,
+                    codex_root=skills_root,
+                    desktop_dir=desk,
+                    home=home,
+                    hub_dir=hub_sim,
+                )
+                self.assertEqual(repaired["status"], "updated")
+                self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes(), fake_bytes)
+
+                # 5. Offline rollback when Desktop is active must reject instead of leaving .33 EXE stranded (P1 #3)
+                (home / "dispatch.json").write_text(
+                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": str(temporary / "unreachable_hub")}),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(deploy.DeploymentError):
+                    deploy.rollback(skills_root, "0.1.0-dev.32", desktop_dir=desk)
+                # Active skill & Desktop EXE remain intact on rejected rollback
+                self.assertEqual(
+                    json.loads((skills_root / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.33",
+                )
+                self.assertTrue((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").is_file())
+
+                # 6. Genuine .32 -> .33 -> rollback .32 with custom hub_dir ONLY in dispatch.json + personal preset with hub_dir (P1 #3 & #11)
+                (home / "dispatch.json").write_text(
+                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": str(hub_sim)}),
+                    encoding="utf-8",
+                )
+                v33_scripts = skills_root / "skills/ts-dev-dispatch/pkg/mb-dispatch/scripts"
+                sys.path.insert(0, str(v33_scripts))
+                try:
+                    for mod_n in ("codex_runtime", "config_profiles", "dispatch_mode", "config_ui"):
+                        sys.modules.pop(mod_n, None)
+                    v33_ui = load("v33_ui_for_preset", v33_scripts / "config_ui.py")
+                    preset_cfg = v33_ui.codex_runtime.load_config()
+                    self.assertEqual(preset_cfg.get("hub_dir"), str(hub_sim))
+                    v33_ui.config_profiles.save_profile("带Hub个人方案", "flash-all", preset_cfg)
+                finally:
+                    sys.path.remove(str(v33_scripts))
+                    for mod_n in ("codex_runtime", "config_profiles", "dispatch_mode", "config_ui"):
+                        sys.modules.pop(mod_n, None)
+                self.assertIn("hub_dir", json.loads((home / "dispatch-presets.json").read_text(encoding="utf-8"))[0]["config"])
+
                 rolled = deploy.rollback(skills_root, "0.1.0-dev.32", desktop_dir=desk)
-            self.assertTrue(rolled["config_migrated"])
-            self.assertNotIn("hub_dir", json.loads((home / "dispatch.json").read_text(encoding="utf-8")))
-            self.assertTrue((home / "dispatch.pre-rollback.json").is_file())
-            self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").read_bytes(), exe32_bytes)
-            self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists())
+                self.assertTrue(rolled["config_migrated"])
+                self.assertNotIn("hub_dir", json.loads((home / "dispatch.json").read_text(encoding="utf-8")))
+                self.assertNotIn("hub_dir", json.loads((home / "dispatch-presets.json").read_text(encoding="utf-8"))[0]["config"])
+                self.assertTrue((home / "dispatch.pre-rollback.json").is_file())
+                self.assertTrue((home / "dispatch-presets.pre-rollback.json").is_file())
+                self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").read_bytes(), exe32_bytes)
+                self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists())
+
+                # Actually load rolled-back .32 config_ui.state() against migrated CODEX_HOME!
+                v32_scripts = skills_root / "skills/ts-dev-dispatch/pkg/mb-dispatch/scripts"
+                sys.path.insert(0, str(v32_scripts))
+                try:
+                    for mod_n in ("codex_runtime", "config_profiles", "dispatch_mode", "config_ui"):
+                        sys.modules.pop(mod_n, None)
+                    v32_ui = load("rolled_back_v32_ui", v32_scripts / "config_ui.py")
+                    v32_state = v32_ui.state()
+                    self.assertEqual(v32_state["version"], "0.1.0-dev.32")
+                    self.assertTrue(any(p["name"] == "带Hub个人方案" for p in v32_state["profiles"]))
+                finally:
+                    sys.path.remove(str(v32_scripts))
+                    for mod_n in ("codex_runtime", "config_profiles", "dispatch_mode", "config_ui"):
+                        sys.modules.pop(mod_n, None)
 
 
 if __name__ == "__main__":

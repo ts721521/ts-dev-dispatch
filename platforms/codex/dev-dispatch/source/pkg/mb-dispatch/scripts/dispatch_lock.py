@@ -3,7 +3,56 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import stat
 import time
+
+REPARSE_POINT = 0x400
+
+
+def _is_link_or_reparse_stat(st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & REPARSE_POINT)
+
+
+def reject_reparse_chain(path: Path) -> None:
+    """Reject symlinks or Windows reparse points on `path` and all existing ancestors."""
+    cur = path
+    chain: list[Path] = []
+    while True:
+        chain.append(cur)
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    for node in reversed(chain):
+        try:
+            st = node.lstat()
+        except FileNotFoundError:
+            continue
+        if _is_link_or_reparse_stat(st):
+            raise ValueError(f"unsafe link or reparse path: {node}")
+
+
+def open_verified_local_fd(path: Path, flags: int, mode: int = 0o600) -> int:
+    """Open `path` and verify the opened handle is a regular, single-link, non-reparse file."""
+    reject_reparse_chain(path)
+    full_flags = flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(str(path), full_flags, mode)
+    try:
+        fst = os.fstat(fd)
+        lst = path.lstat()
+        if (
+            not stat.S_ISREG(fst.st_mode)
+            or not stat.S_ISREG(lst.st_mode)
+            or _is_link_or_reparse_stat(fst)
+            or _is_link_or_reparse_stat(lst)
+            or fst.st_nlink > 1
+            or (fst.st_ino and lst.st_ino and (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino))
+        ):
+            raise ValueError(f"unsafe file target (link, hardlink, or non-regular): {path}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 @contextmanager
@@ -14,11 +63,13 @@ def file_lock(path: Path, *, timeout=1800, poll=1, announce=None):
     A live owner is never evicted on age alone. Metadata is replaced only after
     acquisition, so stale PID records cannot block or steal ownership.
     """
+    reject_reparse_chain(path.parent)
     path.parent.mkdir(parents=True, exist_ok=True)
+    fd = open_verified_local_fd(path, os.O_CREAT | os.O_RDWR | os.O_APPEND)
     started = time.monotonic()
     waited = False
-    with path.open("a+b") as handle:
-        if path.stat().st_size == 0:
+    with os.fdopen(fd, "a+b") as handle:
+        if os.fstat(handle.fileno()).st_size == 0:
             handle.write(b"\0")
             handle.flush()
         while True:

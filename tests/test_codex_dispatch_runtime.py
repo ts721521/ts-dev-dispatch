@@ -725,11 +725,11 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 hub_raw = (hub / "09_使用统计/machines/devbox-01.jsonl").read_text(encoding="utf-8")
                 self.assertNotIn("secret_token_1234567890", hub_raw)
 
-                # Non-numeric usage counts must not mark a completed run failed (#24)
+                # Non-numeric & infinite usage counts must not mark a completed run failed (#24)
                 def non_numeric_usage_popen(_command, **_kwargs):
                     return FakeProcess([
                         '{"type":"thread.started","thread_id":"t-ok"}\n',
-                        '{"type":"turn.completed","usage":{"input_tokens":"n/a","output_tokens":null}}\n',
+                        '{"type":"turn.completed","usage":{"input_tokens":"n/a","output_tokens":null,"reasoning_output_tokens":1e400}}\n',
                     ], returncode=0)
 
                 rc_ok = self.runtime.run_worker(
@@ -743,6 +743,29 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 # Relative hub_dir must be rejected (#23)
                 with self.assertRaises(self.runtime.ConfigError):
                     self.runtime.validate_config({"hub_dir": "relative/path"})
+
+            # In-flight worker: turning hub_dir -> off while worker runs must NOT transmit to old Share A (P1 #4)
+            share_a = root / "share_a"
+            share_a.mkdir()
+            with mock.patch.dict(os.environ, {"TS_DISPATCH_MACHINE_ID": "devbox-inflight"}, clear=False):
+                os.environ.pop("TS_DISPATCH_HUB_DIR", None)
+                self.runtime.save_config({"hub_dir": str(share_a)})
+
+                def inflight_turn_off_popen(_command, **_kwargs):
+                    # User applies hub_dir="off" while worker is mid-flight!
+                    self.runtime.save_config({"hub_dir": "off"})
+                    return FakeProcess([
+                        '{"type":"thread.started","thread_id":"t-inflight"}\n',
+                        '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}\n',
+                    ], returncode=0)
+
+                rc_inf = self.runtime.run_worker(
+                    prompt_file=prompt, log_path=log, runs_path=runs,
+                    runs_key="L7", cwd=root, model="gpt-6-luna",
+                    reasoning="medium", popen=inflight_turn_off_popen,
+                )
+                self.assertEqual(rc_inf, 0)
+                self.assertFalse((share_a / "09_使用统计").exists())
 
     def test_desktop_sync_rejects_tampered_exe_and_orders_versions(self):
         sys.path.insert(0, str(RUNTIME_PATH.parent))

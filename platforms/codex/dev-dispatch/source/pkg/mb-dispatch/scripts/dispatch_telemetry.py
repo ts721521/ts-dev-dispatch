@@ -18,23 +18,27 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import platform
 import re
 import secrets
 import stat
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
-from dispatch_lock import file_lock
+from dispatch_lock import file_lock, open_verified_local_fd, reject_reparse_chain
 
 TELEMETRY_SUBDIR = "09_使用统计"
 MACHINES_SUBDIR = "machines"
 LOCAL_LEDGER_NAME = "dispatch-telemetry.jsonl"
 LOCAL_SYNC_NAME = "dispatch-telemetry.sync.json"
 DEFAULT_Z_HUB = r"Z:\10_Projects\mb-dispatch-maintenance"
-MAX_SYNC_BATCH_BYTES = 1024 * 1024
+SYNC_BATCH_BYTES = 128 * 1024
+MAX_SYNC_BATCHES = 16
+TAIL_DEDUP_BYTES = 512 * 1024
 REPARSE_POINT = 0x400
 
 ALLOWED_EVENTS = frozenset(
@@ -73,7 +77,7 @@ def safe_int(value: object, default: int = 0) -> int:
     if isinstance(value, int):
         return value
     if isinstance(value, float):
-        return int(value) if value == value else default
+        return int(value) if math.isfinite(value) else default
     if isinstance(value, str):
         try:
             return int(value.strip())
@@ -87,23 +91,23 @@ def safe_float(value: object, default: float = 0.0) -> float:
         return default
     if isinstance(value, (int, float)):
         f = float(value)
-        return f if f == f and f not in (float("inf"), float("-inf")) else default
+        return f if math.isfinite(f) else default
     if isinstance(value, str):
         try:
             f = float(value.strip())
-            return f if f == f and f not in (float("inf"), float("-inf")) else default
+            return f if math.isfinite(f) else default
         except ValueError:
             return default
     return default
 
 
-def is_valid_hub_path_str(raw: str) -> bool:
+def is_explicit_hub_path_str(raw: str) -> bool:
     """Require an explicit absolute drive path (`C:\\...`, `/...`) or UNC path (`\\\\srv\\share`)."""
     val = raw.strip()
     if not val or "\n" in val or "\r" in val or "\x00" in val or len(val) > 512:
         return False
     if val.lower() in ("off", "none", "auto"):
-        return True
+        return False
     if val.startswith("\\\\") or val.startswith("//"):
         parts = [p for p in re.split(r"[\\/]+", val[2:]) if p]
         return len(parts) >= 2 and ".." not in parts
@@ -116,6 +120,12 @@ def is_valid_hub_path_str(raw: str) -> bool:
     return False
 
 
+def is_valid_hub_path_str(raw: str) -> bool:
+    """Validate UI/config `hub_dir` value: `auto`, `off`, `none`, or explicit absolute/UNC path."""
+    val = raw.strip()
+    return val.lower() in ("off", "none", "auto") or is_explicit_hub_path_str(val)
+
+
 def _is_link_or_reparse(path: Path) -> bool:
     try:
         st = path.lstat()
@@ -124,21 +134,6 @@ def _is_link_or_reparse(path: Path) -> bool:
     except OSError:
         return True
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & REPARSE_POINT)
-
-
-def reject_reparse_chain(path: Path) -> None:
-    """Check path and existing parents before `.resolve()` so links cannot redirect writes."""
-    cur = path
-    chain: list[Path] = []
-    while True:
-        chain.append(cur)
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
-    for node in reversed(chain):
-        if (node.exists() or node.is_symlink()) and _is_link_or_reparse(node):
-            raise ValueError(f"拒绝符号链接或重解析点路径: {node}")
 
 
 def _codex_home(home: Path | None = None) -> Path:
@@ -158,11 +153,13 @@ def _is_default_codex_home(home: Path) -> bool:
 
 
 def _skill_version() -> str:
-    """Read RELEASE.json only from bounded package locations (`../RELEASE.json` or `../../../RELEASE.json`)."""
+    """Read RELEASE.json from bounded package locations (`../..` staged or `../../..` installed/source)."""
     here = Path(__file__).resolve()
     candidates = [here.parent / "RELEASE.json", here.parent.parent / "RELEASE.json"]
     if len(here.parents) >= 3:
         candidates.append(here.parents[2] / "RELEASE.json")
+    if len(here.parents) >= 4:
+        candidates.append(here.parents[3] / "RELEASE.json")
     meipass = getattr(__import__("sys"), "_MEIPASS", None)
     if meipass:
         candidates.insert(0, Path(meipass) / "RELEASE.json")
@@ -333,22 +330,22 @@ def resolve_hub_dir(cfg: dict | None = None, home: Path | None = None) -> Path |
         trimmed = env_val.strip()
         if not trimmed or trimmed.lower() in ("off", "none", "0", "false"):
             return None
-        if not is_valid_hub_path_str(trimmed):
-            return None
-        return Path(trimmed)
+        if trimmed.lower() != "auto":
+            if not is_explicit_hub_path_str(trimmed):
+                return None
+            return Path(trimmed)
 
-    cfg_val = (cfg or {}).get("hub_dir") if cfg is not None else _load_saved_hub_setting(eff_home)
-    if cfg_val is None and cfg is not None:
-        # If caller passed a partial dict without hub_dir, still check if disk explicitly set "off"
-        disk_val = _load_saved_hub_setting(eff_home)
-        if disk_val and disk_val.lower() in ("off", "none"):
-            return None
+    if cfg is not None and "hub_dir" in cfg:
+        cfg_val = cfg.get("hub_dir")
+    else:
+        cfg_val = _load_saved_hub_setting(eff_home)
+
     if isinstance(cfg_val, str) and cfg_val.strip():
         trimmed = cfg_val.strip()
         if trimmed.lower() in ("off", "none"):
             return None
         if trimmed.lower() != "auto":
-            if not is_valid_hub_path_str(trimmed):
+            if not is_explicit_hub_path_str(trimmed):
                 return None
             return Path(trimmed)
 
@@ -481,7 +478,12 @@ def _validate_record_for_sync(raw_line: bytes) -> tuple[str, bytes] | None:
         return None
     ev_type = obj.get("event")
     eid = obj.get("eid")
-    if ev_type not in ALLOWED_EVENTS or not isinstance(eid, str) or not re.fullmatch(r"[0-9a-f]{12}", eid):
+    if (
+        not isinstance(ev_type, str)
+        or ev_type not in ALLOWED_EVENTS
+        or not isinstance(eid, str)
+        or not re.fullmatch(r"[0-9a-f]{12}", eid)
+    ):
         return None
     try:
         norm = _normalize_event_payload(ev_type, obj)
@@ -501,15 +503,16 @@ def _validate_record_for_sync(raw_line: bytes) -> tuple[str, bytes] | None:
     return eid, (json.dumps(rebuilt, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
 
 
-def _read_tail_eids(hub_file: Path, max_tail_bytes: int = 16384) -> set[str]:
-    if not hub_file.is_file():
+def _read_tail_eids(hub_file: Path, max_tail_bytes: int | None = TAIL_DEDUP_BYTES) -> set[str]:
+    if not hub_file.is_file() or _is_link_or_reparse(hub_file):
         return set()
     try:
         size = hub_file.stat().st_size
         if size <= 0:
             return set()
         with hub_file.open("rb") as fh:
-            fh.seek(max(0, size - max_tail_bytes))
+            if max_tail_bytes is not None and size > max_tail_bytes:
+                fh.seek(size - max_tail_bytes)
             tail = fh.read()
         eids: set[str] = set()
         for ln in tail.splitlines():
@@ -524,22 +527,68 @@ def _read_tail_eids(hub_file: Path, max_tail_bytes: int = 16384) -> set[str]:
         return set()
 
 
-def _repair_truncated_tail(ledger: Path) -> None:
-    """Ensure local ledger ends on a clean newline before appending a new JSONL line."""
-    if not ledger.is_file():
-        return
-    size = ledger.stat().st_size
-    if size <= 0:
-        return
-    with ledger.open("r+b") as fh:
-        fh.seek(size - 1)
-        if fh.read(1) == b"\n":
-            return
-        scan = min(size, 65536)
-        fh.seek(size - scan)
-        buf = fh.read(scan)
-        nl = buf.rfind(b"\n")
-        fh.truncate((size - scan + nl + 1) if nl >= 0 else 0)
+def _hub_needs_leading_newline(hub_file: Path) -> bool:
+    if not hub_file.is_file():
+        return False
+    try:
+        size = hub_file.stat().st_size
+        if size <= 0:
+            return False
+        with hub_file.open("rb") as fh:
+            fh.seek(size - 1)
+            return fh.read(1) != b"\n"
+    except OSError:
+        return False
+
+
+def _repair_and_append_verified_ledger(ledger: Path, line: bytes) -> None:
+    """Open local ledger via verified single-link fd, repair truncated tail, and append on the same handle."""
+    fd = open_verified_local_fd(ledger, os.O_CREAT | os.O_RDWR)
+    with os.fdopen(fd, "r+b") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        if size > 0:
+            fh.seek(size - 1)
+            if fh.read(1) != b"\n":
+                scan = min(size, 65536)
+                fh.seek(size - scan)
+                buf = fh.read(scan)
+                nl = buf.rfind(b"\n")
+                new_end = (size - scan + nl + 1) if nl >= 0 else 0
+                fh.truncate(new_end)
+                fh.seek(new_end)
+            else:
+                fh.seek(size)
+        fh.write(line)
+        fh.flush()
+
+
+def _write_sync_checkpoint(sync_state_file: Path, payload: dict[str, object]) -> None:
+    reject_reparse_chain(sync_state_file)
+    if sync_state_file.exists():
+        # Verify existing target is not a hardlink or symlink before replacing
+        chk_fd = open_verified_local_fd(sync_state_file, os.O_RDONLY)
+        os.close(chk_fd)
+    tmp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=sync_state_file.parent,
+            prefix=f".{LOCAL_SYNC_NAME}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_name = tf.name
+            json.dump(payload, tf, ensure_ascii=False)
+            tf.flush()
+        os.replace(tmp_name, sync_state_file)
+        tmp_name = ""
+    finally:
+        if tmp_name:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def sync_to_hub(
@@ -552,7 +601,7 @@ def sync_to_hub(
     """Stream validated local JSONL records to `<hub>/09_使用统计/machines/<machine>.jsonl` outside append lock."""
     eff_home = _codex_home(home)
     local_file = eff_home / LOCAL_LEDGER_NAME
-    if not local_file.is_file():
+    if not local_file.exists() and not local_file.is_symlink():
         return {"ok": True, "synced_bytes": 0, "hub_file": None}
 
     target_hub = hub_dir if hub_dir is not None else resolve_hub_dir(cfg, eff_home)
@@ -572,74 +621,80 @@ def sync_to_hub(
         reject_reparse_chain(hub_file)
 
         with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
-            total_len = local_file.stat().st_size
-            hub_size = hub_file.stat().st_size if hub_file.is_file() else 0
-            offset = 0
-            if not full_resync and sync_state_file.is_file():
-                try:
-                    st = json.loads(sync_state_file.read_text(encoding="utf-8"))
-                    if isinstance(st, dict):
-                        prev_hub = st.get("hub_file")
-                        prev_off = safe_int(st.get("offset"), 0)
-                        prev_hsize = safe_int(st.get("hub_size"), 0)
-                        if prev_hub == str(hub_file):
-                            offset = prev_off
-                            if hub_size < prev_hsize:
-                                offset = 0
-                        elif prev_hub and not full_resync:
-                            # Switching Hub destination only streams newly generated events unless --full
-                            offset = min(prev_off, total_len)
-                except (OSError, ValueError, TypeError):
-                    offset = 0
-            if offset < 0 or offset > total_len:
+            local_fd = open_verified_local_fd(local_file, os.O_RDONLY)
+            with os.fdopen(local_fd, "rb") as lf:
+                total_len = os.fstat(lf.fileno()).st_size
+                hub_size = hub_file.stat().st_size if hub_file.is_file() else 0
                 offset = 0
+                if not full_resync and sync_state_file.exists():
+                    st_fd = open_verified_local_fd(sync_state_file, os.O_RDONLY)
+                    try:
+                        with os.fdopen(st_fd, "rb") as sf:
+                            st = json.loads(sf.read().decode("utf-8"))
+                        if isinstance(st, dict):
+                            prev_hub = st.get("hub_file")
+                            prev_off = safe_int(st.get("offset"), 0)
+                            prev_hsize = safe_int(st.get("hub_size"), 0)
+                            if prev_hub == str(hub_file):
+                                offset = prev_off
+                                if hub_size < prev_hsize:
+                                    offset = 0
+                            elif prev_hub and not full_resync:
+                                offset = min(prev_off, total_len)
+                    except (OSError, ValueError, TypeError):
+                        offset = 0
+                if offset < 0 or offset > total_len:
+                    offset = 0
 
-            with local_file.open("rb") as lf:
-                lf.seek(offset)
-                chunk = lf.read(MAX_SYNC_BATCH_BYTES)
-            last_nl = chunk.rfind(b"\n")
-            if last_nl < 0:
-                return {"ok": True, "synced_bytes": 0, "hub_file": str(hub_file)}
+                tail_eids = _read_tail_eids(
+                    hub_file, max_tail_bytes=None if offset == 0 else TAIL_DEDUP_BYTES
+                )
+                total_synced = 0
+                for _ in range(MAX_SYNC_BATCHES):
+                    if offset >= total_len:
+                        break
+                    lf.seek(offset)
+                    chunk = lf.read(SYNC_BATCH_BYTES)
+                    if not chunk:
+                        break
+                    last_nl = chunk.rfind(b"\n")
+                    if last_nl < 0:
+                        break
+                    consumed = last_nl + 1
+                    out_buf = bytearray()
+                    for raw_ln in chunk[:consumed].splitlines():
+                        if not raw_ln.strip():
+                            continue
+                        validated = _validate_record_for_sync(raw_ln)
+                        if validated is None:
+                            continue
+                        eid, clean_bytes = validated
+                        if eid in tail_eids:
+                            continue
+                        tail_eids.add(eid)
+                        out_buf.extend(clean_bytes)
 
-            consumed = last_nl + 1
-            tail_eids = _read_tail_eids(hub_file)
-            out_buf = bytearray()
-            for raw_ln in chunk[:consumed].splitlines():
-                if not raw_ln.strip():
-                    continue
-                validated = _validate_record_for_sync(raw_ln)
-                if validated is None:
-                    continue
-                eid, clean_bytes = validated
-                if eid in tail_eids:
-                    continue
-                tail_eids.add(eid)
-                out_buf.extend(clean_bytes)
-
-            if out_buf:
-                with hub_file.open("ab") as hf:
-                    hf.write(bytes(out_buf))
-                    hf.flush()
-            new_hub_size = hub_file.stat().st_size if hub_file.is_file() else 0
-            new_offset = offset + consumed
-            tmp = sync_state_file.with_name(f".{LOCAL_SYNC_NAME}.{secrets.token_hex(4)}.tmp")
-            try:
-                tmp.write_text(
-                    json.dumps(
+                    if out_buf:
+                        reject_reparse_chain(hub_file)
+                        prefix = b"\n" if _hub_needs_leading_newline(hub_file) else b""
+                        with hub_file.open("ab") as hf:
+                            if prefix:
+                                hf.write(prefix)
+                            hf.write(bytes(out_buf))
+                            hf.flush()
+                        total_synced += len(out_buf)
+                    offset += consumed
+                    new_hub_size = hub_file.stat().st_size if hub_file.is_file() else 0
+                    _write_sync_checkpoint(
+                        sync_state_file,
                         {
                             "hub_file": str(hub_file),
-                            "offset": new_offset,
+                            "offset": offset,
                             "hub_size": new_hub_size,
                             "updated_at": round(time.time(), 3),
                         },
-                        ensure_ascii=False,
-                    ),
-                    encoding="utf-8",
-                )
-                os.replace(tmp, sync_state_file)
-            finally:
-                tmp.unlink(missing_ok=True)
-            return {"ok": True, "synced_bytes": len(out_buf), "hub_file": str(hub_file)}
+                    )
+                return {"ok": True, "synced_bytes": total_synced, "hub_file": str(hub_file)}
     except (OSError, ValueError) as exc:
         return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": redact_text(exc, max_len=120)}
 
@@ -652,19 +707,25 @@ def record_event(
     cfg: dict | None = None,
     cwd: Path | None = None,
     sync: bool = True,
+    eid_seed: str | None = None,
 ) -> dict[str, object] | None:
     """Append one strictly allowlisted telemetry event locally, then sync outside the local lock."""
     if os.environ.get("TS_DISPATCH_TELEMETRY", "").strip().lower() in ("off", "0", "false", "none"):
         return None
-    if event_type not in ALLOWED_EVENTS or not isinstance(payload, dict):
+    if not isinstance(event_type, str) or event_type not in ALLOWED_EVENTS or not isinstance(payload, dict):
         return None
     eff_home = _codex_home(home)
     now = dt.datetime.now().astimezone()
     norm = _normalize_event_payload(event_type, payload)
     proj = sanitize_project(str(payload.get("project") or ""), cwd=cwd)
+    eid = (
+        hashlib.sha256(eid_seed.encode("utf-8")).hexdigest()[:12]
+        if eid_seed
+        else secrets.token_hex(6)
+    )
     record = {
         "v": 1,
-        "eid": secrets.token_hex(6),
+        "eid": eid,
         "ts": now.isoformat(timespec="seconds"),
         "epoch": round(now.timestamp(), 3),
         "event": event_type,
@@ -678,12 +739,8 @@ def record_event(
         reject_reparse_chain(eff_home)
         eff_home.mkdir(parents=True, exist_ok=True)
         ledger = eff_home / LOCAL_LEDGER_NAME
-        reject_reparse_chain(ledger)
         with file_lock(eff_home / "dispatch-telemetry.lock"):
-            _repair_truncated_tail(ledger)
-            with ledger.open("ab") as lf:
-                lf.write(line)
-                lf.flush()
+            _repair_and_append_verified_ledger(ledger, line)
     except (OSError, ValueError):
         return None
 
@@ -705,8 +762,10 @@ def _iter_jsonl(path: Path):
                     item = json.loads(raw)
                 except ValueError:
                     continue
-                if isinstance(item, dict) and item.get("event") in ALLOWED_EVENTS:
-                    yield item
+                if isinstance(item, dict):
+                    ev_name = item.get("event")
+                    if isinstance(ev_name, str) and ev_name in ALLOWED_EVENTS:
+                        yield item
     except OSError:
         return
 
@@ -916,18 +975,11 @@ def summarize_telemetry(
                         "error_kind": "rework_verdict",
                     }
                 )
-            if w_model:
-                target_key = (w_model, w_role) if (w_model, w_role) in model_buckets else None
-                if target_key is None:
-                    for (m_key, r_key) in model_buckets:
-                        if m_key == w_model and r_key in ("worker", "complex"):
-                            target_key = (m_key, r_key)
-                            break
-                if target_key is not None:
-                    if verdict == "ACCEPT":
-                        model_buckets[target_key]["accept_count"] += 1
-                    elif verdict == "REWORK":
-                        model_buckets[target_key]["rework_count"] += 1
+            if w_model and (w_model, w_role) in model_buckets:
+                if verdict == "ACCEPT":
+                    model_buckets[(w_model, w_role)]["accept_count"] += 1
+                elif verdict == "REWORK":
+                    model_buckets[(w_model, w_role)]["rework_count"] += 1
             if d_mode and c_id and (d_mode, c_id) in combo_buckets:
                 if verdict == "ACCEPT":
                     combo_buckets[(d_mode, c_id)]["accept_count"] += 1
@@ -1148,26 +1200,49 @@ def format_markdown_digest(summary: dict[str, object]) -> str:
 
 
 def _self_test() -> tuple[bool, str]:
-    import tempfile
+    assert _skill_version() != "unknown"
+    assert safe_int(float("inf")) == 0
 
     with tempfile.TemporaryDirectory() as raw:
         root = Path(raw)
         home_a = root / "home_a"
         home_b = root / "home_b"
+        home_hl = root / "home_hl"
         hub = root / "lan_hub"
         old_env = {
             k: os.environ.get(k)
             for k in ("CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_MACHINE_ID", "TS_DISPATCH_TELEMETRY")
         }
         try:
+            # Verify TS_DISPATCH_HUB_DIR=auto never produces relative Path("auto")
             os.environ["CODEX_HOME"] = str(home_a)
+            os.environ["TS_DISPATCH_HUB_DIR"] = "auto"
+            assert resolve_hub_dir(home=home_a) is None
+
+            # Verify hardlinked lock & ledger files are rejected without truncating bystander
+            home_hl.mkdir(parents=True, exist_ok=True)
+            victim = root / "bystander.txt"
+            victim.write_bytes(b"IMPORTANT_BYSTANDER_DATA_DO_NOT_TRUNCATE")
+            os.link(victim, home_hl / "dispatch-telemetry.lock")
+            assert record_event("run_finished", {"task_id": "X"}, home=home_hl, sync=False) is None
+            assert victim.read_bytes() == b"IMPORTANT_BYSTANDER_DATA_DO_NOT_TRUNCATE"
+            (home_hl / "dispatch-telemetry.lock").unlink()
+            os.link(victim, home_hl / LOCAL_LEDGER_NAME)
+            assert record_event("run_finished", {"task_id": "X"}, home=home_hl, sync=False) is None
+            assert victim.read_bytes() == b"IMPORTANT_BYSTANDER_DATA_DO_NOT_TRUNCATE"
+
             os.environ["TS_DISPATCH_HUB_DIR"] = str(hub)
             os.environ["TS_DISPATCH_MACHINE_ID"] = "pc-alpha"
             os.environ.pop("TS_DISPATCH_TELEMETRY", None)
 
-            # Simulate half-written corrupt line before valid record
+            # Seed unhashable event array + half-written corrupt line locally, and remote partial line
             home_a.mkdir(parents=True, exist_ok=True)
-            (home_a / LOCAL_LEDGER_NAME).write_bytes(b'{"corrupt_partial":123')
+            (home_a / LOCAL_LEDGER_NAME).write_bytes(
+                b'{"v":1,"event":["unhashable"],"eid":"001122334455"}\n{"corrupt_partial":123'
+            )
+            rem_dir = hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR
+            rem_dir.mkdir(parents=True, exist_ok=True)
+            (rem_dir / "pc-alpha.jsonl").write_bytes(b'{"remote_partial":999')
 
             record_event(
                 "run_finished",
@@ -1252,13 +1327,14 @@ def _self_test() -> tuple[bool, str]:
                 assert "my_secret_value" not in blob
                 assert "probe_secret_xyz987" not in blob
                 assert "corrupt_partial" not in blob
+            assert "unhashable" not in raw_hub
         finally:
             for k, v in old_env.items():
                 if v is None:
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
-    return True, "allowlist schema, nested probe privacy, tail repair, first-pass rate, and LAN sync passed"
+    return True, "allowlist schema, hardlink guard, remote newline repair, first-pass rate, and LAN sync passed"
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -234,7 +234,7 @@ def _version_string() -> str:
     return "开发版"
 
 
-def state(*, include_magpie_cli: bool = False, tele_scope: str = "lan") -> dict:
+def _local_state(*, include_magpie_cli: bool = False) -> dict:
     config = codex_runtime.load_config()
     saved = dispatch_mode.load_mode()
     profiles = builtin_profiles() + config_profiles.load_profiles()
@@ -306,9 +306,7 @@ def state(*, include_magpie_cli: bool = False, tele_scope: str = "lan") -> dict:
             "auto_review": codex_runtime.auto_review_enabled(config),
             "default_gate_profile": codex_runtime.default_gate_profile(config),
         },
-        "skill_install": (sk_install := skill_install_status()),
-        "desktop_sync": _safe_desktop_status(sk_install.get("installed_version"), config),
-        "telemetry": _safe_telemetry_summary(tele_scope, config),
+        "skill_install": skill_install_status(),
         "efforts": codex_runtime.EFFORTS,
         "modes": MODE_LABELS,
         "descriptions": MODE_DESCRIPTIONS,
@@ -317,6 +315,19 @@ def state(*, include_magpie_cli: bool = False, tele_scope: str = "lan") -> dict:
         "version": _version_string(),
         "config_path": str(codex_runtime.config_path()),
     }
+
+
+def _attach_external_state(base: dict, *, tele_scope: str = "lan") -> dict:
+    """Populate LAN/Desktop status outside `config_lock` so SMB latency never blocks UI mutations."""
+    cfg = base["active"]["config"]
+    inst_ver = base["skill_install"].get("installed_version")
+    base["desktop_sync"] = _safe_desktop_status(inst_ver, cfg)
+    base["telemetry"] = _safe_telemetry_summary(tele_scope, cfg)
+    return base
+
+
+def state(*, include_magpie_cli: bool = False, tele_scope: str = "lan") -> dict:
+    return _attach_external_state(_local_state(include_magpie_cli=include_magpie_cli), tele_scope=tele_scope)
 
 
 def _safe_desktop_status(installed_version: str | None, config: dict) -> dict:
@@ -399,15 +410,63 @@ def preview(config: dict, mode: str) -> dict:
     return {"rows": rows}
 
 
-def render_page() -> bytes:
+def _render_page_from_state(st: dict) -> bytes:
     # Saved user text cannot terminate the data script element.
     payload = (
-        json.dumps(state(), ensure_ascii=False)
+        json.dumps(st, ensure_ascii=False)
         .replace("<", "\\u003c")
         .replace(">", "\\u003e")
         .replace("&", "\\u0026")
     )
     return TEMPLATE.read_text(encoding="utf-8").replace("__INITIAL_STATE__", payload).encode("utf-8")
+
+
+def render_page() -> bytes:
+    return _render_page_from_state(state())
+
+
+def _handle_desktop_sync_action(data: dict, sk_info: dict, cfg: dict) -> dict:
+    """Execute explicit `verify` | `place` | `upgrade` desktop operation with confirmed digests."""
+    action = str(data.get("action") or "").strip().lower()
+    inst_ver = sk_info.get("installed_version")
+    root = codex_skills_root()
+    if action == "verify":
+        return desktop_sync.verify_desktop_only(
+            installed_version=inst_ver,
+            codex_root=root,
+            cfg=cfg,
+        )
+    if action == "place":
+        if not inst_ver:
+            raise ValueError("请先安装本机技能后再放置对应版本的桌面程序")
+        pinned = desktop_sync._read_pinned_release_manifest(root, inst_ver)
+        desk_res = desktop_sync.sync_desktop_for_version(
+            inst_ver,
+            require_pinned=(pinned is not None),
+            codex_root=root,
+            cfg=cfg,
+        )
+        return {
+            "ok": desk_res.get("status") in ("updated", "up_to_date", "skipped"),
+            "version": inst_ver,
+            "skill_upgraded": False,
+            "desktop": desk_res,
+        }
+    if action == "upgrade":
+        exp_ver = str(data.get("expected_version") or "").strip()
+        exp_exe = str(data.get("expected_exe_sha256") or "").strip()
+        exp_zip = str(data.get("expected_zip_sha256") or "").strip()
+        if not (exp_ver and exp_exe and exp_zip):
+            raise ValueError("升级请求缺少用户确认的目标版本或校验摘要，请先刷新界面确认")
+        return desktop_sync.upgrade_to_latest(
+            installed_version=inst_ver,
+            expected_version=exp_ver,
+            expected_exe_sha256=exp_exe,
+            expected_zip_sha256=exp_zip,
+            codex_root=root,
+            cfg=cfg,
+        )
+    raise ValueError("桌面操作请求必须明确指定 action（verify / place / upgrade）")
 
 
 def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -> None:
@@ -500,10 +559,12 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 if t_scope not in ("lan", "local"):
                     t_scope = "lan"
                 with self.server.config_lock:
-                    if path == "/":
-                        self._send(HTTPStatus.OK, render_page(), "text/html; charset=utf-8")
-                    else:
-                        self._json(state(tele_scope=t_scope))
+                    base_st = _local_state()
+                full_st = _attach_external_state(base_st, tele_scope=t_scope)
+                if path == "/":
+                    self._send(HTTPStatus.OK, _render_page_from_state(full_st), "text/html; charset=utf-8")
+                else:
+                    self._json(full_st)
             elif path == "/api/telemetry":
                 q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 scope = q.get("scope", ["lan"])[0]
@@ -513,7 +574,8 @@ class ConfigHandler(BaseHTTPRequestHandler):
                     days = max(1, min(365, int(q.get("days", ["30"])[0])))
                 except ValueError:
                     days = 30
-                cfg = codex_runtime.load_config()
+                with self.server.config_lock:
+                    cfg = codex_runtime.load_config()
                 self._json(dispatch_telemetry.summarize_telemetry(scope=scope, days=days, cfg=cfg))
             else:
                 self._json({"error": "页面不存在"}, HTTPStatus.NOT_FOUND)
@@ -542,6 +604,18 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 config = codex_runtime.validate_config(data.get("config"))
                 self._json(codex_runtime.probe_scheme_models(config, mode))
                 return
+            if path == "/api/sync-desktop":
+                if getattr(self.server, "desktop_mode", False):
+                    self.server.last_ping = __import__("time").monotonic()
+                with self.server.config_lock:
+                    sk_info = skill_install_status()
+                    cfg = codex_runtime.load_config()
+                synced = _handle_desktop_sync_action(data, sk_info, cfg)
+                with self.server.config_lock:
+                    base_st = _local_state()
+                self._json({"sync": synced, "state": _attach_external_state(base_st, tele_scope=t_scope)})
+                return
+            base_st_after: dict | None = None
             with self.server.config_lock:
                 if getattr(self.server, "desktop_mode", False):
                     self.server.last_ping = __import__("time").monotonic()
@@ -559,21 +633,15 @@ class ConfigHandler(BaseHTTPRequestHandler):
                     result = {"closing": True}
                 elif path == "/api/delete":
                     config_profiles.delete_profile(data.get("id"))
-                    result = {"state": state(tele_scope=t_scope)}
+                    base_st_after = _local_state()
+                    result = {}
                 elif path == "/api/refresh-models":
-                    result = {"state": state(include_magpie_cli=True, tele_scope=t_scope)}
+                    base_st_after = _local_state(include_magpie_cli=True)
+                    result = {}
                 elif path == "/api/install-skill":
                     installed = install_bundled_skill()
-                    result = {"installed": installed, "state": state(tele_scope=t_scope)}
-                elif path == "/api/sync-desktop":
-                    sk_info = skill_install_status()
-                    cfg = codex_runtime.load_config()
-                    synced = desktop_sync.upgrade_to_latest(
-                        installed_version=sk_info.get("installed_version"),
-                        codex_root=codex_skills_root(),
-                        cfg=cfg,
-                    )
-                    result = {"sync": synced, "state": state(tele_scope=t_scope)}
+                    base_st_after = _local_state()
+                    result = {"installed": installed}
                 elif path in ("/api/apply", "/api/profiles", "/api/preview"):
                     mode = data.get("mode")
                     if mode not in codex_runtime.MODES:
@@ -585,7 +653,8 @@ class ConfigHandler(BaseHTTPRequestHandler):
                         record = config_profiles.save_profile(
                             data.get("name"), mode, config, data.get("id")
                         )
-                        result = {"profile": record, "state": state(tele_scope=t_scope)}
+                        base_st_after = _local_state()
+                        result = {"profile": record}
                     else:
                         profile_id = data.get("id", "current")
                         allowed = (
@@ -595,10 +664,13 @@ class ConfigHandler(BaseHTTPRequestHandler):
                         if not isinstance(profile_id, str) or profile_id not in allowed:
                             raise ValueError("方案已变更，请重新选择")
                         _save_configuration(config, mode, profile_id)
-                        result = {"state": state(tele_scope=t_scope)}
+                        base_st_after = _local_state()
+                        result = {}
                 else:
                     self._json({"error": "操作不存在"}, HTTPStatus.NOT_FOUND)
                     return
+            if base_st_after is not None:
+                result["state"] = _attach_external_state(base_st_after, tele_scope=t_scope)
             self._json(result)
         except (OSError, ValueError, TypeError) as exc:
             self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)

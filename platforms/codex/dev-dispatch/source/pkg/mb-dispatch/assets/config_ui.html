@@ -633,12 +633,23 @@ $('install-skill').addEventListener('click',()=>perform(async()=>{
 }));
 if($('sync-desktop'))$('sync-desktop').addEventListener('click',()=>{
   const ds=state.desktop_sync||{};
-  if(ds.skill_update_available&&ds.hub_latest_version&&!confirm('确认从受控局域网发布中心（08_正式发布）同步升级本机技能与桌面程序至 v'+ds.hub_latest_version+'？'))return;
+  let payload={action:'verify'};
+  if(ds.skill_update_available&&ds.hub_latest_version){
+    const exeShort=String(ds.hub_latest_exe_sha256||'').slice(0,12);
+    const zipShort=String(ds.hub_latest_zip_sha256||'').slice(0,12);
+    if(!exeShort||!zipShort){message('未获取到完整的新版本摘要，请刷新页面后重试。',true);return;}
+    if(!confirm('确认从受控局域网发布中心（08_正式发布）升级本机技能与桌面程序至 v'+ds.hub_latest_version+'？\nEXE 摘要前缀：'+exeShort+'\n技能包摘要前缀：'+zipShort))return;
+    payload={action:'upgrade',expected_version:ds.hub_latest_version,expected_exe_sha256:ds.hub_latest_exe_sha256,expected_zip_sha256:ds.hub_latest_zip_sha256};
+  }else if(!ds.desktop_synced){
+    payload={action:'place'};
+  }
   perform(async()=>{
-    const result=await api('/api/sync-desktop',{});state=result.state;renderState();
+    const result=await api('/api/sync-desktop',payload);state=result.state;renderState();
     const s=result.sync||{}, d=s.desktop||{}, st=d.status||'';
     if(st==='updated') message('已更新至 v'+(s.version||state.version)+'：桌面程序已投放为 '+d.name+'。');
-    else if(st==='up_to_date') message('校验通过：桌面程序 '+d.name+' 与技能 v'+(s.version||state.version)+' 已是最新且摘要一致。');
+    else if(st==='up_to_date') message('只读校验通过：桌面程序 '+d.name+' 与本机固定摘要（v'+(s.version||state.version)+'）完全一致。');
+    else if(st==='update_available') message('本机当前桌面程序摘要校验通过；发布中心已出现新版本 v'+d.hub_latest_version+'，界面已更新，请确认后点击升级按钮。');
+    else if(st==='mismatch'||st==='unpinned') message('桌面程序只读校验未通过（摘要不一致或尚未固定摘要），可点击“放置/更新桌面配置程序”重新同步。', true);
     else if(st==='unavailable') message('未能投放桌面程序：当前未连接局域网发布中心或未找到对应版本的校验清单。', true);
     else message('桌面同步已跳过（当前环境隔离或未启用桌面目录）。');
   });

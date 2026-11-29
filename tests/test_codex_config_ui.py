@@ -420,13 +420,57 @@ class CodexConfigUiTests(unittest.TestCase):
                 self.assertEqual(tele["totals"]["runs"], 1)
                 self.assertEqual(tele["by_model"][0]["model"], "mac/group/coding-fast")
 
+        # Missing action or unconfirmed upgrade digests must be rejected (400)
+        with self.assertRaises(urllib.error.HTTPError) as c1:
+            self.post_json("/api/sync-desktop", {"tele_scope": "local"})
+        self.assertEqual(c1.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as c2:
+            self.post_json(
+                "/api/sync-desktop",
+                {"action": "upgrade", "expected_version": "0.1.0-dev.33"},
+            )
+        self.assertEqual(c2.exception.code, 400)
+
+        # Read-only verify must never invoke upgrade_to_latest even if Hub has a new version (P1 #1)
+        with mock.patch.object(
+            self.ui.desktop_sync,
+            "verify_desktop_only",
+            return_value={
+                "ok": True,
+                "version": "0.1.0-dev.33",
+                "skill_upgraded": False,
+                "desktop": {"status": "update_available", "name": "TS-Dispatch-Config-v0.1.0-dev.33.exe", "hub_latest_version": "0.1.0-dev.34"},
+            },
+        ) as verify_mock, mock.patch.object(
+            self.ui.desktop_sync,
+            "upgrade_to_latest",
+            side_effect=AssertionError("verify must never call upgrade_to_latest"),
+        ):
+            verified = self.post_json("/api/sync-desktop", {"action": "verify", "tele_scope": "local"})
+        verify_mock.assert_called_once()
+        self.assertEqual(verified["sync"]["desktop"]["status"], "update_available")
+        self.assertEqual(verified["state"]["telemetry"]["scope_requested"], "local")
+
+        # Confirmed upgrade passes exact version + EXE/ZIP digests to upgrade_to_latest
         with mock.patch.object(
             self.ui.desktop_sync,
             "upgrade_to_latest",
-            return_value={"ok": True, "version": "0.1.0-dev.33", "skill_upgraded": False, "desktop": {"status": "updated", "name": "TS-Dispatch-Config-v0.1.0-dev.33.exe", "path": "C:/Desktop/TS-Dispatch-Config-v0.1.0-dev.33.exe"}},
-        ):
-            synced = self.post_json("/api/sync-desktop", {"tele_scope": "local"})
-        self.assertEqual(synced["sync"]["version"], "0.1.0-dev.33")
+            return_value={"ok": True, "version": "0.1.0-dev.34", "skill_upgraded": True, "desktop": {"status": "updated", "name": "TS-Dispatch-Config-v0.1.0-dev.34.exe", "path": "C:/Desktop/TS-Dispatch-Config-v0.1.0-dev.34.exe"}},
+        ) as up_mock:
+            synced = self.post_json(
+                "/api/sync-desktop",
+                {
+                    "action": "upgrade",
+                    "expected_version": "0.1.0-dev.34",
+                    "expected_exe_sha256": "a" * 64,
+                    "expected_zip_sha256": "b" * 64,
+                    "tele_scope": "local",
+                },
+            )
+        self.assertEqual(up_mock.call_args.kwargs["expected_version"], "0.1.0-dev.34")
+        self.assertEqual(up_mock.call_args.kwargs["expected_exe_sha256"], "a" * 64)
+        self.assertEqual(up_mock.call_args.kwargs["expected_zip_sha256"], "b" * 64)
+        self.assertEqual(synced["sync"]["version"], "0.1.0-dev.34")
         self.assertEqual(synced["state"]["telemetry"]["scope_requested"], "local")
 
         # Set hub_dir -> apply -> clear hub_dir -> apply -> verify removed from disk (#8)

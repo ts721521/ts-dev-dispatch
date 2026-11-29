@@ -22,11 +22,12 @@ import re
 import shutil
 import stat
 import sys
+from contextlib import ExitStack, contextmanager
 import tempfile
 from pathlib import Path
 
 import dispatch_telemetry
-from dispatch_lock import file_lock
+from dispatch_lock import file_lock, open_verified_local_fd
 
 RELEASES_SUBDIR = "08_正式发布"
 SEMVER_RE = re.compile(
@@ -56,8 +57,14 @@ def validate_version(version: str) -> str:
     ver = str(version or "").strip()
     if ver.lower().startswith("v") and len(ver) > 1 and ver[1].isdigit():
         ver = ver[1:]
-    if not ver or len(ver) > 48 or ".." in ver or not SEMVER_RE.fullmatch(ver):
+    m = SEMVER_RE.fullmatch(ver) if (ver and len(ver) <= 48 and ".." not in ver) else None
+    if m is None:
         raise ValueError(f"非法版本号: {version!r}")
+    prerelease = m.group(4)
+    if prerelease:
+        for ident in prerelease.split("."):
+            if ident.isdigit() and len(ident) > 1 and ident.startswith("0"):
+                raise ValueError(f"非法版本号（数字预发布标识含前导零）: {version!r}")
     return ver
 
 
@@ -125,6 +132,27 @@ def parse_build_manifest_bytes(raw: bytes) -> dict[str, str] | None:
     }
 
 
+def _synthesize_manifest_bytes(
+    version: str, exe_sha256: str, zip_sha256: str, tree_sha256: str
+) -> bytes | None:
+    raw = (
+        json.dumps(
+            {
+                "version": version,
+                "config_app": {"sha256": exe_sha256.lower()},
+                "skill_archive": {
+                    "sha256": zip_sha256.lower(),
+                    "tree_sha256": tree_sha256.lower(),
+                },
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    ).encode("utf-8")
+    return raw if parse_build_manifest_bytes(raw) is not None else None
+
+
 def _read_pinned_release_manifest(codex_root: Path | None, version: str) -> dict[str, str] | None:
     if codex_root is None:
         return None
@@ -139,6 +167,77 @@ def _read_pinned_release_manifest(codex_root: Path | None, version: str) -> dict
     except (OSError, ValueError):
         return None
     return None
+
+
+def _atomic_write_pin(codex_root: Path | None, version: str, mf_bytes: bytes | None) -> bool:
+    """Atomically write `build-manifest.json` pin after verifying no conflicting pin exists."""
+    if codex_root is None or not mf_bytes:
+        return False
+    parsed = parse_build_manifest_bytes(mf_bytes)
+    if parsed is None:
+        return False
+    ver = validate_version(version)
+    if parsed["version"] != ver:
+        return False
+    rel_store = codex_root / "skill-releases" / "ts-dev-dispatch" / ver
+    if not rel_store.is_dir() or _is_link(rel_store):
+        return False
+    existing = _read_pinned_release_manifest(codex_root, ver)
+    if existing is not None:
+        if existing != parsed:
+            raise ValueError(f"版本 {ver} 的本机固定摘要与新清单冲突，拒绝覆盖")
+        return True
+    pin_file = rel_store / "build-manifest.json"
+    if _is_link(pin_file):
+        raise ValueError("本机固定摘要路径不能是符号链接")
+    tmp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=rel_store, prefix=".build-manifest.", suffix=".tmp", delete=False
+        ) as tf:
+            tmp_name = tf.name
+            tf.write(mf_bytes)
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp_name, pin_file)
+        tmp_name = ""
+        return True
+    finally:
+        if tmp_name:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _detect_installed_version(codex_root: Path | None) -> str | None:
+    if codex_root is None:
+        return None
+    rel_json = codex_root / "skills" / "ts-dev-dispatch" / "RELEASE.json"
+    if not rel_json.is_file() or _is_link(rel_json):
+        return None
+    try:
+        data = json.loads(rel_json.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("version"):
+            return validate_version(str(data["version"]))
+    except (OSError, ValueError, TypeError):
+        return None
+    return None
+
+
+@contextmanager
+def _desktop_sync_locks(eff_home: Path, desk: Path | None):
+    """Serialize across both `CODEX_HOME` and target `Desktop` directory without cluttering Desktop."""
+    eff_home.mkdir(parents=True, exist_ok=True)
+    lock_paths = [eff_home / "desktop-sync.lock"]
+    if desk is not None:
+        desk_key = hashlib.sha256(os.path.normcase(str(desk)).encode("utf-8")).hexdigest()[:16]
+        shared_dir = Path(tempfile.gettempdir()) / "ts-dispatch-locks"
+        lock_paths.append(shared_dir / f"desk-{desk_key}.lock")
+    with ExitStack() as stack:
+        for lp in lock_paths:
+            stack.enter_context(file_lock(lp))
+        yield
 
 
 def _windows_known_desktop() -> Path:
@@ -324,6 +423,7 @@ def discover_hub_releases(
 def find_verified_exe_source(
     version: str,
     *,
+    expected_zip_sha256: str | None = None,
     expected_tree_sha256: str | None = None,
     pinned_exe_sha256: str | None = None,
     require_pinned: bool = False,
@@ -336,8 +436,15 @@ def find_verified_exe_source(
     """Return `(exe_path, expected_exe_sha256, manifest_bytes)` bound to `version`."""
     ver = validate_version(version)
     pinned = _read_pinned_release_manifest(codex_root, ver)
-    eff_pin_exe = pinned_exe_sha256 or (pinned["exe_sha256"] if pinned else None)
-    eff_pin_tree = expected_tree_sha256 or (pinned["tree_sha256"] if pinned else None)
+    eff_pin_exe = (pinned_exe_sha256.lower() if pinned_exe_sha256 else None) or (
+        pinned["exe_sha256"] if pinned else None
+    )
+    eff_pin_zip = (expected_zip_sha256.lower() if expected_zip_sha256 else None) or (
+        pinned["zip_sha256"] if pinned else None
+    )
+    eff_pin_tree = (expected_tree_sha256.lower() if expected_tree_sha256 else None) or (
+        pinned["tree_sha256"] if pinned else None
+    )
     if require_pinned and not eff_pin_exe:
         return None
 
@@ -346,8 +453,10 @@ def find_verified_exe_source(
         parent = archive_path.resolve().parent
         parsed = _parse_release_dir(parent)
         if parsed and parsed["version"] == ver:
-            if (not eff_pin_tree or parsed["tree_sha256"] == eff_pin_tree) and (
-                not eff_pin_exe or parsed["exe_sha256"] == eff_pin_exe
+            if (
+                (not eff_pin_zip or parsed["zip_sha256"] == eff_pin_zip)
+                and (not eff_pin_tree or parsed["tree_sha256"] == eff_pin_tree)
+                and (not eff_pin_exe or parsed["exe_sha256"] == eff_pin_exe)
             ):
                 return (
                     Path(parsed["exe_path"]),  # type: ignore[arg-type]
@@ -355,7 +464,7 @@ def find_verified_exe_source(
                     parsed["manifest_bytes"],  # type: ignore[return-value]
                 )
 
-    # 2. Currently running frozen green executable (trusted self binary)
+    # 2. Currently running frozen green executable (synthesizes complete manifest bytes for local pinning)
     if getattr(sys, "frozen", False):
         cur_exe = Path(sys.executable)
         if cur_exe.is_file() and not _is_link(cur_exe) and cur_exe.suffix.lower() == ".exe":
@@ -365,19 +474,25 @@ def find_verified_exe_source(
                 try:
                     info = json.loads(info_json.read_text(encoding="utf-8"))
                     if isinstance(info, dict) and validate_version(str(info.get("version") or "")) == ver:
-                        b_tree = str(info.get("tree_sha256") or "").lower()
-                        if not eff_pin_tree or b_tree == eff_pin_tree:
+                        b_zip = str(info.get("sha256") or "").strip().lower()
+                        b_tree = str(info.get("tree_sha256") or "").strip().lower()
+                        if (not eff_pin_zip or b_zip == eff_pin_zip) and (
+                            not eff_pin_tree or b_tree == eff_pin_tree
+                        ):
                             self_sha = _sha256_file(cur_exe)
                             if not eff_pin_exe or self_sha == eff_pin_exe:
-                                return cur_exe, self_sha, None
+                                synth_mf = _synthesize_manifest_bytes(ver, self_sha, b_zip, b_tree)
+                                return cur_exe, self_sha, synth_mf
                 except (OSError, ValueError, TypeError):
                     pass
 
     # 3. LAN Release Hub (`<hub_dir>/08_正式发布/v<ver>/`)
     for rel in discover_hub_releases(cfg=cfg, home=home, hub_dir=hub_dir):
         if rel["version"] == ver:
-            if (not eff_pin_tree or rel["tree_sha256"] == eff_pin_tree) and (
-                not eff_pin_exe or rel["exe_sha256"] == eff_pin_exe
+            if (
+                (not eff_pin_zip or rel["zip_sha256"] == eff_pin_zip)
+                and (not eff_pin_tree or rel["tree_sha256"] == eff_pin_tree)
+                and (not eff_pin_exe or rel["exe_sha256"] == eff_pin_exe)
             ):
                 return (
                     Path(rel["exe_path"]),  # type: ignore[arg-type]
@@ -396,7 +511,7 @@ def place_versioned_desktop_exe(
     *,
     allow_downgrade: bool = False,
 ) -> dict[str, object]:
-    """Copy `source_exe` via exclusive temp file, verify SHA-256 on written bytes, and prune older versions."""
+    """Copy `source_exe` via exclusive temp file, verify SHA-256 & file identity, and prune older versions."""
     ver = validate_version(version)
     exp_sha = expected_sha256.strip().lower()
     if not SHA256_HEX_RE.fullmatch(exp_sha):
@@ -413,6 +528,8 @@ def place_versioned_desktop_exe(
 
     copied = False
     if target.is_file() and _sha256_file(target) == exp_sha:
+        chk_fd = open_verified_local_fd(target, os.O_RDONLY)
+        os.close(chk_fd)
         copied = False
     else:
         tmp_path: Path | None = None
@@ -431,12 +548,20 @@ def place_versioned_desktop_exe(
                     hasher.update(chunk)
                 tmp_fh.flush()
                 os.fsync(tmp_fh.fileno())
+                tmp_st = os.fstat(tmp_fh.fileno())
             if hasher.hexdigest() != exp_sha:
                 raise ValueError("源配置程序 SHA-256 校验失败，拒绝投放桌面")
             if _is_link(target):
                 raise ValueError("桌面目标路径不能是符号链接")
             os.replace(tmp_path, target)
             tmp_path = None
+            ver_fd = open_verified_local_fd(target, os.O_RDONLY)
+            try:
+                tgt_st = os.fstat(ver_fd)
+                if tmp_st.st_ino and tgt_st.st_ino and (tmp_st.st_dev, tmp_st.st_ino) != (tgt_st.st_dev, tgt_st.st_ino):
+                    raise ValueError("桌面目标文件身份发生变化，拒绝继续")
+            finally:
+                os.close(ver_fd)
             copied = True
         finally:
             if tmp_path is not None:
@@ -508,6 +633,7 @@ def sync_desktop_for_version(
     *,
     require_pinned: bool = False,
     allow_downgrade: bool = False,
+    expected_zip_sha256: str | None = None,
     expected_tree_sha256: str | None = None,
     archive_path: Path | None = None,
     codex_root: Path | None = None,
@@ -518,15 +644,13 @@ def sync_desktop_for_version(
 ) -> dict[str, object]:
     eff_home = dispatch_telemetry._codex_home(home)
     desk = resolve_desktop_dir(explicit_dir=desktop_dir, codex_root=codex_root, home=eff_home)
-    if desk is None:
-        return {"status": "skipped", "reason": "desktop_disabled_or_isolated"}
-
     ver = validate_version(version)
-    eff_home.mkdir(parents=True, exist_ok=True)
-    with file_lock(eff_home / "desktop-sync.lock"):
+
+    with _desktop_sync_locks(eff_home, desk):
         tree_sha = expected_tree_sha256 or _installed_tree_sha(codex_root, ver)
         src = find_verified_exe_source(
             ver,
+            expected_zip_sha256=expected_zip_sha256,
             expected_tree_sha256=tree_sha,
             require_pinned=require_pinned,
             archive_path=archive_path,
@@ -535,25 +659,28 @@ def sync_desktop_for_version(
             home=eff_home,
             hub_dir=hub_dir,
         )
+        if desk is None:
+            # Even when Desktop placement is disabled/isolated, verify EXE digest before saving local pin
+            if src is not None and codex_root is not None and src[2]:
+                exe_path, exe_sha, mf_bytes = src
+                if _sha256_file(exe_path) == exe_sha:
+                    _atomic_write_pin(codex_root, ver, mf_bytes)
+            return {"status": "skipped", "reason": "desktop_disabled_or_isolated"}
+
         if src is None:
             return {"status": "unavailable", "version": ver, "desktop_dir": str(desk)}
         exe_path, exe_sha, mf_bytes = src
-        if mf_bytes and codex_root is not None:
-            rel_store = codex_root / "skill-releases" / "ts-dev-dispatch" / ver
-            if rel_store.is_dir() and not _is_link(rel_store):
-                pin_file = rel_store / "build-manifest.json"
-                if not pin_file.exists():
-                    try:
-                        pin_file.write_bytes(mf_bytes)
-                    except OSError:
-                        pass
-        return place_versioned_desktop_exe(
+        # Place & verify EXE bytes FIRST; write local pin ONLY after both artifacts verify!
+        placed = place_versioned_desktop_exe(
             exe_path, exe_sha, ver, desk, allow_downgrade=allow_downgrade
         )
+        if mf_bytes and codex_root is not None:
+            _atomic_write_pin(codex_root, ver, mf_bytes)
+        return placed
 
 
 def check_status(
-    installed_version: str | None,
+    installed_version: str | None = None,
     *,
     codex_root: Path | None = None,
     desktop_dir: Path | None = None,
@@ -562,6 +689,12 @@ def check_status(
     hub_dir: Path | None = None,
 ) -> dict[str, object]:
     eff_home = dispatch_telemetry._codex_home(home)
+    eff_codex_root = codex_root
+    if eff_codex_root is None and (
+        os.environ.get("CODEX_SKILLS_ROOT") or dispatch_telemetry._is_default_codex_home(eff_home)
+    ):
+        eff_codex_root = Path(os.environ.get("CODEX_SKILLS_ROOT") or (Path.home() / ".agents"))
+
     desk = resolve_desktop_dir(explicit_dir=desktop_dir, codex_root=codex_root, home=eff_home)
     desk_apps = inspect_desktop_apps(desk)
     top_desk = desk_apps[0] if desk_apps else None
@@ -576,54 +709,58 @@ def check_status(
             inst_ver = validate_version(installed_version)
         except ValueError:
             inst_ver = None
+    if inst_ver is None:
+        inst_ver = _detect_installed_version(eff_codex_root)
 
     skill_outdated = bool(
         hub_ver and (inst_ver is None or version_sort_key(hub_ver) > version_sort_key(inst_ver))
     )
-    if inst_ver and hub_ver:
-        target_ver = hub_ver if version_sort_key(hub_ver) >= version_sort_key(inst_ver) else inst_ver
-    else:
-        target_ver = hub_ver or inst_ver
 
-    expected_sha: str | None = None
-    if target_ver:
+    pinned = _read_pinned_release_manifest(eff_codex_root, inst_ver) if inst_ver else None
+    expected_inst_sha: str | None = pinned["exe_sha256"] if pinned else None
+    if expected_inst_sha is None and inst_ver:
         src = find_verified_exe_source(
-            target_ver,
-            expected_tree_sha256=_installed_tree_sha(codex_root, target_ver),
-            codex_root=codex_root,
+            inst_ver,
+            expected_tree_sha256=_installed_tree_sha(eff_codex_root, inst_ver),
+            codex_root=eff_codex_root,
             cfg=cfg,
             home=eff_home,
             hub_dir=hub_dir,
         )
         if src is not None:
-            expected_sha = src[1]
+            expected_inst_sha = src[1]
 
-    desk_verified = False
+    inst_desk_verified = False
     if (
         top_desk
-        and target_ver
-        and expected_sha
-        and top_desk["version"] == target_ver
+        and inst_ver
+        and expected_inst_sha
+        and top_desk["version"] == inst_ver
         and len(desk_apps) == 1
     ):
         try:
-            desk_verified = _sha256_file(Path(top_desk["path"])) == expected_sha
+            inst_desk_verified = _sha256_file(Path(top_desk["path"])) == expected_inst_sha
         except (OSError, ValueError):
-            desk_verified = False
+            inst_desk_verified = False
 
+    desk_synced = bool(not skill_outdated and inst_ver and inst_desk_verified)
     return {
         "installed_version": inst_ver,
+        "pinned_exe_sha256": pinned["exe_sha256"] if pinned else None,
         "desktop_dir": str(desk) if desk else None,
         "desktop_app": top_desk,
-        "desktop_synced": desk_verified,
-        "desktop_verified": desk_verified,
+        "desktop_synced": desk_synced,
+        "desktop_verified": inst_desk_verified,
         "hub_latest_version": hub_ver,
+        "hub_latest_exe_sha256": str(latest_hub["exe_sha256"]) if latest_hub else None,
+        "hub_latest_zip_sha256": str(latest_hub["zip_sha256"]) if latest_hub else None,
+        "hub_latest_tree_sha256": str(latest_hub["tree_sha256"]) if latest_hub else None,
         "skill_update_available": skill_outdated,
-        "can_sync_or_upgrade": bool(expected_sha or latest_hub),
+        "can_sync_or_upgrade": bool(expected_inst_sha or latest_hub),
     }
 
 
-def upgrade_to_latest(
+def verify_desktop_only(
     *,
     installed_version: str | None = None,
     codex_root: Path | None = None,
@@ -632,42 +769,127 @@ def upgrade_to_latest(
     home: Path | None = None,
     hub_dir: Path | None = None,
 ) -> dict[str, object]:
-    """Copy latest Hub artifacts locally first (zero TOCTOU), verify digests, never downgrade."""
+    """Strictly read-only verification against local pinned digest (never installs or overwrites pins)."""
     eff_home = dispatch_telemetry._codex_home(home)
     eff_codex_root = (
         codex_root or Path(os.environ.get("CODEX_SKILLS_ROOT") or (Path.home() / ".agents"))
     ).resolve()
-    eff_home.mkdir(parents=True, exist_ok=True)
+    inst_ver = validate_version(installed_version) if installed_version else _detect_installed_version(eff_codex_root)
+    if not inst_ver:
+        return {"ok": False, "version": None, "skill_upgraded": False, "desktop": {"status": "unpinned"}}
 
-    inst_ver: str | None = None
-    if installed_version:
-        inst_ver = validate_version(installed_version)
+    pinned = _read_pinned_release_manifest(eff_codex_root, inst_ver)
+    if pinned is None:
+        return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unpinned"}}
 
+    desk = resolve_desktop_dir(explicit_dir=desktop_dir, codex_root=codex_root, home=eff_home)
+    if desk is None:
+        return {"ok": True, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "skipped"}}
+
+    apps = inspect_desktop_apps(desk)
+    target_name = desktop_exe_name(inst_ver)
+    target = desk / target_name
+    matched = (
+        len(apps) == 1
+        and apps[0]["version"] == inst_ver
+        and target.is_file()
+        and not _is_link(target)
+        and _sha256_file(target) == pinned["exe_sha256"]
+    )
     releases = discover_hub_releases(cfg=cfg, home=eff_home, hub_dir=hub_dir)
-    latest = releases[0] if releases else None
-
-    # Do not downgrade Desktop EXE when local installed version leads Hub (#16)
-    if latest is None or (
-        inst_ver and version_sort_key(inst_ver) > version_sort_key(str(latest["version"]))
-    ):
-        if not inst_ver:
-            raise ValueError("未在局域网发布中心发现经过校验的可用版本")
-        desk_res = sync_desktop_for_version(
-            inst_ver,
-            codex_root=eff_codex_root,
-            desktop_dir=desktop_dir,
-            cfg=cfg,
-            home=eff_home,
-            hub_dir=hub_dir,
-        )
+    latest_hub = releases[0] if releases else None
+    hub_newer = bool(
+        latest_hub and version_sort_key(str(latest_hub["version"])) > version_sort_key(inst_ver)
+    )
+    if not matched:
         return {
-            "ok": desk_res.get("status") in ("updated", "up_to_date"),
+            "ok": False,
             "version": inst_ver,
             "skill_upgraded": False,
-            "desktop": desk_res,
+            "desktop": {"status": "mismatch", "name": target_name},
         }
+    if hub_newer:
+        return {
+            "ok": True,
+            "version": inst_ver,
+            "skill_upgraded": False,
+            "desktop": {
+                "status": "update_available",
+                "name": target_name,
+                "hub_latest_version": str(latest_hub["version"]),  # type: ignore[index]
+            },
+        }
+    return {
+        "ok": True,
+        "version": inst_ver,
+        "skill_upgraded": False,
+        "desktop": {"status": "up_to_date", "name": target_name, "path": str(target)},
+    }
 
-    with file_lock(eff_home / "desktop-sync.lock"):
+
+def upgrade_to_latest(
+    *,
+    installed_version: str | None = None,
+    expected_version: str | None = None,
+    expected_exe_sha256: str | None = None,
+    expected_zip_sha256: str | None = None,
+    codex_root: Path | None = None,
+    desktop_dir: Path | None = None,
+    cfg: dict | None = None,
+    home: Path | None = None,
+    hub_dir: Path | None = None,
+) -> dict[str, object]:
+    """Copy latest Hub artifacts locally first (zero TOCTOU), verify confirmed digests, never downgrade."""
+    eff_home = dispatch_telemetry._codex_home(home)
+    eff_codex_root = (
+        codex_root or Path(os.environ.get("CODEX_SKILLS_ROOT") or (Path.home() / ".agents"))
+    ).resolve()
+    desk = resolve_desktop_dir(explicit_dir=desktop_dir, codex_root=codex_root, home=eff_home)
+
+    with _desktop_sync_locks(eff_home, desk):
+        inst_ver: str | None = (
+            validate_version(installed_version)
+            if installed_version
+            else _detect_installed_version(eff_codex_root)
+        )
+        releases = discover_hub_releases(cfg=cfg, home=eff_home, hub_dir=hub_dir)
+        latest = releases[0] if releases else None
+
+        if expected_version is not None:
+            exp_ver = validate_version(expected_version)
+            if latest is None or str(latest["version"]) != exp_ver:
+                raise ValueError("局域网发布中心最新版本已变化，请先刷新界面确认后再升级")
+
+        # Do not downgrade Desktop EXE when local installed version leads Hub (#16)
+        if latest is None or (
+            inst_ver and version_sort_key(inst_ver) > version_sort_key(str(latest["version"]))
+        ):
+            if not inst_ver:
+                raise ValueError("未在局域网发布中心发现经过校验的可用版本")
+            tree_sha = _installed_tree_sha(eff_codex_root, inst_ver)
+            src = find_verified_exe_source(
+                inst_ver,
+                expected_tree_sha256=tree_sha,
+                codex_root=eff_codex_root,
+                cfg=cfg,
+                home=eff_home,
+                hub_dir=hub_dir,
+            )
+            if desk is None:
+                desk_res: dict[str, object] = {"status": "skipped", "reason": "desktop_disabled_or_isolated"}
+            elif src is None:
+                desk_res = {"status": "unavailable", "version": inst_ver, "desktop_dir": str(desk)}
+            else:
+                desk_res = place_versioned_desktop_exe(src[0], src[1], inst_ver, desk)
+                if src[2]:
+                    _atomic_write_pin(eff_codex_root, inst_ver, src[2])
+            return {
+                "ok": desk_res.get("status") in ("updated", "up_to_date", "skipped"),
+                "version": inst_ver,
+                "skill_upgraded": False,
+                "desktop": desk_res,
+            }
+
         eff_codex_root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".hub-stage-", dir=eff_codex_root) as stage_raw:
             stage = Path(stage_raw)
@@ -677,13 +899,19 @@ def upgrade_to_latest(
             mf_src = rel_dir / "build-manifest.json"
             staged_mf = stage / "build-manifest.json"
             shutil.copy2(mf_src, staged_mf)
-            parsed = parse_build_manifest_bytes(staged_mf.read_bytes())
+            staged_mf_bytes = staged_mf.read_bytes()
+            parsed = parse_build_manifest_bytes(staged_mf_bytes)
             if parsed is None:
                 raise ValueError("发布中心 build-manifest.json 格式或摘要无效")
             latest_ver = parsed["version"]
             exe_sha = parsed["exe_sha256"]
             zip_sha = parsed["zip_sha256"]
             tree_sha = parsed["tree_sha256"]
+
+            if expected_exe_sha256 and exe_sha != expected_exe_sha256.strip().lower():
+                raise ValueError("发布中心配置程序摘要已变化，请先刷新界面确认后再升级")
+            if expected_zip_sha256 and zip_sha != expected_zip_sha256.strip().lower():
+                raise ValueError("发布中心技能包摘要已变化，请先刷新界面确认后再升级")
 
             staged_exe = stage / "TS-Dispatch-Config.exe"
             shutil.copy2(Path(latest["exe_path"]), staged_exe)  # type: ignore[arg-type]
@@ -718,16 +946,17 @@ def upgrade_to_latest(
                 local_tree = _installed_tree_sha(eff_codex_root, latest_ver)
                 if local_tree and local_tree != tree_sha:
                     raise ValueError("发布中心清单 tree_sha256 与本机已装版本不一致，拒绝覆盖桌面程序")
+                existing_pin = _read_pinned_release_manifest(eff_codex_root, latest_ver)
+                if existing_pin is not None and existing_pin != parsed:
+                    raise ValueError("发布中心同版本清单摘要与本机固定摘要冲突，拒绝覆盖")
 
-            rel_store = eff_codex_root / "skill-releases" / "ts-dev-dispatch" / latest_ver
-            if rel_store.is_dir() and not _is_link(rel_store):
-                shutil.copy2(staged_mf, rel_store / "build-manifest.json")
-
-            desk = resolve_desktop_dir(explicit_dir=desktop_dir, codex_root=eff_codex_root, home=eff_home)
             if desk is not None:
                 desk_res = place_versioned_desktop_exe(staged_exe, exe_sha, latest_ver, desk)
             else:
                 desk_res = {"status": "skipped", "reason": "desktop_disabled_or_isolated"}
+
+            # Write local pin ONLY after both skill and Desktop EXE verifications succeeded!
+            _atomic_write_pin(eff_codex_root, latest_ver, staged_mf_bytes)
 
             return {
                 "ok": desk_res.get("status") in ("updated", "up_to_date", "skipped"),
@@ -743,11 +972,19 @@ def _self_test() -> tuple[bool, str]:
     assert version_sort_key("0.1.0-dev.32") < version_sort_key("0.1.0-dev.33")
     assert version_sort_key("0.1.0-dev.33") < version_sort_key("0.1.0")
     assert version_sort_key("1.2.3+build.1") == version_sort_key("1.2.3")
+    for invalid_ver in ("1.0.0-01", "0.1.0-dev.09"):
+        try:
+            validate_version(invalid_ver)
+            raise AssertionError(f"should reject leading zero prerelease: {invalid_ver}")
+        except ValueError:
+            pass
 
     with tempfile.TemporaryDirectory() as raw:
         root = Path(raw)
         fake_home = root / "codex_home"
         fake_home.mkdir()
+        agents = root / "agents"
+        (agents / "skill-releases" / "ts-dev-dispatch" / "0.1.0-dev.33").mkdir(parents=True)
         desk = root / "Desktop"
         desk.mkdir()
         hub = root / "hub"
@@ -790,29 +1027,48 @@ def _self_test() -> tuple[bool, str]:
         (desk / "TS-Dispatch-Config-v0.2.0.exe").write_bytes(b"newer")
         (desk / "notes.txt").write_text("keep me", encoding="utf-8")
 
-        res = sync_desktop_for_version("0.1.0-dev.33", desktop_dir=desk, home=fake_home, hub_dir=hub)
+        res = sync_desktop_for_version(
+            "0.1.0-dev.33", codex_root=agents, desktop_dir=desk, home=fake_home, hub_dir=hub
+        )
         assert res["status"] == "updated"
         assert (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes() == b33
+        assert (agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.33/build-manifest.json").is_file()
         assert not (desk / "TS-Dispatch-Config.exe").exists()
         assert not (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").exists()
-        # Newer v0.2.0 must NOT be deleted when placing v0.1.0-dev.33!
         assert (desk / "TS-Dispatch-Config-v0.2.0.exe").read_bytes() == b"newer"
         (desk / "TS-Dispatch-Config-v0.2.0.exe").unlink()
         assert (desk / "notes.txt").read_text(encoding="utf-8") == "keep me"
 
+        # Offline verification via local pin alone (hub_dir=root/"offline" does not exist!)
+        st_offline = check_status(
+            "0.1.0-dev.33", codex_root=agents, desktop_dir=desk, home=fake_home, hub_dir=root / "offline"
+        )
+        assert st_offline["desktop_synced"] is True
+        v_ro = verify_desktop_only(
+            installed_version="0.1.0-dev.33",
+            codex_root=agents,
+            desktop_dir=desk,
+            home=fake_home,
+            hub_dir=root / "offline",
+        )
+        assert v_ro["ok"] is True and v_ro["desktop"]["status"] == "up_to_date"
+
         # Corrupting the Desktop file must report desktop_synced=False and get repaired on sync!
         (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").write_bytes(b"truncated")
-        st_bad = check_status("0.1.0-dev.33", desktop_dir=desk, home=fake_home, hub_dir=hub)
+        st_bad = check_status("0.1.0-dev.33", codex_root=agents, desktop_dir=desk, home=fake_home, hub_dir=hub)
         assert st_bad["desktop_synced"] is False
-        repaired = sync_desktop_for_version("0.1.0-dev.33", desktop_dir=desk, home=fake_home, hub_dir=hub)
+        repaired = sync_desktop_for_version(
+            "0.1.0-dev.33", codex_root=agents, desktop_dir=desk, home=fake_home, hub_dir=hub
+        )
         assert repaired["status"] == "updated"
-        st_ok = check_status("0.1.0-dev.33", desktop_dir=desk, home=fake_home, hub_dir=hub)
-        assert st_ok["desktop_synced"] is True
 
-        # Local v0.1.0-dev.34 > Hub v0.1.0-dev.33 must NOT downgrade v0.1.0-dev.33/v34
+        # CLI-style omitted installed_version must auto-detect from skills/ts-dev-dispatch/RELEASE.json
+        (agents / "skills" / "ts-dev-dispatch").mkdir(parents=True)
+        (agents / "skills" / "ts-dev-dispatch" / "RELEASE.json").write_text(
+            json.dumps({"version": "0.1.0-dev.34"}), encoding="utf-8"
+        )
         no_down = upgrade_to_latest(
-            installed_version="0.1.0-dev.34",
-            codex_root=root / "agents",
+            codex_root=agents,
             desktop_dir=desk,
             home=fake_home,
             hub_dir=hub,
@@ -820,7 +1076,7 @@ def _self_test() -> tuple[bool, str]:
         assert no_down["version"] == "0.1.0-dev.34"
         assert no_down["skill_upgraded"] is False
 
-    return True, "SemVer 2.0, manifest binding, corruption repair, race-safe cleanup, and no-downgrade passed"
+    return True, "SemVer 2.0, offline pin verify, read-only verify, identity check, and no-downgrade passed"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -830,15 +1086,23 @@ def main(argv: list[str] | None = None) -> int:
 
     p_st = sub.add_parser("status", help="查看本机技能、桌面程序与发布中心最新版本状态")
     p_st.add_argument("--installed-version")
+    p_st.add_argument("--codex-root", type=Path)
     p_st.add_argument("--desktop-dir", type=Path)
+
+    p_ver = sub.add_parser("verify", help="仅按本机固定摘要只读校验桌面配置程序")
+    p_ver.add_argument("--installed-version")
+    p_ver.add_argument("--codex-root", type=Path)
+    p_ver.add_argument("--desktop-dir", type=Path)
 
     p_sync = sub.add_parser("sync", help="将指定版本配置中心投放至桌面并清理旧版")
     p_sync.add_argument("--version", required=True)
     p_sync.add_argument("--archive", type=Path)
+    p_sync.add_argument("--codex-root", type=Path)
     p_sync.add_argument("--desktop-dir", type=Path)
 
     p_up = sub.add_parser("upgrade", help="从局域网发布中心同步升级技能与桌面配置程序至最新版")
     p_up.add_argument("--installed-version")
+    p_up.add_argument("--expected-version")
     p_up.add_argument("--codex-root", type=Path)
     p_up.add_argument("--desktop-dir", type=Path)
 
@@ -851,16 +1115,30 @@ def main(argv: list[str] | None = None) -> int:
     cmd = args.cmd or "status"
     if cmd == "sync":
         out = sync_desktop_for_version(
-            args.version, archive_path=args.archive, desktop_dir=args.desktop_dir
+            args.version,
+            archive_path=args.archive,
+            codex_root=args.codex_root,
+            desktop_dir=args.desktop_dir,
         )
-    elif cmd == "upgrade":
-        out = upgrade_to_latest(
+    elif cmd == "verify":
+        out = verify_desktop_only(
             installed_version=args.installed_version,
             codex_root=args.codex_root,
             desktop_dir=args.desktop_dir,
         )
+    elif cmd == "upgrade":
+        out = upgrade_to_latest(
+            installed_version=args.installed_version,
+            expected_version=args.expected_version,
+            codex_root=args.codex_root,
+            desktop_dir=args.desktop_dir,
+        )
     else:
-        out = check_status(args.installed_version, desktop_dir=args.desktop_dir)
+        out = check_status(
+            args.installed_version,
+            codex_root=args.codex_root,
+            desktop_dir=args.desktop_dir,
+        )
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 

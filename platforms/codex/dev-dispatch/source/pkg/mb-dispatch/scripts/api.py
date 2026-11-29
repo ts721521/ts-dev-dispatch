@@ -936,6 +936,12 @@ def cmd_accept(num: str, head: str, title: str, body: str,
         _w_role = str(_w.get("role") or ("complex" if _w_tier == "T3" else "worker"))
         _d_mode = str(_w.get("dispatchMode") or _mode)
         _c_id = _combo["id"] if _combo else "custom"
+        _rev_anchor = str(
+            _r.get("sessionId")
+            or _r.get("diff_sha256")
+            or _r.get("startedAt")
+            or f"accept-{num}"
+        )
         _dt.record_event(
             "review_verdict",
             {
@@ -951,7 +957,9 @@ def cmd_accept(num: str, head: str, title: str, body: str,
                 "reviewer_model": str(_r.get("model") or ""),
                 "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", body or "")),
             },
-            cfg=_cfg,
+            cfg=None,
+            sync=False,
+            eid_seed=f"verdict|gitea|{num}|{_rev_anchor}",
         )
         _dt.record_event(
             "task_closed",
@@ -967,7 +975,7 @@ def cmd_accept(num: str, head: str, title: str, body: str,
                 "reviewer_model": str(_r.get("model") or ""),
                 "rework_count": int(_w.get("reworkCount") or 0),
             },
-            cfg=_cfg,
+            cfg=None,
         )
     except Exception:  # noqa: BLE001
         pass
