@@ -213,15 +213,17 @@ def _atomic_write_pin(codex_root: Path | None, version: str, mf_bytes: bytes | N
 def _detect_installed_version(codex_root: Path | None) -> str | None:
     if codex_root is None:
         return None
-    rel_json = codex_root / "skills" / "ts-dev-dispatch" / "RELEASE.json"
-    if not rel_json.is_file() or _is_link(rel_json):
-        return None
-    try:
-        data = json.loads(rel_json.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and data.get("version"):
-            return validate_version(str(data["version"]))
-    except (OSError, ValueError, TypeError):
-        return None
+    active = codex_root / "skills" / "ts-dev-dispatch"
+    for fname in ("RELEASE.json", "MANIFEST.json"):
+        fpath = active / fname
+        try:
+            if not fpath.is_file() or _is_link(fpath):
+                continue
+            data = json.loads(fpath.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"].strip():
+                return validate_version(data["version"].strip())
+        except (OSError, UnicodeDecodeError, ValueError, TypeError):
+            continue
     return None
 
 
@@ -1804,6 +1806,23 @@ def _self_test() -> tuple[bool, str]:
                 ]
             )
         assert rc_v_ok == 0
+        old_cli_env = {
+            k: os.environ.get(k)
+            for k in ("CODEX_SKILLS_ROOT", "CODEX_HOME", "TS_DISPATCH_DESKTOP_DIR", "TS_DISPATCH_HUB_DIR")
+        }
+        try:
+            os.environ["CODEX_SKILLS_ROOT"] = str(agents)
+            os.environ["CODEX_HOME"] = str(fake_home)
+            os.environ["TS_DISPATCH_DESKTOP_DIR"] = str(desk)
+            os.environ["TS_DISPATCH_HUB_DIR"] = str(hub)
+            with _ctxlib.redirect_stdout(_io.StringIO()):
+                assert main([]) == 0
+        finally:
+            for ek, ev in old_cli_env.items():
+                if ev is None:
+                    os.environ.pop(ek, None)
+                else:
+                    os.environ[ek] = ev
 
     return True, "SemVer 2.0, offline pin verify, read-only verify, identity check, and no-downgrade passed"
 
@@ -1868,9 +1887,9 @@ def main(argv: list[str] | None = None) -> int:
             ok_exit = bool(out.get("ok"))
         else:
             out = check_status(
-                args.installed_version,
-                codex_root=args.codex_root,
-                desktop_dir=args.desktop_dir,
+                getattr(args, "installed_version", None),
+                codex_root=getattr(args, "codex_root", None),
+                desktop_dir=getattr(args, "desktop_dir", None),
             )
             ok_exit = True
     except (OSError, ValueError) as exc:

@@ -115,8 +115,10 @@ def _read_active_version(codex_root: Path) -> str | None:
             try:
                 data = json.loads(_read_verified_single_file(fpath).decode("utf-8"))
                 if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"].strip():
-                    return data["version"].strip()
-            except (OSError, ValueError, TypeError):
+                    cand_ver = data["version"].strip()
+                    _semver_sort_key(cand_ver)
+                    return cand_ver
+            except (DeploymentError, OSError, UnicodeDecodeError, ValueError, TypeError):
                 continue
     return None
 
@@ -180,7 +182,7 @@ def _verify_release_tree(
     try:
         parsed = json.loads(raw_manifest.decode("utf-8"), object_pairs_hook=packaging._duplicate_keys)
         manifest = packaging._validate_manifest(parsed)
-    except (UnicodeDecodeError, ValueError, packaging.PackagingError) as exc:
+    except (UnicodeDecodeError, ValueError, TypeError, packaging.PackagingError) as exc:
         raise DeploymentError("release manifest validation failed") from exc
     if raw_manifest != packaging._canonical_json(manifest) + b"\n":
         raise DeploymentError("release manifest is non-canonical")
@@ -337,11 +339,22 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
             if backup.exists():
                 _reject_link(backup)
                 current_state = _classify_tree_health(current, verify_hashes=True)
-                if current_state == "damaged" and _is_intact_verified_tree(backup):
-                    # `current` is positively damaged (missing file or corrupted content) while `backup` is verified intact:
-                    # discard damaged `current` and preserve intact `backup`!
-                    _remove_directory(current, skills)
-                    previous = backup
+                if current_state == "damaged":
+                    backup_state = _classify_tree_health(backup, verify_hashes=True)
+                    if backup_state == "uncertain":
+                        # Never delete `.backup` when `current` is damaged and `.backup` readability is uncertain!
+                        raise DeploymentError(
+                            f"active skill is damaged and backup skill cannot be verified right now: {backup}"
+                        )
+                    if backup_state == "healthy":
+                        # `current` is positively damaged while `backup` is verified intact:
+                        # discard damaged `current` and preserve intact `backup`!
+                        _remove_directory(current, skills)
+                        previous = backup
+                    else:
+                        _remove_directory(backup, skills)
+                        os.replace(current, backup)
+                        previous = backup
                 else:
                     _remove_directory(backup, skills)
                     os.replace(current, backup)
@@ -989,6 +1002,10 @@ def rollback(
                 _remove_directory(active_skill, skills_dir)
             if previous is not None and previous.exists():
                 os.replace(previous, active_skill)
+                try:
+                    _strip_pycache(active_skill)
+                except (DeploymentError, OSError):
+                    pass
 
         try:
             _verify_release_tree(active_skill, expected_version=ver, allow_pin=False, ignore_pycache=False)
@@ -1026,24 +1043,27 @@ def rollback(
                 )
             return "; ".join(notes)
 
-        helper_skill = (
-            active_skill
-            if (active_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
-            else (previous or active_skill)
-        )
-        if sync_desktop and (helper_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file():
+        if sync_desktop:
             try:
-                desktop_info = _sync_desktop_post_install(
-                    helper_skill,
-                    ver,
-                    codex_root,
-                    expected_tree_sha256=str(manifest["tree_sha256"]),
-                    desktop_dir=desktop_dir,
-                    allow_downgrade=True,
-                    require_pinned=False,
-                    cfg=pre_rollback_cfg,
-                    _already_deploy_locked=True,
+                helper_skill = (
+                    active_skill
+                    if (active_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
+                    else (previous or active_skill)
                 )
+                if (helper_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file():
+                    desktop_info = _sync_desktop_post_install(
+                        helper_skill,
+                        ver,
+                        codex_root,
+                        expected_tree_sha256=str(manifest["tree_sha256"]),
+                        desktop_dir=desktop_dir,
+                        allow_downgrade=True,
+                        require_pinned=False,
+                        cfg=pre_rollback_cfg,
+                        _already_deploy_locked=True,
+                    )
+                else:
+                    desktop_info = {"status": "skipped"}
             except BaseException as exc:
                 extra_note = _revert_skill_and_configs()
                 if extra_note:
@@ -1058,7 +1078,7 @@ def rollback(
                     msg = f"{msg}; {extra_note}"
                 raise DeploymentError(msg)
         else:
-            desktop_info = {"status": "disabled" if not sync_desktop else "skipped"}
+            desktop_info = {"status": "disabled"}
 
         for b_rec in created_baks:
             if isinstance(b_rec, tuple) and len(b_rec) >= 3 and isinstance(b_rec[2], Path):

@@ -1157,6 +1157,50 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 )
                 self.assertEqual(rb_corrupt_mf["tree_sha256"], meta33["tree_sha256"])
 
+                # Uncertain read on `.backup` (`PermissionError` once reading `.backup/anyinit.py`) while active `.34`
+                # is damaged MUST abort BEFORE deleting `.backup`, so retry restores intact `.33`!
+                deploy.install(u_zip, str(meta33["sha256"]), both_healthy_agents, sync_desktop=False)
+                deploy.install(zip34, str(meta34["sha256"]), both_healthy_agents, sync_desktop=False)
+                (both_healthy_agents / "skills/ts-dev-dispatch/anyinit.py").write_text(
+                    "# CORRUPTED_ACTIVE_ANYINIT\n", encoding="utf-8"
+                )
+                once_bak_perm = {"hit": False}
+
+                def _perm_once_reading_backup_anyinit(path_p: Path) -> bytes:
+                    if (
+                        not once_bak_perm["hit"]
+                        and path_p == (both_healthy_agents / "skills/.ts-dev-dispatch.backup/anyinit.py")
+                    ):
+                        once_bak_perm["hit"] = True
+                        raise PermissionError("transient AV lock reading backup anyinit.py")
+                    return real_rv_single(path_p)
+
+                with patch.object(
+                    deploy, "_read_verified_single_file", side_effect=_perm_once_reading_backup_anyinit
+                ):
+                    with self.assertRaises(deploy.DeploymentError):
+                        deploy.rollback(
+                            both_healthy_agents,
+                            "0.1.0-dev.32",
+                            desktop_dir=temporary / "UnreachableDesktop",
+                        )
+                self.assertTrue(once_bak_perm["hit"])
+                self.assertTrue((both_healthy_agents / "skills/.ts-dev-dispatch.backup").is_dir())
+                # Retry now that `.backup` read lock cleared -> failed desktop step restores intact `.33`!
+                with self.assertRaises(deploy.DeploymentError):
+                    deploy.rollback(
+                        both_healthy_agents,
+                        "0.1.0-dev.32",
+                        desktop_dir=temporary / "UnreachableDesktop",
+                    )
+                rb_bak_retry_mf = deploy._verify_release_tree(
+                    both_healthy_agents / "skills/ts-dev-dispatch",
+                    expected_version="0.1.0-dev.33",
+                    allow_pin=False,
+                    ignore_pycache=False,
+                )
+                self.assertEqual(rb_bak_retry_mf["tree_sha256"], meta33["tree_sha256"])
+
                 # 2) If interrupted cleanup of `.34` left partial `.34` (retaining `.34/RELEASE.json`, missing `SKILL.md`)
                 #    alongside intact `.33` `.backup`:
                 #    - 2a) second desktop failure restores complete `.33`;
@@ -1300,6 +1344,84 @@ class CodexGenericReleaseTests(unittest.TestCase):
                                 ignore_pycache=True,
                             )
                             self.assertEqual(null_healed["tree_sha256"], meta34["tree_sha256"])
+
+                        # 2e) Corrupted metadata field values (truncated `RELEASE.json` `"0.1.0-dev."` OR unhashable
+                        #     `MANIFEST.json` `"platform": []`) MUST ALSO repair to `.34` via UI `upgrade`, while
+                        #     preserving downgrade protection when `MANIFEST.json` holds a valid higher version!
+                        (dmg_ok_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                            '{"version": "0.1.0-dev."}\n', encoding="utf-8"
+                        )
+                        trunc_st = ui_mod_dmg.state(tele_scope="local")
+                        ds_trunc = trunc_st["desktop_sync"]
+                        self.assertTrue(ds_trunc["skill_update_available"])
+                        trunc_out = ui_mod_dmg._handle_desktop_sync_action(
+                            {
+                                "action": "upgrade",
+                                "expected_version": ds_trunc["hub_latest_version"],
+                                "expected_exe_sha256": ds_trunc["hub_latest_exe_sha256"],
+                                "expected_zip_sha256": ds_trunc["hub_latest_zip_sha256"],
+                            },
+                            trunc_st["active"]["config"],
+                        )
+                        self.assertTrue(trunc_out["ok"] and trunc_out["skill_upgraded"])
+                        self.assertEqual(
+                            deploy._verify_release_tree(
+                                dmg_ok_agents / "skills/ts-dev-dispatch",
+                                expected_version="0.1.0-dev.34",
+                                allow_pin=False,
+                                ignore_pycache=True,
+                            )["tree_sha256"],
+                            meta34["tree_sha256"],
+                        )
+
+                        bad_plat_mf = json.loads(
+                            (dmg_ok_agents / "skills/ts-dev-dispatch/MANIFEST.json").read_text(encoding="utf-8")
+                        )
+                        bad_plat_mf["platform"] = []
+                        (dmg_ok_agents / "skills/ts-dev-dispatch/MANIFEST.json").write_text(
+                            json.dumps(bad_plat_mf) + "\n", encoding="utf-8"
+                        )
+                        plat_st = ui_mod_dmg.state(tele_scope="local")
+                        ds_plat = plat_st["desktop_sync"]
+                        self.assertTrue(ds_plat["skill_update_available"])
+                        plat_out = ui_mod_dmg._handle_desktop_sync_action(
+                            {
+                                "action": "upgrade",
+                                "expected_version": ds_plat["hub_latest_version"],
+                                "expected_exe_sha256": ds_plat["hub_latest_exe_sha256"],
+                                "expected_zip_sha256": ds_plat["hub_latest_zip_sha256"],
+                            },
+                            plat_st["active"]["config"],
+                        )
+                        self.assertTrue(plat_out["ok"] and plat_out["skill_upgraded"])
+                        self.assertEqual(
+                            deploy._verify_release_tree(
+                                dmg_ok_agents / "skills/ts-dev-dispatch",
+                                expected_version="0.1.0-dev.34",
+                                allow_pin=False,
+                                ignore_pycache=True,
+                            )["tree_sha256"],
+                            meta34["tree_sha256"],
+                        )
+
+                        # Higher valid version (`0.1.0-dev.35`) in `MANIFEST.json` despite truncated `RELEASE.json`
+                        # MUST still preserve downgrade protection against Hub `.34`!
+                        higher_agents = temporary / "higher_v35_agents"
+                        (higher_agents / "skills/ts-dev-dispatch").mkdir(parents=True)
+                        (higher_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                            '{"version": "0.1.0-dev."}\n', encoding="utf-8"
+                        )
+                        (higher_agents / "skills/ts-dev-dispatch/MANIFEST.json").write_text(
+                            '{"version": "0.1.0-dev.35"}\n', encoding="utf-8"
+                        )
+                        no_dg_res = ui_mod_dmg.desktop_sync.upgrade_to_latest(
+                            codex_root=higher_agents,
+                            desktop_dir=desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                        self.assertEqual(no_dg_res["version"], "0.1.0-dev.35")
+                        self.assertFalse(no_dg_res["skill_upgraded"])
                 finally:
                     sys.path.remove(str(ui_scripts_src))
                     for mod_n in (
@@ -1459,6 +1581,46 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertEqual((home / "dispatch.pre-rollback.json.prior").read_bytes(), prior_4b_bytes)
                 (home / "dispatch.pre-rollback.json.prior").unlink(missing_ok=True)
                 (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
+
+                # 4c) `PermissionError` while probing `helper_skill` (`is_file()` on `.backup/.../desktop_sync.py`)
+                #     AFTER `_publish_release` + `_downgrade_config_if_needed` MUST run full compensation!
+                orig_probe_cfg = (
+                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": "off"}) + "\n"
+                ).encode("utf-8")
+                (home / "dispatch.json").write_bytes(orig_probe_cfg)
+                (desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").write_bytes(exe34_bytes)
+                real_p_isfile = Path.is_file
+                once_helper_probe = {"hit": False}
+
+                def _fail_backup_helper_probe(self_p: Path, *isa, **iskw):
+                    if (
+                        not once_helper_probe["hit"]
+                        and self_p
+                        == (skills_root / "skills/.ts-dev-dispatch.backup/pkg/mb-dispatch/scripts/desktop_sync.py")
+                    ):
+                        once_helper_probe["hit"] = True
+                        raise PermissionError("helper is_file permission denied")
+                    return real_p_isfile(self_p, *isa, **iskw)
+
+                with patch.object(Path, "is_file", _fail_backup_helper_probe):
+                    with self.assertRaises(PermissionError):
+                        deploy.rollback(skills_root, "0.1.0-dev.32", desktop_dir=desk)
+                self.assertTrue(once_helper_probe["hit"])
+                self.assertEqual(
+                    deploy._verify_release_tree(
+                        skills_root / "skills/ts-dev-dispatch",
+                        expected_version="0.1.0-dev.34",
+                        allow_pin=False,
+                        ignore_pycache=False,
+                    )["tree_sha256"],
+                    meta34["tree_sha256"],
+                )
+                self.assertEqual((home / "dispatch.json").read_bytes(), orig_probe_cfg)
+                self.assertFalse((home / "dispatch.pre-rollback.json").exists())
+                self.assertEqual(
+                    hashlib.sha256((desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes()).hexdigest(),
+                    exe34_sha,
+                )
 
                 # Rollback starting from `hub_dir="off"`: BOTH inside the rollback migration window AND after
                 # rollback to `.32` completes, an in-flight v33 worker calling `sync_to_hub` MUST upload 0 bytes to default Hub!
@@ -1727,14 +1889,19 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 )
                 deploy.install(u_zip, str(meta33["sha256"]), backlog_agents, sync_desktop=False)
                 (backlog_home / "auth.json").write_text('{"tokens":{"access_token":"t"}}\n', encoding="utf-8")
+                from datetime import datetime, timezone
+
                 (backlog_home / "models_cache.json").write_text(
                     json.dumps(
                         {
-                            "fetched_at": "2026-11-30T00:00:00Z",
+                            "fetched_at": datetime.now(timezone.utc).isoformat(),
                             "models": [
-                                {"slug": "gpt-5.4-mini", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]},
-                                {"slug": "gpt-5.4", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]},
-                                {"slug": "gpt-5.3-codex", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]},
+                                {
+                                    "slug": "bl-model",
+                                    "display_name": "Backlog Model",
+                                    "visibility": "list",
+                                    "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}],
+                                }
                             ],
                         }
                     )
@@ -1742,7 +1909,17 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 (backlog_home / "dispatch.json").write_text(
-                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": str(backlog_hub)}) + "\n",
+                    json.dumps(
+                        {
+                            "fast_model": "bl-model",
+                            "standard_model": "bl-model",
+                            "strong_model": "bl-model",
+                            "single_model": "bl-model",
+                            "sandbox_mode": "workspace-write",
+                            "hub_dir": str(backlog_hub),
+                        }
+                    )
+                    + "\n",
                     encoding="utf-8",
                 )
                 # Record 1 unsynced backlog event BEFORE turning telemetry `off`!
@@ -1768,9 +1945,8 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     backlog_agents / "skills/ts-dev-dispatch/anyinit.py",
                 )
                 with patch.dict(os.environ, off_ready_env, clear=True), contextlib.redirect_stdout(io.StringIO()):
-                    bl_site = anyinit_installed.derive_site(
-                        repo_path=backlog_repo, workers_root=backlog_workers
-                    )
+                    bl_site = anyinit_installed.derive_site(backlog_repo)
+                    bl_site["workers_root"] = str(backlog_workers)
                     rc_ready_off = anyinit_installed.cmd_ready(bl_site)
                     s_direct_off = dt_mod.sync_to_hub(home=backlog_home)
                 self.assertEqual(rc_ready_off, 0)

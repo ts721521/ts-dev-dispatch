@@ -123,14 +123,8 @@ def _bundled_release_dir() -> Path | None:
 def skill_install_status() -> dict:
     root = codex_skills_root()
     target = root / "skills" / "ts-dev-dispatch"
-    installed_version = None
+    installed_version = desktop_sync._detect_installed_version(root)
     installed_tree = None
-    try:
-        rel_data = json.loads((target / "RELEASE.json").read_text(encoding="utf-8"))
-        if isinstance(rel_data, dict) and isinstance(rel_data.get("version"), str):
-            installed_version = rel_data["version"].strip() or None
-    except (OSError, UnicodeDecodeError, ValueError, TypeError):
-        pass
     try:
         man_data = json.loads((target / "MANIFEST.json").read_text(encoding="utf-8"))
         if isinstance(man_data, dict) and isinstance(man_data.get("tree_sha256"), str):
