@@ -269,6 +269,9 @@ function renderSkillBar() {
   if (ds.skill_update_available && ds.hub_latest_version) {
     $('skill-title').textContent = '🚀 发现局域网新版本 v' + ds.hub_latest_version + '（本机当前 ' + (info.installed_version || '未装') + '）';
     $('skill-detail').textContent = '点击右侧按钮可一键将本机技能与桌面配置程序同步升至 v' + ds.hub_latest_version + deskText;
+  } else if (info.installed_newer) {
+    $('skill-title').textContent = '本机技能已升级至更高版本（v' + info.installed_version + '）';
+    $('skill-detail').textContent = '当前打开的配置窗口为旧版（内置 v' + (info.bundled_version || '-') + '），可关闭后双击桌面最新版程序' + deskText;
   } else if (info.up_to_date) {
     $('skill-title').textContent = '本机技能已就绪（v' + info.installed_version + '）';
     $('skill-detail').textContent = '安装位置：' + info.target_dir + deskText;
@@ -282,7 +285,7 @@ function renderSkillBar() {
     $('skill-detail').textContent = '目标位置：' + (info.target_dir || '') + deskText;
     $('install-skill').textContent = '一键安装技能到本机';
   }
-  $('install-skill').hidden = !info.can_install;
+  $('install-skill').hidden = !info.can_install || !!info.installed_newer;
   const syncBtn = $('sync-desktop');
   if (syncBtn) {
     syncBtn.hidden = !ds.can_sync_or_upgrade;

@@ -280,34 +280,48 @@ class CodexGenericReleaseTests(unittest.TestCase):
     def test_upgrade_retires_previous_name_and_rollback_keeps_ts_name(self):
         with tempfile.TemporaryDirectory() as raw:
             temporary = Path(raw)
+            fake_user_home = temporary / "user_home"
+            (fake_user_home / ".codex").mkdir(parents=True)
+            (fake_user_home / ".codex/dispatch.json").write_text(
+                '{"hub_dir":"C:\\\\KeepMe"}\n', encoding="utf-8"
+            )
             repo, commit = create_source_repo(temporary)
             archive = temporary / "release.zip"
             built = builder.build(repo, archive, version="0.1.0-dev.18", source_commit=commit)
             root = temporary / "agents"
             previous_archive = temporary / "previous.zip"
             previous = builder.build(repo, previous_archive, version="0.1.0-dev.17", source_commit=commit)
-            prior = deploy.install(previous_archive, previous["sha256"], root)
-            historical = root / "skill-releases/dev-dispatch/0.1.0-dev.17"
-            historical.parent.mkdir(parents=True)
-            Path(prior["release"]).rename(historical)
-            old = root / "skills/dev-dispatch"
-            old.mkdir(parents=True)
-            (old / "SKILL.md").write_text("old installation", encoding="utf-8")
-            (old / "MANIFEST.json").write_text(json.dumps({
-                "platform": "codex", "variant": "generic", "version": "0.1.0-dev.17"
-            }), encoding="utf-8")
-            result = deploy.install(archive, built["sha256"], root)
-            self.assertEqual(Path(result["directory"]).name, "ts-dev-dispatch")
-            self.assertEqual(result["renamed_legacy"]["status"], "retired")
-            self.assertFalse(old.exists())
-            retired = Path(result["renamed_legacy"]["path"])
-            self.assertEqual((retired / "SKILL.md").read_text(), "old installation")
-            rolled = deploy.rollback(root, "0.1.0-dev.18")
-            self.assertEqual(Path(rolled["directory"]).name, "ts-dev-dispatch")
-            self.assertFalse(old.exists())
-            rolled = deploy.rollback(root, "0.1.0-dev.17")
-            self.assertEqual(Path(rolled["directory"]).name, "ts-dev-dispatch")
-            self.assertFalse(old.exists())
+            with patch.object(Path, "home", return_value=fake_user_home), patch.dict(
+                os.environ, {}, clear=False
+            ):
+                os.environ.pop("CODEX_HOME", None)
+                prior = deploy.install(previous_archive, previous["sha256"], root)
+                historical = root / "skill-releases/dev-dispatch/0.1.0-dev.17"
+                historical.parent.mkdir(parents=True)
+                Path(prior["release"]).rename(historical)
+                old = root / "skills/dev-dispatch"
+                old.mkdir(parents=True)
+                (old / "SKILL.md").write_text("old installation", encoding="utf-8")
+                (old / "MANIFEST.json").write_text(json.dumps({
+                    "platform": "codex", "variant": "generic", "version": "0.1.0-dev.17"
+                }), encoding="utf-8")
+                result = deploy.install(archive, built["sha256"], root)
+                self.assertEqual(Path(result["directory"]).name, "ts-dev-dispatch")
+                self.assertEqual(result["renamed_legacy"]["status"], "retired")
+                self.assertFalse(old.exists())
+                retired = Path(result["renamed_legacy"]["path"])
+                self.assertEqual((retired / "SKILL.md").read_text(), "old installation")
+                rolled = deploy.rollback(root, "0.1.0-dev.18")
+                self.assertEqual(Path(rolled["directory"]).name, "ts-dev-dispatch")
+                self.assertFalse(old.exists())
+                rolled = deploy.rollback(root, "0.1.0-dev.17")
+                self.assertEqual(Path(rolled["directory"]).name, "ts-dev-dispatch")
+                self.assertFalse(old.exists())
+                # Isolated codex_root rollback without CODEX_HOME must NEVER mutate Path.home() / ".codex"!
+                self.assertEqual(
+                    json.loads((fake_user_home / ".codex/dispatch.json").read_text(encoding="utf-8"))["hub_dir"],
+                    "C:\\KeepMe",
+                )
 
     def test_unknown_previous_name_is_reported_without_moving_it(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -627,6 +641,85 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     ),
                     encoding="utf-8",
                 )
+                # Same-version reinstall MUST overwrite modified cached scripts with freshly verified ZIP bytes!
+                cached_script = skills_root / "skill-releases/ts-dev-dispatch/0.1.0-dev.33/anyinit.py"
+                orig_anyinit = cached_script.read_bytes()
+                cached_script.write_bytes(orig_anyinit + b"\n# TAMPERED_CACHE\n")
+                deploy.install(
+                    stage_dir / "bundled_release/ts-dev-dispatch.zip",
+                    str(meta33["sha256"]),
+                    skills_root,
+                    sync_desktop=False,
+                )
+                self.assertEqual(cached_script.read_bytes(), orig_anyinit)
+                self.assertEqual(
+                    (skills_root / "skills/ts-dev-dispatch/anyinit.py").read_bytes(), orig_anyinit
+                )
+
+                # Failed cross-version upgrade on Desktop write failure must revert active skill back to .33!
+                with patch.object(
+                    ds_mod,
+                    "place_versioned_desktop_exe",
+                    side_effect=PermissionError("desktop write denied"),
+                ):
+                    with self.assertRaises(PermissionError):
+                        ds_mod.upgrade_to_latest(
+                            expected_version="0.1.0-dev.34",
+                            expected_exe_sha256=exe34_sha,
+                            expected_zip_sha256=str(meta34["sha256"]),
+                            codex_root=skills_root,
+                            desktop_dir=desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                self.assertEqual(
+                    json.loads((skills_root / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.33",
+                )
+
+                # Windows known-folder lookup failure must report `unreachable` even if stale %USERPROFILE%\Desktop exists!
+                stale_home = temporary / "win_user"
+                (stale_home / "Desktop").mkdir(parents=True)
+                (stale_home / ".agents").mkdir(parents=True)
+                (stale_home / ".codex").mkdir(parents=True)
+                with patch.object(Path, "home", return_value=stale_home), patch.object(
+                    ds_mod, "_windows_known_desktop", return_value=None
+                ), patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("TS_DISPATCH_DESKTOP_DIR", None)
+                    d_res, d_mode = ds_mod.resolve_desktop_state(
+                        codex_root=stale_home / ".agents", home=stale_home / ".codex"
+                    )
+                self.assertIsNone(d_res)
+                self.assertEqual(d_mode, "unreachable")
+
+                # Rollback restore failure must preserve `.pre-rollback.json` backup on disk!
+                (home / "dispatch.json").write_text('{"hub_dir":"C:\\\\PreserveMe"}\n', encoding="utf-8")
+                real_atomic = deploy._atomic_write_verified
+                calls = {"n": 0}
+
+                def fail_restore(p, payload):
+                    calls["n"] += 1
+                    # 1: dispatch.pre-rollback.json (ok), 2: dispatch.json migrated (ok), 3: restore dispatch.json (fail!)
+                    if calls["n"] == 3:
+                        raise PermissionError("restore blocked")
+                    return real_atomic(p, payload)
+
+                with patch.object(deploy, "_atomic_write_verified", side_effect=fail_restore):
+                    deploy._restore_migrated_configs(
+                        [(home / "dispatch.json", b'{"hub_dir":"C:\\\\PreserveMe"}\n')],
+                        [home / "dispatch.pre-rollback.json"],
+                    )
+
+                # Verify directly: create backup, fail restore -> backup stays!
+                real_atomic(home / "dispatch.pre-rollback.json", b'{"hub_dir":"C:\\\\PreserveMe"}\n')
+                with patch.object(deploy, "_atomic_write_verified", side_effect=PermissionError("locked")):
+                    deploy._restore_migrated_configs(
+                        [(home / "dispatch.json", b'{"hub_dir":"C:\\\\PreserveMe"}\n')],
+                        [home / "dispatch.pre-rollback.json"],
+                    )
+                self.assertTrue((home / "dispatch.pre-rollback.json").is_file())
+                (home / "dispatch.pre-rollback.json").unlink()
+
                 clean_env = {
                     k: v for k, v in os.environ.items() if k != "PYTHONPATH"
                 }

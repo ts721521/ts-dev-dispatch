@@ -241,7 +241,7 @@ def _desktop_sync_locks(eff_home: Path, desk: Path | None):
         yield
 
 
-def _windows_known_desktop() -> Path:
+def _windows_known_desktop() -> Path | None:
     if os.name == "nt":
         try:
             import ctypes
@@ -262,8 +262,9 @@ def _windows_known_desktop() -> Path:
                 (ctypes.c_ubyte * 8)(0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41),
             )
             ptr = ctypes.c_wchar_p()
+            # KF_FLAG_DONT_VERIFY (0x4000): return configured redirected path even if network target is offline
             hr = ctypes.windll.shell32.SHGetKnownFolderPath(
-                ctypes.byref(folder_desktop), 0, None, ctypes.byref(ptr)
+                ctypes.byref(folder_desktop), 0x00004000, None, ctypes.byref(ptr)
             )
             if hr == 0 and ptr.value:
                 try:
@@ -271,7 +272,8 @@ def _windows_known_desktop() -> Path:
                 finally:
                     ctypes.windll.ole32.CoTaskMemFree(ptr)
         except Exception:  # noqa: BLE001
-            pass
+            return None
+        return None
     return Path.home() / "Desktop"
 
 
@@ -320,6 +322,8 @@ def resolve_desktop_state(
         return None, "disabled"
 
     desk = _windows_known_desktop()
+    if desk is None:
+        return None, "unreachable"
     try:
         dispatch_telemetry.reject_reparse_chain(desk)
     except ValueError:
@@ -965,7 +969,8 @@ def upgrade_to_latest(
     if desk_mode == "unreachable":
         raise ValueError("桌面目录当前不可达，请恢复桌面连接后再执行升级")
 
-    with _desktop_sync_locks(eff_home, desk):
+    eff_codex_root.mkdir(parents=True, exist_ok=True)
+    with file_lock(eff_codex_root / ".deploy.lock"), _desktop_sync_locks(eff_home, desk):
         inst_ver: str | None = (
             validate_version(installed_version)
             if installed_version
@@ -1011,7 +1016,6 @@ def upgrade_to_latest(
                 "desktop": desk_res,
             }
 
-        eff_codex_root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".hub-stage-", dir=eff_codex_root) as stage_raw:
             stage = Path(stage_raw)
             rel_dir = Path(str(latest["dir"]))
@@ -1041,6 +1045,9 @@ def upgrade_to_latest(
 
             need_skill = inst_ver is None or version_sort_key(latest_ver) > version_sort_key(inst_ver)
             skill_upgraded = False
+            installed_backup: Path | None = None
+            rel_ver_dir = eff_codex_root / "skill-releases" / "ts-dev-dispatch" / latest_ver
+            had_rel_ver_dir = rel_ver_dir.exists()
             if need_skill:
                 zip_src = latest.get("zip_path")
                 if not isinstance(zip_src, Path) or not zip_src.is_file():
@@ -1063,7 +1070,11 @@ def upgrade_to_latest(
                         raise ValueError("发布中心技能包内部版本或目录树摘要与 build-manifest.json 不一致")
 
                     installed = codex_generic_deploy.install(
-                        staged_zip, zip_sha, eff_codex_root, sync_desktop=False
+                        staged_zip,
+                        zip_sha,
+                        eff_codex_root,
+                        sync_desktop=False,
+                        _already_locked=True,
                     )
                 finally:
                     for ap in added_paths:
@@ -1071,6 +1082,8 @@ def upgrade_to_latest(
                             sys.path.remove(ap)
                 if str(installed.get("version") or "") != latest_ver:
                     raise ValueError("技能安装后版本号核对不一致")
+                bak_str = installed.get("backup")
+                installed_backup = Path(str(bak_str)) if bak_str else None
                 skill_upgraded = True
             else:
                 local_tree = _installed_tree_sha(eff_codex_root, latest_ver)
@@ -1080,10 +1093,10 @@ def upgrade_to_latest(
                 if existing_pin is not None and existing_pin != parsed:
                     raise ValueError("发布中心同版本清单摘要与本机固定摘要冲突，拒绝覆盖")
 
-            pin_file = eff_codex_root / "skill-releases" / "ts-dev-dispatch" / latest_ver / "build-manifest.json"
+            pin_file = rel_ver_dir / "build-manifest.json"
             had_pin = pin_file.exists()
-            _atomic_write_pin(eff_codex_root, latest_ver, staged_mf_bytes)
             try:
+                _atomic_write_pin(eff_codex_root, latest_ver, staged_mf_bytes)
                 if desk is not None:
                     desk_res = place_versioned_desktop_exe(staged_exe, exe_sha, latest_ver, desk)
                 else:
@@ -1091,6 +1104,14 @@ def upgrade_to_latest(
             except BaseException:
                 if not had_pin and pin_file.exists() and not _is_link(pin_file):
                     pin_file.unlink(missing_ok=True)
+                if skill_upgraded:
+                    active_dir = eff_codex_root / "skills" / "ts-dev-dispatch"
+                    if active_dir.is_dir() and not _is_link(active_dir):
+                        shutil.rmtree(active_dir, ignore_errors=True)
+                    if installed_backup is not None and installed_backup.is_dir() and not _is_link(installed_backup):
+                        os.replace(installed_backup, active_dir)
+                    if not had_rel_ver_dir and rel_ver_dir.is_dir() and not _is_link(rel_ver_dir):
+                        shutil.rmtree(rel_ver_dir, ignore_errors=True)
                 raise
 
             return {

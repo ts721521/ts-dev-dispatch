@@ -240,7 +240,7 @@ def _sync_desktop_and_hub() -> None:
         import dispatch_telemetry as _dt
 
         cfg = _crt.load_config()
-        _dt.sync_to_hub(cfg=cfg)
+        _dt.sync_to_hub(cfg=None)
         rel_file = SKILL_DIR / "RELEASE.json"
         inst_ver = None
         if rel_file.is_file():

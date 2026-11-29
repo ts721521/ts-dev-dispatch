@@ -461,6 +461,28 @@ class CodexConfigUiTests(unittest.TestCase):
                 self.post_json("/api/sync-desktop", {"action": "place"})
             self.assertEqual(c_unpinned_place.exception.code, 400)
 
+        # Older open Configurator (`bundled=0.1.0-dev.33`, `installed=0.1.0-dev.34`) must disable & reject downgrade!
+        with tempfile.TemporaryDirectory() as bundle_raw:
+            bdir = Path(bundle_raw)
+            (bdir / "release-info.json").write_text(
+                json.dumps({"version": "0.1.0-dev.33", "sha256": "a" * 64, "tree_sha256": "b" * 64}),
+                encoding="utf-8",
+            )
+            fake_agents = Path(self.temp.name) / "fake_agents"
+            (fake_agents / "skills/ts-dev-dispatch").mkdir(parents=True)
+            (fake_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                json.dumps({"version": "0.1.0-dev.34"}), encoding="utf-8"
+            )
+            with mock.patch.object(self.ui, "_bundled_release_dir", return_value=bdir), mock.patch.object(
+                self.ui, "codex_skills_root", return_value=fake_agents
+            ):
+                st_newer = self.ui.skill_install_status()
+                self.assertTrue(st_newer["installed_newer"])
+                self.assertFalse(st_newer["can_install"])
+                with self.assertRaises(urllib.error.HTTPError) as c_down:
+                    self.post_json("/api/install-skill", {})
+                self.assertEqual(c_down.exception.code, 400)
+
         # Confirmed upgrade passes exact version + EXE/ZIP digests to upgrade_to_latest
         with mock.patch.object(
             self.ui.desktop_sync,

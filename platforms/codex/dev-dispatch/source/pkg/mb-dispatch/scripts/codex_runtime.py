@@ -505,7 +505,6 @@ def probe_scheme_models(
         try:
             import dispatch_telemetry
 
-            saved_cfg = load_config((home / "dispatch.json") if home is not None else None)
             matched = match_active_combo(cfg, mode, home=home)
             dispatch_telemetry.record_event(
                 "probe_finished",
@@ -528,7 +527,7 @@ def probe_scheme_models(
                     ],
                 },
                 home=home,
-                cfg=saved_cfg,
+                cfg=None,
             )
         except Exception:  # noqa: BLE001
             pass

@@ -149,6 +149,15 @@ def skill_install_status() -> dict:
         except (OSError, ValueError, TypeError):
             can_install = False
 
+    installed_newer = False
+    if installed_version and bundled_version:
+        try:
+            installed_newer = desktop_sync.version_sort_key(installed_version) > desktop_sync.version_sort_key(
+                bundled_version
+            )
+        except ValueError:
+            installed_newer = False
+
     up_to_date = bool(
         installed_version and bundled_version and installed_version == bundled_version
         and (not bundled_tree or installed_tree == bundled_tree)
@@ -158,7 +167,8 @@ def skill_install_status() -> dict:
         "target_dir": str(target),
         "installed_version": installed_version,
         "bundled_version": bundled_version,
-        "can_install": can_install,
+        "installed_newer": installed_newer,
+        "can_install": bool(can_install and not installed_newer),
         "up_to_date": up_to_date,
     }
 
@@ -168,12 +178,21 @@ def install_bundled_skill() -> dict:
     if bundled_dir is None:
         raise ValueError("当前运行形态未内置技能离线安装包；请使用发布的绿色配置程序执行一键安装")
     info = json.loads((bundled_dir / "release-info.json").read_text(encoding="utf-8"))
+    bundled_ver = str(info.get("version") or "")
+    root = codex_skills_root()
+    cur_ver = desktop_sync._detect_installed_version(root)
+    if cur_ver and bundled_ver:
+        if desktop_sync.version_sort_key(cur_ver) > desktop_sync.version_sort_key(bundled_ver):
+            raise ValueError(
+                f"本机已安装更高版本技能 v{cur_ver}（当前打开窗口内置 v{bundled_ver}）；"
+                "请从桌面打开最新版配置程序，或使用 codex_generic_deploy.py rollback 执行受控回滚"
+            )
     archive = bundled_dir / "ts-dev-dispatch.zip"
     sha256 = str(info.get("sha256") or "")
     if not sha256:
         raise ValueError("内置技能包缺少完整性校验摘要")
     import codex_generic_deploy
-    return codex_generic_deploy.install(archive, sha256, codex_skills_root())
+    return codex_generic_deploy.install(archive, sha256, root)
 
 
 def builtin_profiles() -> list[dict]:
