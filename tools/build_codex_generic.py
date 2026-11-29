@@ -17,6 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import codex_release_packaging as packaging
 
 SOURCE_SUBTREE = "platforms/codex/dev-dispatch/source"
+BUNDLED_DEPLOY_TOOLS = (
+    "codex_generic_deploy.py",
+    "codex_release_packaging.py",
+)
 
 
 class BuildError(packaging.PackagingError):
@@ -92,6 +96,34 @@ def _verify_staged_source(repo: Path, staged: Path, source_commit: str) -> None:
         raise BuildError("staged package bytes differ from specified commit")
 
 
+def _committed_bundled_tools(repo: Path, source_commit: str) -> dict[str, bytes]:
+    """Bundle deploy/packaging helpers from `tools/` when present in `source_commit`."""
+    records = _git(
+        repo,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        source_commit,
+        "--",
+        *(f"tools/{name}" for name in BUNDLED_DEPLOY_TOOLS),
+    ).split(b"\0")
+    found: dict[str, bytes] = {}
+    for record in records:
+        if not record:
+            continue
+        metadata, raw_path = record.split(b"\t", 1)
+        mode, object_type, object_id = metadata.split(b" ", 2)
+        path = raw_path.decode("utf-8", errors="strict")
+        if object_type != b"blob" or mode not in (b"100644", b"100755"):
+            raise BuildError("bundled tool is not a regular Git blob")
+        name = path.removeprefix("tools/")
+        rel = f"pkg/mb-dispatch/scripts/{name}"
+        packaging.validate_archive_path(rel)
+        found[rel] = _git(repo, "cat-file", "blob", object_id.decode("ascii"))
+    return found
+
+
 def build(repo: Path, output: Path, *, version: str, source_commit: str) -> dict[str, object]:
     repo = repo.resolve(strict=True)
     output = output.resolve()
@@ -103,6 +135,10 @@ def build(repo: Path, output: Path, *, version: str, source_commit: str) -> dict
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         _verify_staged_source(repo, staged, source_commit)
+        for relative, content in _committed_bundled_tools(repo, source_commit).items():
+            target = staged / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
         manifest = packaging.build_manifest(
             staged,
             platform="codex",

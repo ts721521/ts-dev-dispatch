@@ -90,13 +90,16 @@ def safe_float(value: object, default: float = 0.0) -> float:
     if isinstance(value, bool):
         return default
     if isinstance(value, (int, float)):
-        f = float(value)
-        return f if math.isfinite(f) else default
+        try:
+            f = float(value)
+            return f if math.isfinite(f) else default
+        except (ValueError, OverflowError):
+            return default
     if isinstance(value, str):
         try:
             f = float(value.strip())
             return f if math.isfinite(f) else default
-        except ValueError:
+        except (ValueError, OverflowError):
             return default
     return default
 
@@ -527,18 +530,19 @@ def _read_tail_eids(hub_file: Path, max_tail_bytes: int | None = TAIL_DEDUP_BYTE
         return set()
 
 
-def _hub_needs_leading_newline(hub_file: Path) -> bool:
-    if not hub_file.is_file():
-        return False
-    try:
-        size = hub_file.stat().st_size
-        if size <= 0:
-            return False
-        with hub_file.open("rb") as fh:
-            fh.seek(size - 1)
-            return fh.read(1) != b"\n"
-    except OSError:
-        return False
+def _append_verified_hub_file(hub_file: Path, payload: bytes) -> None:
+    """Append to remote machine ledger via verified single-link fd (blocks hardlinks & repairs newline)."""
+    fd = open_verified_local_fd(hub_file, os.O_CREAT | os.O_RDWR)
+    with os.fdopen(fd, "r+b") as hf:
+        size = os.fstat(hf.fileno()).st_size
+        if size > 0:
+            hf.seek(size - 1)
+            need_nl = hf.read(1) != b"\n"
+            hf.seek(size)
+            if need_nl:
+                hf.write(b"\n")
+        hf.write(payload)
+        hf.flush()
 
 
 def _repair_and_append_verified_ledger(ledger: Path, line: bytes) -> None:
@@ -604,28 +608,33 @@ def sync_to_hub(
     if not local_file.exists() and not local_file.is_symlink():
         return {"ok": True, "synced_bytes": 0, "hub_file": None}
 
-    target_hub = hub_dir if hub_dir is not None else resolve_hub_dir(cfg, eff_home)
-    if target_hub is None:
-        return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "hub_unconfigured"}
-
     sync_state_file = eff_home / LOCAL_SYNC_NAME
     mid = machine_id()
     try:
+        reject_reparse_chain(eff_home)
+        eff_home.mkdir(parents=True, exist_ok=True)
         reject_reparse_chain(local_file)
         reject_reparse_chain(sync_state_file)
-        reject_reparse_chain(target_hub)
-        machines_dir = target_hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR
-        machines_dir.mkdir(parents=True, exist_ok=True)
-        reject_reparse_chain(machines_dir)
-        hub_file = machines_dir / f"{mid}.jsonl"
-        reject_reparse_chain(hub_file)
 
+        # Acquire sync lock BEFORE resolving hub_dir so queued syncs respect live `off` / Hub B switches!
         with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
+            target_hub = hub_dir if hub_dir is not None else resolve_hub_dir(cfg, eff_home)
+            if target_hub is None:
+                return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "hub_unconfigured"}
+
+            reject_reparse_chain(target_hub)
+            machines_dir = target_hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR
+            machines_dir.mkdir(parents=True, exist_ok=True)
+            reject_reparse_chain(machines_dir)
+            hub_file = machines_dir / f"{mid}.jsonl"
+            reject_reparse_chain(hub_file)
+
             local_fd = open_verified_local_fd(local_file, os.O_RDONLY)
             with os.fdopen(local_fd, "rb") as lf:
                 total_len = os.fstat(lf.fileno()).st_size
                 hub_size = hub_file.stat().st_size if hub_file.is_file() else 0
                 offset = 0
+                last_eid_saved = ""
                 if not full_resync and sync_state_file.exists():
                     st_fd = open_verified_local_fd(sync_state_file, os.O_RDONLY)
                     try:
@@ -635,12 +644,14 @@ def sync_to_hub(
                             prev_hub = st.get("hub_file")
                             prev_off = safe_int(st.get("offset"), 0)
                             prev_hsize = safe_int(st.get("hub_size"), 0)
+                            last_eid_saved = str(st.get("last_eid") or "")
                             if prev_hub == str(hub_file):
                                 offset = prev_off
                                 if hub_size < prev_hsize:
                                     offset = 0
-                            elif prev_hub and not full_resync:
-                                offset = min(prev_off, total_len)
+                            else:
+                                # Switching to a new Hub B: scan from 0 with full eid deduplication so B gets full history
+                                offset = 0
                     except (OSError, ValueError, TypeError):
                         offset = 0
                 if offset < 0 or offset > total_len:
@@ -649,7 +660,13 @@ def sync_to_hub(
                 tail_eids = _read_tail_eids(
                     hub_file, max_tail_bytes=None if offset == 0 else TAIL_DEDUP_BYTES
                 )
+                if offset > 0 and last_eid_saved and last_eid_saved not in tail_eids:
+                    # Remote file was replaced at the same path (even with equal/larger size): rescan from 0!
+                    offset = 0
+                    tail_eids = _read_tail_eids(hub_file, max_tail_bytes=None)
+
                 total_synced = 0
+                cur_last_eid = last_eid_saved
                 for _ in range(MAX_SYNC_BATCHES):
                     if offset >= total_len:
                         break
@@ -669,19 +686,14 @@ def sync_to_hub(
                         if validated is None:
                             continue
                         eid, clean_bytes = validated
+                        cur_last_eid = eid
                         if eid in tail_eids:
                             continue
                         tail_eids.add(eid)
                         out_buf.extend(clean_bytes)
 
                     if out_buf:
-                        reject_reparse_chain(hub_file)
-                        prefix = b"\n" if _hub_needs_leading_newline(hub_file) else b""
-                        with hub_file.open("ab") as hf:
-                            if prefix:
-                                hf.write(prefix)
-                            hf.write(bytes(out_buf))
-                            hf.flush()
+                        _append_verified_hub_file(hub_file, bytes(out_buf))
                         total_synced += len(out_buf)
                     offset += consumed
                     new_hub_size = hub_file.stat().st_size if hub_file.is_file() else 0
@@ -691,6 +703,7 @@ def sync_to_hub(
                             "hub_file": str(hub_file),
                             "offset": offset,
                             "hub_size": new_hub_size,
+                            "last_eid": cur_last_eid,
                             "updated_at": round(time.time(), 3),
                         },
                     )
@@ -854,7 +867,7 @@ def summarize_telemetry(
     accept_reviews = 0
     rework_reviews = 0
     first_pass_merges = 0
-    first_review_by_task: dict[tuple[str, str], str] = {}
+    first_review_by_task: dict[tuple[str, str, str], str] = {}
 
     model_buckets: dict[tuple[str, str], dict] = {}
     combo_buckets: dict[tuple[str, str], dict] = {}
@@ -957,8 +970,9 @@ def summarize_telemetry(
             d_mode = str(ev.get("dispatch_mode") or "")
             c_id = str(ev.get("combo_id") or "")
             tid = str(ev.get("task_id") or "")
+            task_scope = m_name if str(ev.get("track") or "") == "local_card" else ""
             if verdict in ("ACCEPT", "REWORK") and tid:
-                first_review_by_task.setdefault((p_name, tid), verdict)
+                first_review_by_task.setdefault((task_scope, p_name, tid), verdict)
             if verdict == "ACCEPT":
                 accept_reviews += 1
             elif verdict == "REWORK":
@@ -975,11 +989,27 @@ def summarize_telemetry(
                         "error_kind": "rework_verdict",
                     }
                 )
-            if w_model and (w_model, w_role) in model_buckets:
+            if w_model:
+                mb_rev = model_buckets.setdefault(
+                    (w_model, w_role),
+                    {
+                        "model": w_model,
+                        "role": w_role,
+                        "runs": 0,
+                        "ok_count": 0,
+                        "sec_sum": 0.0,
+                        "out_tok_sum": 0,
+                        "accept_count": 0,
+                        "rework_count": 0,
+                        "error_429_402": 0,
+                        "sandbox_blocks": 0,
+                        "fallbacks": 0,
+                    },
+                )
                 if verdict == "ACCEPT":
-                    model_buckets[(w_model, w_role)]["accept_count"] += 1
+                    mb_rev["accept_count"] += 1
                 elif verdict == "REWORK":
-                    model_buckets[(w_model, w_role)]["rework_count"] += 1
+                    mb_rev["rework_count"] += 1
             if d_mode and c_id and (d_mode, c_id) in combo_buckets:
                 if verdict == "ACCEPT":
                     combo_buckets[(d_mode, c_id)]["accept_count"] += 1
@@ -1202,6 +1232,7 @@ def format_markdown_digest(summary: dict[str, object]) -> str:
 def _self_test() -> tuple[bool, str]:
     assert _skill_version() != "unknown"
     assert safe_int(float("inf")) == 0
+    assert safe_float(10**400) == 0.0
 
     with tempfile.TemporaryDirectory() as raw:
         root = Path(raw)
@@ -1209,6 +1240,7 @@ def _self_test() -> tuple[bool, str]:
         home_b = root / "home_b"
         home_hl = root / "home_hl"
         hub = root / "lan_hub"
+        hub_b = root / "lan_hub_b"
         old_env = {
             k: os.environ.get(k)
             for k in ("CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_MACHINE_ID", "TS_DISPATCH_TELEMETRY")
@@ -1219,7 +1251,7 @@ def _self_test() -> tuple[bool, str]:
             os.environ["TS_DISPATCH_HUB_DIR"] = "auto"
             assert resolve_hub_dir(home=home_a) is None
 
-            # Verify hardlinked lock & ledger files are rejected without truncating bystander
+            # Verify hardlinked lock, local ledger, AND remote hub file are rejected without touching bystander
             home_hl.mkdir(parents=True, exist_ok=True)
             victim = root / "bystander.txt"
             victim.write_bytes(b"IMPORTANT_BYSTANDER_DATA_DO_NOT_TRUNCATE")
@@ -1229,6 +1261,17 @@ def _self_test() -> tuple[bool, str]:
             (home_hl / "dispatch-telemetry.lock").unlink()
             os.link(victim, home_hl / LOCAL_LEDGER_NAME)
             assert record_event("run_finished", {"task_id": "X"}, home=home_hl, sync=False) is None
+            assert victim.read_bytes() == b"IMPORTANT_BYSTANDER_DATA_DO_NOT_TRUNCATE"
+            (home_hl / LOCAL_LEDGER_NAME).unlink()
+
+            hub_hl = root / "hub_hl"
+            rem_hl_dir = hub_hl / TELEMETRY_SUBDIR / MACHINES_SUBDIR
+            rem_hl_dir.mkdir(parents=True, exist_ok=True)
+            os.environ["TS_DISPATCH_MACHINE_ID"] = "pc-hl"
+            os.link(victim, rem_hl_dir / "pc-hl.jsonl")
+            record_event("run_finished", {"task_id": "X"}, home=home_hl, sync=False)
+            res_hl = sync_to_hub(home=home_hl, hub_dir=hub_hl)
+            assert res_hl["ok"] is False
             assert victim.read_bytes() == b"IMPORTANT_BYSTANDER_DATA_DO_NOT_TRUNCATE"
 
             os.environ["TS_DISPATCH_HUB_DIR"] = str(hub)
@@ -1319,6 +1362,15 @@ def _self_test() -> tuple[bool, str]:
             assert summary["totals"]["review_accept_rate"] == 0.0
             assert summary["totals"]["review_round_accept_rate"] == 50.0
             assert any(p["kind"] == "sandbox_blocked" for p in summary["pain_points"])
+
+            # Switching pc-alpha from Hub A to empty Hub B must sync full historical prefix without --full (#20)
+            os.environ["CODEX_HOME"] = str(home_a)
+            os.environ["TS_DISPATCH_MACHINE_ID"] = "pc-alpha"
+            res_b = sync_to_hub(home=home_a, hub_dir=hub_b)
+            assert res_b["ok"] is True and res_b["synced_bytes"] > 0
+            sum_b = summarize_telemetry(scope="lan", days=7, home=home_b, hub_dir=hub_b)
+            assert sum_b["totals"]["machines_count"] == 2
+
             raw_local = (home_a / LOCAL_LEDGER_NAME).read_text(encoding="utf-8")
             raw_hub = (hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR / "pc-alpha.jsonl").read_text(encoding="utf-8")
             for blob in (raw_local, raw_hub):

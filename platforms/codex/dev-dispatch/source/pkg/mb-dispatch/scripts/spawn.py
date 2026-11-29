@@ -1283,7 +1283,6 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                     sync=False,
                     eid_seed=f"verdict|gitea|{num}|{_rev_anchor}",
                 )
-                _dt.sync_to_hub()
             except Exception:  # noqa: BLE001
                 pass
     elif thought:

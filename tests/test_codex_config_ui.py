@@ -451,6 +451,16 @@ class CodexConfigUiTests(unittest.TestCase):
         self.assertEqual(verified["sync"]["desktop"]["status"], "update_available")
         self.assertEqual(verified["state"]["telemetry"]["scope_requested"], "local")
 
+        # Unpinned `place` without confirmed expected_version + expected_exe_sha256 must be rejected (400)
+        with mock.patch.object(
+            self.ui.desktop_sync, "_detect_installed_version", return_value="0.1.0-dev.33"
+        ), mock.patch.object(
+            self.ui.desktop_sync, "_read_pinned_release_manifest", return_value=None
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as c_unpinned_place:
+                self.post_json("/api/sync-desktop", {"action": "place"})
+            self.assertEqual(c_unpinned_place.exception.code, 400)
+
         # Confirmed upgrade passes exact version + EXE/ZIP digests to upgrade_to_latest
         with mock.patch.object(
             self.ui.desktop_sync,

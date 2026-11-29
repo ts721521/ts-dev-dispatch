@@ -425,27 +425,39 @@ def render_page() -> bytes:
     return _render_page_from_state(state())
 
 
-def _handle_desktop_sync_action(data: dict, sk_info: dict, cfg: dict) -> dict:
+def _handle_desktop_sync_action(data: dict, cfg: dict) -> dict:
     """Execute explicit `verify` | `place` | `upgrade` desktop operation with confirmed digests."""
     action = str(data.get("action") or "").strip().lower()
-    inst_ver = sk_info.get("installed_version")
     root = codex_skills_root()
     if action == "verify":
         return desktop_sync.verify_desktop_only(
-            installed_version=inst_ver,
+            installed_version=None,
             codex_root=root,
             cfg=cfg,
         )
     if action == "place":
+        inst_ver = desktop_sync._detect_installed_version(root)
         if not inst_ver:
             raise ValueError("请先安装本机技能后再放置对应版本的桌面程序")
         pinned = desktop_sync._read_pinned_release_manifest(root, inst_ver)
-        desk_res = desktop_sync.sync_desktop_for_version(
-            inst_ver,
-            require_pinned=(pinned is not None),
-            codex_root=root,
-            cfg=cfg,
-        )
+        if pinned is not None:
+            desk_res = desktop_sync.sync_desktop_for_version(
+                inst_ver,
+                require_pinned=True,
+                codex_root=root,
+                cfg=cfg,
+            )
+        else:
+            exp_ver = str(data.get("expected_version") or "").strip()
+            exp_exe = str(data.get("expected_exe_sha256") or "").strip().lower()
+            if not exp_ver or desktop_sync.validate_version(exp_ver) != inst_ver or not desktop_sync.SHA256_HEX_RE.fullmatch(exp_exe):
+                raise ValueError("首次固定桌面程序需确认当前版本与完整 EXE 校验摘要，请刷新界面确认后重试")
+            desk_res = desktop_sync.sync_desktop_for_version(
+                inst_ver,
+                pinned_exe_sha256=exp_exe,
+                codex_root=root,
+                cfg=cfg,
+            )
         return {
             "ok": desk_res.get("status") in ("updated", "up_to_date", "skipped"),
             "version": inst_ver,
@@ -459,7 +471,7 @@ def _handle_desktop_sync_action(data: dict, sk_info: dict, cfg: dict) -> dict:
         if not (exp_ver and exp_exe and exp_zip):
             raise ValueError("升级请求缺少用户确认的目标版本或校验摘要，请先刷新界面确认")
         return desktop_sync.upgrade_to_latest(
-            installed_version=inst_ver,
+            installed_version=None,
             expected_version=exp_ver,
             expected_exe_sha256=exp_exe,
             expected_zip_sha256=exp_zip,
@@ -608,9 +620,8 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 if getattr(self.server, "desktop_mode", False):
                     self.server.last_ping = __import__("time").monotonic()
                 with self.server.config_lock:
-                    sk_info = skill_install_status()
                     cfg = codex_runtime.load_config()
-                synced = _handle_desktop_sync_action(data, sk_info, cfg)
+                synced = _handle_desktop_sync_action(data, cfg)
                 with self.server.config_lock:
                     base_st = _local_state()
                 self._json({"sync": synced, "state": _attach_external_state(base_st, tele_scope=t_scope)})
