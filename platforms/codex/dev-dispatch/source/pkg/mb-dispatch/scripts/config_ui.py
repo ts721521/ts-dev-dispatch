@@ -127,13 +127,15 @@ def skill_install_status() -> dict:
     installed_tree = None
     try:
         rel_data = json.loads((target / "RELEASE.json").read_text(encoding="utf-8"))
-        installed_version = str(rel_data.get("version") or "") or None
-    except (OSError, ValueError, TypeError):
+        if isinstance(rel_data, dict) and isinstance(rel_data.get("version"), str):
+            installed_version = rel_data["version"].strip() or None
+    except (OSError, UnicodeDecodeError, ValueError, TypeError):
         pass
     try:
         man_data = json.loads((target / "MANIFEST.json").read_text(encoding="utf-8"))
-        installed_tree = str(man_data.get("tree_sha256") or "") or None
-    except (OSError, ValueError, TypeError):
+        if isinstance(man_data, dict) and isinstance(man_data.get("tree_sha256"), str):
+            installed_tree = man_data["tree_sha256"].strip() or None
+    except (OSError, UnicodeDecodeError, ValueError, TypeError):
         pass
 
     bundled_dir = _bundled_release_dir()
@@ -143,10 +145,13 @@ def skill_install_status() -> dict:
     if bundled_dir is not None:
         try:
             info = json.loads((bundled_dir / "release-info.json").read_text(encoding="utf-8"))
-            bundled_version = str(info.get("version") or "") or None
-            bundled_tree = str(info.get("tree_sha256") or "") or None
-            can_install = bool(info.get("sha256"))
-        except (OSError, ValueError, TypeError):
+            if isinstance(info, dict):
+                if isinstance(info.get("version"), str):
+                    bundled_version = info["version"].strip() or None
+                if isinstance(info.get("tree_sha256"), str):
+                    bundled_tree = info["tree_sha256"].strip() or None
+                can_install = bool(info.get("sha256"))
+        except (OSError, UnicodeDecodeError, ValueError, TypeError):
             can_install = False
 
     installed_newer = False
@@ -186,6 +191,8 @@ def install_bundled_skill() -> dict:
     if bundled_dir is None:
         raise ValueError("当前运行形态未内置技能离线安装包；请使用发布的绿色配置程序执行一键安装")
     info = json.loads((bundled_dir / "release-info.json").read_text(encoding="utf-8"))
+    if not isinstance(info, dict):
+        raise ValueError("内置技能发布信息格式无效")
     bundled_ver = str(info.get("version") or "")
     root = codex_skills_root()
     cur_ver = desktop_sync._detect_installed_version(root)
@@ -265,14 +272,18 @@ def _version_string() -> str:
     candidates.append(Path(__file__).resolve().parents[3] / "RELEASE.json")
     for rel in candidates:
         try:
-            return str(json.loads(rel.read_text(encoding="utf-8"))["version"])
-        except (OSError, ValueError, KeyError, IndexError):
+            rel_obj = json.loads(rel.read_text(encoding="utf-8"))
+            if isinstance(rel_obj, dict) and isinstance(rel_obj.get("version"), str) and rel_obj["version"].strip():
+                return rel_obj["version"].strip()
+        except (OSError, UnicodeDecodeError, ValueError, KeyError, IndexError, TypeError):
             continue
     bundled = _bundled_release_dir()
     if bundled is not None:
         try:
-            return str(json.loads((bundled / "release-info.json").read_text(encoding="utf-8"))["version"])
-        except (OSError, ValueError, KeyError):
+            b_obj = json.loads((bundled / "release-info.json").read_text(encoding="utf-8"))
+            if isinstance(b_obj, dict) and isinstance(b_obj.get("version"), str) and b_obj["version"].strip():
+                return b_obj["version"].strip()
+        except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
             pass
     return "开发版"
 

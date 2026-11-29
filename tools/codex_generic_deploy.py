@@ -314,9 +314,7 @@ def _is_incomplete_tree(tree_dir: Path) -> bool:
     return _classify_tree_health(tree_dir, verify_hashes=False) == "damaged"
 
 
-def _publish_release(
-    release: Path, codex_root: Path, *, prefer_intact_backup: bool = True
-) -> Path | None:
+def _publish_release(release: Path, codex_root: Path) -> Path | None:
     skills = codex_root / "skills"
     current = skills / SKILL_NAME
     staging = skills / f".{SKILL_NAME}.new"
@@ -338,11 +336,9 @@ def _publish_release(
             _reject_link(current)
             if backup.exists():
                 _reject_link(backup)
-                current_state = _classify_tree_health(
-                    current, verify_hashes=prefer_intact_backup
-                )
+                current_state = _classify_tree_health(current, verify_hashes=True)
                 if current_state == "damaged" and _is_intact_verified_tree(backup):
-                    # `current` is positively damaged while `backup` is verified intact:
+                    # `current` is positively damaged (missing file or corrupted content) while `backup` is verified intact:
                     # discard damaged `current` and preserve intact `backup`!
                     _remove_directory(current, skills)
                     previous = backup
@@ -629,25 +625,21 @@ def _backup_path_for_target(target_f: Path) -> Path:
     return target_f.with_suffix(".pre-rollback.json")
 
 
-def _salvage_prior_backup_bytes(bak_f: Path, prev_bak_bytes: bytes) -> Path:
-    """Persist `prev_bak_bytes` to `<bak_f>.prior` (or system temp salvage) so prior backup is never lost."""
-    prior_salvage = bak_f.with_name(f"{bak_f.name}.prior")
-    try:
-        _atomic_write_verified(prior_salvage, prev_bak_bytes)
-        if _read_verified_single_file(prior_salvage) == prev_bak_bytes:
-            return prior_salvage
-    except BaseException:  # noqa: BLE001
-        pass
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb", prefix=f"salvage-{bak_f.name}-", suffix=".json", delete=False
-        ) as sf:
-            sf.write(prev_bak_bytes)
-            sf.flush()
-            os.fsync(sf.fileno())
-            return Path(sf.name)
-    except OSError:
-        return bak_f
+def _allocate_unique_prior_backup(bak_f: Path, prev_bak_bytes: bytes) -> Path:
+    """Stage `prev_bak_bytes` to a fresh non-existing `<bak_f>.prior[.<n>]` BEFORE overwriting `bak_f`."""
+    idx = 0
+    while True:
+        suffix_name = f"{bak_f.name}.prior" if idx == 0 else f"{bak_f.name}.prior.{idx}"
+        cand = bak_f.with_name(suffix_name)
+        try:
+            os.lstat(cand)
+            idx += 1
+            continue
+        except FileNotFoundError:
+            _atomic_write_verified(cand, prev_bak_bytes)
+            if _read_verified_single_file(cand) != prev_bak_bytes:
+                raise DeploymentError(f"prior backup verification failed: {cand}")
+            return cand
 
 
 def _restore_migrated_configs_unlocked(
@@ -675,15 +667,22 @@ def _restore_migrated_configs_unlocked(
     ]
     failed_baks = {_backup_path_for_target(tf) for tf in failed_targets}
     for b_item in reversed(created_backups):
+        staged_prior: Path | None = None
         if isinstance(b_item, tuple):
-            bak_f, prev_bak_bytes = b_item
+            bak_f = b_item[0]
+            prev_bak_bytes = b_item[1] if len(b_item) >= 2 else None
+            staged_prior = b_item[2] if len(b_item) >= 3 else None
         else:
             bak_f, prev_bak_bytes = b_item, None
         if bak_f in failed_baks:
             # Keep `bak_f` holding `orig_bytes` when `target_f` could not be restored,
-            # AND also salvage `prev_bak_bytes` if a pre-existing backup was overwritten!
+            # AND keep distinct `staged_prior` holding `prev_bak_bytes`!
             if prev_bak_bytes is not None:
-                kept_prior = _salvage_prior_backup_bytes(bak_f, prev_bak_bytes)
+                kept_prior = (
+                    staged_prior
+                    if staged_prior is not None
+                    else _allocate_unique_prior_backup(bak_f, prev_bak_bytes)
+                )
                 failures.append((bak_f, kept_prior))
             continue
         if prev_bak_bytes is None:
@@ -697,8 +696,17 @@ def _restore_migrated_configs_unlocked(
                 _atomic_write_verified(bak_f, prev_bak_bytes)
                 if _read_verified_single_file(bak_f) != prev_bak_bytes:
                     raise DeploymentError("backup readback mismatch")
+                if staged_prior is not None:
+                    try:
+                        staged_prior.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             except BaseException:  # noqa: BLE001
-                kept_at = _salvage_prior_backup_bytes(bak_f, prev_bak_bytes)
+                kept_at = (
+                    staged_prior
+                    if staged_prior is not None
+                    else _allocate_unique_prior_backup(bak_f, prev_bak_bytes)
+                )
                 failures.append((bak_f, kept_at))
     return failures
 
@@ -776,11 +784,23 @@ def _downgrade_config_if_needed(
             return False, [], []
 
         restores: list[tuple[Path, bytes, bytes]] = []
-        backup_records: list[tuple[Path, bytes | None]] = []
+        backup_records: list[tuple[Path, bytes | None, Path | None]] = []
         try:
             for target_f, bak_f, prev_bak, orig_bytes, new_bytes in plan_updates:
-                _atomic_write_verified(bak_f, orig_bytes)
-                backup_records.append((bak_f, prev_bak))
+                staged_prior: Path | None = None
+                if prev_bak is not None:
+                    # Pre-stage existing `prev_bak` to a unique `.prior[.<n>]` BEFORE overwriting `bak_f`!
+                    staged_prior = _allocate_unique_prior_backup(bak_f, prev_bak)
+                try:
+                    _atomic_write_verified(bak_f, orig_bytes)
+                except BaseException:
+                    if staged_prior is not None:
+                        try:
+                            staged_prior.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    raise
+                backup_records.append((bak_f, prev_bak, staged_prior))
                 _atomic_write_verified(target_f, new_bytes)
                 restores.append((target_f, orig_bytes, new_bytes))
         except BaseException as exc:
@@ -960,7 +980,7 @@ def rollback(
         )
 
         pre_rollback_cfg = _read_pre_rollback_cfg(codex_root)
-        previous = _publish_release(release, codex_root, prefer_intact_backup=False)
+        previous = _publish_release(release, codex_root)
         active_skill = codex_root / "skills" / SKILL_NAME
         skills_dir = codex_root / "skills"
 
@@ -1039,6 +1059,13 @@ def rollback(
                 raise DeploymentError(msg)
         else:
             desktop_info = {"status": "disabled" if not sync_desktop else "skipped"}
+
+        for b_rec in created_baks:
+            if isinstance(b_rec, tuple) and len(b_rec) >= 3 and isinstance(b_rec[2], Path):
+                try:
+                    b_rec[2].unlink(missing_ok=True)
+                except OSError:
+                    pass
 
         return {
             "version": str(manifest["version"]),

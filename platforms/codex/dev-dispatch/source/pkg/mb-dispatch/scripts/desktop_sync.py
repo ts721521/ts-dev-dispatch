@@ -770,8 +770,7 @@ def place_versioned_desktop_exe(
         for item in sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold()):
             if item.name.casefold() == target_name.casefold():
                 continue
-            if not item.is_file() or _is_link(item):
-                continue
+            # Filter by filename regex FIRST so unrelated Desktop entries never get stat()ed!
             m = DESKTOP_APP_RE.match(item.name)
             if not m:
                 continue
@@ -786,21 +785,31 @@ def place_versioned_desktop_exe(
                 # Never remove a newer version on ordinary concurrent sync; allow on explicit rollback
                 if not allow_downgrade and is_newer:
                     continue
+            try:
+                st_item = item.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                if allow_downgrade and is_newer:
+                    raise OSError(f"无法读取高版本桌面程序状态 {item.name}: {exc}") from exc
+                deferred.append(item.name)
+                continue
+            if stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & 0x400) or not stat.S_ISREG(st_item.st_mode):
+                continue
             item_bytes: bytes | None = None
-            if allow_downgrade:
-                try:
-                    item_fd = open_verified_local_fd(item, os.O_RDONLY)
-                    with os.fdopen(item_fd, "rb") as ifh:
-                        item_bytes = ifh.read()
-                except (OSError, ValueError) as exc:
-                    if is_newer:
-                        raise type(exc)(f"无法核验或读取高版本桌面程序 {item.name}: {exc}") from exc
-                    deferred.append(item.name)
-                    continue
+            try:
+                item_fd = open_verified_local_fd(item, os.O_RDONLY)
+                with os.fdopen(item_fd, "rb") as ifh:
+                    item_bytes = ifh.read()
+            except (OSError, ValueError) as exc:
+                if allow_downgrade and is_newer:
+                    raise type(exc)(f"无法核验或读取高版本桌面程序 {item.name}: {exc}") from exc
+                deferred.append(item.name)
+                continue
             try:
                 item.unlink()
                 removed.append(item.name)
-                if allow_downgrade and item_bytes is not None:
+                if item_bytes is not None:
                     removed_backups.append((item, item_bytes))
             except PermissionError as exc:
                 if allow_downgrade and is_newer:
@@ -1702,6 +1711,100 @@ def _self_test() -> tuple[bool, str]:
             Path.unlink = real_unlink  # type: ignore[method-assign]
         (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").unlink(missing_ok=True)
 
+        # Ordinary upgrade (`.32 -> .33`, `allow_downgrade=False`):
+        # 3a) Unrelated Desktop entry raising `PermissionError` on `lstat`/`is_file` is never stat()ed -> succeeds!
+        # 3b) If a later cleanup exception aborts ordinary upgrade AFTER `.32` was unlinked, `.32` is restored with exact `s32`!
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").unlink(missing_ok=True)
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").unlink(missing_ok=True)
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.35.exe").unlink(missing_ok=True)
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").write_bytes(b32)
+        (desk / "zz-unrelated-locked.docx").write_bytes(b"locked-doc")
+        src33_exe = rel33 / "TS-Dispatch-Config.exe"
+        real_lstat_ds = Path.lstat
+        real_isfile_ds = Path.is_file
+
+        def _deny_unrelated_stat(self_p: Path, *sa, **skw):
+            if self_p.name == "zz-unrelated-locked.docx":
+                raise PermissionError("unrelated desktop file locked")
+            return real_lstat_ds(self_p, *sa, **skw)
+
+        def _deny_unrelated_isfile(self_p: Path, *sa, **skw):
+            if self_p.name == "zz-unrelated-locked.docx":
+                raise PermissionError("unrelated desktop file locked")
+            return real_isfile_ds(self_p, *sa, **skw)
+
+        Path.lstat = _deny_unrelated_stat  # type: ignore[method-assign]
+        Path.is_file = _deny_unrelated_isfile  # type: ignore[method-assign]
+        try:
+            up_unrel = place_versioned_desktop_exe(src33_exe, s33, "0.1.0-dev.33", desk)
+            assert up_unrel["status"] == "updated"
+            assert (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes() == b33
+            assert not (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").exists()
+        finally:
+            Path.lstat = real_lstat_ds  # type: ignore[method-assign]
+            Path.is_file = real_isfile_ds  # type: ignore[method-assign]
+        (desk / "zz-unrelated-locked.docx").unlink()
+
+        # 3b) Ordinary upgrade (`allow_downgrade=False`) encountering unexpected error AFTER `.31` was unlinked MUST restore `.31`!
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").unlink()
+        b31 = b"MZ-fake-v31-restore"
+        s31 = hashlib.sha256(b31).hexdigest()
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").write_bytes(b31)
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").write_bytes(b32)
+
+        def _boom_on_later_entry(self_p: Path, *sa, **skw):
+            if self_p.name == "TS-Dispatch-Config-v0.1.0-dev.32.exe":
+                raise RuntimeError("unexpected cleanup failure after .31 removed")
+            return real_lstat_ds(self_p, *sa, **skw)
+
+        Path.lstat = _boom_on_later_entry  # type: ignore[method-assign]
+        try:
+            try:
+                place_versioned_desktop_exe(src33_exe, s33, "0.1.0-dev.33", desk)
+                raise AssertionError("should raise RuntimeError")
+            except RuntimeError:
+                pass
+        finally:
+            Path.lstat = real_lstat_ds  # type: ignore[method-assign]
+        assert _sha256_file(desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe") == s31
+        assert not (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists()
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").unlink()
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").unlink()
+
+        # CLI `verify` MUST return exit code 1 on mismatch and 0 when verified!
+        place_versioned_desktop_exe(src33_exe, s33, "0.1.0-dev.33", desk)
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").write_bytes(b"tampered-cli-verify")
+        import contextlib as _ctxlib
+        import io as _io
+
+        with _ctxlib.redirect_stdout(_io.StringIO()):
+            rc_v_bad = main(
+                [
+                    "verify",
+                    "--installed-version",
+                    "0.1.0-dev.33",
+                    "--codex-root",
+                    str(agents),
+                    "--desktop-dir",
+                    str(desk),
+                ]
+            )
+        assert rc_v_bad == 1
+        place_versioned_desktop_exe(src33_exe, s33, "0.1.0-dev.33", desk)
+        with _ctxlib.redirect_stdout(_io.StringIO()):
+            rc_v_ok = main(
+                [
+                    "verify",
+                    "--installed-version",
+                    "0.1.0-dev.33",
+                    "--codex-root",
+                    str(agents),
+                    "--desktop-dir",
+                    str(desk),
+                ]
+            )
+        assert rc_v_ok == 0
+
     return True, "SemVer 2.0, offline pin verify, read-only verify, identity check, and no-downgrade passed"
 
 
@@ -1739,34 +1842,42 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
 
     cmd = args.cmd or "status"
-    if cmd == "sync":
-        out = sync_desktop_for_version(
-            args.version,
-            archive_path=args.archive,
-            codex_root=args.codex_root,
-            desktop_dir=args.desktop_dir,
-        )
-    elif cmd == "verify":
-        out = verify_desktop_only(
-            installed_version=args.installed_version,
-            codex_root=args.codex_root,
-            desktop_dir=args.desktop_dir,
-        )
-    elif cmd == "upgrade":
-        out = upgrade_to_latest(
-            installed_version=args.installed_version,
-            expected_version=args.expected_version,
-            codex_root=args.codex_root,
-            desktop_dir=args.desktop_dir,
-        )
-    else:
-        out = check_status(
-            args.installed_version,
-            codex_root=args.codex_root,
-            desktop_dir=args.desktop_dir,
-        )
+    try:
+        if cmd == "sync":
+            out = sync_desktop_for_version(
+                args.version,
+                archive_path=args.archive,
+                codex_root=args.codex_root,
+                desktop_dir=args.desktop_dir,
+            )
+            ok_exit = out.get("status") in ("updated", "up_to_date", "skipped")
+        elif cmd == "verify":
+            out = verify_desktop_only(
+                installed_version=args.installed_version,
+                codex_root=args.codex_root,
+                desktop_dir=args.desktop_dir,
+            )
+            ok_exit = bool(out.get("ok"))
+        elif cmd == "upgrade":
+            out = upgrade_to_latest(
+                installed_version=args.installed_version,
+                expected_version=args.expected_version,
+                codex_root=args.codex_root,
+                desktop_dir=args.desktop_dir,
+            )
+            ok_exit = bool(out.get("ok"))
+        else:
+            out = check_status(
+                args.installed_version,
+                codex_root=args.codex_root,
+                desktop_dir=args.desktop_dir,
+            )
+            ok_exit = True
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+        return 1
     print(json.dumps(out, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if ok_exit else 1
 
 
 if __name__ == "__main__":

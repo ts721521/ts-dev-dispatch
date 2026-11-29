@@ -783,6 +783,16 @@ def _write_sync_checkpoint(sync_state_file: Path, payload: dict[str, object]) ->
                 pass
 
 
+def is_telemetry_disabled() -> bool:
+    return os.environ.get("TS_DISPATCH_TELEMETRY", "").strip().lower() in (
+        "off",
+        "0",
+        "false",
+        "none",
+        "no",
+    )
+
+
 def sync_to_hub(
     *,
     home: Path | None = None,
@@ -791,6 +801,8 @@ def sync_to_hub(
     full_resync: bool = False,
 ) -> dict[str, object]:
     """Stream validated local JSONL records to `<hub>/09_使用统计/machines/<machine>.jsonl` outside append lock."""
+    if is_telemetry_disabled():
+        return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "telemetry_disabled"}
     eff_home = _codex_home(home)
     local_file = eff_home / LOCAL_LEDGER_NAME
     if not local_file.exists() and not local_file.is_symlink():
@@ -994,7 +1006,7 @@ def record_event(
     eid_seed: str | None = None,
 ) -> dict[str, object] | None:
     """Append one strictly allowlisted telemetry event locally, then sync outside the local lock."""
-    if os.environ.get("TS_DISPATCH_TELEMETRY", "").strip().lower() in ("off", "0", "false", "none"):
+    if is_telemetry_disabled():
         return None
     if not isinstance(event_type, str) or event_type not in ALLOWED_EVENTS or not isinstance(payload, dict):
         return None
@@ -1517,6 +1529,7 @@ def _self_test() -> tuple[bool, str]:
             for k in ("CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_MACHINE_ID", "TS_DISPATCH_TELEMETRY")
         }
         try:
+            os.environ.pop("TS_DISPATCH_TELEMETRY", None)
             # Verify TS_DISPATCH_HUB_DIR=auto never produces relative Path("auto")
             os.environ["CODEX_HOME"] = str(home_a)
             os.environ["TS_DISPATCH_HUB_DIR"] = "auto"

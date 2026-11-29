@@ -939,6 +939,8 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 finally:
                     cached_ds.write_bytes(orig_cached_ds)
 
+                # Tampered active helper with NO intact `.backup` must reject rollback without executing tampered script!
+                _sh.rmtree(skills_root / "skills/.ts-dev-dispatch.backup", ignore_errors=True)
                 active_ds = skills_root / "skills/ts-dev-dispatch/pkg/mb-dispatch/scripts/desktop_sync.py"
                 orig_active_ds = active_ds.read_bytes()
                 active_ds.write_bytes(orig_active_ds + b"\n# TAMPERED_HELPER\n")
@@ -1082,24 +1084,25 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 )
                 self.assertEqual(kept_34_mf["tree_sha256"], meta34["tree_sha256"])
 
-                # 1b) Uncertain read (`PermissionError` once on `anyinit.py` or `MANIFEST.json`) during rollback MUST
-                #     ALSO preserve active `.34` (never mistake `PermissionError` for an incomplete tree)!
-                real_lstat_p = Path.lstat
+                # 1b) Rollback 3-way health matrix when `.33` `.backup` is intact:
+                #     - Uncertain read (`PermissionError` once on `anyinit.py` content read) -> preserves healthy `.34`!
+                #     - Missing file (`SKILL.md` missing in `.34`) -> preserves `.33` `.backup` and restores intact `.33`!
+                #     - Corrupted content (`anyinit.py` corrupted in `.34`, all files present) -> preserves `.33` `.backup` and restores intact `.33`!
+                real_rv_single = deploy._read_verified_single_file
                 once_anyinit = {"hit": False}
 
-                def _perm_once_on_active_anyinit(self_p: Path, *la, **lkw):
+                def _perm_once_reading_active_anyinit(path_p: Path) -> bytes:
                     if (
                         not once_anyinit["hit"]
-                        and self_p == (both_healthy_agents / "skills/ts-dev-dispatch/anyinit.py")
+                        and path_p == (both_healthy_agents / "skills/ts-dev-dispatch/anyinit.py")
                     ):
                         once_anyinit["hit"] = True
-                        raise PermissionError("transient AV lock on anyinit.py")
-                    return real_lstat_p(self_p, *la, **lkw)
+                        raise PermissionError("transient AV lock reading anyinit.py")
+                    return real_rv_single(path_p)
 
-                # Re-seed `.33` backup alongside `.34` active before testing rollback!
                 deploy.install(u_zip, str(meta33["sha256"]), both_healthy_agents, sync_desktop=False)
                 deploy.install(zip34, str(meta34["sha256"]), both_healthy_agents, sync_desktop=False)
-                with patch.object(Path, "lstat", _perm_once_on_active_anyinit):
+                with patch.object(deploy, "_read_verified_single_file", side_effect=_perm_once_reading_active_anyinit):
                     with self.assertRaises(deploy.DeploymentError):
                         deploy.rollback(
                             both_healthy_agents,
@@ -1114,6 +1117,45 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     ignore_pycache=False,
                 )
                 self.assertEqual(kept_34_perm_mf["tree_sha256"], meta34["tree_sha256"])
+
+                # Missing file in `.34` + intact `.33` `.backup` -> failed rollback restores intact `.33`!
+                deploy.install(u_zip, str(meta33["sha256"]), both_healthy_agents, sync_desktop=False)
+                deploy.install(zip34, str(meta34["sha256"]), both_healthy_agents, sync_desktop=False)
+                (both_healthy_agents / "skills/ts-dev-dispatch/SKILL.md").unlink()
+                with self.assertRaises(deploy.DeploymentError):
+                    deploy.rollback(
+                        both_healthy_agents,
+                        "0.1.0-dev.32",
+                        desktop_dir=temporary / "UnreachableDesktop",
+                    )
+                rb_miss_mf = deploy._verify_release_tree(
+                    both_healthy_agents / "skills/ts-dev-dispatch",
+                    expected_version="0.1.0-dev.33",
+                    allow_pin=False,
+                    ignore_pycache=False,
+                )
+                self.assertEqual(rb_miss_mf["tree_sha256"], meta33["tree_sha256"])
+
+                # Corrupted content in `.34` (`anyinit.py` corrupted, all files present) + intact `.33` `.backup`
+                # -> failed rollback MUST preserve `.33` `.backup` and restore intact `.33`!
+                deploy.install(u_zip, str(meta33["sha256"]), both_healthy_agents, sync_desktop=False)
+                deploy.install(zip34, str(meta34["sha256"]), both_healthy_agents, sync_desktop=False)
+                (both_healthy_agents / "skills/ts-dev-dispatch/anyinit.py").write_text(
+                    "# CORRUPTED_ANYINIT\n", encoding="utf-8"
+                )
+                with self.assertRaises(deploy.DeploymentError):
+                    deploy.rollback(
+                        both_healthy_agents,
+                        "0.1.0-dev.32",
+                        desktop_dir=temporary / "UnreachableDesktop",
+                    )
+                rb_corrupt_mf = deploy._verify_release_tree(
+                    both_healthy_agents / "skills/ts-dev-dispatch",
+                    expected_version="0.1.0-dev.33",
+                    allow_pin=False,
+                    ignore_pycache=False,
+                )
+                self.assertEqual(rb_corrupt_mf["tree_sha256"], meta33["tree_sha256"])
 
                 # 2) If interrupted cleanup of `.34` left partial `.34` (retaining `.34/RELEASE.json`, missing `SKILL.md`)
                 #    alongside intact `.33` `.backup`:
@@ -1227,6 +1269,37 @@ class CodexGenericReleaseTests(unittest.TestCase):
                         healed_state = ui_mod_dmg.state(tele_scope="local")
                         self.assertFalse(healed_state["desktop_sync"]["skill_update_available"])
                         self.assertTrue(healed_state["desktop_sync"]["desktop_synced"])
+
+                        # 2d) Valid JSON `null` in `MANIFEST.json` OR `RELEASE.json` MUST NOT crash Config Center UI
+                        #     (`render_page()` / `state()`), and button `upgrade` MUST repair back to verified `.34`!
+                        for null_rel in ("MANIFEST.json", "RELEASE.json"):
+                            (dmg_ok_agents / "skills/ts-dev-dispatch" / null_rel).write_text(
+                                "null\n", encoding="utf-8"
+                            )
+                            page_html = ui_mod_dmg.render_page()
+                            self.assertIn(b"TS-dev-dispatch", page_html)
+                            null_st = ui_mod_dmg.state(tele_scope="local")
+                            ds_null = null_st["desktop_sync"]
+                            self.assertTrue(ds_null["skill_update_available"])
+                            self.assertFalse(ds_null["desktop_synced"])
+                            null_payload = {
+                                "action": "upgrade",
+                                "expected_version": ds_null["hub_latest_version"],
+                                "expected_exe_sha256": ds_null["hub_latest_exe_sha256"],
+                                "expected_zip_sha256": ds_null["hub_latest_zip_sha256"],
+                            }
+                            null_out = ui_mod_dmg._handle_desktop_sync_action(
+                                null_payload, null_st["active"]["config"]
+                            )
+                            self.assertTrue(null_out["ok"])
+                            self.assertTrue(null_out["skill_upgraded"])
+                            null_healed = deploy._verify_release_tree(
+                                dmg_ok_agents / "skills/ts-dev-dispatch",
+                                expected_version="0.1.0-dev.34",
+                                allow_pin=False,
+                                ignore_pycache=True,
+                            )
+                            self.assertEqual(null_healed["tree_sha256"], meta34["tree_sha256"])
                 finally:
                     sys.path.remove(str(ui_scripts_src))
                     for mod_n in (
@@ -1299,20 +1372,36 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 )
                 (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
 
-                # 4a) Mid-migration failure inside `_downgrade_config_if_needed()` WITH a distinct pre-existing
-                #     `dispatch.pre-rollback.json`: when `dispatch-presets.json` write fails AND `dispatch.json` restore
-                #     write ALSO fails, BOTH distinct original contents (`orig_main_4a` AND `prior_bak_4a`) MUST be
-                #     preserved on disk and reported in `DeploymentError`!
+                # 4a) Mid-migration failure inside `_downgrade_config_if_needed()` WITH BOTH a distinct pre-existing
+                #     `dispatch.pre-rollback.json` AND a distinct pre-existing `dispatch.pre-rollback.json.prior`:
+                #     1) if creating `.prior.1` fails, migration MUST abort BEFORE overwriting `dispatch.pre-rollback.json`;
+                #     2) when `dispatch-presets.json` write fails AND `dispatch.json` restore write ALSO fails, ALL THREE
+                #        distinct contents (`orig_main_4a`, `prior_bak_4a`, `oldest_prior_4a`) MUST survive on disk!
+                oldest_prior_4a = b'{"hub_dir": "C:\\\\OldestPreExistingPrior4A"}\n'
                 prior_bak_4a = b'{"hub_dir": "C:\\\\DistinctOlderPreRollback4A"}\n'
                 orig_main_4a = (
                     json.dumps({"sandbox_mode": "workspace-write", "hub_dir": "off"}) + "\n"
                 ).encode("utf-8")
+                (home / "dispatch.pre-rollback.json.prior").write_bytes(oldest_prior_4a)
                 (home / "dispatch.pre-rollback.json").write_bytes(prior_bak_4a)
                 (home / "dispatch.json").write_bytes(orig_main_4a)
                 (home / "dispatch-presets.json").write_text(
                     json.dumps([{"id": "a" * 32, "name": "P", "mode": "tier", "config": {"hub_dir": "off"}}]) + "\n",
                     encoding="utf-8",
                 )
+
+                def _fail_creating_prior_1(path_f: Path, payload_b: bytes) -> None:
+                    if path_f == (home / "dispatch.pre-rollback.json.prior.1"):
+                        raise PermissionError("cannot stage .prior.1")
+                    real_atomic_v(path_f, payload_b)
+
+                with patch.object(deploy, "_atomic_write_verified", side_effect=_fail_creating_prior_1):
+                    with self.assertRaises(deploy.DeploymentError):
+                        deploy.rollback(skills_root, "0.1.0-dev.32", desktop_dir=desk)
+                self.assertEqual((home / "dispatch.json").read_bytes(), orig_main_4a)
+                self.assertEqual((home / "dispatch.pre-rollback.json").read_bytes(), prior_bak_4a)
+                self.assertEqual((home / "dispatch.pre-rollback.json.prior").read_bytes(), oldest_prior_4a)
+
                 mid_seq = {"main": 0}
 
                 def _fail_presets_and_main_restore(path_f: Path, payload_b: bytes) -> None:
@@ -1330,11 +1419,13 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 err_mid = str(c_mid_mig.exception)
                 self.assertIn(str(home / "dispatch.json"), err_mid)
                 self.assertIn(str(home / "dispatch.pre-rollback.json"), err_mid)
-                self.assertIn(str(home / "dispatch.pre-rollback.json.prior"), err_mid)
+                self.assertIn(str(home / "dispatch.pre-rollback.json.prior.1"), err_mid)
                 self.assertEqual((home / "dispatch.pre-rollback.json").read_bytes(), orig_main_4a)
-                self.assertEqual((home / "dispatch.pre-rollback.json.prior").read_bytes(), prior_bak_4a)
+                self.assertEqual((home / "dispatch.pre-rollback.json.prior.1").read_bytes(), prior_bak_4a)
+                self.assertEqual((home / "dispatch.pre-rollback.json.prior").read_bytes(), oldest_prior_4a)
                 self.assertFalse((home / "dispatch-presets.pre-rollback.json").exists())
                 (home / "dispatch-presets.json").unlink(missing_ok=True)
+                (home / "dispatch.pre-rollback.json.prior.1").unlink(missing_ok=True)
                 (home / "dispatch.pre-rollback.json.prior").unlink(missing_ok=True)
                 (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
 
@@ -1614,6 +1705,80 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertIn(str(cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe"), cli_inst_json["error"])
                 self.assertIn("cli residual exe locked", cli_inst_json["error"])
                 real_p_unlink(cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe", missing_ok=True)
+
+                # 9. `TS_DISPATCH_TELEMETRY=off` MUST block `anyinit.py ready` AND `sync_to_hub()` from uploading
+                #    pre-existing unsynced backlog events or advancing local checkpoint!
+                backlog_home = temporary / "backlog_off_home"
+                backlog_agents = temporary / "backlog_off_agents"
+                backlog_hub = temporary / "backlog_off_hub"
+                backlog_repo = temporary / "backlog_off_repo"
+                backlog_workers = temporary / "bw"
+                backlog_home.mkdir()
+                backlog_hub.mkdir()
+                backlog_repo.mkdir()
+                subprocess.run(["git", "init", "-q"], cwd=backlog_repo, check=True)
+                subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=backlog_repo, check=True)
+                (backlog_repo / "README.md").write_text("hi\n", encoding="utf-8")
+                subprocess.run(["git", "add", "."], cwd=backlog_repo, check=True)
+                subprocess.run(
+                    ["git", "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "init"],
+                    cwd=backlog_repo,
+                    check=True,
+                )
+                deploy.install(u_zip, str(meta33["sha256"]), backlog_agents, sync_desktop=False)
+                (backlog_home / "auth.json").write_text('{"tokens":{"access_token":"t"}}\n', encoding="utf-8")
+                (backlog_home / "models_cache.json").write_text(
+                    json.dumps(
+                        {
+                            "fetched_at": "2026-11-30T00:00:00Z",
+                            "models": [
+                                {"slug": "gpt-5.4-mini", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]},
+                                {"slug": "gpt-5.4", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]},
+                                {"slug": "gpt-5.3-codex", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]},
+                            ],
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                (backlog_home / "dispatch.json").write_text(
+                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": str(backlog_hub)}) + "\n",
+                    encoding="utf-8",
+                )
+                # Record 1 unsynced backlog event BEFORE turning telemetry `off`!
+                with patch.dict(os.environ, rb_env, clear=True):
+                    ev_bl = dt_mod.record_event(
+                        "run_finished", {"task_id": "L-BACKLOG-OFF"}, home=backlog_home, sync=False
+                    )
+                    self.assertIsNotNone(ev_bl)
+                self.assertTrue((backlog_home / "dispatch-telemetry.jsonl").is_file())
+                self.assertFalse((backlog_home / "dispatch-telemetry-sync.json").exists())
+
+                off_ready_env = dict(rb_env)
+                off_ready_env.update(
+                    {
+                        "CODEX_HOME": str(backlog_home),
+                        "CODEX_SKILLS_ROOT": str(backlog_agents),
+                        "TS_DISPATCH_TELEMETRY": "off",
+                        "TS_DISPATCH_DESKTOP_DIR": "off",
+                    }
+                )
+                anyinit_installed = load(
+                    "anyinit_backlog_off",
+                    backlog_agents / "skills/ts-dev-dispatch/anyinit.py",
+                )
+                with patch.dict(os.environ, off_ready_env, clear=True), contextlib.redirect_stdout(io.StringIO()):
+                    bl_site = anyinit_installed.derive_site(
+                        repo_path=backlog_repo, workers_root=backlog_workers
+                    )
+                    rc_ready_off = anyinit_installed.cmd_ready(bl_site)
+                    s_direct_off = dt_mod.sync_to_hub(home=backlog_home)
+                self.assertEqual(rc_ready_off, 0)
+                self.assertFalse(s_direct_off["ok"])
+                self.assertEqual(s_direct_off["synced_bytes"], 0)
+                self.assertEqual(s_direct_off["reason"], "telemetry_disabled")
+                self.assertFalse((backlog_hub / "09_使用统计").exists())
+                self.assertFalse((backlog_home / "dispatch-telemetry-sync.json").exists())
 
 
 if __name__ == "__main__":
