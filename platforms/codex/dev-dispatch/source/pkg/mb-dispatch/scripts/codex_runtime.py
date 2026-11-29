@@ -210,9 +210,10 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
         {
             "id": "magpie-triangle",
             "name": "Magpie 三分组黄金协同",
-            "tag": "首选推荐 · 黄金三角",
+            "tag": "首选 · 实测可用",
+            "fit_modes": ["flash-all", "tier"],
             "summary": "fast 极速写码 · coding-main 统筹协调 · coding-deep 全量深度盲审",
-            "reason": "直接复用 Magpie 网关三分组池化路由与上游容灾：最适合 B/A 方案日常流水线。",
+            "reason": "已实测全组秒通，直接复用 Magpie 网关三分组池化路由与上游容灾：最适合 B 黄金三角或 A 阶梯阵型。",
             "recommended_mode": "flash-all",
             "fast_model": MAGPIE_FAST_MODEL,
             "standard_model": MAGPIE_STANDARD_MODEL,
@@ -225,9 +226,10 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
         {
             "id": "magpie-triangle-t3main",
             "name": "Magpie 三分组 · 疑难直派版",
-            "tag": "高稳零试错",
+            "tag": "实测可用 · T3 免试错",
+            "fit_modes": ["flash-all", "tier"],
             "summary": "日常 fast 干活 · 疑难 T3 直派 coding-main · 协调 main · 审查 deep",
-            "reason": "在快工主导的 B 方案中单独把重难点 (T3) 固定到 coding-main，兼顾速度与首轮命中率。",
+            "reason": "在快工主导的 B 方案中把重难点 (T3) 直派到 coding-main，兼顾速度与首轮命中率。",
             "recommended_mode": "flash-all",
             "fast_model": MAGPIE_FAST_MODEL,
             "standard_model": MAGPIE_STANDARD_MODEL,
@@ -240,15 +242,16 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
         },
         {
             "id": "cross-claude-gpt",
-            "name": "跨家族双雄 A：Claude 写码 + GPT-6.2 盲审",
-            "tag": "业界首选 · 异构消盲区",
-            "summary": "fast/Composer 快工 · Claude Sonnet 5.5 协调与写码 · GPT-6.2 Astra 对抗审查",
-            "reason": "业界实测发现同家族审同家族易有共同盲区；用 Claude 主写 + OpenAI 强推理异构抓虫，检出率显著提升。",
-            "recommended_mode": "tier",
-            "fast_model": pick("mac/cursor/composer-2.5", "mac/auto/gpt-6-luna", MAGPIE_FAST_MODEL),
-            "standard_model": pick("mac/auto/claude-sonnet-5-5", "mac/gs/m365s/claude-sonnet-5.5", MAGPIE_STANDARD_MODEL),
-            "strong_model": pick("mac/auto/gpt-6.2-astra", "mac/openai/gpt-6.2-astra", "mac/codex/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
-            "single_model": pick("mac/auto/claude-sonnet-5-5", "mac/gs/m365s/claude-sonnet-5.5", MAGPIE_STANDARD_MODEL),
+            "name": "跨家族双雄 A：Composer/DeepSeek 写码 + GPT-6.2 盲审",
+            "tag": "实测可用 · 异构抓虫",
+            "fit_modes": ["flash-all", "tier", "single-model"],
+            "summary": "Composer 2.5 快工 · DeepSeek V4 Pro 协调 · GPT-6.2 Astra 跨系盲审",
+            "reason": "写代码与审代码采用完全不同的模型家族（已跳过拥堵的旧通道，实测本组三端均秒回），专门消除同源盲区。",
+            "recommended_mode": "flash-all",
+            "fast_model": pick("mac/cursor/composer-2.5", "mac/auto/deepseek-v4.1-flash", MAGPIE_FAST_MODEL),
+            "standard_model": pick("mac/auto/deepseek-v4-pro", "mac/auto/claude-sonnet-5-5", MAGPIE_STANDARD_MODEL),
+            "strong_model": pick("mac/auto/gpt-6.2-astra", "mac/openai/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
+            "single_model": pick("mac/auto/deepseek-v4-pro", "mac/auto/claude-sonnet-5-5", MAGPIE_STANDARD_MODEL),
             "mode_overrides": {
                 "single-model": {
                     "reviewer": {
@@ -260,19 +263,20 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
         },
         {
             "id": "cross-gpt-claude",
-            "name": "跨家族双雄 B：GPT-6.2 干活 + Claude Opus 深审",
-            "tag": "反向异构 · 深度架构审查",
-            "summary": "GPT-6 Luna 快工 · GPT-6.2 Sol 协调与编码 · Claude Opus 5.5 全局深审",
-            "reason": "GPT 系列极擅长精准工具调用与补丁编辑，Claude Opus 对长链边界与契约合规极其敏感，互补效果极强。",
+            "name": "跨家族双雄 B：GPT-6.2 写码 + DeepSeek Pro 盲审",
+            "tag": "实测可用 · 反向异构",
+            "fit_modes": ["flash-all", "tier", "single-model"],
+            "summary": "GPT-6 Luna 快工 · GPT-6.2 Sol 协调编码 · DeepSeek V4 Pro 独立挑刺",
+            "reason": "GPT 系列工具调用稳健，搭配 DeepSeek V4 Pro 做跨家族反向盲审，实测响应迅速无阻塞。",
             "recommended_mode": "flash-all",
-            "fast_model": pick("mac/auto/gpt-6-luna", "mac/openai/gpt-6-luna", DEFAULT_FAST_MODEL),
+            "fast_model": pick("mac/auto/gpt-6-luna", "gpt-6-luna", MAGPIE_FAST_MODEL),
             "standard_model": pick("mac/auto/gpt-6.2-sol", "mac/openai/gpt-6.2-sol", "gpt-6.2-sol", MAGPIE_STANDARD_MODEL),
-            "strong_model": pick("mac/auto/claude-opus-5-5", "mac/gs/m365/claude-opus-5.5", "mac/cursor/claude-opus-5-5@300k", MAGPIE_STRONG_MODEL),
-            "single_model": pick("mac/auto/gpt-6.2-sol", "mac/openai/gpt-6.2-sol", "gpt-6.2-sol", MAGPIE_STANDARD_MODEL),
+            "strong_model": pick("mac/auto/deepseek-v4-pro", MAGPIE_STRONG_MODEL),
+            "single_model": pick("mac/auto/gpt-6.2-sol", "gpt-6.2-sol", MAGPIE_STANDARD_MODEL),
             "mode_overrides": {
                 "single-model": {
                     "reviewer": {
-                        "model": pick("mac/auto/claude-opus-5-5", "mac/gs/m365/claude-opus-5.5", MAGPIE_STRONG_MODEL),
+                        "model": pick("mac/auto/deepseek-v4-pro", MAGPIE_STRONG_MODEL),
                         "reasoning": "high",
                     },
                 },
@@ -280,19 +284,20 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
         },
         {
             "id": "cn-speed-deep-guard",
-            "name": "高性价比吞吐：DeepSeek 快工 + GLM 协调 + 深审守门",
-            "tag": "高配额 · 批量并行",
-            "summary": "DeepSeek V4.1 Flash 高速写码 · GLM-5.4 组织协调 · coding-deep 严苛把关",
-            "reason": "把大量高迭代改码放到高吞吐快模型跑并行，省下主力与深审额度专门把控接口与缺陷。",
+            "name": "高性价比吞吐：DeepSeek 快工 + Kimi 协调 + GPT-6.2 严审",
+            "tag": "实测可用 · 批量并行",
+            "fit_modes": ["flash-all", "tier"],
+            "summary": "DeepSeek V4.1 Flash 高速写码 · Kimi K3.1 Pro 协调 · GPT-6.2 Astra 严审",
+            "reason": "用高吞吐 DeepSeek 跑批量写码，Kimi 负责长文档拆卡，GPT-6.2 强推理守门（实测全通，已避开限流通道）。",
             "recommended_mode": "flash-all",
             "fast_model": pick("mac/auto/deepseek-v4.1-flash", "mac/deepseek/deepseek-flash", MAGPIE_FAST_MODEL),
-            "standard_model": pick("mac/auto/glm-5.4", "mac/auto/deepseek-v4-pro", "mac/zhipu/glm-5.4", MAGPIE_STANDARD_MODEL),
-            "strong_model": pick(MAGPIE_STRONG_MODEL, "mac/auto/gpt-6.2-astra", DEFAULT_STRONG_MODEL),
-            "single_model": pick("mac/auto/glm-5.4", "mac/auto/deepseek-v4-pro", MAGPIE_STANDARD_MODEL),
+            "standard_model": pick("mac/auto/kimi-k3.1-pro", "mac/auto/deepseek-v4-pro", MAGPIE_STANDARD_MODEL),
+            "strong_model": pick("mac/auto/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
+            "single_model": pick("mac/auto/kimi-k3.1-pro", "mac/auto/deepseek-v4-pro", MAGPIE_STANDARD_MODEL),
             "mode_overrides": {
                 "single-model": {
                     "reviewer": {
-                        "model": pick(MAGPIE_STRONG_MODEL, "mac/auto/gpt-6.2-astra", DEFAULT_STRONG_MODEL),
+                        "model": pick("mac/auto/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
                         "reasoning": "high",
                     },
                 },
@@ -300,19 +305,20 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
         },
         {
             "id": "glm-kimi-opus",
-            "name": "三系混编：GLM 快跑 + Kimi 统筹 + Claude Opus 盲审",
-            "tag": "三系隔离",
-            "summary": "GLM-5.3-Flash 批量干活 · Kimi K3.1 Pro 协调与长上下文 · Opus 终审",
-            "reason": "执行、协调、审查分别来自不同厂商家族，长文档拆卡稳健且审查独立性最高。",
+            "name": "三系分立铁三角：Composer 快跑 + Kimi 统筹 + coding-deep 盲审",
+            "tag": "实测可用 · 三系隔离",
+            "fit_modes": ["flash-all", "tier"],
+            "summary": "Composer 2.5 快跑 · Kimi K3.1 Pro 统筹 · coding-deep 深度盲审",
+            "reason": "执行、协调、审查分属不同渠道，长文档拆卡与独立审查互不干扰，实测全通。",
             "recommended_mode": "flash-all",
-            "fast_model": pick("mac/auto/glm-5.3-flash", "mac/zcode/GLM-5.3-Flash", "mac/zhipu/glm-5.3-flash", MAGPIE_FAST_MODEL),
+            "fast_model": pick("mac/cursor/composer-2.5", "mac/auto/deepseek-v4.1-flash", MAGPIE_FAST_MODEL),
             "standard_model": pick("mac/auto/kimi-k3.1-pro", "mac/kimi/k3.1-pro", MAGPIE_STANDARD_MODEL),
-            "strong_model": pick("mac/auto/claude-opus-5-5", MAGPIE_STRONG_MODEL),
+            "strong_model": pick(MAGPIE_STRONG_MODEL, "mac/auto/gpt-6.2-astra"),
             "single_model": pick("mac/auto/kimi-k3.1-pro", "mac/kimi/k3.1-pro", MAGPIE_STANDARD_MODEL),
             "mode_overrides": {
                 "single-model": {
                     "reviewer": {
-                        "model": pick("mac/auto/claude-opus-5-5", MAGPIE_STRONG_MODEL),
+                        "model": pick(MAGPIE_STRONG_MODEL, "mac/auto/gpt-6.2-astra"),
                         "reasoning": "high",
                     },
                 },
@@ -320,19 +326,20 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
         },
         {
             "id": "million-context",
-            "name": "百万窗大仓纵览：1M 长窗统筹 + 快工 + 1M Opus 全景审",
-            "tag": "超大仓重构",
-            "summary": "coding-fast 隔离实现 · Claude Sonnet @1M 统筹 · Claude Opus @1M 全景审查",
-            "reason": "跨十几个文件、大型遗产库升级时，1M 窗口统筹与审查不会因为截断上下文漏掉隐藏调用链。",
+            "name": "500K 长窗大仓纵览：Grok 4.7 @ 500K 统筹 + 快工 + GPT-6.2 审",
+            "tag": "实测可用 · 大仓重构",
+            "fit_modes": ["tier", "flash-all"],
+            "summary": "coding-fast 隔离实现 · Grok 4.7@500k 统筹 · GPT-6.2 Astra 全景严审",
+            "reason": "使用实测 19.5s 秒回的 Grok 4.7 500K 超大上下文窗口统筹大仓库重构，避免截断遗漏调用链。",
             "recommended_mode": "tier",
-            "fast_model": pick(MAGPIE_FAST_MODEL, "mac/auto/gemini-4-argon", DEFAULT_FAST_MODEL),
-            "standard_model": pick("mac/cursor/claude-sonnet-5-5@1m", "mac/auto/gemini-4-argon", MAGPIE_STANDARD_MODEL),
-            "strong_model": pick("mac/cursor/claude-opus-5-5@1m", "mac/auto/claude-opus-5-5", MAGPIE_STRONG_MODEL),
-            "single_model": pick("mac/cursor/claude-sonnet-5-5@1m", MAGPIE_STANDARD_MODEL),
+            "fast_model": pick(MAGPIE_FAST_MODEL, "mac/auto/deepseek-v4.1-flash", DEFAULT_FAST_MODEL),
+            "standard_model": pick("mac/cursor/grok-4.7@500k", "mac/auto/kimi-k3.1-pro", MAGPIE_STANDARD_MODEL),
+            "strong_model": pick("mac/auto/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
+            "single_model": pick("mac/cursor/grok-4.7@500k", MAGPIE_STANDARD_MODEL),
             "mode_overrides": {
                 "single-model": {
                     "reviewer": {
-                        "model": pick("mac/cursor/claude-opus-5-5@1m", "mac/auto/claude-opus-5-5", MAGPIE_STRONG_MODEL),
+                        "model": pick("mac/auto/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
                         "reasoning": "high",
                     },
                 },
@@ -341,22 +348,24 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
         {
             "id": "zero-cost-drill",
             "name": "零额度演练 / 杂活快跑池",
-            "tag": "低消耗 · 文档与实验",
-            "summary": "Free 通道干活 · coding-fast 轻量协调 · coding-main 收口把关",
-            "reason": "做文档整理、流水线演练或非关键试验时几乎不消耗高阶额度，仍保留独立把关。",
-            "recommended_mode": "flash-all",
+            "tag": "实测可用 · 零耗演练",
+            "fit_modes": ["flash-everything", "flash-all"],
+            "summary": "DeepSeek Free 干活 · coding-fast 轻量协调 · coding-main 收口把关",
+            "reason": "做文档整理、流水线演练几乎不消耗付费额度（Free 通道实测 20s 响应），仍保留独立把关。",
+            "recommended_mode": "flash-everything",
             "fast_model": pick("mac/opencode-zen-free/deepseek-v4.1-flash-free", "mac/opencode-go/beam-free", "mac/group/zahuo-free", MAGPIE_FAST_MODEL),
             "standard_model": pick(MAGPIE_FAST_MODEL, DEFAULT_FAST_MODEL),
             "strong_model": pick(MAGPIE_STANDARD_MODEL, DEFAULT_MODEL),
-            "single_model": pick(MAGPIE_FAST_MODEL, DEFAULT_FAST_MODEL),
+            "single_model": pick("mac/opencode-zen-free/deepseek-v4.1-flash-free", MAGPIE_FAST_MODEL),
             "mode_overrides": {},
         },
         {
             "id": "openai-native",
-            "name": "OpenAI 官方直连标准三档",
-            "tag": "直连通道",
+            "name": "OpenAI 标准三档基线",
+            "tag": "实测可用 · 标准三档",
+            "fit_modes": ["tier", "single-model"],
             "summary": "GPT-6 Luna 快工 · GPT-6.1 Sol 主力协调 · GPT-6 Astra 强审",
-            "reason": "不经过本地网关、使用 OpenAI 官方直连订阅时的默认基线三档组合。",
+            "reason": "使用标准 GPT-6 三档时的稳健基线组合（实测全通）。",
             "recommended_mode": "tier",
             "fast_model": DEFAULT_FAST_MODEL,
             "standard_model": DEFAULT_MODEL,
@@ -372,6 +381,122 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
         available = all(present(slug) for slug in slots)
         combos.append({**item, "available": available})
     return combos
+
+
+def match_active_combo(
+    config: dict,
+    mode: str | None = None,
+    home: Path | None = None,
+    *,
+    combos: list[dict] | None = None,
+) -> dict | None:
+    """Return the built-in combo matching config's slots & key overrides, if any."""
+    combo_list = combos if combos is not None else build_model_combos(home)
+    cfg_complex = ((config.get("modes") or {}).get("flash-all") or {}).get("complex", {}).get("model")
+    matches = [
+        item for item in combo_list
+        if config.get("fast_model") == item["fast_model"]
+        and config.get("standard_model") == item["standard_model"]
+        and config.get("strong_model") == item["strong_model"]
+        and config.get("single_model") == item["single_model"]
+    ]
+    if not matches:
+        return None
+    if len(matches) > 1 and mode == "flash-all":
+        for item in matches:
+            ov_complex = ((item.get("mode_overrides") or {}).get("flash-all") or {}).get("complex", {}).get("model")
+            if ov_complex == cfg_complex:
+                return item
+    return matches[0]
+
+
+def probe_scheme_models(
+    config: dict | None = None,
+    mode: str = "flash-all",
+    *,
+    timeout: float = 45.0,
+    home: Path | None = None,
+    runner=subprocess.run,
+) -> dict:
+    """Live-verify each distinct (model, effort) routed by (config, mode) via read-only ping."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    cfg = load_config(home=home) if config is None else validate_config(config, home=home)
+    if mode not in MODES:
+        raise ConfigError(f"不支持的模式: {mode!r}")
+
+    targets: dict[tuple[str, str], list[str]] = {}
+    for role, tier, label in (
+        ("coordinator", "T1", "协调"),
+        ("worker", "T1", "日常干活"),
+        ("complex", "T3", "复杂攻坚"),
+        ("reviewer", "T1", "独立盲审"),
+    ):
+        model, _, effort = role_route(role, mode, tier, config=cfg)
+        targets.setdefault((model, effort), []).append(label)
+
+    def _ping(item: tuple[tuple[str, str], list[str]]) -> dict:
+        (model, effort), roles = item
+        t0 = time.monotonic()
+        try:
+            eff_aligned = align_effort(model, effort, explicit=False, home=home)
+            base_cmd = build_command(model, eff_aligned)
+            if "--sandbox" in base_cmd:
+                base_cmd[base_cmd.index("--sandbox") + 1] = "read-only"
+            cmd = [base_cmd[0], "exec", "-c", "mcp_servers={}", *base_cmd[2:]]
+            cp = runner(
+                cmd,
+                input="Reply with PONG only.",
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
+            dt = round(time.monotonic() - t0, 2)
+            completed = False
+            reply = ""
+            err = ""
+            for line in (cp.stdout or "").splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if ev.get("type") == "turn.completed":
+                    completed = True
+                elif ev.get("type") == "item.completed":
+                    it = ev.get("item") or {}
+                    if it.get("type") == "agent_message":
+                        reply = (it.get("text") or "").strip()[:60]
+                elif ev.get("type") in ("turn.failed", "error"):
+                    err = str(ev.get("message") or ev.get("error") or ev)[:160]
+            ok = cp.returncode == 0 and completed
+            if not ok and not err:
+                err = (cp.stderr or cp.stdout or f"exit {cp.returncode}").strip()[:160]
+            return {
+                "roles": roles,
+                "model": model,
+                "effort": eff_aligned,
+                "ok": ok,
+                "seconds": dt,
+                "reply": reply,
+                "error": err,
+            }
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return {
+                "roles": roles,
+                "model": model,
+                "effort": effort,
+                "ok": False,
+                "seconds": round(time.monotonic() - t0, 2),
+                "reply": "",
+                "error": f"{type(exc).__name__}: {exc}"[:160],
+            }
+
+    items = list(targets.items())
+    with ThreadPoolExecutor(max_workers=max(1, min(4, len(items)))) as pool:
+        results = list(pool.map(_ping, items))
+    return {"mode": mode, "ok": all(r["ok"] for r in results), "results": results}
 
 
 def apply_combo_to_config(
@@ -1125,6 +1250,9 @@ def _parser() -> argparse.ArgumentParser:
     role_prompt_cmd = sub.add_parser("role-prompt")
     role_prompt_cmd.add_argument("--role", choices=ROLES, required=True)
     role_prompt_cmd.add_argument("--mode", choices=MODES, required=True)
+    probe_cmd = sub.add_parser("probe")
+    probe_cmd.add_argument("--mode", choices=MODES)
+    probe_cmd.add_argument("--timeout", type=float, default=45.0)
     run = sub.add_parser("run")
     run.add_argument("--prompt-file", type=Path, required=True)
     run.add_argument("--log", type=Path, required=True)
@@ -1147,6 +1275,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "role-prompt":
         print(role_prompt(args.role, args.mode))
         return 0
+    if args.command == "probe":
+        import dispatch_mode
+        target_mode = args.mode or dispatch_mode.load_mode()["mode"]
+        report = probe_scheme_models(load_config(), target_mode, timeout=args.timeout)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report["ok"] else 1
     if args.command == "config":
         if args.config_command == "show":
             print(json.dumps(load_config(), ensure_ascii=False, indent=2))

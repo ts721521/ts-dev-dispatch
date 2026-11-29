@@ -38,18 +38,64 @@ ROLE_LABELS = {
 TIER_LABELS = {"T0": "简单", "T1": "普通", "T2": "较难", "T3": "复杂"}
 
 
-def _asset_template() -> Path:
+QUICK_SCENES = [
+    {
+        "id": "daily-golden",
+        "title": "日常开发首选：黄金三角",
+        "desc": "B 阵型 + Magpie 三分组（fast 干活 · main 协调 · deep 全审）",
+        "mode": "flash-all",
+        "combo_id": "magpie-triangle",
+    },
+    {
+        "id": "hard-t3-direct",
+        "title": "疑难多模块：T3 免试错版",
+        "desc": "B 阵型 + T3 直派 coding-main，日常小改仍走 fast",
+        "mode": "flash-all",
+        "combo_id": "magpie-triangle-t3main",
+    },
+    {
+        "id": "cross-family",
+        "title": "关键核心代码：跨家族防盲区",
+        "desc": "B 阵型 + Composer/DeepSeek 写码 + GPT-6.2 异构盲审",
+        "mode": "flash-all",
+        "combo_id": "cross-claude-gpt",
+    },
+    {
+        "id": "high-throughput",
+        "title": "批量高吞吐：DeepSeek+Kimi",
+        "desc": "B 阵型 + DeepSeek 快跑 + Kimi 统筹 + GPT-6.2 严审",
+        "mode": "flash-all",
+        "combo_id": "cn-speed-deep-guard",
+    },
+    {
+        "id": "big-repo-500k",
+        "title": "超大仓库重构：500K 长窗统筹",
+        "desc": "A 阶梯阵型 + Grok 4.7@500K 统筹 + GPT-6.2 审",
+        "mode": "tier",
+        "combo_id": "million-context",
+    },
+]
+
+
+def _asset_file(name: str) -> Path | None:
     candidates: list[Path] = []
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        candidates.append(Path(meipass) / "assets" / "config_ui.html")
+        candidates.append(Path(meipass) / "assets" / name)
     here = Path(__file__).resolve().parent
-    candidates.append(here / "assets" / "config_ui.html")
-    candidates.append(here.parent / "assets" / "config_ui.html")
+    candidates.append(here / "assets" / name)
+    candidates.append(here.parent / "assets" / name)
     for candidate in candidates:
         if candidate.is_file():
             return candidate
-    return here.parent / "assets/config_ui.html"
+    return None
+
+
+def _asset_template() -> Path:
+    found = _asset_file("config_ui.html")
+    if found is not None:
+        return found
+    return Path(__file__).resolve().parent.parent / "assets/config_ui.html"
 
 
 TEMPLATE = _asset_template()
@@ -211,11 +257,27 @@ def state(*, include_magpie_cli: bool = False) -> dict:
     cat_path, cat_kind = codex_runtime.resolve_catalog_path(
         provider=explicit_prov if explicit_prov != "auto" else None
     )
+    combos = codex_runtime.build_model_combos()
+    matched_combo = codex_runtime.match_active_combo(config, saved["mode"], combos=combos)
+    active_routes = []
+    for role, tier, rlabel in (
+        ("coordinator", "T1", "组织协调"),
+        ("worker", "T1", "日常干活"),
+        ("complex", "T3", "复杂攻坚"),
+        ("reviewer", "T1", "独立盲审"),
+    ):
+        rmodel, _, reffort = codex_runtime.role_route(role, saved["mode"], tier, config=config)
+        active_routes.append({"role": role, "label": rlabel, "model": rmodel, "reasoning": reffort})
     return {
         "active": {
             "id": active["id"] if active else "current",
             "name": active["name"] if active else "我的当前配置",
             "mode": saved["mode"],
+            "mode_label": MODE_LABELS.get(saved["mode"], saved["mode"]),
+            "combo_id": matched_combo["id"] if matched_combo else "custom",
+            "combo_name": matched_combo["name"] if matched_combo else "自定义模型搭配",
+            "since": saved.get("since", ""),
+            "active_routes": active_routes,
             "config": config,
         },
         "profiles": profiles,
@@ -225,7 +287,8 @@ def state(*, include_magpie_cli: bool = False) -> dict:
             "magpie": codex_runtime.default_slot_models("magpie"),
             "openai": codex_runtime.default_slot_models("openai"),
         },
-        "combos": codex_runtime.build_model_combos(),
+        "combos": combos,
+        "quick_scenes": QUICK_SCENES,
         "channel": {
             "configured_provider": explicit_prov,
             "toml_provider": toml_info["model_provider"],
@@ -348,6 +411,15 @@ class ConfigHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
+        if path in ("/favicon.ico", "/logo.svg"):
+            asset_name = "app.ico" if path == "/favicon.ico" else "logo.svg"
+            asset = _asset_file(asset_name)
+            if asset is None:
+                self._json({"error": "图标资源不存在"}, HTTPStatus.NOT_FOUND)
+                return
+            mime = "image/x-icon" if path == "/favicon.ico" else "image/svg+xml; charset=utf-8"
+            self._send(HTTPStatus.OK, asset.read_bytes(), mime)
+            return
         if not self._authorized():
             self._json({"error": "请从配置程序或桌面入口重新打开界面"}, HTTPStatus.FORBIDDEN)
             return
@@ -404,12 +476,14 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 elif path == "/api/install-skill":
                     installed = install_bundled_skill()
                     result = {"installed": installed, "state": state()}
-                elif path in ("/api/apply", "/api/profiles", "/api/preview"):
+                elif path in ("/api/apply", "/api/profiles", "/api/preview", "/api/probe"):
                     mode = data.get("mode")
                     if mode not in codex_runtime.MODES:
                         raise ValueError("请选择 A/B/C/D 调度方式")
                     config = codex_runtime.validate_config(data.get("config"))
-                    if path == "/api/preview":
+                    if path == "/api/probe":
+                        result = codex_runtime.probe_scheme_models(config, mode)
+                    elif path == "/api/preview":
                         result = preview(config, mode)
                     elif path == "/api/profiles":
                         record = config_profiles.save_profile(

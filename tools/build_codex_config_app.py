@@ -63,6 +63,10 @@ def stage_app_bundle(
     staged_assets = stage_dir / "assets"
     staged_assets.mkdir(parents=True, exist_ok=True)
     shutil.copy2(assets_dir / "config_ui.html", staged_assets / "config_ui.html")
+    for optional_asset in ("logo.svg", "app.ico"):
+        src_asset = assets_dir / optional_asset
+        if src_asset.is_file():
+            shutil.copy2(src_asset, staged_assets / optional_asset)
 
     bundled = stage_dir / "bundled_release"
     bundled.mkdir(parents=True, exist_ok=True)
@@ -138,6 +142,9 @@ def build_green_app(
             "--add-data",
             f"{stage_dir / 'RELEASE.json'}{sep}.",
         ]
+        icon_file = stage_dir / "assets" / "app.ico"
+        if icon_file.is_file():
+            cmd.extend(["--icon", str(icon_file)])
         for mod in (
             "config_launcher",
             "codex_runtime",

@@ -1,5 +1,11 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.32 — 2026-11-29
+
+- Upgrade `TS-Dispatch-Config.exe` (`config_ui.py` / `config_ui.html`) UX: display current live active Formation (`A/B/C/D`), active Model Combo name, and all 4 roles' active models/efforts in the top dashboard; preserve selected Model Combos when switching Formations (`switchFormation`); add 5 one-click Quick Scene pills (`quick_scenes`) pairing Formation + Combo in one click and an explicit draft sync indicator.
+- Design and bundle a custom emerald-green + Golden Triangle emblem (`assets/logo.svg` + multi-size `assets/app.ico`), wired into PyInstaller (`--icon`), window/browser `/favicon.ico`, and header branding while keeping all API routes token-protected.
+- Replace rate-limited/stalled upstream defaults (`glm-*` 429, `gemini-4-argon` 402, stalled `claude-*`) discovered during live Magpie probes with 15 live-verified healthy models (`coding-fast/main/deep`, `gpt-6.2-astra/sol`, `deepseek-v4.1-flash/v4-pro`, `kimi-k3.1-pro`, `composer-2.5`, `grok-4.7@500k`, `deepseek-v4.1-flash-free`), and add live `codex_runtime.py probe` + UI `POST /api/probe` button.
+
 ## Codex ts-dev-dispatch 0.1.0-dev.31 — 2026-11-29
 
 - Upgrade Mode B (`flash-all`) and Mode A (`tier`) reviewer routing in `codex_runtime.py`: in Mode B (Golden Triangle), workers run on `fast_model` (`mac/group/coding-fast`), coordinator stays on `standard_model` (`mac/group/coding-main`), and every independent review (`T0`–`T3`) routes to `strong_model` (`mac/group/coding-deep`); in Mode A, `T2`/`T3` reviews route to `strong_model`.

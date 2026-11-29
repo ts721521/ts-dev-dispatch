@@ -333,10 +333,10 @@ class CodexConfigUiTests(unittest.TestCase):
 
         with mock.patch.object(
             self.ui, "install_bundled_skill",
-            return_value={"version": "0.1.0-dev.31", "directory": str(home / "agents/skills/ts-dev-dispatch")},
+            return_value={"version": "0.1.0-dev.32", "directory": str(home / "agents/skills/ts-dev-dispatch")},
         ):
             installed = self.post_json("/api/install-skill", {})
-        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.31")
+        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.32")
 
     def test_state_exposes_model_combos_and_golden_triangle_preview(self):
         state = self.get_json("/api/state")
@@ -344,6 +344,9 @@ class CodexConfigUiTests(unittest.TestCase):
         self.assertIn("magpie-triangle", combo_ids)
         self.assertIn("cross-claude-gpt", combo_ids)
         self.assertGreaterEqual(len(combo_ids), 9)
+        self.assertIn("active_routes", state["active"])
+        self.assertEqual(len(state["active"]["active_routes"]), 4)
+        self.assertGreaterEqual(len(state.get("quick_scenes", [])), 5)
         tri = next(c for c in state["combos"] if c["id"] == "magpie-triangle")
         cfg = self.factory(
             fast_model=tri["fast_model"],
@@ -356,6 +359,21 @@ class CodexConfigUiTests(unittest.TestCase):
         self.assertEqual(by_role["coordinator"], {"mac/group/coding-main"})
         self.assertEqual(by_role["worker"], {"mac/group/coding-fast"})
         self.assertEqual(by_role["reviewer"], {"mac/group/coding-deep"})
+
+    def test_logo_assets_and_probe_endpoint(self):
+        for path, marker in (("/logo.svg", b"<svg"), ("/favicon.ico", b"\x00\x00\x01\x00")):
+            with urllib.request.urlopen(f"{self.base}{path}", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                body = resp.read()
+                self.assertTrue(body.startswith(marker) or marker in body[:128])
+        with mock.patch.object(
+            self.ui.codex_runtime,
+            "probe_scheme_models",
+            return_value={"mode": "flash-all", "ok": True, "results": [{"roles": ["协调"], "model": "gpt-6.1-sol", "effort": "medium", "ok": True, "seconds": 1.2, "reply": "PONG", "error": ""}]},
+        ):
+            probed = self.post_json("/api/probe", {"mode": "flash-all", "config": self.factory()})
+        self.assertTrue(probed["ok"])
+        self.assertEqual(probed["results"][0]["reply"], "PONG")
 
 
 if __name__ == "__main__":
