@@ -214,6 +214,7 @@ def _detect_installed_version(codex_root: Path | None) -> str | None:
     if codex_root is None:
         return None
     active = codex_root / "skills" / "ts-dev-dispatch"
+    valid_versions: list[str] = []
     for fname in ("RELEASE.json", "MANIFEST.json"):
         fpath = active / fname
         try:
@@ -221,10 +222,12 @@ def _detect_installed_version(codex_root: Path | None) -> str | None:
                 continue
             data = json.loads(fpath.read_text(encoding="utf-8"))
             if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"].strip():
-                return validate_version(data["version"].strip())
+                valid_versions.append(validate_version(data["version"].strip()))
         except (OSError, UnicodeDecodeError, ValueError, TypeError):
             continue
-    return None
+    if not valid_versions:
+        return None
+    return max(valid_versions, key=lambda v: (version_sort_key(v), v))
 
 
 def _resolve_sync_roots(
@@ -421,7 +424,10 @@ def inspect_desktop_apps(desktop_dir: Path | None) -> list[dict[str, str]]:
         return []
 
     found.sort(
-        key=lambda x: version_sort_key(x["version"]) if x["version"] != "unversioned" else (-1, 0, 0, 0, ()),
+        key=lambda x: (
+            version_sort_key(x["version"]) if x["version"] != "unversioned" else (-1, 0, 0, 0, ()),
+            x["version"],
+        ),
         reverse=True,
     )
     return found
@@ -486,7 +492,10 @@ def discover_hub_releases(
                 parsed = _parse_release_dir(sub)
                 if parsed is not None:
                     items.append(parsed)
-        items.sort(key=lambda x: version_sort_key(str(x["version"])), reverse=True)
+        items.sort(
+            key=lambda x: (version_sort_key(str(x["version"])), str(x["version"])),
+            reverse=True,
+        )
         return items
     except (OSError, ValueError):
         return []
@@ -941,9 +950,10 @@ def _sync_desktop_locked(
             exe_path, exe_sha, ver, desk, allow_downgrade=allow_downgrade
         )
     except BaseException:
-        if not had_pin and pin_file is not None and pin_file.exists() and not _is_link(pin_file):
+        if not had_pin and pin_file is not None:
             try:
-                pin_file.unlink(missing_ok=True)
+                if pin_file.exists() and not _is_link(pin_file):
+                    pin_file.unlink(missing_ok=True)
             except OSError:
                 pass
         raise
@@ -1143,8 +1153,15 @@ def check_status(
         and hub_ver
         and (inst_ver is None or version_sort_key(hub_ver) >= version_sort_key(inst_ver))
     )
+    hub_differs_same_precedence = bool(
+        hub_ver
+        and inst_ver
+        and hub_ver != inst_ver
+        and version_sort_key(hub_ver) == version_sort_key(inst_ver)
+    )
     skill_outdated = bool(
         active_unhealthy_for_hub
+        or hub_differs_same_precedence
         or (hub_ver and (inst_ver is None or version_sort_key(hub_ver) > version_sort_key(inst_ver)))
     )
 
@@ -1374,11 +1391,13 @@ def upgrade_to_latest(
             if _sha256_file(staged_exe) != exe_sha:
                 raise ValueError(f"发布中心 {latest_ver} 配置程序本地副本 SHA-256 校验失败")
 
+            same_exact_version = inst_ver == latest_ver
             active_healthy = bool(
-                inst_ver and _active_skill_is_healthy(eff_codex_root, inst_ver)
+                same_exact_version and _active_skill_is_healthy(eff_codex_root, latest_ver)
             )
             need_skill = (
                 inst_ver is None
+                or not same_exact_version
                 or not active_healthy
                 or version_sort_key(latest_ver) > version_sort_key(inst_ver)
             )
@@ -1387,86 +1406,91 @@ def upgrade_to_latest(
             installed_info: dict[str, object] | None = None
             rel_ver_dir = eff_codex_root / "skill-releases" / "ts-dev-dispatch" / latest_ver
             had_rel_ver_dir = rel_ver_dir.exists()
-            if need_skill:
-                zip_src = latest.get("zip_path")
-                if not isinstance(zip_src, Path) or not zip_src.is_file():
-                    raise ValueError(f"发布中心 {latest_ver} 缺少技能包 ts-dev-dispatch-{latest_ver}.zip")
-                staged_zip = stage / f"ts-dev-dispatch-{latest_ver}.zip"
-                shutil.copy2(zip_src, staged_zip)
-                if _sha256_file(staged_zip) != zip_sha:
-                    raise ValueError(f"发布中心 {latest_ver} 技能包本地副本 SHA-256 校验失败")
-
-                added_paths = _ensure_deploy_import_paths()
-                try:
-                    import codex_generic_deploy
-                    import codex_release_packaging as packaging
-
-                    zip_mf, _ = packaging.audit_zip(staged_zip.read_bytes(), zip_sha)
-                    if (
-                        str(zip_mf.get("version") or "") != latest_ver
-                        or str(zip_mf.get("tree_sha256") or "") != tree_sha
-                    ):
-                        raise ValueError("发布中心技能包内部版本或目录树摘要与 build-manifest.json 不一致")
-
-                    installed_info = codex_generic_deploy.install(
-                        staged_zip,
-                        zip_sha,
-                        eff_codex_root,
-                        sync_desktop=False,
-                        forbid_downgrade=True,
-                        _already_locked=True,
-                    )
-                finally:
-                    for ap in added_paths:
-                        if ap in sys.path:
-                            sys.path.remove(ap)
-                if str(installed_info.get("version") or "") != latest_ver:
-                    raise ValueError("技能安装后版本号核对不一致")
-                bak_str = installed_info.get("backup")
-                installed_backup = Path(str(bak_str)) if bak_str else None
-                skill_upgraded = True
-            else:
-                local_tree = _installed_tree_sha(eff_codex_root, latest_ver)
-                if local_tree and local_tree != tree_sha:
-                    raise ValueError("发布中心清单 tree_sha256 与本机已装版本不一致，拒绝覆盖桌面程序")
-                existing_pin = _read_pinned_release_manifest(eff_codex_root, latest_ver)
-                if existing_pin is not None and existing_pin != parsed:
-                    raise ValueError("发布中心同版本清单摘要与本机固定摘要冲突，拒绝覆盖")
-
             pin_file = rel_ver_dir / "build-manifest.json"
-            had_pin = pin_file.exists()
+            had_pin: bool | None = None
             try:
+                if need_skill:
+                    zip_src = latest.get("zip_path")
+                    if not isinstance(zip_src, Path) or not zip_src.is_file():
+                        raise ValueError(f"发布中心 {latest_ver} 缺少技能包 ts-dev-dispatch-{latest_ver}.zip")
+                    staged_zip = stage / f"ts-dev-dispatch-{latest_ver}.zip"
+                    shutil.copy2(zip_src, staged_zip)
+                    if _sha256_file(staged_zip) != zip_sha:
+                        raise ValueError(f"发布中心 {latest_ver} 技能包本地副本 SHA-256 校验失败")
+
+                    added_paths = _ensure_deploy_import_paths()
+                    try:
+                        import codex_generic_deploy
+                        import codex_release_packaging as packaging
+
+                        zip_mf, _ = packaging.audit_zip(staged_zip.read_bytes(), zip_sha)
+                        if (
+                            str(zip_mf.get("version") or "") != latest_ver
+                            or str(zip_mf.get("tree_sha256") or "") != tree_sha
+                        ):
+                            raise ValueError("发布中心技能包内部版本或目录树摘要与 build-manifest.json 不一致")
+
+                        installed_info = codex_generic_deploy.install(
+                            staged_zip,
+                            zip_sha,
+                            eff_codex_root,
+                            sync_desktop=False,
+                            forbid_downgrade=True,
+                            _already_locked=True,
+                        )
+                    finally:
+                        for ap in added_paths:
+                            if ap in sys.path:
+                                sys.path.remove(ap)
+                    bak_str = installed_info.get("backup") if isinstance(installed_info, dict) else None
+                    installed_backup = Path(str(bak_str)) if bak_str else None
+                    skill_upgraded = True
+                    if str(installed_info.get("version") or "") != latest_ver:
+                        raise ValueError("技能安装后版本号核对不一致")
+                else:
+                    local_tree = _installed_tree_sha(eff_codex_root, latest_ver)
+                    if local_tree and local_tree != tree_sha:
+                        raise ValueError("发布中心清单 tree_sha256 与本机已装版本不一致，拒绝覆盖桌面程序")
+                    existing_pin = _read_pinned_release_manifest(eff_codex_root, latest_ver)
+                    if existing_pin is not None and existing_pin != parsed:
+                        raise ValueError("发布中心同版本清单摘要与本机固定摘要冲突，拒绝覆盖")
+
+                had_pin = pin_file.exists()
                 _atomic_write_pin(eff_codex_root, latest_ver, staged_mf_bytes)
                 if desk is not None:
                     desk_res = place_versioned_desktop_exe(staged_exe, exe_sha, latest_ver, desk)
                 else:
                     desk_res = {"status": "skipped", "reason": "desktop_disabled_or_isolated"}
             except BaseException as orig_exc:
-                if not had_pin and pin_file.exists() and not _is_link(pin_file):
+                if had_pin is False:
                     try:
-                        pin_file.unlink(missing_ok=True)
+                        if pin_file.exists() and not _is_link(pin_file):
+                            pin_file.unlink(missing_ok=True)
                     except OSError:
                         pass
                 restore_errors: list[str] = []
                 if skill_upgraded:
                     active_dir = eff_codex_root / "skills" / "ts-dev-dispatch"
-                    if active_dir.is_dir() and not _is_link(active_dir):
-                        shutil.rmtree(active_dir, ignore_errors=True)
-                        if active_dir.exists():
-                            try:
-                                os.replace(
-                                    active_dir,
-                                    eff_codex_root / "skills" / f".ts-dev-dispatch.aborted.{os.getpid()}",
-                                )
-                            except OSError as move_exc:
-                                restore_errors.append(f"新目录清理受阻: {move_exc}")
-                    if installed_backup is not None and installed_backup.is_dir() and not _is_link(installed_backup):
-                        try:
+                    try:
+                        if active_dir.is_dir() and not _is_link(active_dir):
+                            shutil.rmtree(active_dir, ignore_errors=True)
+                            if active_dir.exists():
+                                try:
+                                    os.replace(
+                                        active_dir,
+                                        eff_codex_root / "skills" / f".ts-dev-dispatch.aborted.{os.getpid()}",
+                                    )
+                                except OSError as move_exc:
+                                    restore_errors.append(f"新目录清理受阻: {move_exc}")
+                    except OSError as act_exc:
+                        restore_errors.append(f"新目录检查失败: {act_exc}")
+                    try:
+                        if installed_backup is not None and installed_backup.is_dir() and not _is_link(installed_backup):
                             os.replace(installed_backup, active_dir)
-                        except OSError as bak_exc:
-                            restore_errors.append(
-                                f"原技能自动恢复失败（备份已保留于 {installed_backup}: {bak_exc}）"
-                            )
+                    except OSError as bak_exc:
+                        restore_errors.append(
+                            f"原技能自动恢复失败（备份已保留于 {installed_backup}: {bak_exc}）"
+                        )
                     if isinstance(installed_info, dict):
                         for info_key, legacy_name in (
                             ("legacy", "mb-dispatch-any"),
@@ -1476,20 +1500,24 @@ def upgrade_to_latest(
                             if isinstance(leg, dict) and leg.get("status") == "retired" and leg.get("path"):
                                 retired_path = Path(str(leg["path"]))
                                 orig_legacy = eff_codex_root / "skills" / legacy_name
-                                if (
-                                    retired_path.is_dir()
-                                    and not _is_link(retired_path)
-                                    and not orig_legacy.exists()
-                                    and not orig_legacy.is_symlink()
-                                ):
-                                    try:
+                                try:
+                                    if (
+                                        retired_path.is_dir()
+                                        and not _is_link(retired_path)
+                                        and not orig_legacy.exists()
+                                        and not orig_legacy.is_symlink()
+                                    ):
                                         os.replace(retired_path, orig_legacy)
-                                    except OSError as leg_exc:
-                                        restore_errors.append(
-                                            f"旧名技能恢复失败（归档保留于 {retired_path}: {leg_exc}）"
-                                        )
-                    if not had_rel_ver_dir and rel_ver_dir.is_dir() and not _is_link(rel_ver_dir):
-                        shutil.rmtree(rel_ver_dir, ignore_errors=True)
+                                except OSError as leg_exc:
+                                    restore_errors.append(
+                                        f"旧名技能恢复失败（归档保留于 {retired_path}: {leg_exc}）"
+                                    )
+                    if not had_rel_ver_dir:
+                        try:
+                            if rel_ver_dir.is_dir() and not _is_link(rel_ver_dir):
+                                shutil.rmtree(rel_ver_dir, ignore_errors=True)
+                        except OSError:
+                            pass
                 if restore_errors:
                     raise OSError(f"{orig_exc}；{'; '.join(restore_errors)}") from orig_exc
                 raise

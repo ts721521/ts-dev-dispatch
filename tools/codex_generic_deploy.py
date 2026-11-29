@@ -109,18 +109,22 @@ def _read_active_version(codex_root: Path) -> str | None:
     if not active.is_dir():
         return None
     _reject_link(active)
+    valid_versions: list[str] = []
     for fname in ("RELEASE.json", packaging.MANIFEST_NAME):
         fpath = active / fname
-        if fpath.is_file():
-            try:
-                data = json.loads(_read_verified_single_file(fpath).decode("utf-8"))
-                if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"].strip():
-                    cand_ver = data["version"].strip()
-                    _semver_sort_key(cand_ver)
-                    return cand_ver
-            except (DeploymentError, OSError, UnicodeDecodeError, ValueError, TypeError):
+        try:
+            if not fpath.is_file():
                 continue
-    return None
+            data = json.loads(_read_verified_single_file(fpath).decode("utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"].strip():
+                cand_ver = data["version"].strip()
+                _semver_sort_key(cand_ver)
+                valid_versions.append(cand_ver)
+        except (DeploymentError, OSError, UnicodeDecodeError, ValueError, TypeError):
+            continue
+    if not valid_versions:
+        return None
+    return max(valid_versions, key=lambda v: (_semver_sort_key(v), v))
 
 
 def _validate_version_token(version: object) -> str:
@@ -339,6 +343,11 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
             if backup.exists():
                 _reject_link(backup)
                 current_state = _classify_tree_health(current, verify_hashes=True)
+                if current_state == "uncertain":
+                    # Never delete `.backup` when `current` health cannot be verified right now!
+                    raise DeploymentError(
+                        f"active skill cannot be verified right now; preserving existing backup: {backup}"
+                    )
                 if current_state == "damaged":
                     backup_state = _classify_tree_health(backup, verify_hashes=True)
                     if backup_state == "uncertain":
@@ -370,7 +379,7 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
         published = True
         _check_payload(current)
         return previous
-    except Exception:
+    except BaseException:
         if published and current.exists():
             _remove_directory(current, skills)
         if previous is not None and previous.exists():

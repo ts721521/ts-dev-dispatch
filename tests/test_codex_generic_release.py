@@ -1201,6 +1201,53 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 )
                 self.assertEqual(rb_bak_retry_mf["tree_sha256"], meta33["tree_sha256"])
 
+                # Uncertain read on ALREADY-DAMAGED active `.34` (`PermissionError` once reading active `anyinit.py`)
+                # while `.33` `.backup` is intact MUST ALSO preserve BOTH trees, so retry restores intact `.33`!
+                deploy.install(u_zip, str(meta33["sha256"]), both_healthy_agents, sync_desktop=False)
+                deploy.install(zip34, str(meta34["sha256"]), both_healthy_agents, sync_desktop=False)
+                (both_healthy_agents / "skills/ts-dev-dispatch/anyinit.py").write_text(
+                    "# CORRUPTED_ACTIVE_ANYINIT_2\n", encoding="utf-8"
+                )
+                once_dmg_act_perm = {"hit": False}
+
+                def _perm_once_on_damaged_active(path_p: Path) -> bytes:
+                    if (
+                        not once_dmg_act_perm["hit"]
+                        and path_p == (both_healthy_agents / "skills/ts-dev-dispatch/anyinit.py")
+                    ):
+                        once_dmg_act_perm["hit"] = True
+                        raise PermissionError("transient AV lock on damaged active anyinit.py")
+                    return real_rv_single(path_p)
+
+                with patch.object(
+                    deploy, "_read_verified_single_file", side_effect=_perm_once_on_damaged_active
+                ):
+                    with self.assertRaises(deploy.DeploymentError):
+                        deploy.rollback(
+                            both_healthy_agents,
+                            "0.1.0-dev.32",
+                            desktop_dir=temporary / "UnreachableDesktop",
+                        )
+                self.assertTrue(once_dmg_act_perm["hit"])
+                self.assertTrue((both_healthy_agents / "skills/ts-dev-dispatch").is_dir())
+                self.assertTrue((both_healthy_agents / "skills/.ts-dev-dispatch.backup").is_dir())
+                # Once transient read error clears, retry preserves `.backup` and restores intact `.33`!
+                with self.assertRaises(deploy.DeploymentError):
+                    deploy.rollback(
+                        both_healthy_agents,
+                        "0.1.0-dev.32",
+                        desktop_dir=temporary / "UnreachableDesktop",
+                    )
+                self.assertEqual(
+                    deploy._verify_release_tree(
+                        both_healthy_agents / "skills/ts-dev-dispatch",
+                        expected_version="0.1.0-dev.33",
+                        allow_pin=False,
+                        ignore_pycache=False,
+                    )["tree_sha256"],
+                    meta33["tree_sha256"],
+                )
+
                 # 2) If interrupted cleanup of `.34` left partial `.34` (retaining `.34/RELEASE.json`, missing `SKILL.md`)
                 #    alongside intact `.33` `.backup`:
                 #    - 2a) second desktop failure restores complete `.33`;
@@ -1422,6 +1469,227 @@ class CodexGenericReleaseTests(unittest.TestCase):
                         )
                         self.assertEqual(no_dg_res["version"], "0.1.0-dev.35")
                         self.assertFalse(no_dg_res["skill_upgraded"])
+
+                        # Valid-SemVer truncation (`0.1.0-dev.35` truncated to valid `"0.1.0-dev.3"` in `RELEASE.json`,
+                        # while `MANIFEST.json` retains `"0.1.0-dev.35"`) MUST ALSO block downgrade to Hub `.34`!
+                        def _build_fixture_ver(ver_s: str, out_z: Path) -> dict[str, object]:
+                            (v32_src / "RELEASE.json").write_text(
+                                json.dumps({"platform": "codex", "version": ver_s}) + "\n",
+                                encoding="utf-8",
+                            )
+                            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+                            subprocess.run(
+                                ["git", "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", ver_s],
+                                cwd=repo,
+                                check=True,
+                            )
+                            c_ver = subprocess.run(
+                                ["git", "rev-parse", "HEAD"],
+                                cwd=repo,
+                                check=True,
+                                capture_output=True,
+                                text=True,
+                            ).stdout.strip()
+                            return builder.build(repo, out_z, version=ver_s, source_commit=c_ver)
+
+                        zip35 = temporary / "ts-dev-dispatch-0.1.0-dev.35.zip"
+                        meta35 = _build_fixture_ver("0.1.0-dev.35", zip35)
+                        valid_trunc_35_agents = temporary / "valid_trunc_35_agents"
+                        deploy.install(zip35, str(meta35["sha256"]), valid_trunc_35_agents, sync_desktop=False)
+                        (valid_trunc_35_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                            '{"version": "0.1.0-dev.3"}\n', encoding="utf-8"
+                        )
+                        no_dg_valid = ui_mod_dmg.desktop_sync.upgrade_to_latest(
+                            codex_root=valid_trunc_35_agents,
+                            desktop_dir=desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                        self.assertEqual(no_dg_valid["version"], "0.1.0-dev.35")
+                        self.assertFalse(no_dg_valid["skill_upgraded"])
+
+                        # Meanwhile, same-version `.34` whose `RELEASE.json` is truncated to valid `"0.1.0-dev.3"`
+                        # MUST still be repaired to complete `.34` via UI `upgrade`!
+                        (dmg_ok_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                            '{"version": "0.1.0-dev.3"}\n', encoding="utf-8"
+                        )
+                        vt34_st = ui_mod_dmg.state(tele_scope="local")
+                        self.assertTrue(vt34_st["desktop_sync"]["skill_update_available"])
+                        vt34_out = ui_mod_dmg._handle_desktop_sync_action(
+                            {
+                                "action": "upgrade",
+                                "expected_version": vt34_st["desktop_sync"]["hub_latest_version"],
+                                "expected_exe_sha256": vt34_st["desktop_sync"]["hub_latest_exe_sha256"],
+                                "expected_zip_sha256": vt34_st["desktop_sync"]["hub_latest_zip_sha256"],
+                            },
+                            vt34_st["active"]["config"],
+                        )
+                        self.assertTrue(vt34_out["ok"] and vt34_out["skill_upgraded"])
+                        self.assertEqual(
+                            deploy._verify_release_tree(
+                                dmg_ok_agents / "skills/ts-dev-dispatch",
+                                expected_version="0.1.0-dev.34",
+                                allow_pin=False,
+                                ignore_pycache=True,
+                            )["tree_sha256"],
+                            meta34["tree_sha256"],
+                        )
+
+                        # Post-install `pin_file.exists()` raising `PermissionError` inside `upgrade_to_latest`
+                        # MUST compensate active skill back to `.33`, keep `.33` pin & Desktop EXE untouched!
+                        pin_probe_agents = temporary / "pin_probe_agents"
+                        pin_probe_desk = temporary / "pin_probe_desk"
+                        pin_probe_desk.mkdir()
+                        deploy.install(
+                            u_zip,
+                            str(meta33["sha256"]),
+                            pin_probe_agents,
+                            exe_sha256=fake_sha,
+                            desktop_dir=pin_probe_desk,
+                        )
+                        orig_pin33_bytes = (
+                            pin_probe_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.33/build-manifest.json"
+                        ).read_bytes()
+                        real_p_exists = Path.exists
+                        once_pin_probe = {"hit": False}
+                        target_pin34 = (
+                            pin_probe_agents.resolve()
+                            / "skill-releases/ts-dev-dispatch/0.1.0-dev.34/build-manifest.json"
+                        )
+
+                        def _fail_pin34_exists_after_install(self_p: Path, *ea, **ekw):
+                            if (
+                                not once_pin_probe["hit"]
+                                and self_p == target_pin34
+                                and (pin_probe_agents / "skills/.ts-dev-dispatch.backup").exists()
+                            ):
+                                once_pin_probe["hit"] = True
+                                raise PermissionError("pin_file.exists permission denied")
+                            return real_p_exists(self_p, *ea, **ekw)
+
+                        with patch.object(ui_mod_dmg, "codex_skills_root", return_value=pin_probe_agents), patch.dict(
+                            os.environ, {"TS_DISPATCH_DESKTOP_DIR": str(pin_probe_desk)}
+                        ), patch.object(Path, "exists", _fail_pin34_exists_after_install):
+                            with self.assertRaises(PermissionError):
+                                ui_mod_dmg._handle_desktop_sync_action(
+                                    {
+                                        "action": "upgrade",
+                                        "expected_version": "0.1.0-dev.34",
+                                        "expected_exe_sha256": exe34_sha,
+                                        "expected_zip_sha256": str(meta34["sha256"]),
+                                    },
+                                    vt34_st["active"]["config"],
+                                )
+                        self.assertTrue(once_pin_probe["hit"])
+                        self.assertEqual(
+                            deploy._verify_release_tree(
+                                pin_probe_agents / "skills/ts-dev-dispatch",
+                                expected_version="0.1.0-dev.33",
+                                allow_pin=False,
+                                ignore_pycache=True,
+                            )["tree_sha256"],
+                            meta33["tree_sha256"],
+                        )
+                        self.assertEqual(
+                            (
+                                pin_probe_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.33/build-manifest.json"
+                            ).read_bytes(),
+                            orig_pin33_bytes,
+                        )
+                        self.assertFalse(target_pin34.exists())
+                        self.assertEqual(
+                            hashlib.sha256(
+                                (pin_probe_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes()
+                            ).hexdigest(),
+                            fake_sha,
+                        )
+
+                        # Build-metadata-only difference (`0.1.0-dev.33+b1` -> `0.1.0-dev.33+b2`, equal SemVer precedence)
+                        # MUST upgrade BOTH active skill AND Desktop EXE to `0.1.0-dev.33+b2` (never mix `+b1` & `+b2`)!
+                        hub_bmeta = temporary / "hub_bmeta"
+                        rel_b1 = hub_bmeta / "08_正式发布/v0.1.0-dev.33+b1"
+                        rel_b2 = hub_bmeta / "08_正式发布/v0.1.0-dev.33+b2"
+                        rel_b1.mkdir(parents=True)
+                        rel_b2.mkdir(parents=True)
+                        zip_b1 = rel_b1 / "ts-dev-dispatch-0.1.0-dev.33+b1.zip"
+                        zip_b2 = rel_b2 / "ts-dev-dispatch-0.1.0-dev.33+b2.zip"
+                        meta_b1 = _build_fixture_ver("0.1.0-dev.33+b1", zip_b1)
+                        meta_b2 = _build_fixture_ver("0.1.0-dev.33+b2", zip_b2)
+                        exe_b1_bytes = b"MZ-exe-build-b1"
+                        exe_b2_bytes = b"MZ-exe-build-b2"
+                        exe_b1_sha = hashlib.sha256(exe_b1_bytes).hexdigest()
+                        exe_b2_sha = hashlib.sha256(exe_b2_bytes).hexdigest()
+                        (rel_b1 / "TS-Dispatch-Config.exe").write_bytes(exe_b1_bytes)
+                        (rel_b2 / "TS-Dispatch-Config.exe").write_bytes(exe_b2_bytes)
+                        (rel_b1 / "build-manifest.json").write_text(
+                            json.dumps(
+                                {
+                                    "version": "0.1.0-dev.33+b1",
+                                    "config_app": {"sha256": exe_b1_sha},
+                                    "skill_archive": {"sha256": meta_b1["sha256"], "tree_sha256": meta_b1["tree_sha256"]},
+                                }
+                            ),
+                            encoding="utf-8",
+                        )
+                        (rel_b2 / "build-manifest.json").write_text(
+                            json.dumps(
+                                {
+                                    "version": "0.1.0-dev.33+b2",
+                                    "config_app": {"sha256": exe_b2_sha},
+                                    "skill_archive": {"sha256": meta_b2["sha256"], "tree_sha256": meta_b2["tree_sha256"]},
+                                }
+                            ),
+                            encoding="utf-8",
+                        )
+                        bmeta_agents = temporary / "bmeta_agents"
+                        bmeta_desk = temporary / "bmeta_desk"
+                        bmeta_desk.mkdir()
+                        deploy.install(
+                            zip_b1,
+                            str(meta_b1["sha256"]),
+                            bmeta_agents,
+                            exe_sha256=exe_b1_sha,
+                            desktop_dir=bmeta_desk,
+                        )
+                        self.assertTrue((bmeta_desk / "TS-Dispatch-Config-v0.1.0-dev.33+b1.exe").is_file())
+                        bmeta_cfg = dict(vt34_st["active"]["config"], hub_dir=str(hub_bmeta))
+                        (home / "dispatch.json").write_text(
+                            json.dumps({"sandbox_mode": "workspace-write", "hub_dir": str(hub_bmeta)}) + "\n",
+                            encoding="utf-8",
+                        )
+                        with patch.object(ui_mod_dmg, "codex_skills_root", return_value=bmeta_agents), patch.dict(
+                            os.environ, {"TS_DISPATCH_DESKTOP_DIR": str(bmeta_desk)}
+                        ):
+                            bm_st = ui_mod_dmg.state(tele_scope="local")
+                            self.assertTrue(bm_st["desktop_sync"]["skill_update_available"])
+                            self.assertEqual(bm_st["desktop_sync"]["hub_latest_version"], "0.1.0-dev.33+b2")
+                            bm_up = ui_mod_dmg._handle_desktop_sync_action(
+                                {
+                                    "action": "upgrade",
+                                    "expected_version": "0.1.0-dev.33+b2",
+                                    "expected_exe_sha256": exe_b2_sha,
+                                    "expected_zip_sha256": str(meta_b2["sha256"]),
+                                },
+                                bmeta_cfg,
+                            )
+                        self.assertTrue(bm_up["ok"])
+                        self.assertTrue(bm_up["skill_upgraded"])
+                        self.assertEqual(bm_up["version"], "0.1.0-dev.33+b2")
+                        self.assertEqual(
+                            deploy._verify_release_tree(
+                                bmeta_agents / "skills/ts-dev-dispatch",
+                                expected_version="0.1.0-dev.33+b2",
+                                allow_pin=False,
+                                ignore_pycache=True,
+                            )["tree_sha256"],
+                            meta_b2["tree_sha256"],
+                        )
+                        self.assertTrue((bmeta_desk / "TS-Dispatch-Config-v0.1.0-dev.33+b2.exe").is_file())
+                        self.assertFalse((bmeta_desk / "TS-Dispatch-Config-v0.1.0-dev.33+b1.exe").exists())
+                        (home / "dispatch.json").write_text(
+                            json.dumps({"sandbox_mode": "workspace-write", "hub_dir": str(hub_sim)}) + "\n",
+                            encoding="utf-8",
+                        )
                 finally:
                     sys.path.remove(str(ui_scripts_src))
                     for mod_n in (
