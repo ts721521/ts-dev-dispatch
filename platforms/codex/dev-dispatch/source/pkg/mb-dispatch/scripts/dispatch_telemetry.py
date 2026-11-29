@@ -28,6 +28,7 @@ import stat
 import subprocess
 import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 
 from dispatch_lock import file_lock, open_verified_local_fd, reject_reparse_chain
@@ -220,17 +221,33 @@ def _safe_token(value: object, *, default: str = "", max_len: int = 80) -> str:
     return cleaned or default
 
 
+def _extract_project_slug(raw_str: str) -> str:
+    """Extract `owner/repo` strictly from URL path after stripping query params, fragments, and credentials."""
+    base = raw_str.strip().split("?", 1)[0].split("#", 1)[0].strip()
+    if not base:
+        return ""
+    if "://" in base:
+        path_part = urllib.parse.urlsplit(base).path
+    elif "@" in base and ":" in base:
+        path_part = base.split(":", 1)[1]
+    else:
+        path_part = _URL_CRED_RE.sub("", base)
+    path_part = path_part.rstrip("/")
+    if path_part.lower().endswith(".git"):
+        path_part = path_part[:-4]
+    if "://" in base or ("@" in base and ":" in base):
+        segs = [s for s in re.split(r"[\\/]+", path_part) if s and s not in (".", "..")]
+        if len(segs) >= 2:
+            return f"{segs[-2]}/{segs[-1]}"
+        if len(segs) == 1:
+            return segs[0]
+        return ""
+    return path_part
+
+
 def sanitize_project(raw: str | None = None, *, cwd: Path | None = None) -> str:
-    candidate = (raw or "").strip()
-    if candidate:
-        url = _URL_CRED_RE.sub("", candidate).rstrip("/")
-        if url.endswith(".git"):
-            url = url[:-4]
-        if "://" in candidate or "@" in candidate:
-            parts = [p for p in re.split(r"[:/]+", url) if p and p not in ("http", "https", "ssh", "git")]
-            if len(parts) >= 2:
-                candidate = f"{parts[-2]}/{parts[-1]}"
-    elif cwd is not None:
+    candidate = _extract_project_slug(raw or "")
+    if not candidate and cwd is not None:
         try:
             cp = subprocess.run(
                 ["git", "-C", str(cwd), "remote", "get-url", "origin"],
@@ -242,12 +259,7 @@ def sanitize_project(raw: str | None = None, *, cwd: Path | None = None) -> str:
                 check=False,
             )
             if cp.returncode == 0 and cp.stdout.strip():
-                url = _URL_CRED_RE.sub("", cp.stdout.strip()).rstrip("/")
-                if url.endswith(".git"):
-                    url = url[:-4]
-                parts = [p for p in re.split(r"[:/]+", url) if p and p not in ("http", "https", "ssh", "git")]
-                if len(parts) >= 2:
-                    candidate = f"{parts[-2]}/{parts[-1]}"
+                candidate = _extract_project_slug(cp.stdout.strip())
         except (OSError, subprocess.SubprocessError):
             pass
         if not candidate:
@@ -293,17 +305,32 @@ def classify_error(
     return "exec_failed" if (exit_code != 0 or not completed or error_text) else "none"
 
 
-def _load_saved_hub_setting(eff_home: Path) -> str | None:
+def _load_saved_hub_setting_state(eff_home: Path) -> tuple[str, str | None]:
+    """Return `('missing' | 'ok' | 'error', raw_hub_dir)`; never treat unreadable/corrupt config as missing."""
     cfg_file = eff_home / "dispatch.json"
-    if not cfg_file.is_file() or _is_link_or_reparse(cfg_file):
-        return None
     try:
-        raw = json.loads(cfg_file.read_text(encoding="utf-8"))
-        if isinstance(raw, dict) and isinstance(raw.get("hub_dir"), str):
-            return raw["hub_dir"].strip()
-    except (OSError, ValueError, TypeError):
-        return None
-    return None
+        fd = open_verified_local_fd(cfg_file, os.O_RDONLY)
+    except FileNotFoundError:
+        return "missing", None
+    except (OSError, ValueError):
+        return "error", None
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            raw = json.loads(fh.read().decode("utf-8", errors="strict"))
+    except (OSError, UnicodeDecodeError, ValueError, TypeError):
+        return "error", None
+    if not isinstance(raw, dict):
+        return "error", None
+    if "hub_dir" not in raw or raw.get("hub_dir") is None:
+        return "ok", None
+    if isinstance(raw.get("hub_dir"), str):
+        return "ok", raw["hub_dir"].strip()
+    return "error", None
+
+
+def _load_saved_hub_setting(eff_home: Path) -> str | None:
+    state, val = _load_saved_hub_setting_state(eff_home)
+    return val if state == "ok" else None
 
 
 def _resolve_windows_unc(path_str: str) -> Path:
@@ -344,7 +371,9 @@ def resolve_hub_dir(cfg: dict | None = None, home: Path | None = None) -> Path |
     if cfg is not None and "hub_dir" in cfg:
         cfg_val = cfg.get("hub_dir")
     else:
-        cfg_val = _load_saved_hub_setting(eff_home)
+        c_state, cfg_val = _load_saved_hub_setting_state(eff_home)
+        if c_state == "error":
+            return None
 
     if isinstance(cfg_val, str) and cfg_val.strip():
         trimmed = cfg_val.strip()
@@ -711,18 +740,27 @@ def sync_to_hub(
         reject_reparse_chain(local_file)
         reject_reparse_chain(sync_state_file)
 
-        def _current_effective_hub() -> Path | None:
+        def _current_effective_hub() -> tuple[Path | None, str | None]:
             if hub_dir is not None:
-                return hub_dir
-            if (eff_home / "dispatch.json").is_file():
-                return resolve_hub_dir(None, eff_home)
-            return resolve_hub_dir(cfg, eff_home)
+                return hub_dir, None
+            env_hub = os.environ.get("TS_DISPATCH_HUB_DIR")
+            if env_hub is not None and env_hub.strip().lower() != "auto":
+                res = resolve_hub_dir(None, eff_home)
+                return res, (None if res is not None else "hub_unconfigured")
+            c_state, _ = _load_saved_hub_setting_state(eff_home)
+            if c_state == "error":
+                return None, "config_unreadable"
+            if c_state == "ok":
+                res = resolve_hub_dir(None, eff_home)
+                return res, (None if res is not None else "hub_unconfigured")
+            res = resolve_hub_dir(cfg, eff_home)
+            return res, (None if res is not None else "hub_unconfigured")
 
         # Acquire sync lock BEFORE resolving hub_dir (shared with codex_runtime.save_config / replace_config)!
         with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
-            target_hub = _current_effective_hub()
+            target_hub, hub_err = _current_effective_hub()
             if target_hub is None:
-                return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "hub_unconfigured"}
+                return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": hub_err or "hub_unconfigured"}
 
             reject_reparse_chain(target_hub)
             machines_dir = target_hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR
@@ -738,13 +776,15 @@ def sync_to_hub(
                     )
 
                 # Re-verify saved Hub setting after acquiring secondary lock before creating dirs or writing!
-                if hub_dir is None and _current_effective_hub() != target_hub:
-                    return {
-                        "ok": False,
-                        "synced_bytes": 0,
-                        "hub_file": None,
-                        "reason": "hub_changed_or_disabled",
-                    }
+                if hub_dir is None:
+                    re_hub, re_err = _current_effective_hub()
+                    if re_err is not None or re_hub != target_hub:
+                        return {
+                            "ok": False,
+                            "synced_bytes": 0,
+                            "hub_file": None,
+                            "reason": re_err or "hub_changed_or_disabled",
+                        }
 
                 machines_dir.mkdir(parents=True, exist_ok=True)
                 reject_reparse_chain(machines_dir)
@@ -804,6 +844,7 @@ def sync_to_hub(
                         initial_offset = offset
                         total_synced = 0
                         aborted_mid_sync = False
+                        abort_reason = "hub_changed_or_disabled"
                         try:
                             for _ in range(MAX_SYNC_BATCHES):
                                 if offset >= total_len:
@@ -830,9 +871,12 @@ def sync_to_hub(
                                     out_buf.extend(clean_bytes)
 
                                 if out_buf:
-                                    if hub_dir is None and _current_effective_hub() != target_hub:
-                                        aborted_mid_sync = True
-                                        break
+                                    if hub_dir is None:
+                                        re_hub2, re_err2 = _current_effective_hub()
+                                        if re_err2 is not None or re_hub2 != target_hub:
+                                            aborted_mid_sync = True
+                                            abort_reason = re_err2 or "hub_changed_or_disabled"
+                                            break
                                     expected_hub_size = _append_verified_hub_file_tracked(
                                         hub_file, bytes(out_buf), expected_hub_size, hub_hasher
                                     )
@@ -867,7 +911,7 @@ def sync_to_hub(
                                 "ok": False,
                                 "synced_bytes": total_synced,
                                 "hub_file": None,
-                                "reason": "hub_changed_or_disabled",
+                                "reason": abort_reason,
                             }
                         return {"ok": True, "synced_bytes": total_synced, "hub_file": str(hub_file)}
                     return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "concurrent_hub_reset"}
@@ -1669,6 +1713,67 @@ def _self_test() -> tuple[bool, str]:
             assert s_loc_rep["ok"] is True and s_loc_rep["synced_bytes"] > 0
             rem_after = rep_hub_f.read_bytes()
             assert b"aa0000000004" in rem_after and b"aa0000000005" in rem_after
+
+            # 4) Git remote URL with `?access_token=UNITTESTMARKER` (both via `cwd` git origin AND raw project)
+            #    must NEVER leak query/fragment tokens into local ledger or uploaded Hub bytes!
+            q_repo = root / "query_cred_repo"
+            q_repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=q_repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://example.invalid/team/widget.git?access_token=UNITTESTMARKER#FRAGSECRET",
+                ],
+                cwd=q_repo,
+                check=True,
+            )
+            home_q = root / "home_q"
+            hub_q = root / "hub_q"
+            ev_q = record_event("run_finished", {"task_id": "LQ"}, home=home_q, cwd=q_repo, sync=False)
+            assert ev_q is not None and ev_q["project"] == "team/widget"
+            sq = sync_to_hub(home=home_q, hub_dir=hub_q)
+            assert sq["ok"] is True and sq["synced_bytes"] > 0
+            q_local_bytes = (home_q / LOCAL_LEDGER_NAME).read_bytes()
+            q_hub_bytes = Path(str(sq["hub_file"])).read_bytes()
+            assert b"UNITTESTMARKER" not in q_local_bytes and b"FRAGSECRET" not in q_local_bytes
+            assert b"UNITTESTMARKER" not in q_hub_bytes and b"FRAGSECRET" not in q_hub_bytes
+
+            # 5) Unreadable `dispatch.json` (e.g. PermissionError while content is `{"hub_dir":"off"}`) under default
+            #    home with reachable default Z: Hub MUST fail closed (0 bytes uploaded, 0 dirs created)!
+            def_user = root / "default_win_user"
+            def_codex = def_user / ".codex"
+            def_codex.mkdir(parents=True)
+            def_z_hub = root / "simulated_default_z_hub"
+            def_z_hub.mkdir()
+            (def_codex / "dispatch.json").write_text('{"hub_dir":"off"}\n', encoding="utf-8")
+            record_event("run_finished", {"task_id": "L-PERM"}, home=def_codex, sync=False)
+            real_open_ver = open_verified_local_fd
+            real_path_home = Path.home
+            real_unc = _resolve_windows_unc
+
+            def _deny_dispatch_json(p: Path, flags: int, *oa, **okw) -> int:
+                if p.name == "dispatch.json":
+                    raise PermissionError("dispatch.json temporarily locked")
+                return real_open_ver(p, flags, *oa, **okw)
+
+            os.environ.pop("TS_DISPATCH_HUB_DIR", None)
+            globals()["open_verified_local_fd"] = _deny_dispatch_json
+            Path.home = staticmethod(lambda: def_user)  # type: ignore[method-assign]
+            globals()["_resolve_windows_unc"] = lambda _s: def_z_hub
+            try:
+                assert resolve_hub_dir(None, def_codex) is None
+                s_perm = sync_to_hub(home=def_codex)
+            finally:
+                globals()["open_verified_local_fd"] = real_open_ver
+                Path.home = real_path_home  # type: ignore[method-assign]
+                globals()["_resolve_windows_unc"] = real_unc
+            assert s_perm["ok"] is False and s_perm["synced_bytes"] == 0
+            assert s_perm["reason"] == "config_unreadable"
+            assert not (def_z_hub / TELEMETRY_SUBDIR).exists()
+            assert not (def_codex / LOCAL_SYNC_NAME).exists()
 
             raw_local = (home_a / LOCAL_LEDGER_NAME).read_text(encoding="utf-8")
             raw_hub = (hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR / "pc-alpha.jsonl").read_text(encoding="utf-8")

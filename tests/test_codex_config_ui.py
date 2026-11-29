@@ -633,14 +633,21 @@ class CodexConfigUiTests(unittest.TestCase):
             self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_cleared})
             self.assertNotIn("hub_dir", self.ui.codex_runtime.load_config())
 
-            # If mode save fails AFTER an external writer committed `hub_dir="off"`, recovery MUST NOT overwrite `off`!
+            # If mode save fails AFTER an external writer committed `hub_dir="off"` — INCLUDING right inside
+            # `_atomic_write_config` BEFORE `_replace_config_with_bytes` returns! — recovery MUST NOT overwrite `off`!
             self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_with_hub})
+            real_atomic_w = self.ui.codex_runtime._atomic_write_config
 
-            def _external_off_then_fail_mode(*_a, **_kw):
-                self.ui.codex_runtime.config_path().write_text('{"hub_dir": "off"}\n', encoding="utf-8")
-                raise OSError("mode file locked")
+            def _atomic_write_then_external_off(target: Path, cfg: dict) -> bytes:
+                written_b = real_atomic_w(target, cfg)
+                target.write_text('{"hub_dir": "off"}\n', encoding="utf-8")
+                return written_b
 
-            with mock.patch.object(self.ui.dispatch_mode, "set_mode", side_effect=_external_off_then_fail_mode):
+            with mock.patch.object(
+                self.ui.codex_runtime, "_atomic_write_config", side_effect=_atomic_write_then_external_off
+            ), mock.patch.object(
+                self.ui.dispatch_mode, "set_mode", side_effect=OSError("mode file locked")
+            ):
                 with self.assertRaises(urllib.error.HTTPError) as c_mode_fail:
                     self.post_json("/api/apply", {"id": "current", "mode": "flash-all", "config": cfg_with_hub})
                 self.assertEqual(c_mode_fail.exception.code, 400)

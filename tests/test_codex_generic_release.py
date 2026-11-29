@@ -756,6 +756,27 @@ class CodexGenericReleaseTests(unittest.TestCase):
                         iso_skills_root / "skills/ts-dev-dispatch/anyinit.py",
                     )
                     iso_anyinit._sync_desktop_and_hub()
+                    # Also verify full `cmd_ready(site)` passes isolated `eff_home` (NOT `real_user_codex`) to `model_check.inspect_models`!
+                    seen_homes: list[Path] = []
+                    mc_path = iso_skills_root / "skills/ts-dev-dispatch/pkg/mb-dispatch/scripts/model_check.py"
+                    sys.path.insert(0, str(mc_path.parent))
+                    try:
+                        import model_check as _mc_mod
+                        with patch.object(
+                            _mc_mod,
+                            "inspect_models",
+                            side_effect=lambda h: (seen_homes.append(Path(h)), {"status": "blocked", "warnings": ["stop"]})[1],
+                        ):
+                            rc_ready = iso_anyinit.cmd_ready({"repo_local_path": str(repo), "workers_root": str(temporary / "w_iso")})
+                        self.assertEqual(rc_ready, 1)
+                        self.assertEqual(len(seen_homes), 1)
+                        self.assertNotEqual(
+                            os.path.normcase(str(seen_homes[0])),
+                            os.path.normcase(str(real_user_codex)),
+                        )
+                    finally:
+                        sys.path.remove(str(mc_path.parent))
+                        sys.modules.pop("model_check", None)
                 self.assertEqual(
                     (real_user_desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe").read_bytes(),
                     b"REAL_USER_DESKTOP_EXE",
@@ -923,6 +944,36 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertEqual(bystander.read_bytes(), orig_bystander)
                 self.assertIn("hub_dir", json.loads((home / "dispatch.json").read_text(encoding="utf-8")))
                 (home / "dispatch-presets.json").unlink()
+
+                # Failed rollback AFTER second writer committed `off` (between migration and desktop failure)
+                # MUST preserve BOTH the new `off` AND any pre-existing `dispatch.pre-rollback.json`!
+                prior_bak_bytes = b'{"hub_dir": "C:\\\\OlderPreRollbackBackup"}\n'
+                (home / "dispatch.pre-rollback.json").write_bytes(prior_bak_bytes)
+                (home / "dispatch.json").write_text(
+                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": str(hub_sim)}) + "\n",
+                    encoding="utf-8",
+                )
+                real_sync_post = deploy._sync_desktop_post_install
+
+                def _writer_saves_off_then_desktop_fails(*sa, **skw):
+                    # Second writer acquires telemetry lock and commits `off` while desktop sync runs!
+                    with deploy._telemetry_sync_lock(home):
+                        deploy._atomic_write_verified(
+                            home / "dispatch.json",
+                            b'{"sandbox_mode": "workspace-write", "hub_dir": "off"}\n',
+                        )
+                    return {"status": "unavailable"}
+
+                with patch.object(deploy, "_sync_desktop_post_install", side_effect=_writer_saves_off_then_desktop_fails):
+                    with self.assertRaises(deploy.DeploymentError):
+                        deploy.rollback(skills_root, "0.1.0-dev.32", desktop_dir=desk)
+                self.assertEqual(
+                    json.loads((home / "dispatch.json").read_text(encoding="utf-8")).get("hub_dir"),
+                    "off",
+                )
+                self.assertEqual((home / "dispatch.pre-rollback.json").read_bytes(), prior_bak_bytes)
+                (home / "dispatch.pre-rollback.json").unlink()
+                _ = real_sync_post
 
                 # 6. Genuine .32 -> .33 -> rollback .32 with custom hub_dir ONLY in dispatch.json + personal preset with hub_dir (P1 #3 & #11)
                 (home / "dispatch.json").write_text(

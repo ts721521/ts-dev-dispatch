@@ -956,24 +956,25 @@ def load_config(path: Path | None = None) -> dict:
     return validate_config(raw, migrate=True, home=home)
 
 
-def _atomic_write_config(target: Path, cfg: dict) -> None:
+def _atomic_write_config(target: Path, cfg: dict) -> bytes:
     target.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(cfg, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     tmp_name = ""
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
+            mode="wb",
             dir=target.parent,
             prefix=f".{target.name}.",
             suffix=".tmp",
             delete=False,
         ) as tf:
             tmp_name = tf.name
-            tf.write(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+            tf.write(payload)
             tf.flush()
             os.fsync(tf.fileno())
         os.replace(tmp_name, target)
         tmp_name = ""
+        return payload
     finally:
         if tmp_name:
             try:
@@ -1002,21 +1003,27 @@ def save_config(changes: dict, path: Path | None = None) -> dict:
         return cfg
 
 
-def replace_config(
+def _replace_config_with_bytes(
     config: dict, path: Path | None = None, *, _already_locked: bool = False
-) -> dict:
-    """Atomically replace full saved configuration under telemetry sync lock."""
+) -> tuple[dict, bytes]:
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
     home.mkdir(parents=True, exist_ok=True)
     if _already_locked:
         cfg = validate_config(config, home=home)
-        _atomic_write_config(target, cfg)
-        return cfg
+        written = _atomic_write_config(target, cfg)
+        return cfg, written
     with file_lock(home / "dispatch-telemetry-sync.lock"):
         cfg = validate_config(config, home=home)
-        _atomic_write_config(target, cfg)
-        return cfg
+        written = _atomic_write_config(target, cfg)
+        return cfg, written
+
+
+def replace_config(
+    config: dict, path: Path | None = None, *, _already_locked: bool = False
+) -> dict:
+    """Atomically replace full saved configuration under telemetry sync lock."""
+    return _replace_config_with_bytes(config, path=path, _already_locked=_already_locked)[0]
 
 
 def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,

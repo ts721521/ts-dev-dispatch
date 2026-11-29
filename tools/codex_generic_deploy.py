@@ -527,32 +527,56 @@ def _read_pre_rollback_cfg(codex_root: Path) -> dict | None:
 
 
 def _restore_migrated_configs(
-    restores: list[tuple[Path, bytes]], created_backups: list[Path]
+    restores: list[tuple], created_backups: list
 ) -> None:
-    """Restore migrated config files under telemetry sync lock; preserve `.pre-rollback.json` if ANY restore fails!"""
+    """Restore migrated config files under telemetry sync lock without clobbering newer external writes or existing backups!"""
     if not restores and not created_backups:
         return
-    lock_home = restores[0][0].parent if restores else (created_backups[0].parent if created_backups else None)
+    first_target = restores[0][0] if restores else None
+    first_bak = (
+        created_backups[0][0]
+        if (created_backups and isinstance(created_backups[0], tuple))
+        else (created_backups[0] if created_backups else None)
+    )
+    lock_home = first_target.parent if isinstance(first_target, Path) else (
+        first_bak.parent if isinstance(first_bak, Path) else None
+    )
     with _telemetry_sync_lock(lock_home):
-        all_restored = True
-        for target_f, orig_bytes in reversed(restores):
+        failed_targets: set[Path] = set()
+        for entry in reversed(restores):
+            target_f: Path = entry[0]
+            orig_bytes: bytes = entry[1]
+            written_new_bytes: bytes | None = entry[2] if len(entry) >= 3 else None
             try:
+                # If another writer updated target_f after our migration (e.g. saved `"off"`), preserve their write!
+                if written_new_bytes is not None and (target_f.exists() or target_f.is_symlink()):
+                    cur_bytes = _read_verified_single_file(target_f)
+                    if cur_bytes != written_new_bytes:
+                        continue
                 _atomic_write_verified(target_f, orig_bytes)
                 if _read_verified_single_file(target_f) != orig_bytes:
-                    all_restored = False
+                    failed_targets.add(target_f)
             except BaseException:  # noqa: BLE001
-                all_restored = False
-        if all_restored:
-            for bak_f in created_backups:
+                failed_targets.add(target_f)
+
+        if not failed_targets:
+            for b_item in reversed(created_backups):
+                if isinstance(b_item, tuple):
+                    bak_f, prev_bak_bytes = b_item
+                else:
+                    bak_f, prev_bak_bytes = b_item, None
                 try:
-                    bak_f.unlink(missing_ok=True)
+                    if prev_bak_bytes is None:
+                        bak_f.unlink(missing_ok=True)
+                    else:
+                        _atomic_write_verified(bak_f, prev_bak_bytes)
                 except OSError:
                     pass
 
 
 def _downgrade_config_if_needed(
     target_release: Path, codex_root: Path
-) -> tuple[bool, list[tuple[Path, bytes]], list[Path]]:
+) -> tuple[bool, list[tuple[Path, bytes, bytes]], list[tuple[Path, bytes | None]]]:
     """Transactionally strip v33+ `hub_dir` from `dispatch.json` and `dispatch-presets.json` under telemetry sync lock."""
     if (target_release / "pkg/mb-dispatch/scripts/dispatch_telemetry.py").is_file():
         return False, [], []
@@ -562,7 +586,7 @@ def _downgrade_config_if_needed(
     _reject_link(home)
 
     with _telemetry_sync_lock(home):
-        plan_updates: list[tuple[Path, Path, bytes, bytes]] = []
+        plan_updates: list[tuple[Path, Path, bytes | None, bytes, bytes]] = []
 
         cfg_file = home / "dispatch.json"
         if cfg_file.exists() or cfg_file.is_symlink():
@@ -570,12 +594,15 @@ def _downgrade_config_if_needed(
             data = json.loads(raw_cfg.decode("utf-8"))
             if isinstance(data, dict) and "hub_dir" in data:
                 bak_cfg = home / "dispatch.pre-rollback.json"
-                if bak_cfg.exists() or bak_cfg.is_symlink():
+                prev_bak_cfg = (
                     _read_verified_single_file(bak_cfg)
+                    if (bak_cfg.exists() or bak_cfg.is_symlink())
+                    else None
+                )
                 next_cfg = dict(data)
                 next_cfg.pop("hub_dir", None)
                 new_cfg_bytes = (json.dumps(next_cfg, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-                plan_updates.append((cfg_file, bak_cfg, raw_cfg, new_cfg_bytes))
+                plan_updates.append((cfg_file, bak_cfg, prev_bak_cfg, raw_cfg, new_cfg_bytes))
 
         presets_file = home / "dispatch-presets.json"
         if presets_file.exists() or presets_file.is_symlink():
@@ -589,27 +616,28 @@ def _downgrade_config_if_needed(
                         changed = True
                 if changed:
                     bak_presets = home / "dispatch-presets.pre-rollback.json"
-                    if bak_presets.exists() or bak_presets.is_symlink():
+                    prev_bak_pr = (
                         _read_verified_single_file(bak_presets)
+                        if (bak_presets.exists() or bak_presets.is_symlink())
+                        else None
+                    )
                     new_presets_bytes = (json.dumps(items, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-                    plan_updates.append((presets_file, bak_presets, raw_presets, new_presets_bytes))
+                    plan_updates.append((presets_file, bak_presets, prev_bak_pr, raw_presets, new_presets_bytes))
 
         if not plan_updates:
             return False, [], []
 
-        restores: list[tuple[Path, bytes]] = []
-        created_backups: list[Path] = []
+        restores: list[tuple[Path, bytes, bytes]] = []
+        backup_records: list[tuple[Path, bytes | None]] = []
         try:
-            for target_f, bak_f, orig_bytes, new_bytes in plan_updates:
-                had_bak = bak_f.exists()
+            for target_f, bak_f, prev_bak, orig_bytes, new_bytes in plan_updates:
                 _atomic_write_verified(bak_f, orig_bytes)
-                if not had_bak:
-                    created_backups.append(bak_f)
+                backup_records.append((bak_f, prev_bak))
                 _atomic_write_verified(target_f, new_bytes)
-                restores.append((target_f, orig_bytes))
+                restores.append((target_f, orig_bytes, new_bytes))
         except BaseException as exc:
             all_ok = True
-            for r_tgt, r_orig in reversed(restores):
+            for r_tgt, r_orig, _r_new in reversed(restores):
                 try:
                     _atomic_write_verified(r_tgt, r_orig)
                     if _read_verified_single_file(r_tgt) != r_orig:
@@ -617,14 +645,17 @@ def _downgrade_config_if_needed(
                 except BaseException:  # noqa: BLE001
                     all_ok = False
             if all_ok:
-                for b_f in created_backups:
+                for b_f, b_prev in reversed(backup_records):
                     try:
-                        b_f.unlink(missing_ok=True)
+                        if b_prev is None:
+                            b_f.unlink(missing_ok=True)
+                        else:
+                            _atomic_write_verified(b_f, b_prev)
                     except OSError:
                         pass
             raise DeploymentError("config migration failed during rollback") from exc
 
-        return True, restores, created_backups
+        return True, restores, backup_records
 
 
 def _install_unlocked(

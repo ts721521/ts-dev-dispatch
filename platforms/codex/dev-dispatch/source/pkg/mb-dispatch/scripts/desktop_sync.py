@@ -1321,12 +1321,13 @@ def upgrade_to_latest(
                     desk_res = place_versioned_desktop_exe(staged_exe, exe_sha, latest_ver, desk)
                 else:
                     desk_res = {"status": "skipped", "reason": "desktop_disabled_or_isolated"}
-            except BaseException:
+            except BaseException as orig_exc:
                 if not had_pin and pin_file.exists() and not _is_link(pin_file):
                     try:
                         pin_file.unlink(missing_ok=True)
                     except OSError:
                         pass
+                restore_errors: list[str] = []
                 if skill_upgraded:
                     active_dir = eff_codex_root / "skills" / "ts-dev-dispatch"
                     if active_dir.is_dir() and not _is_link(active_dir):
@@ -1337,13 +1338,15 @@ def upgrade_to_latest(
                                     active_dir,
                                     eff_codex_root / "skills" / f".ts-dev-dispatch.aborted.{os.getpid()}",
                                 )
-                            except OSError:
-                                pass
+                            except OSError as move_exc:
+                                restore_errors.append(f"新目录清理受阻: {move_exc}")
                     if installed_backup is not None and installed_backup.is_dir() and not _is_link(installed_backup):
                         try:
                             os.replace(installed_backup, active_dir)
-                        except OSError:
-                            pass
+                        except OSError as bak_exc:
+                            restore_errors.append(
+                                f"原技能自动恢复失败（备份已保留于 {installed_backup}: {bak_exc}）"
+                            )
                     if isinstance(installed_info, dict):
                         for info_key, legacy_name in (
                             ("legacy", "mb-dispatch-any"),
@@ -1361,10 +1364,14 @@ def upgrade_to_latest(
                                 ):
                                     try:
                                         os.replace(retired_path, orig_legacy)
-                                    except OSError:
-                                        pass
+                                    except OSError as leg_exc:
+                                        restore_errors.append(
+                                            f"旧名技能恢复失败（归档保留于 {retired_path}: {leg_exc}）"
+                                        )
                     if not had_rel_ver_dir and rel_ver_dir.is_dir() and not _is_link(rel_ver_dir):
                         shutil.rmtree(rel_ver_dir, ignore_errors=True)
+                if restore_errors:
+                    raise RuntimeError(f"{orig_exc}；{'; '.join(restore_errors)}") from orig_exc
                 raise
 
             return {

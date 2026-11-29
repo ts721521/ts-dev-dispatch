@@ -504,8 +504,9 @@ def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -
                 previous[path] = None
         written_cfg_bytes: bytes | None = None
         try:
-            codex_runtime.replace_config(changes, path=cfg_path, _already_locked=True)
-            written_cfg_bytes = cfg_path.read_bytes()
+            _, written_cfg_bytes = codex_runtime._replace_config_with_bytes(
+                changes, path=cfg_path, _already_locked=True
+            )
             dispatch_mode.set_mode(mode, note="profile:" + profile_id)
         except (OSError, ValueError) as exc:
             failures = []

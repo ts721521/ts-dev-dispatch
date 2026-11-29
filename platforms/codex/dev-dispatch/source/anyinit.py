@@ -216,8 +216,8 @@ class _EnsureLock:
             pass
 
 
-def _sync_desktop_and_hub() -> None:
-    """Sync telemetry & restore pinned Desktop `TS-Dispatch-Config-v<ver>.exe` for user installs."""
+def _resolve_anyinit_home() -> tuple[Path, Path | None, bool]:
+    """Return `(eff_home, eff_codex_root, is_user_install)` respecting isolated `CODEX_SKILLS_ROOT`."""
     is_user_install = False
     try:
         skills_base = Path(os.environ.get("CODEX_SKILLS_ROOT") or (Path.home() / ".agents")) / "skills"
@@ -226,6 +226,27 @@ def _sync_desktop_and_hub() -> None:
         )
     except OSError:
         is_user_install = False
+    if not is_user_install:
+        configured = os.environ.get("CODEX_HOME")
+        return (Path(configured).expanduser() if configured else Path.home() / ".codex"), None, False
+    scripts_src = PKG / "mb-dispatch" / "scripts"
+    added = False
+    if str(scripts_src) not in sys.path:
+        sys.path.insert(0, str(scripts_src))
+        added = True
+    try:
+        import desktop_sync as _ds
+
+        eff_home, eff_codex_root, _ = _ds._resolve_sync_roots(None, SKILL_DIR.parents[1])
+        return eff_home, eff_codex_root, True
+    finally:
+        if added and str(scripts_src) in sys.path:
+            sys.path.remove(str(scripts_src))
+
+
+def _sync_desktop_and_hub() -> None:
+    """Sync telemetry & restore pinned Desktop `TS-Dispatch-Config-v<ver>.exe` for user installs."""
+    eff_home, eff_codex_root, is_user_install = _resolve_anyinit_home()
     if not is_user_install:
         return
 
@@ -239,8 +260,6 @@ def _sync_desktop_and_hub() -> None:
         import desktop_sync as _ds
         import dispatch_telemetry as _dt
 
-        codex_root = SKILL_DIR.parents[1]
-        eff_home, eff_codex_root, _ = _ds._resolve_sync_roots(None, codex_root)
         cfg = _crt.load_config(eff_home / "dispatch.json")
         _dt.sync_to_hub(home=eff_home, cfg=None)
         st = _ds.check_status(None, codex_root=eff_codex_root, cfg=cfg, home=eff_home)
@@ -427,13 +446,13 @@ def ensure(site: dict) -> int:
 
 def cmd_ready(site: dict) -> int:
     """Four-in-one quickstart: catalog check + ensure + mode/config summary + coordinator role prompt."""
+    eff_home, _, _ = _resolve_anyinit_home()
     scripts_src = PKG / "mb-dispatch" / "scripts"
     sys.path.insert(0, str(scripts_src))
     try:
-        import codex_runtime
         import model_check
 
-        audit = model_check.inspect_models(codex_runtime.codex_home())
+        audit = model_check.inspect_models(eff_home)
         if audit.get("status") != "local-catalog-checked":
             print("== 模型目录核验未通过 ==")
             for w in audit.get("warnings", []):
@@ -459,9 +478,9 @@ def cmd_ready(site: dict) -> int:
         import codex_runtime as rt
         import dispatch_mode as dm
 
-        mode_info = dm.load_mode()
+        mode_info = dm.load_mode(eff_home / "dispatch-mode.json")
         mode = mode_info["mode"]
-        cfg = rt.load_config()
+        cfg = rt.load_config(eff_home / "dispatch.json")
         auto_rev = rt.auto_review_enabled(cfg)
         repo_path = Path(site["repo_local_path"])
         repo_cfg_file = repo_path / ".codex-dispatch.json"
