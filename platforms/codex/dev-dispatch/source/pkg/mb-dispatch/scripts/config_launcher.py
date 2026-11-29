@@ -124,6 +124,95 @@ def _present(url: str, open_browser: bool) -> None:
         print(url, flush=True)
 
 
+def _open_standalone_window_fallback(url: str) -> None:
+    if os.name == "nt":
+        import shutil
+        import subprocess
+
+        for browser in (
+            "msedge.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ):
+            exe = browser if Path(browser).is_file() else shutil.which(browser)
+            if exe:
+                try:
+                    subprocess.Popen([exe, f"--app={url}", "--window-size=1120,840"])
+                    return
+                except OSError:
+                    pass
+    webbrowser.open(url)
+
+
+def run_desktop(
+    make_server: Callable,
+    *,
+    port: int = 0,
+    title: str = "TS-dev-dispatch 调度配置中心",
+) -> int:
+    """Open a standalone native desktop window; shut down server on window close."""
+    import threading
+
+    record_path, lock_path = _paths()
+    server = None
+    token = ""
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = lock_path.open("a+b")
+        if lock_path.stat().st_size == 0:
+            lock.write(b"\0")
+            lock.flush()
+        if not _try_lock(lock):
+            with lock:
+                _open_standalone_window_fallback(_existing_url(record_path))
+            return 0
+        with lock:
+            try:
+                server = make_server(port=port)
+                host, actual_port = server.server_address[:2]
+                if host != "127.0.0.1" or not isinstance(actual_port, int):
+                    raise RuntimeError("配置服务必须绑定到 127.0.0.1")
+                token = str(server.token)
+                if not token or len(token) > 256:
+                    raise RuntimeError("配置服务没有生成有效访问令牌")
+                _write_record(record_path, actual_port, token)
+                desktop_url = _url(actual_port, token) + "&desktop=1"
+                server.desktop_mode = True
+                server.client_connected = False
+                server.last_ping = time.monotonic()
+                serve_thread = threading.Thread(target=server.serve_forever, daemon=True)
+                serve_thread.start()
+                _open_standalone_window_fallback(desktop_url)
+                start_ts = time.monotonic()
+                while serve_thread.is_alive():
+                    serve_thread.join(timeout=1.0)
+                    if not serve_thread.is_alive():
+                        break
+                    now_ts = time.monotonic()
+                    if server.client_connected and now_ts - server.last_ping > 15.0:
+                        server.shutdown()
+                        break
+                    if not server.client_connected and now_ts - start_ts > 45.0:
+                        server.shutdown()
+                        break
+            finally:
+                if server is not None:
+                    server.server_close()
+                    server = None
+                if token:
+                    _remove_owned_record(record_path, token)
+                    token = ""
+        return 0
+    except (OSError, RuntimeError, ValueError) as exc:
+        _report_error(exc)
+        return 1
+    finally:
+        if server is not None:
+            server.server_close()
+        if token:
+            _remove_owned_record(record_path, token)
+
+
 def _report_error(exc: BaseException) -> None:
     message = f"Codex Dispatch 配置界面无法启动：{exc}"
     if sys.stderr is not None:

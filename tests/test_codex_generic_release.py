@@ -219,10 +219,10 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     config["single_model"],
                 )
             for tier, model, effort in (
-                ("T0", config["standard_model"], "medium"),
-                ("T1", config["standard_model"], "medium"),
-                ("T2", config["standard_model"], "high"),
-                ("T3", config["strong_model"], "high"),
+                ("T0", config["single_model"], "medium"),
+                ("T1", config["single_model"], "medium"),
+                ("T2", config["single_model"], "high"),
+                ("T3", config["single_model"], "high"),
             ):
                 route = spawn.review_route("single-model", tier)
                 self.assertEqual((route[0], route[2]), (model, effort))
@@ -383,6 +383,35 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     version="1",
                     source_commit="0" * 40,
                 )
+
+    def test_staged_config_app_bundle_supports_one_click_skill_install(self):
+        app_builder = load("build_codex_config_app", ROOT / "tools/build_codex_config_app.py")
+        with tempfile.TemporaryDirectory() as raw:
+            temporary = Path(raw)
+            repo, commit = create_source_repo(temporary)
+            archive = temporary / "ts-dev-dispatch-0.1.0-dev.28.zip"
+            meta = builder.build(repo, archive, version="0.1.0-dev.28", source_commit=commit)
+            stage_dir = temporary / "stage"
+            entry = app_builder.stage_app_bundle(ROOT, stage_dir, archive, meta)
+            self.assertTrue(entry.is_file())
+            self.assertTrue((stage_dir / "bundled_release/ts-dev-dispatch.zip").is_file())
+
+            skills_root = temporary / "agents"
+            home = temporary / "codex_home"
+            home.mkdir()
+            env = {
+                **os.environ,
+                "CODEX_HOME": str(home),
+                "CODEX_SKILLS_ROOT": str(skills_root),
+            }
+            check = subprocess.run(
+                [sys.executable, str(entry), "--self-check"],
+                env=env, capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+            report = json.loads(check.stdout.strip())
+            self.assertTrue(report["ok"])
+            self.assertTrue(report["skill_install"]["can_install"])
+            self.assertFalse(report["skill_install"]["up_to_date"])
 
 
 if __name__ == "__main__":

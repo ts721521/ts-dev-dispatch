@@ -406,7 +406,7 @@ def cmd_apply(root: Path, site: dict) -> int:
             else:
                 warns.append(f"块改写锚未命中：{name}（{f.name}）——site 对应配置不会生效，"
                              "上游脚本定义形态可能已变")
-        if f.name == "spawn.py":
+        if f.name == "spawn.py" and "AVEVA" in text:
             for name, pat, repl in PROMPT_SCRUB:
                 if pat.search(text):
                     text = pat.sub(lambda _m, _r=repl: _r, text, count=1)

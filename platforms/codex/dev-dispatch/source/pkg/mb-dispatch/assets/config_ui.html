@@ -1,75 +1,148 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Codex 调度方案</title>
+<title>TS-dev-dispatch 调度配置中心</title>
 <style>
 :root{font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;color:#202b3d;background:#f5f7fb;--muted:#59677b;--line:#dce3ed;--blue:#255dcc}
-*{box-sizing:border-box}body{margin:0}main{max-width:1060px;margin:40px auto;padding:0 28px 48px}header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:24px}
-h1{font-size:28px;letter-spacing:-.7px;margin:0}h2{font-size:19px;margin:0 0 16px}h3{font-size:16px;margin:0}.eyebrow{font-size:12px;color:var(--muted);letter-spacing:1.5px;margin:0 0 4px}.muted,small{color:var(--muted)}small{font-size:12px}.version{font-size:12px;padding:5px 11px;border:1px solid var(--line);border-radius:20px;white-space:nowrap}
-button,input,select,textarea{font:inherit}button{cursor:pointer;border-radius:8px;border:1px solid var(--line);background:#fff;color:#25344c;padding:9px 15px}button:hover{border-color:#779bda;background:#f4f7ff}button:disabled{cursor:default;opacity:.55}button.primary{background:var(--blue);border-color:var(--blue);color:white;font-weight:600;padding:11px 25px}button.danger{color:#a12525}button.link{padding:3px 0;border:0;color:var(--blue);background:none}
+*{box-sizing:border-box}body{margin:0}main{max-width:1060px;margin:32px auto;padding:0 28px 48px}header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:20px}
+h1{font-size:27px;letter-spacing:-.6px;margin:0}h2{font-size:19px;margin:0 0 16px}h3{font-size:16px;margin:0}.eyebrow{font-size:12px;color:var(--muted);letter-spacing:1.4px;margin:0 0 4px}.muted,small{color:var(--muted)}small{font-size:12px}.version{font-size:12px;padding:5px 12px;border:1px solid var(--line);border-radius:20px;white-space:nowrap;background:#fff}
+button,input,select,textarea{font:inherit}button{cursor:pointer;border-radius:8px;border:1px solid var(--line);background:#fff;color:#25344c;padding:9px 15px}button:hover{border-color:#779bda;background:#f4f7ff}button:disabled{cursor:default;opacity:.55}button.primary{background:var(--blue);border-color:var(--blue);color:white;font-weight:600;padding:11px 25px}button.subtle{padding:6px 12px;font-size:13px}button.danger{color:#a12525}button.link{padding:3px 0;border:0;color:var(--blue);background:none}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #a7c7ff;outline-offset:3px}
-.active{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:19px 22px;border:1px solid #b8dccb;border-radius:12px;background:#f0faf5;margin-bottom:30px}.active strong{display:block;font-size:17px}.badge{color:#276b4b;font-size:12px;font-weight:600}.active p{margin:3px 0 0;font-size:13px;color:#4b6557}
-fieldset{border:0;padding:0;margin:0;min-width:0}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.card{position:relative;display:block;cursor:pointer;background:white;border:1px solid var(--line);border-radius:12px;padding:18px 16px;min-height:155px;transition:border-color .12s,background .12s}.card:has(input:checked){border:2px solid var(--blue);padding:17px 15px;background:#f0f5ff}.card input{position:absolute;right:13px;top:16px;accent-color:var(--blue)}.card .letter{font-size:24px;font-weight:700;color:var(--blue)}.card strong{display:block;margin:6px 0;font-size:14px}.card p{font-size:12px;color:var(--muted);margin:0}.personal{display:flex;align-items:center;gap:16px;margin:18px 0 26px}.personal label{white-space:nowrap;font-weight:600;font-size:13px}.personal select{max-width:390px}
-select,input[type=text],textarea{width:100%;padding:9px 11px;border:1px solid #c9d3e1;background:#fff;color:inherit;border-radius:7px}label.field{display:grid;gap:6px;font-size:13px;font-weight:500}textarea{resize:vertical;min-height:130px;font-size:13px;line-height:1.6;font-weight:400}section.panel,details.panel{background:white;border:1px solid var(--line);border-radius:12px;margin:18px 0;padding:22px}.selection{display:flex;justify-content:space-between;align-items:center;gap:18px}.selection h2{margin-bottom:0}.selection p{margin:3px 0 0;font-size:13px;color:var(--muted)}.routes{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:20px}.route{border-left:3px solid #dce7fc;padding-left:12px;font-size:13px}.route strong{display:block;margin:2px 0;font-size:14px}.route small{display:block;font-size:11px}
-summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left:12px}.editor-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:20px 0}.model-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:18px 0}.role-editor{padding:16px 0;border-top:1px solid var(--line)}.role-controls{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:12px 0}.role-editor details{margin-top:12px}.role-editor details summary{font-size:13px;font-weight:400;color:var(--blue)}.role-editor textarea{margin-top:10px}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:20px}.actions small{flex:1}.status{min-height:26px;font-size:13px;color:#245d42;margin:12px 0}.status.error{color:#a12525}.toolbar{display:flex;gap:14px;justify-content:flex-end;flex-wrap:wrap}.footnote{font-size:12px;color:var(--muted);margin:20px 0}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px}td,th{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line)}[hidden]{display:none!important}
-@media(max-width:760px){main{margin-top:22px;padding:0 16px 30px}.cards,.routes{grid-template-columns:repeat(2,1fr)}.model-grid{grid-template-columns:1fr}.selection,.active{align-items:flex-start}.selection h2{font-size:17px}header{gap:8px}h1{font-size:24px}.version{font-size:11px}.editor-grid,.role-controls{grid-template-columns:1fr}}
+.active{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:18px 22px;border:1px solid #b8dccb;border-radius:12px;background:#f0faf5;margin-bottom:16px}.active strong{display:block;font-size:17px}.badge{color:#276b4b;font-size:12px;font-weight:600}.active p{margin:3px 0 0;font-size:13px;color:#4b6557}.active-actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.skill-bar{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:14px 20px;border:1px solid #d5e1f7;border-radius:12px;background:#f6f9ff;margin-bottom:24px;font-size:13px}.skill-bar strong{color:#1f3b75}
+.pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;background:#e3eeff;color:#1d4ed8;margin-left:8px}
+fieldset{border:0;padding:0;margin:0;min-width:0}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.card{position:relative;display:block;cursor:pointer;background:white;border:1px solid var(--line);border-radius:12px;padding:18px 16px;min-height:155px;transition:border-color .12s,background .12s}.card:has(input:checked){border:2px solid var(--blue);padding:17px 15px;background:#f0f5ff}.card input{position:absolute;right:13px;top:16px;accent-color:var(--blue)}.card .letter{font-size:24px;font-weight:700;color:var(--blue)}.card strong{display:block;margin:6px 0;font-size:14px}.card p{font-size:12px;color:var(--muted);margin:0}.personal{display:flex;align-items:center;gap:16px;margin:18px 0 24px;flex-wrap:wrap}.personal label{white-space:nowrap;font-weight:600;font-size:13px}.personal select{max-width:390px}
+select,input[type=text],textarea{width:100%;padding:9px 11px;border:1px solid #c9d3e1;background:#fff;color:inherit;border-radius:7px}label.field{display:grid;gap:6px;font-size:13px;font-weight:500}textarea{resize:vertical;min-height:130px;font-size:13px;line-height:1.6;font-weight:400}section.panel,details.panel{background:white;border:1px solid var(--line);border-radius:12px;margin:18px 0;padding:22px}.selection{display:flex;justify-content:space-between;align-items:center;gap:18px}.selection h2{margin-bottom:0}.selection p{margin:3px 0 0;font-size:13px;color:var(--muted)}.routes{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:20px}.route{border-left:3px solid #dce7fc;padding-left:12px;font-size:13px}.route strong{display:block;margin:2px 0;font-size:14px;word-break:break-word}.route small{display:block;font-size:11px}
+summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left:12px}.editor-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:18px 0}.model-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:16px 0}.preset-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0 14px;font-size:12px;color:var(--muted)}.role-editor{padding:16px 0;border-top:1px solid var(--line)}.role-controls{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:12px 0}.role-editor details{margin-top:12px}.role-editor details summary{font-size:13px;font-weight:400;color:var(--blue)}.role-editor textarea{margin-top:10px}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:20px}.actions small{flex:1}.status{min-height:26px;font-size:13px;color:#245d42;margin:12px 0}.status.error{color:#a12525}.toolbar{display:flex;gap:14px;justify-content:flex-end;flex-wrap:wrap}.footnote{font-size:12px;color:var(--muted);margin:20px 0}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px}td,th{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line)}[hidden]{display:none!important}
+@media(max-width:760px){main{margin-top:22px;padding:0 16px 30px}.cards,.routes{grid-template-columns:repeat(2,1fr)}.model-grid{grid-template-columns:1fr}.selection,.active,.skill-bar{align-items:flex-start;flex-direction:column}.selection h2{font-size:17px}header{gap:8px}h1{font-size:24px}.version{font-size:11px}.editor-grid,.role-controls{grid-template-columns:1fr}}
 .scheme-guide{border-top:1px solid var(--line);margin:20px 0 0;padding-top:16px;display:grid;grid-template-columns:84px minmax(0,1fr);gap:8px 12px;font-size:13px}.scheme-guide dt{font-weight:600}.scheme-guide dd{margin:0;color:var(--muted)}.guide-note{font-size:12px;color:var(--muted);margin:12px 0 0}
 .single-note{grid-column:1/-1;margin:-6px 0 0;font-size:12px;color:var(--muted)}
 </style></head><body><main>
-<header><div><p class="eyebrow">CODEX / DEV DISPATCH</p><h1>选择适合这次工作的方案</h1></div><span class="version" id="version"></span></header>
-<div class="active"><div><span class="badge">● 当前已启用 · 全局</span><strong id="active-name"></strong><p>用于后续派单；已启动的任务保持原配置。</p></div><button class="link" id="current">查看当前配置</button></div>
+<header><div><p class="eyebrow">CODEX · MAGPIE DEV DISPATCH</p><h1>选择适合这次工作的方案</h1></div><span class="version" id="version"></span></header>
+<div class="active"><div><span class="badge">● 当前已启用 · 全局</span><span class="pill" id="channel-pill"></span><strong id="active-name"></strong><p id="channel-desc">用于后续派单；已启动的任务保持原配置。</p></div><div class="active-actions"><button class="subtle" id="refresh-models" type="button">刷新本机模型目录</button><button class="link" id="current" type="button">查看当前配置</button></div></div>
+<div class="skill-bar" id="skill-bar" hidden><div><strong id="skill-title">技能安装状态</strong><div class="muted" id="skill-detail"></div></div><button class="subtle" id="install-skill" type="button">一键安装 / 更新技能到本机</button></div>
 <fieldset id="controls"><h2>推荐方案</h2><div class="cards" id="cards"></div>
 <div class="personal"><label for="personal">我的方案</label><select id="personal"><option value="">选择已保存的方案…</option></select></div>
-<section class="panel"><div class="selection"><div><h2 id="selected-name"></h2><p id="selected-description"></p></div><button class="primary" id="apply">应用此方案</button></div><div class="routes" id="routes"></div>
+<section class="panel"><div class="selection"><div><h2 id="selected-name"></h2><p id="selected-description"></p></div><button class="primary" id="apply" type="button">应用此方案</button></div><div class="routes" id="routes"></div>
 <dl class="scheme-guide" id="scheme-guide" aria-label="方案说明"><dt>适合任务</dt><dd id="guide-fit"></dd><dt>默认分工</dt><dd id="guide-team"></dd><dt>使用取舍</dt><dd id="guide-tradeoff"></dd></dl><p class="guide-note" id="guide-note"></p></section>
-<p class="status" id="status" role="status" aria-live="polite">选择方案后点击应用；展开下方可调整细节。</p>
-<details class="panel" id="editor"><summary>编辑方案 <small>模型、思考强度与角色提示词</small></summary>
+<p class="status" id="status" role="status" aria-live="polite">选择方案后点击应用；展开下方可切换 Magpie / OpenAI 模型与角色细节。</p>
+<details class="panel" id="editor"><summary>编辑方案 <small>通道、Magpie / OpenAI 模型、思考强度与角色提示词</small></summary>
 <div class="editor-grid"><label class="field">方案名称<input type="text" id="name" maxlength="60" autocomplete="off"></label><label class="field">调度方式<select id="mode"></select></label></div>
-<div class="model-grid" id="tiers"></div><div class="editor-grid" id="single-controls" hidden><label class="field">D 模式执行模型<select id="single-model"></select></label><label class="field">D 模式统一思考强度<select id="single-reasoning"></select></label><p class="single-note">协调、执行和复杂任务使用所选模型；审查按难度分级，审查模型仍可单独覆盖。当前主会话的模型和思考强度由 Codex 任务设置决定。</p></div>
-<div id="role-editors"></div><div class="actions"><button id="save">保存为我的方案</button><small>保存只更新方案库；点击上方“应用”才用于派单。</small></div>
-<div class="toolbar"><button class="link" id="copy" hidden>另存副本</button><button class="link" id="recommended">还原此方案的推荐配置</button><button class="link danger" id="delete" hidden>删除此方案</button></div>
+<div class="editor-grid"><label class="field">模型通道 (Provider)<select id="provider"><option value="auto">自动跟随本机 Codex 配置（推荐）</option><option value="magpie">强制使用 Magpie 本地网关 (magpie)</option><option value="openai">强制使用 OpenAI 官方直连 (openai)</option></select></label><label class="field">执行沙箱权限<select id="sandbox-mode"><option value="workspace-write">工作区可写（默认推荐）</option><option value="danger-full-access">完整系统权限（实机编译/外部环境按需开启）</option><option value="read-only">只读模式</option></select></label></div>
+<div class="preset-bar"><span>快速填入推荐模型槽位：</span><button class="subtle" id="preset-magpie" type="button">填入 Magpie 推荐三档 (coding-fast/main/deep)</button><button class="subtle" id="preset-openai" type="button">填入 OpenAI 默认三档 (Luna/Sol/Astra)</button></div>
+<div class="model-grid" id="tiers"></div><div class="editor-grid" id="single-controls" hidden><label class="field">D 模式单模型<select id="single-model"></select></label><label class="field">D 模式统一思考强度<select id="single-reasoning"></select></label><p class="single-note">协调、执行、复杂任务与独立审查默认均使用所选单模型；审查模型仍可单独覆盖。当前主会话的模型和思考强度由 Codex 任务设置决定。</p></div>
+<div id="role-editors"></div><div class="actions"><button id="save" type="button">保存为我的方案</button><small>保存只更新方案库；点击上方“应用此方案”才用于派单。</small></div>
+<div class="toolbar"><button class="link" id="copy" type="button" hidden>另存副本</button><button class="link" id="recommended" type="button">还原此方案的推荐配置</button><button class="link danger" id="delete" type="button" hidden>删除此方案</button></div>
 </details>
-<details class="panel"><summary>查看详细分配 <small>按简单、普通、较难、复杂任务展开</small></summary><p class="footnote">协调模型供新调度参考。当前主会话的模型和思考强度由 Codex 任务设置决定，此处无法直接切换。</p><div class="table-wrap"><table><thead><tr><th>角色</th><th>任务难度</th><th>模型</th><th>思考强度</th></tr></thead><tbody id="preview"></tbody></table></div></details>
-<div class="toolbar"><button class="link" id="factory">载入出厂默认方案</button></div></fieldset>
+<details class="panel"><summary>查看详细分配 <small>按简单、普通、较难、复杂任务展开</small></summary><p class="footnote">协调模型供新调度参考。当前主会话的模型和思考强度由 Codex 任务设置决定，此处无法直接切换。思考强度会根据目标模型实际支持的档位自动对齐。</p><div class="table-wrap"><table><thead><tr><th>角色</th><th>任务难度</th><th>模型</th><th>思考强度</th></tr></thead><tbody id="preview"></tbody></table></div></details>
+<div class="toolbar"><button class="link" id="factory" type="button">载入出厂默认方案</button></div></fieldset>
 <p class="footnote">所有项目共用这些方案。个人方案保存在本机，升级技能时保留。<br><span id="config-path"></span></p>
 </main><script>
 'use strict';
 let state = __INITIAL_STATE__;
 const $ = id => document.getElementById(id), clone = value => JSON.parse(JSON.stringify(value));
 const token = new URLSearchParams(location.search).get('token');
+const isDesktopApp = new URLSearchParams(location.search).get('desktop') === '1';
+if (isDesktopApp && token) {
+  setInterval(() => { fetch('/health?desktop=1&token=' + encodeURIComponent(token)).catch(() => {}); }, 3000);
+  window.addEventListener('pagehide', () => {
+    try { navigator.sendBeacon('/api/close?token=' + encodeURIComponent(token), '{}'); } catch (_) {}
+  });
+}
 const drafts = new Map(); let selected = 'current', draft, previewRequest = 0, timer, busy = false;
-const shortModel = model => model.replace('gpt-6-', '').toUpperCase();
 const effortLabel = {auto:'推荐',low:'轻量',medium:'标准',high:'深入',xhigh:'更深入',max:'最大'};
 const modeGuides = {
   tier: {
     fit:'日常功能开发、常规修复，以及同时包含简单和复杂任务的项目；不确定选哪种时，先选 A。',
-    team:'协调由 SOL 档负责；简单执行用 LUNA，普通及较难执行用 SOL，复杂任务用 ASTRA。独立审查按任务难度使用 SOL 或 ASTRA。',
-    tradeoff:'质量与速度均衡，避免所有任务都使用最强模型。已知难题应直接按复杂任务分配，不必先让小模型试错。'
+    team:'协调由主力档负责；简单执行用快速档，普通及较难执行用主力档，复杂任务用强模型档。独立审查按任务难度使用主力档或强模型档。',
+    tradeoff:'质量与速度均衡，避免所有任务都消耗最重模型。已知难题应直接按复杂任务分配，不必先让小模型试错。'
   },
   'flash-all': {
     fit:'边界清楚的批量修改、常规实现，希望执行快一些，同时保留较强独立审查的任务。',
-    team:'执行和复杂任务角色默认使用 LUNA；协调用 SOL，独立审查用 SOL，复杂项审查用 ASTRA。',
-    tradeoff:'执行侧偏速度，审查侧保质量；深层问题可能需要返工。确认是模型能力不足后可明确升级，不会因网络或配置错误自动换模型。'
+    team:'执行和复杂任务默认使用快速档；协调用主力档，独立审查用主力档，复杂项审查用强模型档。',
+    tradeoff:'执行侧偏速度，审查侧保质量；确诊是模型能力不足后可按快→主力→强三级显式升档。'
   },
   'flash-everything': {
     fit:'低风险、验收明确的小任务、文档整理或快速试验；优先采用快速模型的工作。',
-    team:'协调、执行、复杂任务和独立审查默认都用 LUNA，仍保留各自职责，审查使用独立会话。',
-    tradeoff:'不等于取消审查，也不保证总耗时最短。遇到复杂根因或高风险改动，先评估是否切换 A；确认能力不足后才明确升级 SOL/ASTRA。'
+    team:'协调、执行、复杂任务和独立审查默认都用快速档，仍保留各自职责，审查使用独立会话。',
+    tradeoff:'不等于取消审查。遇到复杂根因或高风险改动，先评估是否切换 A；确认能力不足后才显式升档。'
   },
   'single-model': {
-    fit:'希望执行侧固定使用同一个模型，或需要比较不同模型表现、统一执行配置的项目。',
-    team:'协调、执行和复杂任务使用所选模型；独立审查按难度使用 SOL 或 ASTRA，也可单独覆盖审查模型。当前主会话模型仍由 Codex 任务设置决定。',
-    tradeoff:'执行侧配置统一，审查仍保留分级模型与独立职责。不自动换模型；能力不足时需要你调整模型或方案。'
+    fit:'希望统一使用同一个模型（例如固定某个 Magpie 分组或特定模型），或对比单模型表现的项目。',
+    team:'协调、执行、复杂任务与独立审查默认均使用所选单模型；也可在下方为独立审查单独指定强审模型。当前主会话模型仍由 Codex 任务设置决定。',
+    tradeoff:'全角色模型统一，思考强度仍按难度分级，不自动换模型；能力不足时由你调整模型或方案。'
   }
 };
+function catalogMap() {
+  const map = new Map();
+  (state.model_catalog || []).forEach(m => map.set(m.id, m));
+  return map;
+}
+function shortModel(model) {
+  if (model.startsWith('mac/group/')) return model.replace('mac/group/', '');
+  if (model.startsWith('gpt-6')) return model.replace('gpt-6-', '').replace('gpt-6.1-', '6.1-').toUpperCase();
+  return model;
+}
+function modelOptionLabel(model) {
+  const entry = catalogMap().get(model);
+  if (!entry) return model + '（当前目录未见）';
+  if (entry.label && entry.label !== model) return entry.label + ' [' + model + ']';
+  return model;
+}
 function option(select, value, label) { const item = document.createElement('option'); item.value=value; item.textContent=label; select.append(item); }
+function populateModelSelect(select, includeAuto, currentValue) {
+  const keep = currentValue !== undefined ? currentValue : select.value;
+  select.replaceChildren();
+  if (includeAuto) option(select, 'auto', '按方案推荐');
+  const seen = new Set();
+  (state.models || []).forEach(m => { option(select, m, modelOptionLabel(m)); seen.add(m); });
+  if (keep && keep !== 'auto' && !seen.has(keep)) option(select, keep, keep + '（已保存自定义型号）');
+  if (keep && (keep === 'auto' ? includeAuto : true)) select.value = keep;
+}
+function refreshAllModelSelects() {
+  for (const key of ['fast_model', 'standard_model', 'strong_model']) {
+    if ($(key)) populateModelSelect($(key), false, draft ? draft.config[key] : undefined);
+  }
+  if ($('single-model')) populateModelSelect($('single-model'), false, draft ? draft.config.single_model : undefined);
+  for (const role of Object.keys(state.roles)) {
+    const sel = $(role + '-model');
+    if (sel) {
+      const val = draft ? ((draft.config.modes[draft.mode] || {})[role] || {}).model || 'auto' : 'auto';
+      populateModelSelect(sel, true, val);
+    }
+  }
+}
 function personal(id=selected) { return state.profiles.some(p=>p.id===id && !p.builtin); }
 function message(text, error=false) { $('status').textContent=text; $('status').classList.toggle('error',error); }
 function profile(id) { return id === 'current' ? {...state.active,id:'current',name:'我的当前配置'} : state.profiles.find(p=>p.id===id); }
+function renderSkillBar() {
+  const info = state.skill_install;
+  if (!info || (!info.can_install && !info.installed_version)) { $('skill-bar').hidden = true; return; }
+  $('skill-bar').hidden = false;
+  if (info.up_to_date) {
+    $('skill-title').textContent = '本机技能已就绪（' + info.installed_version + '）';
+    $('skill-detail').textContent = '安装位置：' + info.target_dir;
+    $('install-skill').textContent = '重新校验并覆盖安装';
+  } else if (info.installed_version) {
+    $('skill-title').textContent = '本机已安装技能 ' + info.installed_version + (info.bundled_version ? ' → 可更新至 ' + info.bundled_version : '');
+    $('skill-detail').textContent = '安装位置：' + info.target_dir + '（升级自动备份旧版，不影响在途任务）';
+    $('install-skill').textContent = '一键升级技能到 ' + (info.bundled_version || '最新版');
+  } else {
+    $('skill-title').textContent = '本机尚未安装 ts-dev-dispatch 技能';
+    $('skill-detail').textContent = '目标位置：' + info.target_dir;
+    $('install-skill').textContent = '一键安装技能到本机';
+  }
+  $('install-skill').hidden = !info.can_install;
+}
 function renderState() {
   $('version').textContent='全局方案 · '+state.version; $('active-name').textContent=state.active.name;
-  $('config-path').textContent='配置位置：'+state.config_path;
+  const ch = state.channel || {};
+  const provName = ch.effective_provider === 'magpie' ? 'Magpie 本地网关' : (ch.effective_provider === 'openai' ? 'OpenAI 官方直连' : (ch.effective_provider || '默认'));
+  $('channel-pill').textContent = '通道：' + provName;
+  $('channel-desc').textContent = '用于后续派单；已启动任务保持原配置。本机 Codex 默认通道：' + (ch.toml_provider || 'openai') + '。';
+  $('config-path').textContent='配置位置：'+state.config_path + (ch.catalog_path ? ' · 模型目录：' + ch.catalog_path : '');
   $('personal').replaceChildren(); option($('personal'),'','选择已保存的方案…');
   state.profiles.filter(p=>!p.builtin).forEach(p=>option($('personal'),p.id,p.name));
+  renderSkillBar();
 }
 function createControls() {
   for (const [mode,label] of Object.entries(state.modes)) {
@@ -83,9 +156,9 @@ function createControls() {
   }
   [['fast_model','快速模型'],['standard_model','主力模型'],['strong_model','强模型']].forEach(([key,label])=>{
     const field=document.createElement('label'); field.className='field'; field.textContent=label;
-    const select=document.createElement('select'); select.id=key; state.models.forEach(m=>option(select,m,shortModel(m))); field.append(select); $('tiers').append(field);
+    const select=document.createElement('select'); select.id=key; populateModelSelect(select, false); field.append(select); $('tiers').append(field);
   });
-  state.models.forEach(m=>option($('single-model'),m,shortModel(m)));
+  populateModelSelect($('single-model'), false);
   const mixed=document.createElement('option');mixed.value='mixed';mixed.textContent='各角色分别设置';mixed.disabled=true;$('single-reasoning').append(mixed);
   option($('single-reasoning'),'auto','按角色 / 难度推荐');state.efforts.forEach(v=>option($('single-reasoning'),v,effortLabel[v]));
   for (const [role,label] of Object.entries(state.roles)) {
@@ -95,8 +168,10 @@ function createControls() {
     const controls=document.createElement('div'); controls.className='role-controls';
     for(const kind of ['model','reasoning']){
       const field=document.createElement('label'); field.className='field'; field.textContent=kind==='model'?'模型':'思考强度';
-      const select=document.createElement('select'); select.id=role+'-'+kind; option(select,'auto','按方案推荐');
-      (kind==='model'?state.models:state.efforts).forEach(v=>option(select,v,kind==='model'?shortModel(v):effortLabel[v])); field.append(select);controls.append(field);
+      const select=document.createElement('select'); select.id=role+'-'+kind;
+      if(kind==='model') populateModelSelect(select, true);
+      else { option(select,'auto','按方案推荐'); state.efforts.forEach(v=>option(select,v,effortLabel[v])); }
+      field.append(select);controls.append(field);
     }
     const details=document.createElement('details'), summary=document.createElement('summary'), text=document.createElement('textarea');
     summary.textContent='查看或编辑角色提示词'; text.id=role+'-prompt'; text.maxLength=12000;text.placeholder='留空使用该角色推荐提示词';text.setAttribute('aria-label',label+'角色提示词');
@@ -106,6 +181,16 @@ function createControls() {
     if($('single-reasoning').value==='mixed')return;
     Object.keys(state.roles).forEach(role=>$(role+'-reasoning').value=$('single-reasoning').value);
     collect();draft.dirty=true;message('统一思考强度已应用到四个派单角色；仍可在下方逐个微调。');schedulePreview();
+  });
+  $('preset-magpie').addEventListener('click',()=>{
+    const p = (state.presets && state.presets.magpie) || {fast_model:'mac/group/coding-fast',standard_model:'mac/group/coding-main',strong_model:'mac/group/coding-deep',single_model:'mac/group/coding-main'};
+    Object.assign(draft.config, p); draft.config.provider = 'magpie'; draft.dirty = true; fill(); schedulePreview();
+    message('已填入 Magpie 推荐三档模型（coding-fast / coding-main / coding-deep），点击“应用此方案”即可生效。');
+  });
+  $('preset-openai').addEventListener('click',()=>{
+    const p = (state.presets && state.presets.openai) || {fast_model:'gpt-6-luna',standard_model:'gpt-6.1-sol',strong_model:'gpt-6-astra',single_model:'gpt-6.1-sol'};
+    Object.assign(draft.config, p); delete draft.config.provider; draft.dirty = true; fill(); schedulePreview();
+    message('已填入 OpenAI GPT-6 默认三档模型，点击“应用此方案”即可生效。');
   });
   $('editor').querySelectorAll('select:not(#single-reasoning),input,textarea').forEach(el=>el.addEventListener(el.tagName==='SELECT'?'change':'input',()=>{
     collect(); draft.dirty=true; syncSingleReasoning();message('修改已保留在页面草稿中；可以保存为方案，也可以直接应用。');schedulePreview();
@@ -127,7 +212,10 @@ function syncSingleReasoning() {
   $('single-reasoning').value=values.length===1?values[0]:'mixed';
 }
 function fill() {
+  refreshAllModelSelects();
   $('name').value=draft.editName; $('mode').value=draft.mode;
+  $('provider').value=draft.config.provider||'auto';
+  $('sandbox-mode').value=draft.config.sandbox_mode||'workspace-write';
   for(const key of ['fast_model','standard_model','strong_model'])$(key).value=draft.config[key];
   $('single-model').value=draft.config.single_model;
   const rules=draft.config.modes[draft.mode]||{};
@@ -146,6 +234,9 @@ function fill() {
 }
 function collect() {
   const oldMode=draft.mode, mode=$('mode').value; draft.editName=$('name').value;
+  const prov=$('provider').value;
+  if(prov && prov!=='auto') draft.config.provider=prov; else delete draft.config.provider;
+  draft.config.sandbox_mode=$('sandbox-mode').value||'workspace-write';
   for(const key of ['fast_model','standard_model','strong_model'])draft.config[key]=$(key).value;
   draft.config.single_model=$('single-model').value;
   const rules={};
@@ -159,7 +250,7 @@ function collect() {
   if(mode!==oldMode){draft.mode=mode;fill();}else syncSingleReasoning();
 }
 async function api(path,data){
-  const response=await fetch(path+'?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  const response=await fetch(path+'?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data||{})});
   const result=await response.json(); if(!response.ok)throw new Error(result.error||'操作未完成');return result;
 }
 function schedulePreview(){
@@ -175,15 +266,24 @@ function renderPreview(rows){
     const matches=rows.filter(r=>r.role===role), block=document.createElement('div');block.className='route';
     const heading=document.createElement('span'), models=document.createElement('strong'), efforts=document.createElement('small');
     heading.textContent=label+(role==='coordinator'?'（参考）':''); models.textContent=[...new Set(matches.map(r=>shortModel(r.model)))].join(' / ');
-    efforts.textContent=[...new Set(matches.map(r=>effortLabel[r.reasoning]))].join(' / ');block.append(heading,models,efforts);$('routes').append(block);
+    efforts.textContent=[...new Set(matches.map(r=>effortLabel[r.reasoning]||r.reasoning))].join(' / ');block.append(heading,models,efforts);$('routes').append(block);
   }
-  rows.forEach(row=>{const tr=document.createElement('tr');[row.label,row.difficulty,row.model,effortLabel[row.reasoning]].forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.append(td);});$('preview').append(tr);});
+  rows.forEach(row=>{const tr=document.createElement('tr');[row.label,row.difficulty,modelOptionLabel(row.model),effortLabel[row.reasoning]||row.reasoning].forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.append(td);});$('preview').append(tr);});
 }
 async function perform(action){
-  if(busy)return;busy=true;$('controls').disabled=$('current').disabled=true;
+  if(busy)return;busy=true;$('controls').disabled=$('current').disabled=$('refresh-models').disabled=true;
+  if($('install-skill'))$('install-skill').disabled=true;
   try{await action();}catch(error){message('操作失败：'+error.message+'。编辑草稿已保留，可重试。',true);}
-  finally{busy=false;$('controls').disabled=$('current').disabled=false;updateModeControls();}
+  finally{busy=false;$('controls').disabled=$('current').disabled=$('refresh-models').disabled=false;if($('install-skill'))$('install-skill').disabled=false;updateModeControls();}
 }
+$('refresh-models').addEventListener('click',()=>perform(async()=>{
+  collect();const result=await api('/api/refresh-models',{});state=result.state;renderState();fill();schedulePreview();
+  message('已刷新本机 Codex / Magpie 可用模型目录（共 '+(state.models||[]).length+' 个可选型号）。');
+}));
+$('install-skill').addEventListener('click',()=>perform(async()=>{
+  const result=await api('/api/install-skill',{});state=result.state;renderState();
+  message('技能 '+(result.installed.version||'')+' 已成功安装到 '+result.installed.directory+'（旧版本已安全备份）。');
+}));
 $('apply').addEventListener('click',()=>perform(async()=>{
   collect();const result=await api('/api/apply',{id:selected,mode:draft.mode,config:draft.config});state=result.state;
   if(selected!=='current')drafts.delete('current');renderState();$('personal').value=personal()?selected:'';

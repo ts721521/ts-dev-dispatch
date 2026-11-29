@@ -1,14 +1,21 @@
 # Codex `ts-dev-dispatch` 安装、升级与回滚指南
 
-> 适用版本：`0.1.0-dev.24`
-> 目标读者：在其他工作区/机器上使用 Codex 的 AI，不需要本机历史会话或私有台账。
+> 适用版本：`0.1.0-dev.28`
+> 目标读者：在其他工作区/机器上使用 Codex（直连或接入 Magpie 网关）的用户与 AI。
 > 本技能是开发调度工具，不是 ModelBridge 产品本体；产品仓的 AGENTS.md、知识库和构建环境仍需单独准备。
+
+## 0. 最简方式：使用绿色配置程序（推荐）
+
+从本仓 Gitea Releases 下载单文件绿色配置程序 **`TS-Dispatch-Config.exe`**，双击直接打开独立桌面窗口：
+1. 若本机尚未安装或需升级技能，点击顶部 **“一键安装 / 更新技能到本机”**（自动校验内置发布包摘要并安装到 `~/.agents/skills/ts-dev-dispatch`，旧版自动备份）；
+2. 选择 **A / B / C / D 方案**，若本机已连接 **Magpie**（`~/.codex/config.toml` 设为 `model_provider = "magpie"`），会自动识别 `magpie-models.json` 中的路由分组（如 `mac/group/coding-fast` / `coding-main` / `coding-deep`）与全部可见模型，也可点“刷新本机模型目录”实时同步；
+3. 点击 **“应用此方案”** 即完成全局配置，关闭窗口即可使用。
 
 ## 1. 支持范围与前置条件
 
-当前验证环境：**Windows + Python 3.11/3.12 + Git + Codex CLI + Gitea**。
+当前验证环境：**Windows + Python 3.11/3.12 + Git + Codex CLI（支持 OpenAI 直连与本机 Magpie 网关）+ Gitea**。
 
-- Codex CLI 已安装、已登录，并能访问目标模型；模型由 Codex 提供，不从 ZCode 配置或供应商池读取。
+- Codex CLI 已安装；若走 Magpie，确保本机 Magpie 网关已启动并连接到 Codex（生成 `~/.codex/magpie-models.json`）；不从 ZCode 配置或旧供应商池读取。
 - 有一个实际工作的 Git 产品仓，且 `origin` 是可访问的 Gitea HTTP(S) 远端；本地目录/`file://`/SSH 专用地址不能直接作为 Gitea API 地址。
 - 已配置 Git 凭据（执行席通过 `git credential fill` 在内存取用）；**不要把 token、密码或 Cookie 写入技能目录、命令记录、文档或工单**。
 - 需要无人值守巡检时才配置机械巡检；普通使用只跑 `anyinit.py ensure` 与按工单派席即可。

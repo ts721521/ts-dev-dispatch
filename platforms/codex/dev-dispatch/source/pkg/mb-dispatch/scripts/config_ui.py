@@ -1,10 +1,11 @@
-"""Local, global Codex schemes: editing is separate from applying."""
+"""Local, global Codex & Magpie schemes: editing is separate from applying."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
 import secrets
+import sys
 import tempfile
 import threading
 import urllib.parse
@@ -16,71 +17,258 @@ import codex_runtime
 import config_profiles
 import dispatch_mode
 
-MODE_LABELS = {"tier": "A · 均衡分级", "flash-all": "B · 快速执行、重点审查",
-               "flash-everything": "C · 全快速、允许升级", "single-model": "D · 固定单模型"}
-MODE_DESCRIPTIONS = {"tier": "日常开发推荐，按任务难度分配模型。",
-                     "flash-all": "执行优先速度，审查使用更强模型。",
-                     "flash-everything": "各角色优先快速模型，困难时可升级。",
-                     "single-model": "执行侧固定单模型，审查仍按难度分级。"}
-ROLE_LABELS = {"coordinator": "协调", "worker": "执行", "complex": "复杂任务", "reviewer": "独立审查"}
+MODE_LABELS = {
+    "tier": "A · 均衡分级",
+    "flash-all": "B · 快速执行、重点审查",
+    "flash-everything": "C · 全快速、允许升级",
+    "single-model": "D · 固定单模型",
+}
+MODE_DESCRIPTIONS = {
+    "tier": "日常开发推荐，按任务难度分配快速、主力与强模型。",
+    "flash-all": "执行优先速度，独立审查使用更强模型把关。",
+    "flash-everything": "各角色优先快速模型，确诊难题可显式升档。",
+    "single-model": "默认全角色统一使用所选单模型，审查也可单独指定强模型。",
+}
+ROLE_LABELS = {
+    "coordinator": "协调",
+    "worker": "执行",
+    "complex": "复杂任务",
+    "reviewer": "独立审查",
+}
 TIER_LABELS = {"T0": "简单", "T1": "普通", "T2": "较难", "T3": "复杂"}
-TEMPLATE = Path(__file__).resolve().parent.parent / "assets/config_ui.html"
+
+
+def _asset_template() -> Path:
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "assets" / "config_ui.html")
+    here = Path(__file__).resolve().parent
+    candidates.append(here / "assets" / "config_ui.html")
+    candidates.append(here.parent / "assets" / "config_ui.html")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return here.parent / "assets/config_ui.html"
+
+
+TEMPLATE = _asset_template()
+
+
+def codex_skills_root() -> Path:
+    configured = os.environ.get("CODEX_SKILLS_ROOT")
+    return Path(configured).expanduser() if configured else Path.home() / ".agents"
+
+
+def _bundled_release_dir() -> Path | None:
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "bundled_release")
+    candidates.append(Path(__file__).resolve().parent / "bundled_release")
+    for folder in candidates:
+        if (folder / "release-info.json").is_file() and (folder / "ts-dev-dispatch.zip").is_file():
+            return folder
+    return None
+
+
+def skill_install_status() -> dict:
+    root = codex_skills_root()
+    target = root / "skills" / "ts-dev-dispatch"
+    installed_version = None
+    installed_tree = None
+    try:
+        rel_data = json.loads((target / "RELEASE.json").read_text(encoding="utf-8"))
+        installed_version = str(rel_data.get("version") or "") or None
+    except (OSError, ValueError, TypeError):
+        pass
+    try:
+        man_data = json.loads((target / "MANIFEST.json").read_text(encoding="utf-8"))
+        installed_tree = str(man_data.get("tree_sha256") or "") or None
+    except (OSError, ValueError, TypeError):
+        pass
+
+    bundled_dir = _bundled_release_dir()
+    bundled_version = None
+    bundled_tree = None
+    can_install = False
+    if bundled_dir is not None:
+        try:
+            info = json.loads((bundled_dir / "release-info.json").read_text(encoding="utf-8"))
+            bundled_version = str(info.get("version") or "") or None
+            bundled_tree = str(info.get("tree_sha256") or "") or None
+            can_install = bool(info.get("sha256"))
+        except (OSError, ValueError, TypeError):
+            can_install = False
+
+    up_to_date = bool(
+        installed_version and bundled_version and installed_version == bundled_version
+        and (not bundled_tree or installed_tree == bundled_tree)
+    )
+    return {
+        "codex_root": str(root),
+        "target_dir": str(target),
+        "installed_version": installed_version,
+        "bundled_version": bundled_version,
+        "can_install": can_install,
+        "up_to_date": up_to_date,
+    }
+
+
+def install_bundled_skill() -> dict:
+    bundled_dir = _bundled_release_dir()
+    if bundled_dir is None:
+        raise ValueError("当前运行形态未内置技能离线安装包；请使用发布的绿色配置程序执行一键安装")
+    info = json.loads((bundled_dir / "release-info.json").read_text(encoding="utf-8"))
+    archive = bundled_dir / "ts-dev-dispatch.zip"
+    sha256 = str(info.get("sha256") or "")
+    if not sha256:
+        raise ValueError("内置技能包缺少完整性校验摘要")
+    import codex_generic_deploy
+    return codex_generic_deploy.install(archive, sha256, codex_skills_root())
 
 
 def builtin_profiles() -> list[dict]:
-    return [{"id": "builtin:" + mode, "name": MODE_LABELS[mode], "mode": mode,
-             "config": codex_runtime.validate_config({}), "builtin": True}
-            for mode in codex_runtime.MODES]
+    return [
+        {
+            "id": "builtin:" + mode,
+            "name": MODE_LABELS[mode],
+            "mode": mode,
+            "config": codex_runtime.validate_config({}),
+            "builtin": True,
+        }
+        for mode in codex_runtime.MODES
+    ]
 
 
 def _normalized(config: dict) -> dict:
     result = codex_runtime.validate_config(config)
     result["modes"] = {
-        mode: {role: {key: value for key, value in rule.items()
-                      if (key != "prompt" and value != "auto") or
-                      (key == "prompt" and value.strip() and value != codex_runtime.DEFAULT_ROLE_PROMPTS[role])}
-               for role, rule in roles.items()}
-        for mode, roles in result["modes"].items()}
-    result["modes"] = {mode: {r: rule for r, rule in roles.items() if rule}
-                       for mode, roles in result["modes"].items()}
+        mode: {
+            role: {
+                key: value for key, value in rule.items()
+                if (key != "prompt" and value != "auto")
+                or (
+                    key == "prompt"
+                    and value.strip()
+                    and value != codex_runtime.DEFAULT_ROLE_PROMPTS[role]
+                )
+            }
+            for role, rule in roles.items()
+        }
+        for mode, roles in result["modes"].items()
+    }
+    result["modes"] = {
+        mode: {r: rule for r, rule in roles.items() if rule}
+        for mode, roles in result["modes"].items()
+    }
     result["modes"] = {mode: roles for mode, roles in result["modes"].items() if roles}
     return result
 
 
-def state() -> dict:
+def _version_string() -> str:
+    meipass = getattr(sys, "_MEIPASS", None)
+    candidates = []
+    if meipass:
+        candidates.append(Path(meipass) / "RELEASE.json")
+    candidates.append(Path(__file__).resolve().parents[3] / "RELEASE.json")
+    for rel in candidates:
+        try:
+            return str(json.loads(rel.read_text(encoding="utf-8"))["version"])
+        except (OSError, ValueError, KeyError, IndexError):
+            continue
+    bundled = _bundled_release_dir()
+    if bundled is not None:
+        try:
+            return str(json.loads((bundled / "release-info.json").read_text(encoding="utf-8"))["version"])
+        except (OSError, ValueError, KeyError):
+            pass
+    return "开发版"
+
+
+def state(*, include_magpie_cli: bool = False) -> dict:
     config = codex_runtime.load_config()
     saved = dispatch_mode.load_mode()
     profiles = builtin_profiles() + config_profiles.load_profiles()
-    requested = saved["note"].removeprefix("profile:") if saved["note"].startswith("profile:") else ""
-    matches = [p for p in profiles if p["mode"] == saved["mode"] and _normalized(p["config"]) == _normalized(config)]
-    active = next((p for p in matches if p["id"] == requested), matches[0] if matches else None)
-    try:
-        version = json.loads((Path(__file__).resolve().parents[3] / "RELEASE.json").read_text(encoding="utf-8"))["version"]
-    except (OSError, ValueError, KeyError):
-        version = "开发版"
-    return {"active": {"id": active["id"] if active else "current",
-                       "name": active["name"] if active else "我的当前配置",
-                       "mode": saved["mode"], "config": config},
-            "profiles": profiles, "models": codex_runtime.MODELS, "efforts": codex_runtime.EFFORTS,
-            "modes": MODE_LABELS, "descriptions": MODE_DESCRIPTIONS, "roles": ROLE_LABELS,
-            "prompts": codex_runtime.DEFAULT_ROLE_PROMPTS, "version": version,
-            "config_path": str(codex_runtime.config_path())}
+    requested = (
+        saved["note"].removeprefix("profile:")
+        if saved["note"].startswith("profile:")
+        else ""
+    )
+    matches = [
+        p for p in profiles
+        if p["mode"] == saved["mode"] and _normalized(p["config"]) == _normalized(config)
+    ]
+    active = next(
+        (p for p in matches if p["id"] == requested),
+        matches[0] if matches else None,
+    )
+    model_catalog = codex_runtime.available_model_catalog(include_magpie_cli=include_magpie_cli)
+    models = [item["id"] for item in model_catalog]
+    toml_info = codex_runtime.read_codex_toml_routing()
+    eff_provider = codex_runtime.resolve_provider(config)
+    cat_path, cat_kind = codex_runtime.resolve_catalog_path(provider=eff_provider)
+    return {
+        "active": {
+            "id": active["id"] if active else "current",
+            "name": active["name"] if active else "我的当前配置",
+            "mode": saved["mode"],
+            "config": config,
+        },
+        "profiles": profiles,
+        "models": models,
+        "model_catalog": model_catalog,
+        "presets": {
+            "magpie": codex_runtime.default_slot_models("magpie"),
+            "openai": codex_runtime.default_slot_models("openai"),
+        },
+        "channel": {
+            "configured_provider": config.get("provider", "auto"),
+            "toml_provider": toml_info["model_provider"],
+            "effective_provider": eff_provider,
+            "catalog_kind": cat_kind,
+            "catalog_path": str(cat_path),
+            "catalog_exists": cat_path.is_file(),
+        },
+        "skill_install": skill_install_status(),
+        "efforts": codex_runtime.EFFORTS,
+        "modes": MODE_LABELS,
+        "descriptions": MODE_DESCRIPTIONS,
+        "roles": ROLE_LABELS,
+        "prompts": codex_runtime.DEFAULT_ROLE_PROMPTS,
+        "version": _version_string(),
+        "config_path": str(codex_runtime.config_path()),
+    }
 
 
 def preview(config: dict, mode: str) -> dict:
     rows = []
-    for role, tiers in (("coordinator", ("T1",)), ("worker", ("T0", "T1", "T2")),
-                        ("complex", ("T3",)), ("reviewer", ("T1", "T2", "T3"))):
+    for role, tiers in (
+        ("coordinator", ("T1",)),
+        ("worker", ("T0", "T1", "T2")),
+        ("complex", ("T3",)),
+        ("reviewer", ("T1", "T2", "T3")),
+    ):
         for tier in tiers:
             model, _, effort = codex_runtime.role_route(role, mode, tier, config=config)
-            rows.append({"role": role, "label": ROLE_LABELS[role], "difficulty": TIER_LABELS[tier],
-                         "model": model, "reasoning": effort})
+            rows.append({
+                "role": role,
+                "label": ROLE_LABELS[role],
+                "difficulty": TIER_LABELS[tier],
+                "model": model,
+                "reasoning": effort,
+            })
     return {"rows": rows}
 
 
 def render_page() -> bytes:
     # Saved user text cannot terminate the data script element.
-    payload = json.dumps(state(), ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    payload = (
+        json.dumps(state(), ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
     return TEMPLATE.read_text(encoding="utf-8").replace("__INITIAL_STATE__", payload).encode("utf-8")
 
 
@@ -121,7 +309,7 @@ def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -
 
 
 class ConfigHandler(BaseHTTPRequestHandler):
-    server_version = "CodexDispatchConfig/2"
+    server_version = "CodexDispatchConfig/3"
 
     def log_message(self, _format: str, *_args) -> None:
         return
@@ -130,7 +318,12 @@ class ConfigHandler(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         return secrets.compare_digest(query.get("token", [""])[0], self.server.token)
 
-    def _send(self, status: HTTPStatus, body: bytes, content_type: str = "application/json; charset=utf-8") -> None:
+    def _send(
+        self,
+        status: HTTPStatus,
+        body: bytes,
+        content_type: str = "application/json; charset=utf-8",
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -145,9 +338,13 @@ class ConfigHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
         if not self._authorized():
-            self._json({"error": "请从桌面快捷方式重新打开配置界面"}, HTTPStatus.FORBIDDEN)
+            self._json({"error": "请从配置程序或桌面入口重新打开界面"}, HTTPStatus.FORBIDDEN)
             return
         try:
+            if getattr(self.server, "desktop_mode", False):
+                self.server.last_ping = __import__("time").monotonic()
+                if path in ("/", "/api/state"):
+                    self.server.client_connected = True
             if path == "/health":
                 self._json({"app": "codex-dev-dispatch"})
             elif path in ("/", "/api/state"):
@@ -164,7 +361,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
         if not self._authorized():
-            self._json({"error": "请从桌面快捷方式重新打开配置界面"}, HTTPStatus.FORBIDDEN)
+            self._json({"error": "请从配置程序或桌面入口重新打开界面"}, HTTPStatus.FORBIDDEN)
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -174,9 +371,28 @@ class ConfigHandler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise TypeError("配置请求必须是对象")
             with self.server.config_lock:
-                if path == "/api/delete":
+                if getattr(self.server, "desktop_mode", False):
+                    self.server.last_ping = __import__("time").monotonic()
+                if path == "/api/close":
+                    if getattr(self.server, "desktop_mode", False):
+                        close_ts = __import__("time").monotonic()
+
+                        def _maybe_shutdown(srv=self.server, ts=close_ts) -> None:
+                            if getattr(srv, "last_ping", 0.0) <= ts:
+                                srv.shutdown()
+
+                        t = threading.Timer(1.5, _maybe_shutdown)
+                        t.daemon = True
+                        t.start()
+                    result = {"closing": True}
+                elif path == "/api/delete":
                     config_profiles.delete_profile(data.get("id"))
                     result = {"state": state()}
+                elif path == "/api/refresh-models":
+                    result = {"state": state(include_magpie_cli=True)}
+                elif path == "/api/install-skill":
+                    installed = install_bundled_skill()
+                    result = {"installed": installed, "state": state()}
                 elif path in ("/api/apply", "/api/profiles", "/api/preview"):
                     mode = data.get("mode")
                     if mode not in codex_runtime.MODES:
@@ -185,11 +401,16 @@ class ConfigHandler(BaseHTTPRequestHandler):
                     if path == "/api/preview":
                         result = preview(config, mode)
                     elif path == "/api/profiles":
-                        record = config_profiles.save_profile(data.get("name"), mode, config, data.get("id"))
+                        record = config_profiles.save_profile(
+                            data.get("name"), mode, config, data.get("id")
+                        )
                         result = {"profile": record, "state": state()}
                     else:
                         profile_id = data.get("id", "current")
-                        allowed = {p["id"] for p in builtin_profiles() + config_profiles.load_profiles()} | {"current"}
+                        allowed = (
+                            {p["id"] for p in builtin_profiles() + config_profiles.load_profiles()}
+                            | {"current"}
+                        )
                         if not isinstance(profile_id, str) or profile_id not in allowed:
                             raise ValueError("方案已变更，请重新选择")
                         _save_configuration(config, mode, profile_id)
@@ -209,12 +430,53 @@ def make_server(port: int = 0, token: str | None = None) -> ThreadingHTTPServer:
     return server
 
 
+def self_check() -> dict:
+    """Headless startup and state smoke check for portable builds."""
+    import urllib.request
+
+    server = make_server(port=0, token="selfcheck-token")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"{base}/health?token=selfcheck-token", timeout=3) as resp:
+            health = json.loads(resp.read().decode("utf-8"))
+        with opener.open(f"{base}/api/state?token=selfcheck-token", timeout=3) as resp:
+            st = json.loads(resp.read().decode("utf-8"))
+        with opener.open(f"{base}/?token=selfcheck-token", timeout=3) as resp:
+            html = resp.read().decode("utf-8")
+        if health != {"app": "codex-dev-dispatch"} or "选择适合这次工作的方案" not in html:
+            raise RuntimeError("self-check response mismatch")
+        return {
+            "ok": True,
+            "version": st.get("version"),
+            "models_count": len(st.get("models", [])),
+            "effective_provider": st.get("channel", {}).get("effective_provider"),
+            "skill_install": st.get("skill_install"),
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def main(argv: list[str] | None = None) -> int:
     import config_launcher
-    parser = argparse.ArgumentParser(description="Codex dev-dispatch 全局方案")
+
+    parser = argparse.ArgumentParser(description="Codex / Magpie dev-dispatch 全局配置")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--browser", action="store_true")
+    parser.add_argument("--desktop", action="store_true")
+    parser.add_argument("--self-check", action="store_true")
     parser.add_argument("--port", type=int, default=0)
     args = parser.parse_args(argv)
+    if args.self_check:
+        print(json.dumps(self_check(), ensure_ascii=False))
+        return 0
+    is_frozen = bool(getattr(sys, "frozen", False))
+    if (args.desktop or is_frozen) and not args.no_browser and not args.browser:
+        return config_launcher.run_desktop(make_server, port=args.port)
     return config_launcher.run(make_server, port=args.port, open_browser=not args.no_browser)
 
 
