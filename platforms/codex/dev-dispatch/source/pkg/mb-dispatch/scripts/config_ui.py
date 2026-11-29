@@ -207,7 +207,10 @@ def state(*, include_magpie_cli: bool = False) -> dict:
     models = [item["id"] for item in model_catalog]
     toml_info = codex_runtime.read_codex_toml_routing()
     eff_provider = codex_runtime.resolve_provider(config)
-    cat_path, cat_kind = codex_runtime.resolve_catalog_path(provider=eff_provider)
+    explicit_prov = config.get("provider", "auto")
+    cat_path, cat_kind = codex_runtime.resolve_catalog_path(
+        provider=explicit_prov if explicit_prov != "auto" else None
+    )
     return {
         "active": {
             "id": active["id"] if active else "current",
@@ -223,9 +226,12 @@ def state(*, include_magpie_cli: bool = False) -> dict:
             "openai": codex_runtime.default_slot_models("openai"),
         },
         "channel": {
-            "configured_provider": config.get("provider", "auto"),
+            "configured_provider": explicit_prov,
             "toml_provider": toml_info["model_provider"],
             "effective_provider": eff_provider,
+            "magpie_active": codex_runtime.is_magpie_active(
+                provider=explicit_prov if explicit_prov != "auto" else None
+            ),
             "catalog_kind": cat_kind,
             "catalog_path": str(cat_path),
             "catalog_exists": cat_path.is_file(),

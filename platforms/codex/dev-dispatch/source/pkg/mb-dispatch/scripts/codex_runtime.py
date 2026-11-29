@@ -62,13 +62,13 @@ ROLES = ("coordinator", "worker", "complex", "reviewer")
 CONFIG_KEYS = ("fast_model", "standard_model", "strong_model", "single_model")
 MAX_ROLE_PROMPT_CHARS = 12000
 CAPACITY_ERROR = "Selected model is at capacity. Please try a different model."
-_SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}\Z")
+_SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}\Z")
 _SAFE_PROVIDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 _MAGPIE_CLI_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max", "ultra")
 _MAGPIE_EFF_RE = re.compile(
     r"\s{2,}((?:" + "|".join(_MAGPIE_CLI_EFFORTS) + r")(?:/(?:" + "|".join(_MAGPIE_CLI_EFFORTS) + r"))*)$"
 )
-_MAGPIE_LINE_RE = re.compile(r"^\s+(?P<id>[A-Za-z0-9][A-Za-z0-9._:/+-]*/[A-Za-z0-9._:/+-]+)\s{2,}(?P<rest>\S.*)$")
+_MAGPIE_LINE_RE = re.compile(r"^\s+(?P<id>[A-Za-z0-9][A-Za-z0-9._:@/+-]*/[A-Za-z0-9._:@/+-]+)\s{2,}(?P<rest>\S.*)$")
 _RUN_LOCKS: dict[str, threading.Lock] = {}
 
 DEFAULT_ROLE_PROMPTS = {
@@ -115,17 +115,25 @@ def config_path() -> Path:
     return codex_home() / "dispatch.json"
 
 
-def read_codex_toml_routing(home: Path | None = None) -> dict[str, str]:
-    """Read only non-secret model_provider and model_catalog_json from config.toml."""
+def _is_local_gateway_url(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    lowered = value.strip().lower()
+    return "://127.0.0.1" in lowered or "://localhost" in lowered
+
+
+def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
+    """Read only non-secret routing hints from config.toml."""
     target = (home or codex_home()) / "config.toml"
     if not target.is_file():
-        return {"model_provider": "openai", "model_catalog_json": ""}
+        return {"model_provider": "openai", "model_catalog_json": "", "local_gateway": False}
     try:
         raw_text = target.read_text(encoding="utf-8")
     except OSError:
-        return {"model_provider": "openai", "model_catalog_json": ""}
+        return {"model_provider": "openai", "model_catalog_json": "", "local_gateway": False}
     provider = "openai"
     catalog_json = ""
+    local_gateway = False
     if tomllib is not None:
         try:
             parsed = tomllib.loads(raw_text)
@@ -135,8 +143,13 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, str]:
             raw_cat = parsed.get("model_catalog_json")
             if isinstance(raw_cat, str) and raw_cat.strip():
                 catalog_json = raw_cat.strip()
+            local_gateway = _is_local_gateway_url(parsed.get("openai_base_url"))
             del parsed
-            return {"model_provider": provider, "model_catalog_json": catalog_json}
+            return {
+                "model_provider": provider,
+                "model_catalog_json": catalog_json,
+                "local_gateway": local_gateway,
+            }
         except ValueError:
             pass
     for line in raw_text.splitlines():
@@ -149,7 +162,14 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, str]:
         m_cat = re.match(r'^model_catalog_json\s*=\s*"([^"]+)"', stripped)
         if m_cat and m_cat.group(1).strip():
             catalog_json = m_cat.group(1).strip()
-    return {"model_provider": provider, "model_catalog_json": catalog_json}
+        m_url = re.match(r'^openai_base_url\s*=\s*"([^"]+)"', stripped)
+        if m_url and _is_local_gateway_url(m_url.group(1)):
+            local_gateway = True
+    return {
+        "model_provider": provider,
+        "model_catalog_json": catalog_json,
+        "local_gateway": local_gateway,
+    }
 
 
 def resolve_provider(config: dict | None = None, home: Path | None = None) -> str:
@@ -157,7 +177,22 @@ def resolve_provider(config: dict | None = None, home: Path | None = None) -> st
     explicit = (config or {}).get("provider", "auto")
     if isinstance(explicit, str) and explicit != "auto" and _SAFE_PROVIDER_RE.fullmatch(explicit):
         return explicit
-    return read_codex_toml_routing(home).get("model_provider", "openai")
+    return str(read_codex_toml_routing(home).get("model_provider", "openai"))
+
+
+def is_magpie_active(home: Path | None = None, provider: str | None = None) -> bool:
+    """Detect Magpie in either custom-provider mode or local openai_base_url proxy mode."""
+    if provider == "openai":
+        return False
+    base = home or codex_home()
+    toml_info = read_codex_toml_routing(base)
+    eff_provider = provider if (provider and provider != "auto") else str(toml_info["model_provider"])
+    if eff_provider != "openai":
+        return True
+    if toml_info.get("local_gateway") or toml_info.get("model_catalog_json"):
+        return True
+    cache_entries = _parse_catalog_file(base / "models_cache.json")
+    return any(slug.startswith("mac/") for slug in cache_entries)
 
 
 def default_slot_models(provider: str = "openai") -> dict[str, str]:
@@ -180,8 +215,8 @@ def resolve_catalog_path(home: Path | None = None, provider: str | None = None) 
     """Return (catalog_file_path, catalog_kind) where kind is 'magpie' or 'openai'."""
     base = home or codex_home()
     toml_info = read_codex_toml_routing(base)
-    eff_provider = provider if (provider and provider != "auto") else toml_info["model_provider"]
-    cat_setting = toml_info["model_catalog_json"]
+    eff_provider = provider if (provider and provider != "auto") else str(toml_info["model_provider"])
+    cat_setting = str(toml_info["model_catalog_json"] or "")
     if eff_provider != "openai":
         if cat_setting:
             candidate = Path(cat_setting)
@@ -196,7 +231,10 @@ def resolve_catalog_path(home: Path | None = None, provider: str | None = None) 
         resolved = candidate if candidate.is_absolute() else base / candidate
         if resolved.is_file():
             return resolved, "magpie"
-    return base / "models_cache.json", "openai"
+    cache_path = base / "models_cache.json"
+    if provider != "openai" and is_magpie_active(base, provider):
+        return cache_path, "magpie"
+    return cache_path, "openai"
 
 
 def _parse_catalog_file(path: Path) -> dict[str, dict]:
@@ -309,7 +347,7 @@ def available_model_catalog(home: Path | None = None, *, include_magpie_cli: boo
             "efforts": info.get("efforts") or list(EFFORTS),
         }
 
-    if active_prov == "magpie":
+    if is_magpie_active(base):
         for m in MAGPIE_MODELS:
             add_preset(m, MAGPIE_LABELS[m], "magpie")
         for slug, info in discovered.items():
@@ -657,7 +695,7 @@ def run_worker(
         resolved_fallback = ""
     elif fallback_model:
         resolved_fallback = validate_model(fallback_model)
-    elif eff_provider != "openai":
+    elif eff_provider != "openai" or model.startswith("mac/"):
         # Magpie routing groups already pool and fallback across upstream accounts.
         resolved_fallback = ""
     else:
