@@ -953,29 +953,29 @@ def _inherit_pre_rollback_hub_dir(target: Path, raw: dict, home: Path) -> dict:
     pre_rb = target.parent / "dispatch.pre-rollback.json"
     try:
         st_rb = os.lstat(pre_rb)
-    except OSError:
+    except FileNotFoundError:
         return raw
+    except OSError as exc:
+        raise ConfigError(f"无法读取回滚备份配置 {pre_rb}: {exc}") from exc
     import stat as _stat
 
-    if _stat.S_ISLNK(st_rb.st_mode) or not _stat.S_ISREG(st_rb.st_mode):
-        return raw
-    if getattr(st_rb, "st_file_attributes", 0) & 0x400:
-        return raw
-    if getattr(st_rb, "st_nlink", 1) > 1:
-        return raw
+    if (
+        _stat.S_ISLNK(st_rb.st_mode)
+        or not _stat.S_ISREG(st_rb.st_mode)
+        or (getattr(st_rb, "st_file_attributes", 0) & 0x400)
+        or getattr(st_rb, "st_nlink", 1) > 1
+    ):
+        raise ConfigError(f"回滚备份配置不是安全的单硬链普通文件: {pre_rb}")
     try:
         bak_raw = json.loads(pre_rb.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return raw
-    if not isinstance(bak_raw, dict) or "hub_dir" not in bak_raw:
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise ConfigError(f"无法读取或解析回滚备份配置 {pre_rb}: {exc}") from exc
+    if not isinstance(bak_raw, dict):
+        raise ConfigError(f"回滚备份配置必须是 JSON 对象: {pre_rb}")
+    if "hub_dir" not in bak_raw:
         return raw
     hd = bak_raw["hub_dir"]
-    if not isinstance(hd, str):
-        return raw
-    try:
-        validate_config({"hub_dir": hd}, home=home)
-    except ConfigError:
-        return raw
+    validate_config({"hub_dir": hd}, home=home)
     merged = dict(raw)
     merged["hub_dir"] = hd
     return merged
@@ -1004,15 +1004,25 @@ def _atomic_write_config(
 ) -> bytes:
     target.parent.mkdir(parents=True, exist_ok=True)
     pre_rb = (target.parent / "dispatch.pre-rollback.json") if target.name == "dispatch.json" else None
-    need_clean_rb = bool(
-        clean_pre_rollback and pre_rb is not None and (pre_rb.exists() or pre_rb.is_symlink())
-    )
-    prev_target_bytes: bytes | None = None
-    if need_clean_rb and target.is_file() and not target.is_symlink():
+    need_clean_rb = False
+    if clean_pre_rollback and pre_rb is not None:
         try:
-            prev_target_bytes = target.read_bytes()
-        except OSError:
+            os.lstat(pre_rb)
+            need_clean_rb = True
+        except FileNotFoundError:
+            need_clean_rb = False
+    prev_target_bytes: bytes | None = None
+    if need_clean_rb:
+        try:
+            st_tgt = os.lstat(target)
+        except FileNotFoundError:
             prev_target_bytes = None
+        else:
+            import stat as _stat
+
+            if _stat.S_ISLNK(st_tgt.st_mode) or (getattr(st_tgt, "st_file_attributes", 0) & 0x400):
+                raise OSError(f"目标配置文件不能是符号链接或重解析点: {target}")
+            prev_target_bytes = target.read_bytes()
     payload = (json.dumps(cfg, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     tmp_name = ""
     try:

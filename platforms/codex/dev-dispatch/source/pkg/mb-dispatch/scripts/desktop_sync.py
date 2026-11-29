@@ -726,10 +726,14 @@ def place_versioned_desktop_exe(
                     os.close(ver_fd)
             except BaseException as id_exc:
                 err_id_rev = _restore_or_unlink_target(target, prev_bytes)
-                if err_id_rev is not None and prev_bytes is not None:
-                    src_hint = _stage_desktop_salvage_copy(target.name, prev_bytes, desktop_dir)
+                if err_id_rev is not None:
+                    if prev_bytes is not None:
+                        src_hint = _stage_desktop_salvage_copy(target.name, prev_bytes, desktop_dir)
+                        raise OSError(
+                            f"{id_exc}；原桌面文件 {target} 恢复失败（{err_id_rev}；可用恢复来源：{src_hint}）"
+                        ) from id_exc
                     raise OSError(
-                        f"{id_exc}；原桌面文件 {target} 恢复失败（{err_id_rev}；可用恢复来源：{src_hint}）"
+                        f"{id_exc}；未通过身份校验的残留桌面程序 {target} 清理失败（{err_id_rev}）"
                     ) from id_exc
                 raise
             copied = True
@@ -823,6 +827,34 @@ def place_versioned_desktop_exe(
         "removed_old": removed,
         "deferred_old": deferred,
     }
+
+
+def _active_skill_is_healthy(
+    codex_root: Path | None, expected_version: str | None = None
+) -> bool:
+    """Verify `skills/ts-dev-dispatch` is a complete, unmodified release tree matching `expected_version`."""
+    if codex_root is None:
+        return False
+    active_dir = codex_root / "skills" / "ts-dev-dispatch"
+    if not active_dir.is_dir() or _is_link(active_dir):
+        return False
+    added_paths = _ensure_deploy_import_paths()
+    try:
+        import codex_generic_deploy
+
+        codex_generic_deploy._verify_release_tree(
+            active_dir,
+            expected_version=expected_version,
+            allow_pin=False,
+            ignore_pycache=True,
+        )
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        for ap in added_paths:
+            if ap in sys.path:
+                sys.path.remove(ap)
 
 
 def _installed_tree_sha(codex_root: Path | None, version: str) -> str | None:
@@ -1086,8 +1118,15 @@ def check_status(
     if inst_ver is None:
         inst_ver = _detect_installed_version(eff_codex_root)
 
+    active_unhealthy_for_hub = bool(
+        installed_version is None
+        and hub_ver
+        and inst_ver == hub_ver
+        and not _active_skill_is_healthy(eff_codex_root, inst_ver)
+    )
     skill_outdated = bool(
-        hub_ver and (inst_ver is None or version_sort_key(hub_ver) > version_sort_key(inst_ver))
+        active_unhealthy_for_hub
+        or (hub_ver and (inst_ver is None or version_sort_key(hub_ver) > version_sort_key(inst_ver)))
     )
 
     pinned = _read_pinned_release_manifest(eff_codex_root, inst_ver) if inst_ver else None
@@ -1314,7 +1353,14 @@ def upgrade_to_latest(
             if _sha256_file(staged_exe) != exe_sha:
                 raise ValueError(f"发布中心 {latest_ver} 配置程序本地副本 SHA-256 校验失败")
 
-            need_skill = inst_ver is None or version_sort_key(latest_ver) > version_sort_key(inst_ver)
+            active_healthy = bool(
+                inst_ver and _active_skill_is_healthy(eff_codex_root, inst_ver)
+            )
+            need_skill = (
+                inst_ver is None
+                or not active_healthy
+                or version_sort_key(latest_ver) > version_sort_key(inst_ver)
+            )
             skill_upgraded = False
             installed_backup: Path | None = None
             installed_info: dict[str, object] | None = None
@@ -1616,6 +1662,35 @@ def _self_test() -> tuple[bool, str]:
         assert (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes() == b33
         assert (desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes() == b34
         assert not (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").exists()
+
+        # First-time Desktop EXE placement (`prev_bytes is None`) where BOTH post-replace identity check AND
+        # cleanup unlink fail MUST raise `OSError` listing residual EXE path and cleanup error!
+        real_open_ver_fd = open_verified_local_fd
+
+        def _fail_post_replace_identity(path_p: Path, flags: int, *ofa, **ofkw) -> int:
+            if Path(path_p) == (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe"):
+                raise ValueError("post-replace identity mismatch")
+            return real_open_ver_fd(path_p, flags, *ofa, **ofkw)
+
+        def _fail_residual_32_unlink(self_p: Path, *ua, **ukw):
+            if self_p.name == "TS-Dispatch-Config-v0.1.0-dev.32.exe":
+                raise PermissionError("residual v32 locked during cleanup")
+            return real_unlink(self_p, *ua, **ukw)
+
+        globals()["open_verified_local_fd"] = _fail_post_replace_identity
+        Path.unlink = _fail_residual_32_unlink  # type: ignore[method-assign]
+        try:
+            try:
+                place_versioned_desktop_exe(src32_exe, s32, "0.1.0-dev.32", desk)
+                raise AssertionError("should raise OSError when identity check and unlink both fail")
+            except OSError as dual_err:
+                dual_txt = str(dual_err)
+                assert str(desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe") in dual_txt
+                assert "residual v32 locked during cleanup" in dual_txt
+        finally:
+            globals()["open_verified_local_fd"] = real_open_ver_fd
+            Path.unlink = real_unlink  # type: ignore[method-assign]
+        (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").unlink(missing_ok=True)
 
     return True, "SemVer 2.0, offline pin verify, read-only verify, identity check, and no-downgrade passed"
 

@@ -2,7 +2,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -1062,18 +1061,43 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     "0.1.0-dev.33",
                 )
 
-                # If interrupted cleanup left BOTH a damaged partial `skills/ts-dev-dispatch` AND an intact `.33` `.backup`,
-                # retry MUST discard damaged `current`, preserve intact `.backup`, and restore full verified `.33` tree!
+                # 1) When BOTH healthy `.34` active tree AND intact `.33` `.backup` coexist, a failed rollback to `.32`
+                #    MUST revert active skill to exact `.34` (never overwrite healthy `.34` with `.33` `.backup`)!
+                both_healthy_agents = temporary / "both_healthy_agents"
+                deploy.install(v32_zip, str(meta32["sha256"]), both_healthy_agents, sync_desktop=False)
+                deploy.install(u_zip, str(meta33["sha256"]), both_healthy_agents, sync_desktop=False)
+                deploy.install(zip34, str(meta34["sha256"]), both_healthy_agents, sync_desktop=False)
+                self.assertTrue((both_healthy_agents / "skills/.ts-dev-dispatch.backup").is_dir())
+                with self.assertRaises(deploy.DeploymentError):
+                    deploy.rollback(
+                        both_healthy_agents,
+                        "0.1.0-dev.32",
+                        desktop_dir=temporary / "UnreachableDesktop",
+                    )
+                kept_34_mf = deploy._verify_release_tree(
+                    both_healthy_agents / "skills/ts-dev-dispatch",
+                    expected_version="0.1.0-dev.34",
+                    allow_pin=False,
+                    ignore_pycache=False,
+                )
+                self.assertEqual(kept_34_mf["tree_sha256"], meta34["tree_sha256"])
+
+                # 2) If interrupted cleanup of `.34` left partial `.34` (retaining `.34/RELEASE.json`, missing `SKILL.md`)
+                #    alongside intact `.33` `.backup`:
+                #    - 2a) second desktop failure restores complete `.33`;
+                #    - 2b) retry with working desktop repairs and installs complete `.34` (`skill_upgraded=True`)!
                 dmg_agents = temporary / "dmg_retry_agents"
                 deploy.install(u_zip, str(meta33["sha256"]), dmg_agents, sync_desktop=False)
-                shutil.copytree(
-                    dmg_agents / "skills/ts-dev-dispatch",
-                    dmg_agents / "skills/.ts-dev-dispatch.backup",
+                deploy.install(zip34, str(meta34["sha256"]), dmg_agents, sync_desktop=False)
+                self.assertEqual(
+                    json.loads((dmg_agents / "skills/.ts-dev-dispatch.backup/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.33",
                 )
-                # Damage active `skills/ts-dev-dispatch` (simulate partial rmtree + failed rename) while `.backup` stays intact!
+                # Keep real `.34/RELEASE.json` in `skills/ts-dev-dispatch`, delete `SKILL.md` to simulate partial cleanup!
                 (dmg_agents / "skills/ts-dev-dispatch/SKILL.md").unlink()
-                (dmg_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
-                    json.dumps({"version": "0.1.0-dev.33"}), encoding="utf-8"
+                self.assertEqual(
+                    json.loads((dmg_agents / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.34",
                 )
                 with patch.object(
                     ds_mod, "place_versioned_desktop_exe", side_effect=PermissionError("desk fail partial")
@@ -1095,6 +1119,31 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     ignore_pycache=False,
                 )
                 self.assertEqual(recovered_mf["tree_sha256"], meta33["tree_sha256"])
+
+                # 2b) Re-seed partial `.34` (`RELEASE.json=="0.1.0-dev.34"`, missing `SKILL.md`) + intact `.33` `.backup`,
+                #     let retry succeed -> MUST repair to complete `.34` (`skill_upgraded=True`)!
+                dmg_ok_agents = temporary / "dmg_retry_ok_agents"
+                deploy.install(u_zip, str(meta33["sha256"]), dmg_ok_agents, sync_desktop=False)
+                deploy.install(zip34, str(meta34["sha256"]), dmg_ok_agents, sync_desktop=False)
+                (dmg_ok_agents / "skills/ts-dev-dispatch/SKILL.md").unlink()
+                repaired_up = ds_mod.upgrade_to_latest(
+                    expected_version="0.1.0-dev.34",
+                    expected_exe_sha256=exe34_sha,
+                    expected_zip_sha256=str(meta34["sha256"]),
+                    codex_root=dmg_ok_agents,
+                    desktop_dir=desk,
+                    home=home,
+                    hub_dir=hub_sim,
+                )
+                self.assertTrue(repaired_up["ok"])
+                self.assertTrue(repaired_up["skill_upgraded"])
+                repaired_34_mf = deploy._verify_release_tree(
+                    dmg_ok_agents / "skills/ts-dev-dispatch",
+                    expected_version="0.1.0-dev.34",
+                    allow_pin=False,
+                    ignore_pycache=True,
+                )
+                self.assertEqual(repaired_34_mf["tree_sha256"], meta34["tree_sha256"])
 
                 # If `_restore_migrated_configs` raises during failed rollback, `_revert_active_skill` MUST STILL run,
                 # and error message must report unrestored config & preserved backup paths!
@@ -1146,6 +1195,73 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     json.loads((home / "dispatch.pre-rollback.json").read_text(encoding="utf-8")).get("hub_dir"),
                     "off",
                 )
+                (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
+
+                # 4a) Mid-migration failure inside `_downgrade_config_if_needed()` (`dispatch.json` already stripped,
+                #     `dispatch-presets.json` write fails, AND `dispatch.json` restore write ALSO fails) MUST report
+                #     both `dispatch.json` and `dispatch.pre-rollback.json` while keeping `off` in backup!
+                (home / "dispatch.json").write_text(
+                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": "off"}) + "\n",
+                    encoding="utf-8",
+                )
+                (home / "dispatch-presets.json").write_text(
+                    json.dumps([{"id": "p1", "name": "P", "mode": "tier", "config": {"hub_dir": "off"}}]) + "\n",
+                    encoding="utf-8",
+                )
+                mid_seq = {"main": 0}
+
+                def _fail_presets_and_main_restore(path_f: Path, payload_b: bytes) -> None:
+                    if path_f == (home / "dispatch-presets.json"):
+                        raise PermissionError("presets write denied")
+                    if path_f == (home / "dispatch.json"):
+                        mid_seq["main"] += 1
+                        if mid_seq["main"] >= 2:
+                            raise PermissionError("main restore denied during mid-migration")
+                    real_atomic_v(path_f, payload_b)
+
+                with patch.object(deploy, "_atomic_write_verified", side_effect=_fail_presets_and_main_restore):
+                    with self.assertRaises(deploy.DeploymentError) as c_mid_mig:
+                        deploy.rollback(skills_root, "0.1.0-dev.32", desktop_dir=desk)
+                err_mid = str(c_mid_mig.exception)
+                self.assertIn(str(home / "dispatch.json"), err_mid)
+                self.assertIn(str(home / "dispatch.pre-rollback.json"), err_mid)
+                self.assertEqual(
+                    json.loads((home / "dispatch.pre-rollback.json").read_text(encoding="utf-8")).get("hub_dir"),
+                    "off",
+                )
+                self.assertFalse((home / "dispatch-presets.pre-rollback.json").exists())
+                (home / "dispatch-presets.json").unlink(missing_ok=True)
+                (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
+
+                # 4b) When `dispatch.json` restores cleanly after desktop failure, if writing back a pre-existing
+                #     `dispatch.pre-rollback.json` fails, `_restore_migrated_configs` MUST salvage `.prior` and report paths!
+                prior_4b_bytes = b'{"hub_dir": "C:\\\\PriorSavedHub4B"}\n'
+                (home / "dispatch.pre-rollback.json").write_bytes(prior_4b_bytes)
+                (home / "dispatch.json").write_text(
+                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": "off"}) + "\n",
+                    encoding="utf-8",
+                )
+                bak_seq = {"bak": 0}
+
+                def _fail_prior_backup_writeback(path_f: Path, payload_b: bytes) -> None:
+                    if path_f == (home / "dispatch.pre-rollback.json"):
+                        bak_seq["bak"] += 1
+                        if bak_seq["bak"] >= 2:
+                            raise PermissionError("pre-rollback writeback denied")
+                    real_atomic_v(path_f, payload_b)
+
+                with patch.object(deploy, "_atomic_write_verified", side_effect=_fail_prior_backup_writeback):
+                    with self.assertRaises(deploy.DeploymentError) as c_bak_wb:
+                        deploy.rollback(skills_root, "0.1.0-dev.32", desktop_dir=temporary / "UnreachableDesktop")
+                err_bak_wb = str(c_bak_wb.exception)
+                self.assertIn(str(home / "dispatch.pre-rollback.json"), err_bak_wb)
+                self.assertIn(str(home / "dispatch.pre-rollback.json.prior"), err_bak_wb)
+                self.assertEqual(
+                    json.loads((home / "dispatch.json").read_text(encoding="utf-8")).get("hub_dir"),
+                    "off",
+                )
+                self.assertEqual((home / "dispatch.pre-rollback.json.prior").read_bytes(), prior_4b_bytes)
+                (home / "dispatch.pre-rollback.json.prior").unlink(missing_ok=True)
                 (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
 
                 # Rollback starting from `hub_dir="off"`: BOTH inside the rollback migration window AND after

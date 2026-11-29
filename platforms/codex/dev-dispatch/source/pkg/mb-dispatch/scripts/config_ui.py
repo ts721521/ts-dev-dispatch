@@ -511,7 +511,11 @@ def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -
             mode_attempted = True
             dispatch_mode.set_mode(mode, note="profile:" + profile_id)
             pre_rb = cfg_path.parent / "dispatch.pre-rollback.json"
-            if pre_rb.exists() or pre_rb.is_symlink():
+            try:
+                os.lstat(pre_rb)
+            except FileNotFoundError:
+                pass
+            else:
                 pre_rb.unlink()
         except (OSError, ValueError) as exc:
             failures = []

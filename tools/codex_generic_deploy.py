@@ -258,12 +258,10 @@ def _is_incomplete_tree(tree_dir: Path) -> bool:
     except (DeploymentError, OSError, ValueError, TypeError):
         return True
     files = manifest.get("files") if isinstance(manifest, dict) else None
-    if not isinstance(files, list) or not files:
+    if not isinstance(files, dict) or not files:
         return True
-    for item in files:
-        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
-            return True
-        if not (tree_dir / item["path"]).is_file():
+    for rel_path in files:
+        if not isinstance(rel_path, str) or not (tree_dir / rel_path).is_file():
             return True
     return False
 
@@ -585,6 +583,62 @@ def _backup_path_for_target(target_f: Path) -> Path:
     return target_f.with_suffix(".pre-rollback.json")
 
 
+def _restore_migrated_configs_unlocked(
+    restores: list[tuple], created_backups: list
+) -> list[tuple[Path, Path]]:
+    failed_targets: set[Path] = set()
+    for entry in reversed(restores):
+        target_f: Path = entry[0]
+        orig_bytes: bytes = entry[1]
+        written_new_bytes: bytes | None = entry[2] if len(entry) >= 3 else None
+        try:
+            # If another writer updated target_f after our migration (e.g. saved `"off"`), preserve their write!
+            if written_new_bytes is not None and (target_f.exists() or target_f.is_symlink()):
+                cur_bytes = _read_verified_single_file(target_f)
+                if cur_bytes != written_new_bytes:
+                    continue
+            _atomic_write_verified(target_f, orig_bytes)
+            if _read_verified_single_file(target_f) != orig_bytes:
+                failed_targets.add(target_f)
+        except BaseException:  # noqa: BLE001
+            failed_targets.add(target_f)
+
+    failures: list[tuple[Path, Path]] = [
+        (tf, _backup_path_for_target(tf)) for tf in sorted(failed_targets, key=str)
+    ]
+    failed_baks = {_backup_path_for_target(tf) for tf in failed_targets}
+    for b_item in reversed(created_backups):
+        if isinstance(b_item, tuple):
+            bak_f, prev_bak_bytes = b_item
+        else:
+            bak_f, prev_bak_bytes = b_item, None
+        if bak_f in failed_baks:
+            # Keep `bak_f` holding `orig_bytes` when `target_f` could not be restored!
+            continue
+        if prev_bak_bytes is None:
+            try:
+                bak_f.unlink(missing_ok=True)
+            except OSError:
+                if bak_f.exists() or bak_f.is_symlink():
+                    failures.append((bak_f, bak_f))
+        else:
+            try:
+                _atomic_write_verified(bak_f, prev_bak_bytes)
+                if _read_verified_single_file(bak_f) != prev_bak_bytes:
+                    raise DeploymentError("backup readback mismatch")
+            except BaseException:  # noqa: BLE001
+                prior_salvage = bak_f.with_name(f"{bak_f.name}.prior")
+                kept_at = bak_f
+                try:
+                    _atomic_write_verified(prior_salvage, prev_bak_bytes)
+                    if _read_verified_single_file(prior_salvage) == prev_bak_bytes:
+                        kept_at = prior_salvage
+                except BaseException:  # noqa: BLE001
+                    kept_at = bak_f
+                failures.append((bak_f, kept_at))
+    return failures
+
+
 def _restore_migrated_configs(
     restores: list[tuple], created_backups: list
 ) -> list[tuple[Path, Path]]:
@@ -601,40 +655,7 @@ def _restore_migrated_configs(
         first_bak.parent if isinstance(first_bak, Path) else None
     )
     with _telemetry_sync_lock(lock_home):
-        failed_targets: set[Path] = set()
-        for entry in reversed(restores):
-            target_f: Path = entry[0]
-            orig_bytes: bytes = entry[1]
-            written_new_bytes: bytes | None = entry[2] if len(entry) >= 3 else None
-            try:
-                # If another writer updated target_f after our migration (e.g. saved `"off"`), preserve their write!
-                if written_new_bytes is not None and (target_f.exists() or target_f.is_symlink()):
-                    cur_bytes = _read_verified_single_file(target_f)
-                    if cur_bytes != written_new_bytes:
-                        continue
-                _atomic_write_verified(target_f, orig_bytes)
-                if _read_verified_single_file(target_f) != orig_bytes:
-                    failed_targets.add(target_f)
-            except BaseException:  # noqa: BLE001
-                failed_targets.add(target_f)
-
-        failed_baks = {_backup_path_for_target(tf) for tf in failed_targets}
-        for b_item in reversed(created_backups):
-            if isinstance(b_item, tuple):
-                bak_f, prev_bak_bytes = b_item
-            else:
-                bak_f, prev_bak_bytes = b_item, None
-            if bak_f in failed_baks:
-                # Keep `bak_f` holding `orig_bytes` when `target_f` could not be restored!
-                continue
-            try:
-                if prev_bak_bytes is None:
-                    bak_f.unlink(missing_ok=True)
-                else:
-                    _atomic_write_verified(bak_f, prev_bak_bytes)
-            except OSError:
-                pass
-        return [(tf, _backup_path_for_target(tf)) for tf in sorted(failed_targets, key=str)]
+        return _restore_migrated_configs_unlocked(restores, created_backups)
 
 
 def _downgrade_config_if_needed(
@@ -699,24 +720,13 @@ def _downgrade_config_if_needed(
                 _atomic_write_verified(target_f, new_bytes)
                 restores.append((target_f, orig_bytes, new_bytes))
         except BaseException as exc:
-            all_ok = True
-            for r_tgt, r_orig, _r_new in reversed(restores):
-                try:
-                    _atomic_write_verified(r_tgt, r_orig)
-                    if _read_verified_single_file(r_tgt) != r_orig:
-                        all_ok = False
-                except BaseException:  # noqa: BLE001
-                    all_ok = False
-            if all_ok:
-                for b_f, b_prev in reversed(backup_records):
-                    try:
-                        if b_prev is None:
-                            b_f.unlink(missing_ok=True)
-                        else:
-                            _atomic_write_verified(b_f, b_prev)
-                    except OSError:
-                        pass
-            raise DeploymentError("config migration failed during rollback") from exc
+            failed_pairs = _restore_migrated_configs_unlocked(restores, backup_records)
+            msg = f"config migration failed during rollback: {exc}"
+            if failed_pairs:
+                unrestored = ", ".join(str(tp[0]) for tp in failed_pairs)
+                baks = ", ".join(str(tp[1]) for tp in failed_pairs)
+                msg = f"{msg}; config restore failed ({unrestored}; backups kept at {baks})"
+            raise DeploymentError(msg) from exc
 
         return True, restores, backup_records
 
@@ -899,8 +909,13 @@ def rollback(
         try:
             _verify_release_tree(active_skill, expected_version=ver, allow_pin=False, ignore_pycache=False)
             cfg_migrated, cfg_restores, created_baks = _downgrade_config_if_needed(release, codex_root)
-        except BaseException:
-            _revert_active_skill()
+        except BaseException as mig_exc:
+            try:
+                _revert_active_skill()
+            except BaseException as rev_exc:  # noqa: BLE001
+                raise DeploymentError(
+                    f"{mig_exc}; active skill revert failed ({previous}): {rev_exc}"
+                ) from mig_exc
             raise
 
         def _revert_skill_and_configs() -> str:

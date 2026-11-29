@@ -724,6 +724,48 @@ class CodexConfigUiTests(unittest.TestCase):
                 self.assertFalse(pre_rb_file.exists())
                 self.assertEqual(self.ui.dispatch_telemetry.resolve_hub_dir(None, cfg_file.parent), sim_z_hub)
 
+                # Config read failures BEFORE first replacement:
+                # 3a) `dispatch.json={}` + `dispatch.pre-rollback.json={"hub_dir":"off"}` with `PermissionError` reading
+                #     backup MUST abort `save_config`, keeping both files' exact bytes and effective Hub == None!
+                cfg_file.write_bytes(b"{}\n")
+                pre_rb_file.write_bytes(b'{"hub_dir": "off"}\n')
+                real_read_text = Path.read_text
+
+                def _deny_pre_rb_read(self_p: Path, *rta, **rtkw):
+                    if self_p.name == "dispatch.pre-rollback.json":
+                        raise PermissionError("pre-rollback unreadable")
+                    return real_read_text(self_p, *rta, **rtkw)
+
+                with mock.patch.object(Path, "read_text", _deny_pre_rb_read):
+                    with self.assertRaises(self.ui.codex_runtime.ConfigError):
+                        self.ui.codex_runtime.save_config({"auto_review": False}, path=cfg_file)
+                self.assertEqual(cfg_file.read_bytes(), b"{}\n")
+                self.assertEqual(pre_rb_file.read_bytes(), b'{"hub_dir": "off"}\n')
+                self.assertIsNone(self.ui.dispatch_telemetry.resolve_hub_dir(None, cfg_file.parent))
+
+                # 3b) `replace_config()` hitting `PermissionError` reading existing `dispatch.json` BEFORE first replacement
+                #     MUST abort before replacing or unlinking `dispatch.json` (preserving exact bytes & effective Hub == None)!
+                orig_main_b = b'{"hub_dir": "off"}\n'
+                cfg_file.write_bytes(orig_main_b)
+                pre_rb_file.write_bytes(b'{"hub_dir": "off"}\n')
+                real_read_bytes = Path.read_bytes
+
+                def _deny_main_read_bytes(self_p: Path, *rba, **rbkw):
+                    if self_p.name == "dispatch.json":
+                        raise PermissionError("dispatch.json unreadable before replace")
+                    return real_read_bytes(self_p, *rba, **rbkw)
+
+                with mock.patch.object(Path, "read_bytes", _deny_main_read_bytes), mock.patch.object(
+                    Path, "unlink", _fail_pre_rb_unlink
+                ):
+                    with self.assertRaises(PermissionError):
+                        self.ui.codex_runtime.replace_config({"sandbox_mode": "read-only"}, path=cfg_file)
+                self.assertTrue(cfg_file.is_file())
+                self.assertEqual(cfg_file.read_bytes(), orig_main_b)
+                self.assertEqual(pre_rb_file.read_bytes(), b'{"hub_dir": "off"}\n')
+                self.assertIsNone(self.ui.dispatch_telemetry.resolve_hub_dir(None, cfg_file.parent))
+                pre_rb_file.unlink()
+
             # Backup-restore failure from `/api/sync-desktop` MUST deliver JSON HTTP 400 with backup path!
             with mock.patch.object(
                 self.ui.desktop_sync,
