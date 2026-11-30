@@ -206,9 +206,10 @@ def run_desktop(
                             req_close_ts = float(getattr(server, "shutdown_requested_at", 0.0) or 0.0)
                             last_ping_ts = float(getattr(server, "last_ping", 0.0) or 0.0)
                             close_active = req_close_ts > 0.0 and last_ping_ts <= req_close_ts
-                            idle_expired = (
-                                server.client_connected and now_ts - last_ping_ts > 15.0
-                            ) or (not server.client_connected and now_ts - start_ts > 45.0)
+                            idle_expired = getattr(server, "active_requests", 0) == 0 and (
+                                (server.client_connected and now_ts - last_ping_ts > 15.0)
+                                or (not server.client_connected and now_ts - start_ts > 45.0)
+                            )
                             if (
                                 (close_active or idle_expired)
                                 and not (close_active and now_ts - req_close_ts < 1.5)

@@ -1688,15 +1688,21 @@ def run_worker(
                                     rf_st = os.fstat(rfh.fileno())
                                     if rf_st.st_mtime >= run_wall_start - 1.0:
                                         rsize = rf_st.st_size
-                                        if rsize <= 65536:
-                                            rbytes = rfh.read(65536)
+                                        # Read contiguous up to 256 KiB; if larger, inspect tail and head
+                                        # separately so an omitted span can never splice two sections together.
+                                        if rsize <= 262144:
+                                            chunks = [rfh.read(262144)]
                                         else:
-                                            head_b = rfh.read(16384)
-                                            rfh.seek(max(16384, rsize - 49152))
-                                            rbytes = head_b + b"\n" + rfh.read(49152)
-                                        rep_txt = _extract_bound_report(
-                                            rbytes.decode("utf-8", errors="replace"), exp_diff
-                                        )
+                                            head_b = rfh.read(65536)
+                                            rfh.seek(max(65536, rsize - 196608))
+                                            tail_b = rfh.read(196608)
+                                            chunks = [tail_b, head_b]
+                                        for chunk_b in chunks:
+                                            rep_txt = _extract_bound_report(
+                                                chunk_b.decode("utf-8", errors="replace"), exp_diff
+                                            )
+                                            if rep_txt:
+                                                break
                         if not rep_txt and last_agent_text:
                             rep_txt = _extract_bound_report(last_agent_text[-65536:], exp_diff)
                         verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)

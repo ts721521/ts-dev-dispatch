@@ -250,14 +250,14 @@ def cmd_comment(num: str, text: str, body_file: str | None = None) -> None:
             if sec_matches:
                 report_body = unquoted[sec_matches[-1].start():]
                 verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", report_body, re.IGNORECASE)
-                diff_shas = re.findall(r"(?i)diff-sha256[：:]\s*`?([0-9a-f]{64})`?", report_body)
-                if verdicts and diff_shas:
+                diff_shas = [s.lower() for s in re.findall(r"(?i)diff-sha256[：:]\s*`?([0-9a-f]{64})`?", report_body)]
+                if verdicts and diff_shas and len(set(diff_shas)) == 1:
                     import codex_runtime as _crt_c  # noqa: PLC0415
                     import dispatch_mode as _dm_c  # noqa: PLC0415
                     import dispatch_telemetry as _dt_c  # noqa: PLC0415
 
                     verdict_u = verdicts[-1].upper()
-                    dsha = diff_shas[-1].lower()
+                    dsha = diff_shas[-1]
                     _runs_c = _crt_c._read_runs(RUNS_JSON) if RUNS_JSON.is_file() else {}
                     _w_c = _runs_c.get(str(num), {})
                     _w_diff_c = str(_w_c.get("diff_sha256") or "").strip().lower()

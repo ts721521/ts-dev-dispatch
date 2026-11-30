@@ -772,11 +772,36 @@ class ConfigHandler(BaseHTTPRequestHandler):
             self._json({"error": "请从配置程序或桌面入口重新打开界面"}, HTTPStatus.FORBIDDEN)
             return
         act_lock = getattr(self.server, "activity_lock", None)
+
+        def _touch_activity(*, request_close: bool = False, cancel_close: bool = False) -> None:
+            if not getattr(self.server, "desktop_mode", False):
+                return
+            now_m = __import__("time").monotonic()
+            if act_lock is not None:
+                with act_lock:
+                    self.server.last_ping = now_m
+                    if request_close:
+                        self.server.shutdown_requested_at = now_m
+                    elif cancel_close:
+                        self.server.shutdown_requested_at = 0.0
+            else:
+                self.server.last_ping = now_m
+                if request_close:
+                    self.server.shutdown_requested_at = now_m
+                elif cancel_close:
+                    self.server.shutdown_requested_at = 0.0
+
         if act_lock is not None:
             with act_lock:
                 self.server.active_requests = getattr(self.server, "active_requests", 0) + 1
                 if getattr(self.server, "desktop_mode", False):
                     self.server.last_ping = __import__("time").monotonic()
+                    if path != "/api/close":
+                        self.server.shutdown_requested_at = 0.0
+        elif getattr(self.server, "desktop_mode", False):
+            self.server.last_ping = __import__("time").monotonic()
+            if path != "/api/close":
+                self.server.shutdown_requested_at = 0.0
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 2 * 1024 * 1024:
@@ -786,8 +811,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 raise TypeError("配置请求必须是对象")
             t_scope = data.get("tele_scope") if data.get("tele_scope") in ("lan", "local") else "lan"
             if path == "/api/probe":
-                if getattr(self.server, "desktop_mode", False):
-                    self.server.last_ping = __import__("time").monotonic()
+                _touch_activity(cancel_close=True)
                 mode = data.get("mode")
                 if mode not in codex_runtime.MODES:
                     raise ValueError("请选择 A/B/C/D 调度方式")
@@ -795,8 +819,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 self._json(codex_runtime.probe_scheme_models(config, mode))
                 return
             if path == "/api/sync-desktop":
-                if getattr(self.server, "desktop_mode", False):
-                    self.server.last_ping = __import__("time").monotonic()
+                _touch_activity(cancel_close=True)
                 import contextlib as _cl
 
                 @_cl.contextmanager
@@ -830,68 +853,65 @@ class ConfigHandler(BaseHTTPRequestHandler):
                         raise RuntimeError("配置窗口正在关闭，已拒绝开始新的本机修改操作")
                     self.server.active_mutations = getattr(self.server, "active_mutations", 0) + 1
             try:
-                with self.server.config_lock:
-                    if getattr(self.server, "desktop_mode", False):
-                        self.server.last_ping = __import__("time").monotonic()
-                        if path != "/api/close":
-                            self.server.shutdown_requested_at = 0.0
-                    if path == "/api/close":
-                        if getattr(self.server, "desktop_mode", False):
-                            self.server.shutdown_requested_at = __import__("time").monotonic()
-                        result = {"closing": True}
-                    elif path == "/api/delete":
-                        config_profiles.delete_profile(data.get("id"))
-                        base_st_after = _local_state()
-                        result = {}
-                    elif path == "/api/refresh-models":
-                        base_st_after = _local_state(include_magpie_cli=True)
-                        result = {}
-                    elif path == "/api/install-skill":
-                        installed = install_bundled_skill()
-                        base_st_after = _local_state()
-                        result = {}
-                        result["installed"] = installed
-                    elif path in ("/api/apply", "/api/profiles", "/api/preview"):
-                        mode = data.get("mode")
-                        if mode not in codex_runtime.MODES:
-                            raise ValueError("请选择 A/B/C/D 调度方式")
-                        config = codex_runtime.validate_config(data.get("config"))
-                        if path == "/api/preview":
-                            result = preview(config, mode)
-                        elif path == "/api/profiles":
-                            record = config_profiles.save_profile(
-                                data.get("name"), mode, config, data.get("id")
-                            )
-                            base_st_after = _local_state()
-                            result = {"profile": record}
-                        else:
-                            profile_id = data.get("id", "current")
-                            allowed = (
-                                {p["id"] for p in builtin_profiles() + config_profiles.load_profiles()}
-                                | {"current"}
-                            )
-                            if not isinstance(profile_id, str) or profile_id not in allowed:
-                                raise ValueError("方案已变更，请重新选择")
-                            raw_cfg_payload = data.get("config")
-                            hub_explicit = (
-                                data.get("hub_dir_edited") is True
-                                or (
-                                    "hub_dir_edited" not in data
-                                    and isinstance(raw_cfg_payload, dict)
-                                    and "hub_dir" in raw_cfg_payload
-                                )
-                            )
-                            _save_configuration(
-                                config,
-                                mode,
-                                profile_id,
-                                preserve_hub_dir=not hub_explicit,
-                            )
+                if path == "/api/close":
+                    _touch_activity(request_close=True)
+                    result = {"closing": True}
+                else:
+                    _touch_activity(cancel_close=True)
+                    with self.server.config_lock:
+                        if path == "/api/delete":
+                            config_profiles.delete_profile(data.get("id"))
                             base_st_after = _local_state()
                             result = {}
-                    else:
-                        self._json({"error": "操作不存在"}, HTTPStatus.NOT_FOUND)
-                        return
+                        elif path == "/api/refresh-models":
+                            base_st_after = _local_state(include_magpie_cli=True)
+                            result = {}
+                        elif path == "/api/install-skill":
+                            installed = install_bundled_skill()
+                            base_st_after = _local_state()
+                            result = {}
+                            result["installed"] = installed
+                        elif path in ("/api/apply", "/api/profiles", "/api/preview"):
+                            mode = data.get("mode")
+                            if mode not in codex_runtime.MODES:
+                                raise ValueError("请选择 A/B/C/D 调度方式")
+                            config = codex_runtime.validate_config(data.get("config"))
+                            if path == "/api/preview":
+                                result = preview(config, mode)
+                            elif path == "/api/profiles":
+                                record = config_profiles.save_profile(
+                                    data.get("name"), mode, config, data.get("id")
+                                )
+                                base_st_after = _local_state()
+                                result = {"profile": record}
+                            else:
+                                profile_id = data.get("id", "current")
+                                allowed = (
+                                    {p["id"] for p in builtin_profiles() + config_profiles.load_profiles()}
+                                    | {"current"}
+                                )
+                                if not isinstance(profile_id, str) or profile_id not in allowed:
+                                    raise ValueError("方案已变更，请重新选择")
+                                raw_cfg_payload = data.get("config")
+                                hub_explicit = (
+                                    data.get("hub_dir_edited") is True
+                                    or (
+                                        "hub_dir_edited" not in data
+                                        and isinstance(raw_cfg_payload, dict)
+                                        and "hub_dir" in raw_cfg_payload
+                                    )
+                                )
+                                _save_configuration(
+                                    config,
+                                    mode,
+                                    profile_id,
+                                    preserve_hub_dir=not hub_explicit,
+                                )
+                                base_st_after = _local_state()
+                                result = {}
+                        else:
+                            self._json({"error": "操作不存在"}, HTTPStatus.NOT_FOUND)
+                            return
             finally:
                 if is_cfg_mut and act_lock is not None:
                     with act_lock:
