@@ -30,6 +30,7 @@ class DeploymentError(RuntimeError):
 SKILL_NAME = "ts-dev-dispatch"
 PREVIOUS_SKILL_NAME = "dev-dispatch"
 LEGACY_SKILL_NAME = "mb-dispatch-any"
+MAX_METADATA_FILE_BYTES = 8 * 1024 * 1024
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}\Z")
 _SEMVER_RE = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
@@ -120,8 +121,10 @@ def _check_payload(root: Path, *, expected_version: str | None = None) -> None:
     rel_file = root / "RELEASE.json"
     if expected_version is not None and rel_file.is_file():
         try:
-            rel_obj = json.loads(rel_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            rel_obj = json.loads(
+                _read_verified_single_file(rel_file, max_bytes=MAX_METADATA_FILE_BYTES).decode("utf-8")
+            )
+        except (OSError, UnicodeDecodeError, ValueError, DeploymentError) as exc:
             raise DeploymentError("payload RELEASE.json unreadable") from exc
         if not isinstance(rel_obj, dict) or (
             "version" in rel_obj and str(rel_obj.get("version") or "").strip() != expected_version
@@ -132,7 +135,9 @@ def _check_payload(root: Path, *, expected_version: str | None = None) -> None:
         "pkg/mb-dispatch/scripts/dispatch_mode.py",
         "pkg/mb-dispatch/scripts/spawn.py",
     ):
-        source = (root / relative).read_text(encoding="utf-8")
+        source = _read_verified_single_file(
+            root / relative, max_bytes=MAX_METADATA_FILE_BYTES
+        ).decode("utf-8")
         compile(source, str(root / relative), "exec")
     for optional_rel in (
         "pkg/mb-dispatch/scripts/codex_runtime.py",
@@ -142,7 +147,10 @@ def _check_payload(root: Path, *, expected_version: str | None = None) -> None:
     ):
         opt_path = root / optional_rel
         if opt_path.is_file():
-            compile(opt_path.read_text(encoding="utf-8"), str(opt_path), "exec")
+            opt_src = _read_verified_single_file(
+                opt_path, max_bytes=MAX_METADATA_FILE_BYTES
+            ).decode("utf-8")
+            compile(opt_src, str(opt_path), "exec")
 
 
 def _read_bounded_archive_bytes(archive: Path, max_bytes: int | None = None) -> bytes:
@@ -167,8 +175,11 @@ def _read_bounded_archive_bytes(archive: Path, max_bytes: int | None = None) -> 
 
 def _manifest_from_release(root: Path) -> dict[str, object]:
     try:
-        return json.loads((root / packaging.MANIFEST_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError) as exc:
+        raw_mf = _read_verified_single_file(
+            root / packaging.MANIFEST_NAME, max_bytes=MAX_METADATA_FILE_BYTES
+        )
+        return json.loads(raw_mf.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, TypeError, DeploymentError) as exc:
         raise DeploymentError("release manifest missing") from exc
 
 
@@ -314,6 +325,7 @@ def _verify_release_tree(
     if expected_version is not None and str(manifest.get("version") or "") != expected_version:
         raise DeploymentError("release manifest version does not match requested rollback version")
 
+    expected_files = manifest["files"]
     actual_files: dict[str, tuple[str, int]] = {}
     pending = [(tree_dir, "")]
     while pending:
@@ -334,25 +346,28 @@ def _verify_release_tree(
                 if ignore_pycache and entry.name.endswith((".pyc", ".pyo")):
                     continue
                 if allow_pin and rel == "build-manifest.json":
-                    raw_pin = _read_verified_single_file(ep)
+                    raw_pin = _read_verified_single_file(ep, max_bytes=MAX_METADATA_FILE_BYTES)
                     _parse_and_verify_pin_bytes(
                         raw_pin,
                         expected_version=str(manifest["version"]),
                         expected_tree_sha256=str(manifest["tree_sha256"]),
                     )
                     continue
-                data = _read_verified_single_file(ep)
-                actual_files[rel] = (hashlib.sha256(data).hexdigest(), len(data))
+                meta = expected_files.get(rel)
+                if meta is None:
+                    raise DeploymentError("cached release file set does not match MANIFEST.json")
+                exp_size = meta.get("size")
+                if not isinstance(exp_size, int) or exp_size < 0 or st.st_size != exp_size:
+                    raise DeploymentError(f"cached release file modified: {rel}")
+                sha_hex, size = _hash_verified_single_file(ep, expected_size=exp_size)
+                if size != exp_size or sha_hex != meta["sha256"]:
+                    raise DeploymentError(f"cached release file modified: {rel}")
+                actual_files[rel] = (sha_hex, size)
             else:
                 raise DeploymentError("unexpected non-regular entry in release tree")
 
-    expected_files = manifest["files"]
     if set(actual_files) != set(expected_files):
         raise DeploymentError("cached release file set does not match MANIFEST.json")
-    for rel, meta in expected_files.items():
-        sha_hex, size = actual_files[rel]
-        if size != meta["size"] or sha_hex != meta["sha256"]:
-            raise DeploymentError(f"cached release file modified: {rel}")
     return manifest
 
 
@@ -543,7 +558,7 @@ def _retire_legacy_generic(
     return {"status": "retired", "path": str(target)}
 
 
-def _read_verified_single_file(path: Path) -> bytes:
+def _open_verified_single_file_fd(path: Path) -> tuple[int, os.stat_result]:
     _reject_link(path)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(str(path), flags)
@@ -559,9 +574,56 @@ def _read_verified_single_file(path: Path) -> bytes:
             or (fst.st_ino and lst.st_ino and (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino))
         ):
             raise DeploymentError("unsafe config or backup file (link or hardlink)")
+        return fd, fst
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _read_verified_single_file(path: Path, *, max_bytes: int = MAX_METADATA_FILE_BYTES) -> bytes:
+    fd, fst = _open_verified_single_file_fd(path)
+    try:
+        if fst.st_size > max_bytes:
+            raise DeploymentError("file exceeds maximum allowed metadata size")
+        chunks: list[bytes] = []
+        total = 0
         with os.fdopen(fd, "rb") as fh:
             fd = -1
-            return fh.read()
+            while True:
+                blk = fh.read(min(1024 * 1024, max_bytes - total + 1))
+                if not blk:
+                    break
+                total += len(blk)
+                if total > max_bytes:
+                    raise DeploymentError("file exceeds maximum allowed metadata size")
+                chunks.append(blk)
+        return b"".join(chunks)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _hash_verified_single_file(path: Path, *, expected_size: int) -> tuple[str, int]:
+    """Stream-hash expected release file in `1 MiB` chunks without buffering the full file in RAM."""
+    fd, fst = _open_verified_single_file_fd(path)
+    try:
+        if fst.st_size != expected_size:
+            raise DeploymentError("release file size mismatch")
+        hasher = hashlib.sha256()
+        total = 0
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            while True:
+                blk = fh.read(min(1024 * 1024, max(1, expected_size - total + 1)))
+                if not blk:
+                    break
+                total += len(blk)
+                if total > expected_size:
+                    raise DeploymentError("release file size mismatch")
+                hasher.update(blk)
+        if total != expected_size:
+            raise DeploymentError("release file size mismatch")
+        return hasher.hexdigest(), total
     finally:
         if fd >= 0:
             os.close(fd)
@@ -1028,10 +1090,11 @@ def _install_unlocked(
     if manifest["platform"] != "codex" or manifest["variant"] != "generic":
         raise DeploymentError("archive is not a Codex generic release")
     version = str(manifest["version"])
+    active_dir = skills / SKILL_NAME
+    active_existed = _lstat_if_exists(active_dir) is not None
+    active_ver = _read_active_version(codex_root) if active_existed else None
     if forbid_downgrade:
-        active_dir = skills / SKILL_NAME
-        if _lstat_if_exists(active_dir) is not None:
-            active_ver = _read_active_version(codex_root)
+        if active_existed:
             if active_ver is None:
                 raise DeploymentError(
                     "现有活动技能目录版本元数据缺失或已损坏，为防止静默降级已拒绝直接覆盖；"
@@ -1042,6 +1105,10 @@ def _install_unlocked(
                     f"本机已安装更高版本技能 v{active_ver}（拒绝由 v{version} 覆盖降级）；"
                     "请使用最新版配置程序，或显式运行 rollback 执行受控回滚"
                 )
+    strict_downgrade = bool(
+        active_ver is not None and _version_order_key(active_ver) > _version_order_key(version)
+    )
+    is_downgrade = bool(active_existed and (active_ver is None or strict_downgrade))
     release = store / version
 
     release_existed_before = _lstat_if_exists(release) is not None
@@ -1092,16 +1159,98 @@ def _install_unlocked(
 
     previous: Path | None = None
     published = False
+    cfg_migrated = False
+    cfg_restores: list[tuple] = []
+    created_baks: list = []
     retired: dict[str, object] | None = None
     renamed: dict[str, object] | None = None
     try:
         previous = _publish_release(release, codex_root)
         published = True
+        active_skill = skills / SKILL_NAME
+        if is_downgrade or not forbid_downgrade:
+            _verify_release_tree(active_skill, expected_version=version, allow_pin=False, ignore_pycache=False)
+            cfg_migrated, cfg_restores, created_baks = _downgrade_config_if_needed(release, codex_root)
         retired = _retire_legacy_generic(codex_root)
         renamed = _retire_legacy_generic(codex_root, PREVIOUS_SKILL_NAME)
-        desktop_info = (
-            _sync_desktop_post_install(
-                skills / SKILL_NAME,
+        if not sync_desktop:
+            desktop_info: dict[str, object] = {"status": "disabled"}
+        elif is_downgrade:
+            helper_skill: Path | None = None
+            for cand_skill in (active_skill, previous):
+                if (
+                    cand_skill is not None
+                    and (cand_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
+                    and _is_intact_verified_tree(cand_skill)
+                ):
+                    helper_skill = cand_skill
+                    break
+            if helper_skill is None and store.is_dir():
+                for entry in sorted(store.iterdir(), key=lambda p: p.name, reverse=True):
+                    if (
+                        entry.is_dir()
+                        and (entry / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
+                        and _is_intact_verified_tree(entry)
+                    ):
+                        helper_skill = entry
+                        break
+            if helper_skill is not None:
+                desktop_info = _sync_desktop_post_install(
+                    helper_skill,
+                    version,
+                    codex_root,
+                    pinned_exe_sha256=exe_sha256,
+                    expected_zip_sha256=archive_sha,
+                    expected_tree_sha256=str(manifest["tree_sha256"]),
+                    archive=archive,
+                    desktop_dir=desktop_dir,
+                    allow_downgrade=True,
+                    require_pinned=False,
+                    cfg=None,
+                    _already_deploy_locked=True,
+                )
+            else:
+                desktop_info = {"status": "unavailable"} if require_desktop else {"status": "skipped"}
+            has_newer_desktop = False
+            desk_probe = (
+                Path(str(desktop_info["desktop_dir"]))
+                if isinstance(desktop_info, dict) and desktop_info.get("desktop_dir")
+                else desktop_dir
+            )
+            if desk_probe is not None and desk_probe.is_dir():
+                for d_item in desk_probe.iterdir():
+                    m_app = re.match(r"^TS-Dispatch-Config(?:-v([0-9A-Za-z._+-]+))?\.exe\Z", d_item.name, re.IGNORECASE)
+                    if not m_app:
+                        continue
+                    if m_app.group(1) is None:
+                        has_newer_desktop = True
+                        break
+                    try:
+                        if _version_order_key(m_app.group(1)) > _version_order_key(version):
+                            has_newer_desktop = True
+                            break
+                    except DeploymentError:
+                        continue
+            if require_desktop or (strict_downgrade and desktop_dir is not None):
+                allowed_down: tuple[str, ...] = ("updated", "up_to_date")
+            elif strict_downgrade or has_newer_desktop:
+                allowed_down = ("updated", "up_to_date", "skipped")
+            else:
+                allowed_down = ("updated", "up_to_date", "skipped", "unavailable")
+            if (
+                not isinstance(desktop_info, dict)
+                or desktop_info.get("status") not in allowed_down
+                or desktop_info.get("reason") == "desktop_unreachable"
+            ):
+                d_reason = (
+                    str(desktop_info.get("reason") or desktop_info.get("status"))
+                    if isinstance(desktop_info, dict)
+                    else "desktop sync failed"
+                )
+                raise DeploymentError(f"downgrade desktop configurator unavailable: {d_reason}")
+        else:
+            desktop_info = _sync_desktop_post_install(
+                active_skill,
                 version,
                 codex_root,
                 pinned_exe_sha256=exe_sha256,
@@ -1111,18 +1260,19 @@ def _install_unlocked(
                 desktop_dir=desktop_dir,
                 _already_deploy_locked=True,
             )
-            if sync_desktop
-            else {"status": "disabled"}
-        )
-        if sync_desktop and isinstance(desktop_info, dict):
-            allowed_d = ("updated", "up_to_date") if (desktop_dir is not None or exe_sha256) else ("updated", "up_to_date", "skipped")
-            if (
-                desktop_info.get("status") == "error"
-                or desktop_info.get("reason") == "desktop_unreachable"
-                or (require_desktop and desktop_info.get("status") not in allowed_d)
-            ):
-                d_reason = str(desktop_info.get("reason") or desktop_info.get("status") or "desktop sync failed")
-                raise DeploymentError(f"desktop sync failed: {d_reason}")
+            if isinstance(desktop_info, dict):
+                allowed_d = (
+                    ("updated", "up_to_date")
+                    if (desktop_dir is not None or exe_sha256)
+                    else ("updated", "up_to_date", "skipped")
+                )
+                if (
+                    desktop_info.get("status") == "error"
+                    or desktop_info.get("reason") == "desktop_unreachable"
+                    or (require_desktop and desktop_info.get("status") not in allowed_d)
+                ):
+                    d_reason = str(desktop_info.get("reason") or desktop_info.get("status") or "desktop sync failed")
+                    raise DeploymentError(f"desktop sync failed: {d_reason}")
     except BaseException as post_exc:
         comp_errors: list[str] = []
         active_skill = skills / SKILL_NAME
@@ -1138,6 +1288,19 @@ def _install_unlocked(
                         pass
             except BaseException as rev_exc:  # noqa: BLE001
                 comp_errors.append(f"active skill revert failed ({previous}): {rev_exc}")
+        if cfg_restores or created_baks:
+            try:
+                failed_pairs = _restore_migrated_configs(cfg_restores, created_baks)
+                if failed_pairs:
+                    unrestored = ", ".join(str(tp[0]) for tp in failed_pairs)
+                    baks = ", ".join(str(tp[1]) for tp in failed_pairs)
+                    comp_errors.append(f"config restore failed ({unrestored}; backups kept at {baks})")
+            except BaseException as cfg_exc:  # noqa: BLE001
+                unrestored = ", ".join(str(r[0]) for r in cfg_restores)
+                baks = ", ".join(str(b[0] if isinstance(b, tuple) else b) for b in created_baks)
+                comp_errors.append(
+                    f"config restore failed ({unrestored}; backups kept at {baks}): {cfg_exc}"
+                )
         for leg_info, leg_name in (
             (renamed, PREVIOUS_SKILL_NAME),
             (retired, LEGACY_SKILL_NAME),
@@ -1172,6 +1335,13 @@ def _install_unlocked(
             raise DeploymentError(f"{post_exc}; {'; '.join(comp_errors)}") from post_exc
         raise
 
+    for b_rec in created_baks:
+        if isinstance(b_rec, tuple) and len(b_rec) >= 3 and isinstance(b_rec[2], Path):
+            try:
+                b_rec[2].unlink(missing_ok=True)
+            except OSError:
+                pass
+
     return {
         "version": version,
         "tree_sha256": manifest["tree_sha256"],
@@ -1179,6 +1349,7 @@ def _install_unlocked(
         "directory": str(skills / SKILL_NAME),
         "release": str(release),
         "backup": str(previous) if previous else None,
+        "config_migrated": cfg_migrated,
         "legacy": retired,
         "renamed_legacy": renamed,
         "desktop": desktop_info,

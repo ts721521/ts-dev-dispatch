@@ -1090,21 +1090,21 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 #     - Uncertain read (`PermissionError` once on `anyinit.py` content read) -> preserves healthy `.34`!
                 #     - Missing file (`SKILL.md` missing in `.34`) -> preserves `.33` `.backup` and restores intact `.33`!
                 #     - Corrupted content (`anyinit.py` corrupted in `.34`, all files present) -> preserves `.33` `.backup` and restores intact `.33`!
-                real_rv_single = deploy._read_verified_single_file
+                real_open_vfd = deploy._open_verified_single_file_fd
                 once_anyinit = {"hit": False}
 
-                def _perm_once_reading_active_anyinit(path_p: Path) -> bytes:
+                def _perm_once_reading_active_anyinit(path_p: Path):
                     if (
                         not once_anyinit["hit"]
                         and path_p == (both_healthy_agents / "skills/ts-dev-dispatch/anyinit.py")
                     ):
                         once_anyinit["hit"] = True
                         raise PermissionError("transient AV lock reading anyinit.py")
-                    return real_rv_single(path_p)
+                    return real_open_vfd(path_p)
 
                 deploy.rollback(both_healthy_agents, "0.1.0-dev.33", sync_desktop=False)
                 deploy.install(zip34, str(meta34["sha256"]), both_healthy_agents, sync_desktop=False)
-                with patch.object(deploy, "_read_verified_single_file", side_effect=_perm_once_reading_active_anyinit):
+                with patch.object(deploy, "_open_verified_single_file_fd", side_effect=_perm_once_reading_active_anyinit):
                     with self.assertRaises(deploy.DeploymentError):
                         deploy.rollback(
                             both_healthy_agents,
@@ -1168,17 +1168,17 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 )
                 once_bak_perm = {"hit": False}
 
-                def _perm_once_reading_backup_anyinit(path_p: Path) -> bytes:
+                def _perm_once_reading_backup_anyinit(path_p: Path):
                     if (
                         not once_bak_perm["hit"]
                         and path_p == (both_healthy_agents / "skills/.ts-dev-dispatch.backup/anyinit.py")
                     ):
                         once_bak_perm["hit"] = True
                         raise PermissionError("transient AV lock reading backup anyinit.py")
-                    return real_rv_single(path_p)
+                    return real_open_vfd(path_p)
 
                 with patch.object(
-                    deploy, "_read_verified_single_file", side_effect=_perm_once_reading_backup_anyinit
+                    deploy, "_open_verified_single_file_fd", side_effect=_perm_once_reading_backup_anyinit
                 ):
                     with self.assertRaises(deploy.DeploymentError):
                         deploy.rollback(
@@ -1207,22 +1207,23 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 # while `.33` `.backup` is intact MUST ALSO preserve BOTH trees, so retry restores intact `.33`!
                 deploy.install(u_zip, str(meta33["sha256"]), both_healthy_agents, sync_desktop=False)
                 deploy.install(zip34, str(meta34["sha256"]), both_healthy_agents, sync_desktop=False)
-                (both_healthy_agents / "skills/ts-dev-dispatch/anyinit.py").write_text(
-                    "# CORRUPTED_ACTIVE_ANYINIT_2\n", encoding="utf-8"
+                orig_any_sz = (both_healthy_agents / "skills/ts-dev-dispatch/anyinit.py").stat().st_size
+                (both_healthy_agents / "skills/ts-dev-dispatch/anyinit.py").write_bytes(
+                    b"#" + (b"X" * max(0, orig_any_sz - 2)) + b"\n"
                 )
                 once_dmg_act_perm = {"hit": False}
 
-                def _perm_once_on_damaged_active(path_p: Path) -> bytes:
+                def _perm_once_on_damaged_active(path_p: Path):
                     if (
                         not once_dmg_act_perm["hit"]
                         and path_p == (both_healthy_agents / "skills/ts-dev-dispatch/anyinit.py")
                     ):
                         once_dmg_act_perm["hit"] = True
                         raise PermissionError("transient AV lock on damaged active anyinit.py")
-                    return real_rv_single(path_p)
+                    return real_open_vfd(path_p)
 
                 with patch.object(
-                    deploy, "_read_verified_single_file", side_effect=_perm_once_on_damaged_active
+                    deploy, "_open_verified_single_file_fd", side_effect=_perm_once_on_damaged_active
                 ):
                     with self.assertRaises(deploy.DeploymentError):
                         deploy.rollback(
@@ -1725,10 +1726,10 @@ class CodexGenericReleaseTests(unittest.TestCase):
 
                         real_rvf = deploy._read_verified_single_file
 
-                        def _deny_mf35_rvf(path_p: Path) -> bytes:
+                        def _deny_mf35_rvf(path_p: Path, *rva, **rvkw) -> bytes:
                             if path_p.resolve() == active_mf35:
                                 raise PermissionError("transient lock on active MANIFEST.json in deploy")
-                            return real_rvf(path_p)
+                            return real_rvf(path_p, *rva, **rvkw)
 
                         with patch.object(deploy, "_read_verified_single_file", _deny_mf35_rvf):
                             with self.assertRaises(PermissionError):
@@ -3043,6 +3044,129 @@ class CodexGenericReleaseTests(unittest.TestCase):
                         bad_helper_dir / "codex_generic_deploy.py",
                         bad_helper_dir,
                     )
+
+                # Astra Pass #6 regressions:
+                # 1) P0 #1: `_verify_release_tree` rejects unexpected stray files & size-mismatched files BEFORE opening/reading them!
+                p6_agents = temporary / "p6_agents"
+                p6_desk = temporary / "p6_desk"
+                p6_home = temporary / "p6_home"
+                p6_desk.mkdir()
+                p6_home.mkdir()
+                deploy.install(
+                    u_zip,
+                    str(meta33["sha256"]),
+                    p6_agents,
+                    exe_sha256=fake_sha,
+                    desktop_dir=p6_desk,
+                )
+                stray_f = p6_agents / "skills/ts-dev-dispatch/stray_huge.bin"
+                stray_f.write_bytes(b"Z" * 1024)
+                opened_paths: list[Path] = []
+                real_open_fd_p6 = deploy._open_verified_single_file_fd
+
+                def _spy_open_p6(path_p: Path):
+                    opened_paths.append(path_p)
+                    return real_open_fd_p6(path_p)
+
+                with patch.object(deploy, "_open_verified_single_file_fd", side_effect=_spy_open_p6):
+                    self.assertEqual(
+                        deploy._classify_tree_health(p6_agents / "skills/ts-dev-dispatch", verify_hashes=True),
+                        "damaged",
+                    )
+                self.assertNotIn(stray_f, opened_paths)
+                stray_f.unlink()
+
+                # 2) P1 #1: `install --allow-downgrade` (`v33 -> v32`) migrates `hub_dir` out of `dispatch.json`,
+                #    replaces Desktop `v33` EXE with `v32` EXE, and reverts BOTH on Desktop unavailability!
+                (p6_home / "dispatch.json").write_text(
+                    json.dumps({"sandbox_mode": "workspace-write", "hub_dir": str(hub_sim)}) + "\n",
+                    encoding="utf-8",
+                )
+                unavail_v32_zip = temporary / "isolated_v32_only.zip"
+                unavail_v32_zip.write_bytes(v32_zip.read_bytes())
+                with patch.dict(
+                    os.environ,
+                    {"CODEX_HOME": str(p6_home), "TS_DISPATCH_HUB_DIR": "off"},
+                    clear=False,
+                ):
+                    with self.assertRaisesRegex(deploy.DeploymentError, "downgrade desktop configurator unavailable"):
+                        deploy.install(
+                            unavail_v32_zip,
+                            str(meta32["sha256"]),
+                            p6_agents,
+                            desktop_dir=p6_desk,
+                            forbid_downgrade=False,
+                        )
+                    self.assertEqual(
+                        json.loads((p6_agents / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                        "0.1.0-dev.33",
+                    )
+                    self.assertIn("hub_dir", json.loads((p6_home / "dispatch.json").read_text(encoding="utf-8")))
+                    self.assertTrue((p6_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").is_file())
+
+                    dg_res = deploy.install(
+                        v32_zip,
+                        str(meta32["sha256"]),
+                        p6_agents,
+                        exe_sha256=exe32_sha,
+                        desktop_dir=p6_desk,
+                        forbid_downgrade=False,
+                    )
+                    self.assertTrue(dg_res["config_migrated"])
+                    self.assertNotIn("hub_dir", json.loads((p6_home / "dispatch.json").read_text(encoding="utf-8")))
+                    self.assertFalse((p6_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists())
+                    self.assertEqual(
+                        (p6_desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").read_bytes(),
+                        exe32_bytes,
+                    )
+                    rt32_chk = subprocess.run(
+                        [
+                            sys.executable,
+                            "-c",
+                            (
+                                f"import sys; sys.path.insert(0, {str(p6_agents / 'skills/ts-dev-dispatch/pkg/mb-dispatch/scripts')!r}); "
+                                "import codex_runtime; cfg = codex_runtime.load_config(); assert 'hub_dir' not in cfg"
+                            ),
+                        ],
+                        env={**os.environ, "CODEX_HOME": str(p6_home)},
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(rt32_chk.returncode, 0, rt32_chk.stderr)
+
+                # 3) P1 #2: `_publish_release_artifacts` restores ALL pre-existing output files if any replacement fails!
+                pub_out = temporary / "pub_out"
+                pub_stg = temporary / "pub_stg"
+                pub_out.mkdir()
+                pub_stg.mkdir()
+                for fn, old_b, new_b in (
+                    ("TS-Dispatch-Config.exe", b"OLD_EXE", b"NEW_EXE"),
+                    ("ts-dev-dispatch-0.1.0-dev.33.zip", b"OLD_ZIP", b"NEW_ZIP"),
+                    ("build-manifest.json", b"OLD_MF", b"NEW_MF"),
+                ):
+                    (pub_out / fn).write_bytes(old_b)
+                    (pub_stg / fn).write_bytes(new_b)
+                real_os_rep_p6 = app_builder.os.replace
+
+                def _fail_mf_replace(s_p, d_p):
+                    if Path(d_p).name == "build-manifest.json" and Path(s_p).parent == pub_stg:
+                        raise PermissionError("manifest locked mid-publish")
+                    return real_os_rep_p6(s_p, d_p)
+
+                with patch.object(app_builder.os, "replace", side_effect=_fail_mf_replace):
+                    with self.assertRaises(PermissionError):
+                        app_builder._publish_release_artifacts(
+                            [
+                                (pub_stg / "TS-Dispatch-Config.exe", pub_out / "TS-Dispatch-Config.exe"),
+                                (pub_stg / "ts-dev-dispatch-0.1.0-dev.33.zip", pub_out / "ts-dev-dispatch-0.1.0-dev.33.zip"),
+                                (pub_stg / "build-manifest.json", pub_out / "build-manifest.json"),
+                            ],
+                            temporary / "pub_bak",
+                        )
+                self.assertEqual((pub_out / "TS-Dispatch-Config.exe").read_bytes(), b"OLD_EXE")
+                self.assertEqual((pub_out / "ts-dev-dispatch-0.1.0-dev.33.zip").read_bytes(), b"OLD_ZIP")
+                self.assertEqual((pub_out / "build-manifest.json").read_bytes(), b"OLD_MF")
 
 
 if __name__ == "__main__":

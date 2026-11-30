@@ -56,7 +56,7 @@ MAX_FILE_SCAN_BYTES = 64 * 1024 * 1024
 MAX_DIGEST_TOTAL_SCAN_BYTES = 256 * 1024 * 1024
 MAX_LOADED_EVENTS = 10000
 MAX_SEEN_EIDS = 2_000_000
-MAX_FIRST_REVIEW_TASKS = 65536
+MAX_FIRST_REVIEW_TASKS = 262_144
 MAX_SAFE_INT = 1_000_000_000_000_000
 MAX_SAFE_FLOAT = 1e15
 REPARSE_POINT = 0x400
@@ -105,8 +105,9 @@ _SAFE_VERSION_STRIP_RE = re.compile(r"[^0-9A-Za-z._+-]+")
 _VALID_ISO_TS_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})\Z"
 )
+_MODEL_CTX_SUFFIX_RE = re.compile(r"@[0-9]{1,7}(?:[kKmM])?\Z")
 _VALID_MODEL_SLUG_RE = re.compile(
-    r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}(?:/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}){0,3}\Z"
+    r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}(?:/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}){0,3}(?:@[0-9]{1,7}(?:[kKmM])?)?\Z"
 )
 _VALID_SIMPLE_ID_RE = re.compile(r"^[A-Za-z0-9._+-]{1,48}\Z")
 _VALID_VERSION_TOKEN_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,47}\Z")
@@ -314,7 +315,10 @@ def _is_valid_model_slug(value: object) -> bool:
     if not isinstance(value, str):
         return False
     val = value.strip()
-    if not val or len(val) > 80 or ".." in val or _has_ctrl_chars(val) or _looks_like_secret_or_url(val):
+    if not val or len(val) > 80 or ".." in val or _has_ctrl_chars(val):
+        return False
+    base_val = _MODEL_CTX_SUFFIX_RE.sub("", val)
+    if not base_val or _looks_like_secret_or_url(base_val):
         return False
     return bool(_VALID_MODEL_SLUG_RE.fullmatch(val))
 
@@ -508,7 +512,12 @@ def _read_hub_field_from_config_file(cfg_file: Path) -> tuple[str, str | None]:
         return "error", None
     try:
         with os.fdopen(fd, "rb") as fh:
-            raw = json.loads(fh.read().decode("utf-8", errors="strict"))
+            if os.fstat(fh.fileno()).st_size > 1024 * 1024:
+                return "error", None
+            raw_bytes = fh.read(1024 * 1024 + 1)
+            if len(raw_bytes) > 1024 * 1024:
+                return "error", None
+            raw = json.loads(raw_bytes.decode("utf-8", errors="strict"))
     except (OSError, UnicodeDecodeError, ValueError, TypeError):
         return "error", None
     if not isinstance(raw, dict):
@@ -615,6 +624,23 @@ def resolve_hub_dir(cfg: dict | None = None, home: Path | None = None) -> Path |
     return None
 
 
+def _strict_bool(value: object, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1"):
+            return True
+        if low in ("false", "0", ""):
+            return False
+        return default
+    if isinstance(value, int):
+        return value != 0
+    return default
+
+
 def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dict[str, object]:
     """Strict per-event field allowlist & format enforcement: zero prose, URLs, or secrets ever persist."""
     if event_type == "run_finished":
@@ -633,8 +659,8 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
             "model_requested": _clean_model_slug(payload.get("model_requested"), default="unknown"),
             "model_actual": _clean_model_slug(payload.get("model_actual"), default="unknown"),
             "reasoning": _clean_simple_id(payload.get("reasoning"), default="medium", max_len=16),
-            "is_resume": bool(payload.get("is_resume", False)),
-            "auto_review": bool(payload.get("auto_review", False)),
+            "is_resume": _strict_bool(payload.get("is_resume"), False),
+            "auto_review": _strict_bool(payload.get("auto_review"), False),
             "status": "completed" if payload.get("status") == "completed" else "failed",
             "exit_code": safe_int(payload.get("exit_code"), 0),
             "duration_sec": round(max(0.0, safe_float(payload.get("duration_sec"), 0.0)), 2),
@@ -677,7 +703,7 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
         return {
             "track": _clean_simple_id(payload.get("track"), default="gitea", max_len=24),
             "task_id": _clean_simple_id(payload.get("task_id"), default="", max_len=48),
-            "ok": bool(payload.get("ok", False)),
+            "ok": _strict_bool(payload.get("ok"), False),
             "gate_profile": _clean_simple_id(payload.get("gate_profile"), default="standard", max_len=24),
             "red_gates": clean_gates,
             "waived_count": max(0, safe_int(payload.get("waived_count"), 0)),
@@ -704,20 +730,21 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
                 ek = _clean_simple_id(pr.get("error_kind"), default="probe_failed", max_len=32)
                 if ek not in ALLOWED_ERROR_KINDS:
                     ek = "probe_failed"
+                pr_ok = _strict_bool(pr.get("ok"), False)
                 clean_probes.append(
                     {
                         "model": _clean_model_slug(pr.get("model"), default="unknown"),
                         "effort": _clean_simple_id(pr.get("effort"), default="medium", max_len=16),
-                        "ok": bool(pr.get("ok", False)),
+                        "ok": pr_ok,
                         "seconds": round(max(0.0, safe_float(pr.get("seconds"), 0.0)), 2),
-                        "error_kind": "none" if pr.get("ok") else ek,
+                        "error_kind": "none" if pr_ok else ek,
                     }
                 )
         return {
             "track": "probe",
             "dispatch_mode": _clean_simple_id(payload.get("dispatch_mode"), default="unknown", max_len=32),
             "combo_id": _clean_simple_id(payload.get("combo_id"), default="custom", max_len=48),
-            "ok": bool(payload.get("ok", False)),
+            "ok": _strict_bool(payload.get("ok"), False),
             "probes": clean_probes,
         }
     raise ValueError(f"不支持的事件类型: {event_type!r}")
@@ -830,6 +857,16 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
     if item.get("outcome") not in (None, "") and item["outcome"] not in ("merged", "rejected"):
         return None
 
+    for bool_key in ("is_resume", "auto_review", "ok"):
+        if bool_key in item and item[bool_key] is not None and not isinstance(item[bool_key], bool):
+            return None
+    if ev_name in ("gate_result", "probe_finished") and not isinstance(item.get("ok"), bool):
+        return None
+    if "exit_code" in item and item["exit_code"] is not None:
+        ec = item["exit_code"]
+        if isinstance(ec, bool) or not isinstance(ec, int) or abs(ec) > MAX_SAFE_INT:
+            return None
+
     for num_key in (
         "input_tokens",
         "cached_input_tokens",
@@ -882,12 +919,24 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
         for pr_item in prs:
             if not isinstance(pr_item, dict):
                 return None
+            if not isinstance(pr_item.get("ok"), bool):
+                return None
             pm = pr_item.get("model")
             if pm is not None and pm != "" and not _is_valid_model_slug(pm):
                 return None
             peff = pr_item.get("effort")
             if peff is not None and peff != "" and not _is_valid_simple_id(peff, max_len=16):
                 return None
+            psec = pr_item.get("seconds")
+            if psec is not None:
+                if isinstance(psec, bool) or not isinstance(psec, (int, float)):
+                    return None
+                try:
+                    fsec = float(psec)
+                except (ValueError, OverflowError):
+                    return None
+                if not math.isfinite(fsec) or fsec < 0.0 or fsec > MAX_SAFE_FLOAT:
+                    return None
             pek = pr_item.get("error_kind")
             if pek is not None and pek != "" and (
                 not isinstance(pek, str) or pek not in ALLOWED_ERROR_KINDS
@@ -1716,7 +1765,7 @@ def sync_to_hub(
                             "synced_bytes": total_synced,
                             "hub_file": str(hub_file),
                         }
-                        if catchup_budget_hit or (full_scan_mode and offset < total_len):
+                        if catchup_budget_hit or offset < total_len:
                             res_ok["catchup_pending"] = True
                         return res_ok
                     return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "concurrent_hub_reset"}
@@ -1831,10 +1880,15 @@ def _iter_jsonl(
                         return None
                 return validated
 
-            while True:
-                chunk = fh.read(65536)
+            remaining = size - start_off
+            if max_scan_bytes is not None:
+                remaining = min(remaining, max_scan_bytes)
+
+            while remaining > 0:
+                chunk = fh.read(min(65536, remaining))
                 if not chunk:
                     break
+                remaining -= len(chunk)
                 if scan_stats is not None:
                     scan_stats["bytes_scanned"] = scan_stats.get("bytes_scanned", 0) + len(chunk)
                 pos = 0
@@ -2002,6 +2056,8 @@ def _stream_deduped_events(
                 continue
             if len(seen_keys) < MAX_SEEN_EIDS:
                 seen_keys.add(ekey)
+            else:
+                local_stats["dedup_capped"] = 1
             yield ev
 
 
@@ -2026,7 +2082,11 @@ def load_events(
         files, cutoff, max_total_scan_bytes=max_total_scan_bytes, scan_stats=scan_stats
     ):
         window.append(ev)
-    meta["partial_coverage"] = bool(meta.get("partial_coverage") or scan_stats["truncated_files"] > 0)
+    meta["partial_coverage"] = bool(
+        meta.get("partial_coverage")
+        or scan_stats["truncated_files"] > 0
+        or scan_stats.get("dedup_capped", 0) > 0
+    )
     meta["truncated_files"] = scan_stats["truncated_files"]
     events = sorted(window, key=lambda x: safe_float(x.get("epoch"), 0.0))
     return events, meta
@@ -2061,9 +2121,8 @@ def summarize_telemetry(
     accept_reviews = 0
     rework_reviews = 0
     first_pass_merges = 0
-    archived_reviewed_tasks = 0
-    archived_first_pass_tasks = 0
-    first_review_by_task: OrderedDict[tuple[str, str, str], tuple[float, int, str]] = OrderedDict()
+    first_review_overflow = False
+    first_review_by_task: dict[tuple[str, str, str], tuple[float, int, str]] = {}
 
     model_buckets: dict[tuple[str, str], dict] = {}
     combo_buckets: dict[tuple[str, str], dict] = {}
@@ -2192,16 +2251,16 @@ def summarize_telemetry(
             task_scope = m_name if str(ev.get("track") or "") == "local_card" else ""
             if verdict in ("ACCEPT", "REWORK") and tid:
                 tkey = (task_scope, p_name, tid)
-                prev_rv = first_review_by_task.get(tkey)
-                if prev_rv is None:
-                    first_review_by_task[tkey] = (ev_ep, seq, verdict)
-                    if len(first_review_by_task) > MAX_FIRST_REVIEW_TASKS:
-                        _, (_, _, evicted_v) = first_review_by_task.popitem(last=False)
-                        archived_reviewed_tasks += 1
-                        if evicted_v == "ACCEPT":
-                            archived_first_pass_tasks += 1
-                elif (ev_ep, seq) < (prev_rv[0], prev_rv[1]):
-                    first_review_by_task[tkey] = (ev_ep, seq, verdict)
+                if not first_review_overflow:
+                    prev_rv = first_review_by_task.get(tkey)
+                    if prev_rv is not None:
+                        if (ev_ep, seq) < (prev_rv[0], prev_rv[1]):
+                            first_review_by_task[tkey] = (ev_ep, seq, verdict)
+                    elif len(first_review_by_task) >= MAX_FIRST_REVIEW_TASKS:
+                        first_review_overflow = True
+                        first_review_by_task.clear()
+                    else:
+                        first_review_by_task[tkey] = (ev_ep, seq, verdict)
             if verdict == "ACCEPT":
                 accept_reviews += 1
             elif verdict == "REWORK":
@@ -2392,12 +2451,14 @@ def summarize_telemetry(
                 }
             )
 
-    reviewed_tasks = archived_reviewed_tasks + len(first_review_by_task)
-    first_pass_tasks = archived_first_pass_tasks + sum(
-        1 for _, _, v in first_review_by_task.values() if v == "ACCEPT"
-    )
     rev_sum = accept_reviews + rework_reviews
-    if reviewed_tasks > 0:
+    if first_review_overflow:
+        pass_rate = None
+    elif first_review_by_task:
+        reviewed_tasks = len(first_review_by_task)
+        first_pass_tasks = sum(
+            1 for _, _, v in first_review_by_task.values() if v == "ACCEPT"
+        )
         pass_rate = round(first_pass_tasks * 100.0 / reviewed_tasks, 1)
     elif rev_sum > 0:
         pass_rate = round(accept_reviews * 100.0 / rev_sum, 1)
@@ -2406,7 +2467,12 @@ def summarize_telemetry(
     round_rate = round(accept_reviews * 100.0 / rev_sum, 1) if rev_sum else None
     avg_dur = round(dur_sum / dur_count, 1) if dur_count else None
 
-    meta["partial_coverage"] = bool(meta.get("partial_coverage") or scan_stats["truncated_files"] > 0)
+    meta["partial_coverage"] = bool(
+        meta.get("partial_coverage")
+        or scan_stats["truncated_files"] > 0
+        or scan_stats.get("dedup_capped", 0) > 0
+        or first_review_overflow
+    )
     meta["truncated_files"] = scan_stats["truncated_files"]
 
     return {
@@ -2465,7 +2531,11 @@ def format_markdown_digest(summary: dict[str, object]) -> str:
         f"- 覆盖范围：**{t['machines_count']}** 台机器 · **{t['projects_count']}** 个项目 · **{t['events']}** 条事件",
         *(
             [
-                f"- ⚠️ **部分样本提示**：共有 **{safe_int(summary.get('truncated_files'), 1)}** 个超大账本按安全扫描窗口截断读取，当前汇总为近期部分覆盖样本。"
+                (
+                    f"- ⚠️ **部分样本提示**：共有 **{safe_int(summary.get('truncated_files'), 0)}** 个超大账本按安全扫描窗口截断读取，当前汇总为近期部分覆盖样本。"
+                    if safe_int(summary.get("truncated_files"), 0) > 0
+                    else "- ⚠️ **部分样本提示**：事件或任务基数超出单次内存安全窗口，当前汇总为部分覆盖样本。"
+                )
             ]
             if summary.get("partial_coverage")
             else []
@@ -3265,12 +3335,16 @@ def _self_test() -> tuple[bool, str]:
                     for j in range(100)
                 )
             )
+            sum_lan_full = summarize_telemetry(scope="lan", days=0, home=home_fs, hub_dir=hub_fs)
+            assert sum_lan_full["totals"]["runs"] == len(fs_lines)
+            assert sum_lan_full["totals"]["review_accept_rate"] == 50.0
             old_max_fr = globals()["MAX_FIRST_REVIEW_TASKS"]
             try:
                 globals()["MAX_FIRST_REVIEW_TASKS"] = 20
                 sum_lan_ev = summarize_telemetry(scope="lan", days=0, home=home_fs, hub_dir=hub_fs)
                 assert sum_lan_ev["totals"]["runs"] == len(fs_lines)
-                assert sum_lan_ev["totals"]["review_accept_rate"] == 50.0
+                assert sum_lan_ev["totals"]["review_accept_rate"] is None
+                assert sum_lan_ev["partial_coverage"] is True
             finally:
                 globals()["MAX_FIRST_REVIEW_TASKS"] = old_max_fr
 
@@ -3416,6 +3490,79 @@ def _self_test() -> tuple[bool, str]:
                 ufh.write(undated_line)
             sum_p5 = summarize_telemetry(scope="local", days=1, home=home_p4)
             assert sum_p5["totals"]["merged_tasks"] == 0
+
+            # Astra Pass #6 regressions:
+            # 1) Built-in preset model `mac/cursor/grok-4.7@500k` preserves exact model attribution while URLs/emails reject
+            home_p6 = root / "home_p6"
+            hub_p6 = root / "hub_p6"
+            home_p6.mkdir()
+            os.environ["TS_DISPATCH_MACHINE_ID"] = "pc-p6"
+            ev_grok = record_event(
+                "run_finished",
+                {"task_id": "GROK-500K", "model_actual": "mac/cursor/grok-4.7@500k", "status": "completed", "exit_code": 0},
+                home=home_p6,
+                sync=False,
+            )
+            assert ev_grok is not None and ev_grok["model_actual"] == "mac/cursor/grok-4.7@500k"
+            assert not _is_valid_model_slug("https://user:pass@500k")
+            assert not _is_valid_model_slug("alice@example.com")
+            assert sync_to_hub(home=home_p6, hub_dir=hub_p6)["ok"] is True
+
+            # 2) Malformed LAN `probe_finished` with string `"ok": "false"` is strictly rejected before normalization
+            bad_bool_probe = (
+                b'{"v":1,"eid":"abcd99887766","ts":"2026-11-30T10:00:00Z","epoch":1796032800.0,'
+                b'"event":"probe_finished","machine":"pc-p6","skill_version":"0.1.0-dev.33","project":"probe",'
+                b'"ok":false,"probes":[{"model":"gpt-6-luna","effort":"low","ok":"false","error_kind":"timeout"}]}\n'
+            )
+            assert _validate_record_for_sync(bad_bool_probe) is None
+
+            # 3) Growing ledger during `_iter_jsonl` never exceeds `max_scan_bytes`
+            grow_file = root / "growing_ledger.jsonl"
+            line_p6 = (home_p6 / LOCAL_LEDGER_NAME).read_bytes()
+            grow_file.write_bytes(line_p6 + line_p6)
+            g_stats = {"bytes_scanned": 0, "truncated_files": 0}
+            budget_p6 = len(line_p6) + 8
+            gen_grow = _iter_jsonl(grow_file, max_scan_bytes=budget_p6, scan_stats=g_stats)
+            first_g = next(gen_grow, None)
+            assert first_g is not None
+            with grow_file.open("ab") as gfh:
+                gfh.write(line_p6 * 5)
+            _ = list(gen_grow)
+            assert g_stats["bytes_scanned"] <= budget_p6
+
+            # 4) Incremental sync (`full_resync=False`, valid checkpoint) sets `catchup_pending: True` when `offset < total_len`
+            old_b_sz = globals()["SYNC_BATCH_BYTES"]
+            old_m_bt = globals()["MAX_SYNC_BATCHES"]
+            try:
+                globals()["SYNC_BATCH_BYTES"] = len(line_p6)
+                globals()["MAX_SYNC_BATCHES"] = 1
+                for idx_c in range(3):
+                    record_event("run_finished", {"task_id": f"INC-{idx_c}"}, home=home_p6, sync=False)
+                inc_r1 = sync_to_hub(home=home_p6, hub_dir=hub_p6, full_resync=False)
+                assert inc_r1["ok"] is True and inc_r1.get("catchup_pending") is True
+            finally:
+                globals()["SYNC_BATCH_BYTES"] = old_b_sz
+                globals()["MAX_SYNC_BATCHES"] = old_m_bt
+            inc_r2 = sync_to_hub(home=home_p6, hub_dir=hub_p6, full_resync=False)
+            assert inc_r2["ok"] is True and not inc_r2.get("catchup_pending")
+
+            # 5) Task eviction (`A REWORK`, `B REWORK`, `A ACCEPT` under cap=1) marks `review_accept_rate` None & `partial_coverage` True
+            home_aba = root / "home_aba"
+            home_aba.mkdir()
+            record_event("review_verdict", {"project": "org/aba", "task_id": "A", "verdict": "REWORK"}, home=home_aba, sync=False)
+            record_event("review_verdict", {"project": "org/aba", "task_id": "B", "verdict": "REWORK"}, home=home_aba, sync=False)
+            record_event("review_verdict", {"project": "org/aba", "task_id": "A", "verdict": "ACCEPT"}, home=home_aba, sync=False)
+            sum_aba_exact = summarize_telemetry(scope="local", days=0, home=home_aba)
+            assert sum_aba_exact["totals"]["review_accept_rate"] == 0.0
+            assert sum_aba_exact["partial_coverage"] is False
+            old_cap_aba = globals()["MAX_FIRST_REVIEW_TASKS"]
+            try:
+                globals()["MAX_FIRST_REVIEW_TASKS"] = 1
+                sum_aba_cap1 = summarize_telemetry(scope="local", days=0, home=home_aba)
+                assert sum_aba_cap1["totals"]["review_accept_rate"] is None
+                assert sum_aba_cap1["partial_coverage"] is True
+            finally:
+                globals()["MAX_FIRST_REVIEW_TASKS"] = old_cap_aba
         finally:
             for k, v in old_env.items():
                 if v is None:
@@ -3486,7 +3633,7 @@ def main(argv: list[str] | None = None) -> int:
         res = sync_to_hub(full_resync=is_full)
         total_b = safe_int(res.get("synced_bytes"), 0)
         steps = 0
-        while is_full and res.get("ok") and res.get("catchup_pending") and steps < 64:
+        while res.get("ok") and res.get("catchup_pending") and steps < 64:
             steps += 1
             res = sync_to_hub(full_resync=False)
             total_b += safe_int(res.get("synced_bytes"), 0)

@@ -21,6 +21,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import sys
@@ -218,9 +219,10 @@ def _read_pinned_release_manifest(
         or bool(getattr(st, "st_file_attributes", 0) & REPARSE_POINT)
         or not stat.S_ISREG(st.st_mode)
         or st.st_nlink > 1
+        or st.st_size > 8 * 1024 * 1024
     ):
         if strict_io:
-            raise ValueError(f"本机固定摘要文件不安全（符号链接、硬链接或非常规文件）: {mf_path}")
+            raise ValueError(f"本机固定摘要文件不安全或体积超限: {mf_path}")
         return None
     try:
         dispatch_telemetry.reject_reparse_chain(mf_path)
@@ -358,6 +360,8 @@ def _detect_installed_version(
             if strict_io:
                 raise ValueError(f"活动技能版本文件异常（符号链接、硬链接或非常规文件）: {fpath}")
             return None
+        if st_f.st_size > 8 * 1024 * 1024:
+            continue
         try:
             raw_text = fpath.read_text(encoding="utf-8")
         except UnicodeDecodeError:
@@ -591,6 +595,8 @@ def _parse_release_dir(rel_dir: Path) -> dict[str, object] | None:
     if not manifest_file.is_file() or _is_link(manifest_file):
         return None
     try:
+        if manifest_file.lstat().st_size > 8 * 1024 * 1024:
+            return None
         mf_bytes = manifest_file.read_bytes()
     except OSError:
         return None
@@ -751,7 +757,11 @@ def _load_one_trusted_module(mod_name: str, file_path: Path, trusted_dir: Path |
     try:
         vfd = open_verified_local_fd(file_path, os.O_RDONLY)
         with os.fdopen(vfd, "rb") as mfh:
-            src_bytes = mfh.read()
+            if os.fstat(mfh.fileno()).st_size > 8 * 1024 * 1024:
+                raise ValueError("部署模块体积超出安全上限")
+            src_bytes = mfh.read(8 * 1024 * 1024 + 1)
+            if len(src_bytes) > 8 * 1024 * 1024:
+                raise ValueError("部署模块体积超出安全上限")
     except (OSError, ValueError) as exc:
         raise ImportError(f"无法安全读取部署模块 {file_path}: {exc}") from exc
     spec = importlib.util.spec_from_file_location(spec_key, target_file)
@@ -970,31 +980,258 @@ def _copy_bounded_file(src_path: Path, dst_path: Path, *, max_bytes: int) -> str
     return hasher.hexdigest()
 
 
-def _restore_or_unlink_target_from_file(target: Path, backup_file: Path | None) -> str | None:
-    """Restore `target` from disk `backup_file` in `1 MiB` chunks (zero full-EXE RAM buffering) or unlink."""
+def _win32_extended_path(path: Path) -> str:
+    raw = os.path.abspath(str(path))
+    if raw.startswith("\\\\?\\"):
+        return raw
+    if raw.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + raw[2:]
+    return "\\\\?\\" + raw
+
+
+def _win32_handle_identity(handle_val: int) -> tuple[tuple[int, int] | None, int, bool]:
+    """Return `((vol_serial, file_index) | None, nlinks, is_unsafe)` for an open Win32 HANDLE."""
+    if os.name != "nt":
+        return None, 0, True
+    import ctypes
+    from ctypes import wintypes
+
+    class _BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", wintypes.DWORD),
+            ("ftCreationTime", wintypes.FILETIME),
+            ("ftLastAccessTime", wintypes.FILETIME),
+            ("ftLastWriteTime", wintypes.FILETIME),
+            ("dwVolumeSerialNumber", wintypes.DWORD),
+            ("nFileSizeHigh", wintypes.DWORD),
+            ("nFileSizeLow", wintypes.DWORD),
+            ("nNumberOfLinks", wintypes.DWORD),
+            ("nFileIndexHigh", wintypes.DWORD),
+            ("nFileIndexLow", wintypes.DWORD),
+        ]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k32.GetFileInformationByHandle.restype = wintypes.BOOL
+    info = _BY_HANDLE_FILE_INFORMATION()
+    if not k32.GetFileInformationByHandle(wintypes.HANDLE(handle_val), ctypes.byref(info)):
+        return None, 0, True
+    is_reparse = bool(info.dwFileAttributes & REPARSE_POINT)
+    is_dir = bool(info.dwFileAttributes & 0x10)
+    f_idx = (int(info.nFileIndexHigh) << 32) | int(info.nFileIndexLow)
+    if is_reparse or is_dir or f_idx == 0:
+        return None, int(info.nNumberOfLinks), True
+    return (int(info.dwVolumeSerialNumber), f_idx), int(info.nNumberOfLinks), False
+
+
+def _win32_fd_identity(fd: int) -> tuple[int, int] | None:
+    if os.name != "nt":
+        return None
+    import msvcrt
+
+    ident, nlinks, unsafe = _win32_handle_identity(msvcrt.get_osfhandle(fd))
+    if unsafe or nlinks != 1:
+        return None
+    return ident
+
+
+def _vacate_owned_target_exclusively(
+    target: Path,
+    *,
+    placed_dev_ino: tuple[int, int] | None,
+    placed_win_id: tuple[int, int] | None,
+) -> tuple[str, str | None]:
+    """Vacate `target` ONLY if it still has our placed file identity; never touch a concurrent file."""
+    if os.name == "nt" and placed_win_id is not None:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.SetFileInformationByHandle.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        k32.SetFileInformationByHandle.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
+        invalid_handle = ctypes.c_void_p(-1).value
+        # DELETE (0x10000) | FILE_READ_ATTRIBUTES (0x80), share R|W|D (7), OPEN_EXISTING (3), OPEN_REPARSE_POINT (0x200000)
+        h = k32.CreateFileW(str(target), 0x00010080, 7, None, 3, 0x00200000, None)
+        if h is None or h in (0, -1, invalid_handle):
+            err = ctypes.get_last_error()
+            if err in (2, 3):
+                return "absent", None
+            return "uncertain", str(ctypes.WinError(err))
+
+        vacate_tmp = target.parent / f".{target.name}.vacate.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+        renamed_ok = False
+        try:
+            cur_id, nlinks, unsafe = _win32_handle_identity(h)
+            if unsafe or cur_id is None:
+                return "foreign", None
+            if cur_id != placed_win_id:
+                return "foreign", None
+            if nlinks != 1:
+                return "uncertain", "unexpected hardlink count on desktop target"
+
+            dst_nt = _win32_extended_path(vacate_tmp)
+            name_bytes = dst_nt.encode("utf-16-le")
+            off_len = ctypes.sizeof(ctypes.c_void_p) * 2
+            hdr_size = off_len + ctypes.sizeof(wintypes.DWORD)
+            buf = ctypes.create_string_buffer(hdr_size + len(name_bytes) + 2)
+            ctypes.memset(buf, 0, len(buf))
+            wintypes.DWORD.from_buffer(buf, off_len).value = len(name_bytes)
+            ctypes.memmove(ctypes.addressof(buf) + hdr_size, name_bytes, len(name_bytes))
+            if not k32.SetFileInformationByHandle(wintypes.HANDLE(h), 3, ctypes.byref(buf), len(buf)):
+                err = ctypes.get_last_error()
+                return "uncertain", str(ctypes.WinError(err))
+            renamed_ok = True
+        finally:
+            k32.CloseHandle(wintypes.HANDLE(h))
+        if renamed_ok:
+            try:
+                vacate_tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return "vacated", None
+
+    if placed_dev_ino is None or not placed_dev_ino[1]:
+        return "uncertain", "missing placed file identity"
+    claim_tmp = target.parent / f".{target.name}.claim.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    try:
+        claim_tmp.unlink(missing_ok=True)
+        os.link(target, claim_tmp)
+    except FileNotFoundError:
+        return "absent", None
+    except OSError as exc:
+        return "uncertain", str(exc)
+    try:
+        st_c = claim_tmp.lstat()
+        if (
+            stat.S_ISLNK(st_c.st_mode)
+            or (st_c.st_dev, st_c.st_ino) != placed_dev_ino
+            or st_c.st_nlink != 2
+        ):
+            return "foreign", None
+        target.unlink()
+        return "vacated", None
+    except FileNotFoundError:
+        return "absent", None
+    except OSError as exc:
+        return "uncertain", str(exc)
+    finally:
+        try:
+            claim_tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _place_restored_file_exclusively(restore_tmp: Path, target: Path) -> tuple[str, str | None]:
+    """Place `restore_tmp` at `target` WITHOUT overwriting any concurrent file (`'ok' | 'occupied' | 'error'`)."""
+    try:
+        os.link(restore_tmp, target)
+        restore_tmp.unlink(missing_ok=True)
+        return "ok", None
+    except FileExistsError:
+        return "occupied", None
+    except OSError as link_exc:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.MoveFileExW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+            k32.MoveFileExW.restype = wintypes.BOOL
+            # Flags = 0 (NO MOVEFILE_REPLACE_EXISTING): never overwrites an existing target!
+            if k32.MoveFileExW(str(restore_tmp), str(target), 0):
+                return "ok", None
+            err = ctypes.get_last_error()
+            if err in (80, 183):
+                return "occupied", None
+            return "error", str(ctypes.WinError(err))
+        return "error", str(link_exc)
+
+
+def _compensate_placed_target(
+    target: Path,
+    backup_file: Path | None,
+    *,
+    placed_dev_ino: tuple[int, int] | None,
+    placed_win_id: tuple[int, int] | None,
+    desktop_dir: Path | None,
+) -> str | None:
+    """Restore or remove `target` establishing ownership AT the destructive step and never clobbering concurrent files."""
     rname = ""
     try:
-        if backup_file is None:
-            target.unlink(missing_ok=True)
-        else:
+        if backup_file is not None:
             with backup_file.open("rb") as bfh, tempfile.NamedTemporaryFile(
-                mode="wb", dir=target.parent, prefix=f".{target.name}.restore.", suffix=".tmp", delete=False
+                mode="wb",
+                dir=target.parent,
+                prefix=f".{target.name}.restore.",
+                suffix=".tmp",
+                delete=False,
             ) as rf:
                 rname = rf.name
                 for chunk in iter(lambda: bfh.read(1024 * 1024), b""):
                     rf.write(chunk)
                 rf.flush()
                 os.fsync(rf.fileno())
-            os.replace(rname, target)
+
+        v_state, v_err = _vacate_owned_target_exclusively(
+            target, placed_dev_ino=placed_dev_ino, placed_win_id=placed_win_id
+        )
+        if v_state == "foreign":
+            if backup_file is not None:
+                src_hint = _stage_desktop_salvage_from_file(target.name, backup_file, desktop_dir)
+                return (
+                    f"桌面目标文件 {target} 已被其他进程替换，已保留该新文件并将原备份另存于：{src_hint}"
+                )
+            return None
+        if v_state == "uncertain":
+            if backup_file is not None:
+                src_hint = _stage_desktop_salvage_from_file(target.name, backup_file, desktop_dir)
+                return (
+                    f"原桌面文件 {target} 归属无法确认，已保留当前文件未覆盖（{v_err}；可用恢复来源：{src_hint}）"
+                )
+            return f"未完成投放的桌面文件 {target} 回退清理失败（{v_err}）"
+
+        if backup_file is None:
+            return None
+
+        p_state, p_err = _place_restored_file_exclusively(Path(rname), target)
+        if p_state == "ok":
             rname = ""
-        return None
+            return None
+        src_hint = _stage_desktop_salvage_from_file(target.name, backup_file, desktop_dir)
+        if p_state == "occupied":
+            return (
+                f"桌面目标路径 {target} 已被其他进程并发新建占用，已保留该新文件并将原备份另存于：{src_hint}"
+            )
+        return f"原桌面文件 {target} 恢复失败（{p_err}；可用恢复来源：{src_hint}）"
     except OSError as exc:
+        if backup_file is not None:
+            src_hint = _stage_desktop_salvage_from_file(target.name, backup_file, desktop_dir)
+            return f"原桌面文件 {target} 恢复失败（{exc}；可用恢复来源：{src_hint}）"
+        return f"未完成投放的桌面文件 {target} 回退清理失败（{exc}）"
+    finally:
         if rname:
             try:
                 Path(rname).unlink(missing_ok=True)
             except OSError:
                 pass
-        return str(exc)
 
 
 def _stage_desktop_salvage_from_file(
@@ -1073,6 +1310,7 @@ def place_versioned_desktop_exe(
 
         copied = False
         placed_dev_ino: tuple[int, int] | None = None
+        placed_win_id: tuple[int, int] | None = None
         if target_bak_file is not None and existing_sha == exp_sha:
             copied = False
         else:
@@ -1110,6 +1348,7 @@ def place_versioned_desktop_exe(
                         ):
                             raise ValueError("桌面目标文件身份发生变化，拒绝继续")
                         placed_dev_ino = (tgt_st.st_dev, tgt_st.st_ino)
+                        placed_win_id = _win32_fd_identity(ver_fd)
                     finally:
                         os.close(ver_fd)
                 except BaseException as id_exc:
@@ -1138,33 +1377,15 @@ def place_versioned_desktop_exe(
         def _revert_desktop_changes() -> list[str]:
             failures: list[str] = []
             if copied:
-                same_identity = True
-                if placed_dev_ino is not None and placed_dev_ino[1]:
-                    try:
-                        st_now = _lstat_if_exists(target)
-                        if (
-                            st_now is None
-                            or stat.S_ISLNK(st_now.st_mode)
-                            or bool(getattr(st_now, "st_file_attributes", 0) & REPARSE_POINT)
-                            or (st_now.st_ino and (st_now.st_dev, st_now.st_ino) != placed_dev_ino)
-                        ):
-                            same_identity = False
-                    except OSError:
-                        same_identity = False
-                if not same_identity:
-                    if target_bak_file is not None:
-                        src_hint = _stage_desktop_salvage_from_file(target.name, target_bak_file, desktop_dir)
-                        failures.append(
-                            f"桌面目标文件 {target} 已被其他进程替换，已保留该新文件并将原备份另存于：{src_hint}"
-                        )
-                else:
-                    err_tgt = _restore_or_unlink_target_from_file(target, target_bak_file)
-                    if err_tgt is not None:
-                        if target_bak_file is not None:
-                            src_hint = _stage_desktop_salvage_from_file(target.name, target_bak_file, desktop_dir)
-                            failures.append(f"原桌面文件 {target} 恢复失败（{err_tgt}；可用恢复来源：{src_hint}）")
-                        else:
-                            failures.append(f"未完成投放的桌面文件 {target} 回退清理失败（{err_tgt}）")
+                err_tgt = _compensate_placed_target(
+                    target,
+                    target_bak_file,
+                    placed_dev_ino=placed_dev_ino,
+                    placed_win_id=placed_win_id,
+                    desktop_dir=desktop_dir,
+                )
+                if err_tgt is not None:
+                    failures.append(err_tgt)
             for old_path, old_bak_file, ret_tmp in reversed(removed_backups):
                 err_old = _restore_retired_exclusively(old_path, old_bak_file, ret_tmp)
                 if ret_tmp is not None:
@@ -1373,9 +1594,10 @@ def _installed_tree_sha(
             or bool(getattr(st_c, "st_file_attributes", 0) & REPARSE_POINT)
             or not stat.S_ISREG(st_c.st_mode)
             or st_c.st_nlink > 1
+            or st_c.st_size > 8 * 1024 * 1024
         ):
             if strict_io:
-                raise ValueError(f"技能清单文件异常（符号链接、硬链接或非常规文件）: {cand}")
+                raise ValueError(f"技能清单文件异常或体积超限: {cand}")
             return None
         try:
             raw_mf = cand.read_text(encoding="utf-8")
@@ -2622,6 +2844,50 @@ def _self_test() -> tuple[bool, str]:
         assert old_31.read_bytes() == b"CONCURRENT-RECREATED-V31"
         old_31.write_bytes(b"OLD-V31-BYTES")
         assert version_order_key("0.1.0-dev.33+b2") > version_order_key("0.1.0-dev.33+b1")
+
+        # Pass #6 P0 #2: Concurrent replacement of `target` right during compensation (BOTH with and without prior backup)
+        # MUST preserve the concurrent replacement untouched and salvage any prior backup!
+        p6_desk = root / "p6_desk"
+        p6_desk.mkdir()
+        tgt_p6 = p6_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe"
+        tgt_p6.write_bytes(b"PRIOR-V33-BACKUP-BYTES")
+        real_vacate = globals()["_vacate_owned_target_exclusively"]
+        try:
+            def _replace_during_restore_copy(tgt: Path, **vkw):
+                rep_tmp = tgt.parent / ".sync-client.tmp"
+                rep_tmp.write_bytes(b"SYNC-CLIENT-REPLACED-DURING-COPY")
+                os.replace(rep_tmp, tgt)
+                return real_vacate(tgt, **vkw)
+
+            globals()["_vacate_owned_target_exclusively"] = _replace_during_restore_copy
+            try:
+                place_versioned_desktop_exe(
+                    rel33 / "TS-Dispatch-Config.exe",
+                    s33,
+                    "0.1.0-dev.33",
+                    p6_desk,
+                    post_place_hook=lambda: (_ for _ in ()).throw(PermissionError("hook fail after copy")),
+                )
+                raise AssertionError("expected hook failure with concurrent replacement")
+            except OSError as p6_err:
+                assert "原备份另存于" in str(p6_err)
+            assert tgt_p6.read_bytes() == b"SYNC-CLIENT-REPLACED-DURING-COPY"
+
+            tgt_p6.unlink()
+            try:
+                place_versioned_desktop_exe(
+                    rel33 / "TS-Dispatch-Config.exe",
+                    s33,
+                    "0.1.0-dev.33",
+                    p6_desk,
+                    post_place_hook=lambda: (_ for _ in ()).throw(PermissionError("hook fail no backup")),
+                )
+                raise AssertionError("expected hook failure with no backup")
+            except PermissionError:
+                pass
+            assert tgt_p6.read_bytes() == b"SYNC-CLIENT-REPLACED-DURING-COPY"
+        finally:
+            globals()["_vacate_owned_target_exclusively"] = real_vacate
 
         real_open_fd = globals()["open_verified_local_fd"]
         try:

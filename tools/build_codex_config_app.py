@@ -44,7 +44,52 @@ def _load_builder(repo_root: Path):
 
 
 def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    hasher = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _publish_release_artifacts(
+    publish_plan: list[tuple[Path, Path]], backup_dir: Path
+) -> None:
+    """Transactionally publish all build outputs (`EXE` first), restoring prior files on any failure."""
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    prepared: list[tuple[Path, Path, Path | None]] = []
+    for idx, (src, dst) in enumerate(publish_plan):
+        if dst.is_symlink():
+            raise RuntimeError(f"refusing to overwrite symlink in output directory: {dst}")
+        if dst.exists():
+            st_dst = dst.lstat()
+            if getattr(st_dst, "st_file_attributes", 0) & 0x400:
+                raise RuntimeError(f"refusing to overwrite reparse point in output directory: {dst}")
+            bak = backup_dir / f"bak-{idx}-{dst.name}"
+            shutil.copyfile(dst, bak)
+            prepared.append((src, dst, bak))
+        else:
+            prepared.append((src, dst, None))
+
+    completed: list[tuple[Path, Path | None]] = []
+    try:
+        for src, dst, bak in prepared:
+            os.replace(src, dst)
+            completed.append((dst, bak))
+    except BaseException as pub_exc:
+        rb_errs: list[str] = []
+        for dst, bak in reversed(completed):
+            try:
+                if bak is not None:
+                    os.replace(bak, dst)
+                else:
+                    dst.unlink(missing_ok=True)
+            except BaseException as rb_exc:  # noqa: BLE001
+                rb_errs.append(f"{dst.name}: {rb_exc}")
+        if rb_errs:
+            raise RuntimeError(
+                f"{pub_exc}; artifact rollback failed ({', '.join(rb_errs)})"
+            ) from pub_exc
+        raise
 
 
 def _git_blob(repo: Path, commit: str, rel_posix: str, *, optional: bool = False) -> bytes | None:
@@ -327,11 +372,16 @@ def build_green_app(
         staged_exe_sha = tmp / f"{exe_name}.sha256"
         staged_exe_sha.write_text(f"{exe_sha}  {exe_name}\n", encoding="utf-8")
 
-        os.replace(staged_zip, zip_path)
-        os.replace(built_exe, exe_output)
-        os.replace(staged_zip_sha, output_dir / f"{zip_name}.sha256")
-        os.replace(staged_exe_sha, output_dir / f"{exe_name}.sha256")
-        os.replace(staged_mf, output_dir / "build-manifest.json")
+        _publish_release_artifacts(
+            [
+                (built_exe, exe_output),
+                (staged_zip, zip_path),
+                (staged_zip_sha, output_dir / f"{zip_name}.sha256"),
+                (staged_exe_sha, output_dir / f"{exe_name}.sha256"),
+                (staged_mf, output_dir / "build-manifest.json"),
+            ],
+            tmp / "prev-output-backups",
+        )
     return manifest
 
 
