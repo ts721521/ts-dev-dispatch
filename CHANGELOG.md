@@ -1,5 +1,10 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.34 — 2026-12-01
+
+- Redesign `TS-Dispatch-Config` (`config_ui.html`) UX around a calm **3-step Wizard mode** by default (`① 选分工打法 → ② 选上场模型组合 + T3 直派开关 → ③ 核对变更 · 实测 · 应用生效`), with a one-click toggle to **Advanced mode** (`🛠️ 高级模式（全部展开）`) and a dedicated top-level **`📊 使用统计与 AI 复盘` tab** so telemetry never bisects configuration steps.
+- Fix model-combo & quick-scene double-highlighting and "silent T3 click" bugs: eliminate duplicate `magpie-triangle-t3main` card confusion in `#combos` via an explicit `#t3-direct-toggle` checkbox with live plain-Chinese explanation, enforce exact `flash-all.complex.model` parity in `activeQuickScene()`, highlight changed Step-3 roles with `已变更` (`原 → 现`) diff badges, and fix `desktop_app` basename display (`TS-Dispatch-Config-v<version>.exe` instead of `undefined`), stale async `extReqSeq` refresh after install/sync, and telemetry refresh error banner.
+
 ## Codex ts-dev-dispatch 0.1.0-dev.33 — 2026-11-29
 
 - Add zero-token mechanical telemetry ledger and lock-free LAN central hub (`dispatch_telemetry.py` -> `<CODEX_HOME>/dispatch-telemetry.jsonl` + `<hub_dir>/09_使用统计/machines/<machine>.jsonl`) for AI meta-review: captures sanitized `run_finished` (tokens, latency, sandbox/policy blocks, 429/402/capacity errors, fallbacks), `review_verdict` (`ACCEPT`/`REWORK`, anchor count), `gate_result` (`red_gates`), `task_closed`, and `probe_finished`, with `digest --scope lan|local` pain-point diagnosis and a live telemetry dashboard (`GET /api/telemetry`) in `TS-Dispatch-Config`.

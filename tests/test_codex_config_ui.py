@@ -826,6 +826,195 @@ globalThis.fetch = (url, opts) => {
             self.assertEqual(sync_after_rec["synced_bytes"], 0)
             self.assertFalse((sim_z_hub / "09_使用统计").exists())
 
+    def test_wizard_advanced_tabs_single_selection_and_t3_toggle_in_node(self):
+        node_bin = __import__("shutil").which("node")
+        if not node_bin:
+            self.skipTest("node runtime unavailable")
+        home = Path(self.temp.name)
+        (home / "config.toml").write_text(
+            'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+            encoding="utf-8",
+        )
+        (home / "magpie-models.json").write_text(
+            json.dumps({
+                "models": [
+                    {"slug": "mac/group/coding-fast", "display_name": "Fast Group", "visibility": "list"},
+                    {"slug": "mac/group/coding-main", "display_name": "Main Group", "visibility": "list"},
+                    {"slug": "mac/group/coding-deep", "display_name": "Deep Group", "visibility": "list"},
+                ]
+            }),
+            encoding="utf-8",
+        )
+        self.post_json("/api/apply", {
+            "id": "current",
+            "mode": "flash-all",
+            "config": {
+                "provider": "magpie",
+                "fast_model": "mac/group/coding-fast",
+                "standard_model": "mac/group/coding-main",
+                "strong_model": "mac/group/coding-deep",
+                "single_model": "mac/group/coding-main",
+                "modes": {},
+                "sandbox_mode": "workspace-write",
+            },
+        })
+        with urllib.request.urlopen(f"{self.base}/?token=test-token", timeout=3) as resp:
+            html_text = resp.read().decode("utf-8")
+        s_start = html_text.rfind("<script>")
+        s_end = html_text.rfind("</script>")
+        self.assertGreater(s_start, 0)
+        js_body = html_text[s_start + len("<script>") : s_end]
+        harness = (
+            f"const BASE = {json.dumps(self.base)};\n"
+            """
+const elems = new Map();
+function makeClassList(el) {
+  const set = new Set(String(el.className || '').split(/\\s+/).filter(Boolean));
+  const sync = () => { el.className = [...set].join(' '); };
+  return {
+    toggle(c, force) {
+      if (force === undefined) {
+        if (set.has(c)) set.delete(c); else set.add(c);
+      } else if (force) set.add(c); else set.delete(c);
+      sync();
+    },
+    add(c) { set.add(c); sync(); },
+    remove(c) { set.delete(c); sync(); },
+    contains(c) { return set.has(c); },
+  };
+}
+function makeEl(id = '') {
+  const listeners = {};
+  const children = [];
+  let _cls = '';
+  const el = {
+    id, value: '', textContent: '', innerHTML: '', title: '', type: '', name: '',
+    hidden: false, disabled: false, checked: false, open: false, maxLength: 0, placeholder: '',
+    dataset: {}, style: {},
+    get className() { return _cls; },
+    set className(v) { _cls = String(v || ''); },
+    append(...items) { children.push(...items); },
+    appendChild(c) { children.push(c); return c; },
+    replaceChildren(...items) { el.textContent = ''; children.length = 0; children.push(...items); },
+    setAttribute(k, v) { el[k] = v; },
+    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+    querySelectorAll() { return []; },
+    click() { for (const fn of (listeners['click'] || [])) fn({ preventDefault() {} }); },
+    dispatch(ev) { for (const fn of (listeners[ev] || [])) fn({ preventDefault() {} }); },
+    _listeners: listeners,
+    get options() { return children; },
+    get _children() { return children; },
+  };
+  el.classList = makeClassList(el);
+  return el;
+}
+globalThis.location = { search: '?token=test-token&tele_scope=local' };
+globalThis.window = { location: globalThis.location, addEventListener() {} };
+globalThis.confirm = () => true;
+globalThis.document = {
+  title: '',
+  getElementById(id) {
+    if (!elems.has(id)) elems.set(id, makeEl(id));
+    return elems.get(id);
+  },
+  createElement(tag) { return makeEl(tag); },
+  querySelectorAll() { return []; },
+};
+const origFetch = globalThis.fetch;
+globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE + url), opts);
+"""
+            + js_body
+            + """
+;(async () => {
+  clearTimeout(timer);
+  const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+  assert(teleScope === 'local', 'teleScope did not respect URL query');
+  assert(viewMode === 'wizard' && wizStep === 1, 'default must be wizard step 1');
+  assert(!document.getElementById('wiz-step-1').hidden, 'step 1 must be visible');
+  assert(document.getElementById('wiz-step-2').hidden, 'step 2 must be hidden in wizard step 1');
+  assert(document.getElementById('wiz-step-3').hidden, 'step 3 must be hidden in wizard step 1');
+  assert(document.getElementById('editor').hidden, 'editor must be hidden in wizard mode');
+
+  // Strict single-selection on combos (never double-highlight magpie-triangle + t3main)
+  const activeCombos = document.getElementById('combos')._children.filter(c => c.className.includes('active-combo'));
+  assert(activeCombos.length === 1, 'expected strictly 1 active combo, got ' + activeCombos.length);
+
+  // Strict single-selection on quick scenes, and clicking T3-direct activates ONLY hard-t3-direct and jumps to Step 3
+  const qBefore = document.getElementById('quick-pills')._children;
+  assert(qBefore.filter(b => b.className.includes('qactive')).length === 1, 'expected 1 active quick pill initially');
+  assert(qBefore[0].className.includes('qactive'), 'expected daily-golden active initially');
+  qBefore[1].click();
+  clearTimeout(timer);
+  assert(wizStep === 3, 'clicking quick scene should jump to step 3 in wizard mode');
+  assert(document.getElementById('t3-direct-toggle').checked === true, 'hard-t3-direct should check t3 toggle');
+  assert(draft.config.modes['flash-all'].complex.model === 'mac/group/coding-main', 'T3 complex model should be standard_model');
+  const qAfterT3 = document.getElementById('quick-pills')._children;
+  assert(qAfterT3.filter(b => b.className.includes('qactive')).length === 1, 'expected strictly 1 active quick pill after T3');
+  assert(qAfterT3[1].className.includes('qactive'), 'expected hard-t3-direct pill active');
+
+  // Unchecking T3 toggle clears complex override and restores daily-golden active pill
+  document.getElementById('t3-direct-toggle').checked = false;
+  document.getElementById('t3-direct-toggle').dispatch('change');
+  clearTimeout(timer);
+  assert(!draft.config.modes['flash-all'], 'unchecking T3 toggle should clear flash-all override');
+  assert(document.getElementById('quick-pills')._children[0].className.includes('qactive'), 'expected daily-golden restored');
+
+  // Advanced mode reveals everything and opens editor
+  document.getElementById('view-advanced').click();
+  assert(viewMode === 'advanced', 'view-advanced should switch viewMode');
+  assert(!document.getElementById('wiz-step-1').hidden && !document.getElementById('wiz-step-2').hidden && !document.getElementById('wiz-step-3').hidden, 'all steps visible in advanced mode');
+  assert(!document.getElementById('editor').hidden && document.getElementById('editor').open === true, 'editor visible and expanded in advanced mode');
+
+  // Telemetry tab switches cleanly
+  document.getElementById('tab-telemetry').click();
+  assert(document.getElementById('panel-config').hidden && !document.getElementById('panel-telemetry').hidden, 'telemetry tab toggle failed');
+  document.getElementById('tab-config').click();
+  assert(!document.getElementById('panel-config').hidden && document.getElementById('panel-telemetry').hidden, 'config tab restore failed');
+
+  // T3 preview diff must highlight ONLY complex (never false-positive on worker T0/T1/T2!)
+  const rSame = await (await fetch('/api/preview?token=test-token', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({mode: 'flash-all', config: state.active.config})
+  })).json();
+  renderPreview(rSame.rows);
+  assert(document.getElementById('routes')._children.filter(c => c.className.includes('route-changed')).length === 0, 'identical config must have 0 changed routes');
+  const t3Cfg = clone(state.active.config);
+  t3Cfg.modes = {'flash-all': {complex: {model: 'mac/group/coding-main', reasoning: 'high'}}};
+  const rT3 = await (await fetch('/api/preview?token=test-token', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({mode: 'flash-all', config: t3Cfg})
+  })).json();
+  renderPreview(rT3.rows);
+  const chRoutes = document.getElementById('routes')._children.filter(c => c.className.includes('route-changed'));
+  assert(chRoutes.length === 1, 'T3-direct must change strictly 1 route, got ' + chRoutes.length);
+
+  // desktop_app string path must display filename, NEVER undefined
+  state.desktop_sync = {
+    installed_version: '0.1.0-dev.34',
+    desktop_dir: 'C:\\\\Users\\\\admin\\\\Desktop',
+    desktop_app: 'C:\\\\Users\\\\admin\\\\Desktop\\\\TS-Dispatch-Config-v0.1.0-dev.34.exe',
+    desktop_synced: true,
+    can_sync_or_upgrade: false,
+  };
+  renderSkillBar();
+  assert(!document.getElementById('skill-detail').textContent.includes('undefined'), 'desktop_app rendered undefined!');
+  assert(document.getElementById('skill-detail').textContent.includes('TS-Dispatch-Config-v0.1.0-dev.34.exe'), 'desktop exe filename missing');
+  assert(!document.getElementById('sync-desktop').hidden, 'verify desktop button should stay accessible');
+  process.exit(0);
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        )
+        cp = __import__("subprocess").run(
+            [node_bin, "-"],
+            input=harness,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(cp.returncode, 0, msg=cp.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
