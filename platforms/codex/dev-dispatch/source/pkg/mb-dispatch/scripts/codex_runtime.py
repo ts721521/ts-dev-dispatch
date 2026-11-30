@@ -1359,8 +1359,13 @@ def _classify_nonjson_error_hint(line: str) -> str:
 
 
 def _extract_labeled_diff_shas(text: str) -> list[str]:
-    """Extract all `diff[-_ ]?sha256` field values in O(N) time (preserving invalid/empty ones)."""
-    out: list[str] = []
+    """Extract distinct `diff[-_ ]?sha256` field values in O(N) time and bounded memory.
+
+    Any malformed, empty, unclosed-wrapper, or oversized field records an empty `""`
+    sentinel so callers' strict 64-hex agreement checks fail closed without retaining
+    overlapping or unbounded invalid substrings.
+    """
+    seen: set[str] = set()
     n = len(text)
     for m in re.finditer(r"(?i)(?<![A-Za-z0-9])diff[-_ ]?sha256", text):
         # Match up to 2 immediate opening Markdown wrappers (e.g. `**` + `` ` ``) strictly to the left.
@@ -1388,30 +1393,57 @@ def _extract_labeled_diff_shas(text: str) -> list[str]:
             pos += len(open_stack.pop(0))
         while pos < n and text[pos] in " \t":
             pos += 1
-        end = pos
-        while end < n and not text[end].isspace():
-            end += 1
-        tok = text[pos:end]
-        # Close remaining outer wrapper(s) that spanned both label and value (e.g. `` `diff-sha256: <hex>` ``).
+        lo = pos
+        # A valid 64-hex digest plus any Markdown wrappers cannot exceed 96 chars; stop early to stay O(1).
+        scan_cap = min(n, lo + 96)
+        hi = lo
+        while hi < scan_cap and not text[hi].isspace():
+            hi += 1
+        if hi < n and not text[hi].isspace():
+            seen.add("")
+            continue
+        # Close remaining outer wrapper(s) that spanned both label and value; missing closer invalidates field.
+        unclosed = False
         while open_stack:
             w = open_stack.pop(0)
             if w == "`":
-                m_bt = re.match(r"^([^`]*)`(?:[^\w]|$)", tok)
-                if m_bt:
-                    tok = m_bt.group(1)
-            elif tok.endswith(w):
-                tok = tok[: -len(w)]
-        # Strip only balanced Markdown emphasis/code pairs around the value itself.
-        while len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("`", "*", "_"):
-            tok = tok[1:-1]
-        out.append(tok.lower())
-    return out
+                bt = text.find("`", lo, hi)
+                if bt != -1 and (bt + 1 == hi or not (text[bt + 1].isalnum() or text[bt + 1] == "_")):
+                    hi = bt
+                else:
+                    unclosed = True
+                    break
+            elif hi - lo >= len(w) and text[hi - len(w) : hi] == w:
+                hi -= len(w)
+            else:
+                unclosed = True
+                break
+        if unclosed:
+            seen.add("")
+            continue
+        # Strip only balanced Markdown emphasis/code pairs around the value using indices (zero intermediate copies).
+        while hi - lo >= 2 and text[lo] == text[hi - 1] and text[lo] in ("`", "*", "_"):
+            lo += 1
+            hi -= 1
+        if hi - lo == 64:
+            cand = text[lo:hi].lower()
+            if re.fullmatch(r"[0-9a-f]{64}", cand):
+                seen.add(cand)
+                continue
+        seen.add("")
+    return sorted(seen)
 
 
-def _extract_bound_report(raw_txt: str, target_diff: str, *, truncated: bool = False) -> str:
-    if truncated:
-        # Discard the potentially mid-line first fragment so every remaining line
-        # starts at a true line boundary (preventing sliced `> ###` blockquotes).
+def _extract_bound_report(
+    raw_txt: str,
+    target_diff: str,
+    *,
+    truncated: bool = False,
+    drop_first_line: bool = False,
+) -> str:
+    if drop_first_line:
+        # Discard the mid-line first fragment when the slice did not start right after `\n`
+        # (preventing sliced `> ###` blockquotes from losing their `>` prefix).
         raw_txt = raw_txt.split("\n", 1)[1] if "\n" in raw_txt else ""
     unq = "\n".join(ln for ln in raw_txt.splitlines() if not ln.lstrip().startswith(">"))
     heads = list(re.finditer(r"(?m)^\s*###\s+T3\s+预审报告\b", unq))
@@ -1743,21 +1775,30 @@ def run_worker(
                                         fresh_file_seen = True
                                         rsize = rf_st.st_size
                                         # Only parse contiguous bytes ending at EOF (up to 256 KiB);
-                                        # if truncated, require a complete report heading inside the tail.
+                                        # inspect the single preceding byte to know whether the slice
+                                        # starts at a true line boundary (`\n`) or mid-line.
                                         file_trunc = rsize > 262144
+                                        drop_first = False
                                         if file_trunc:
-                                            rfh.seek(rsize - 262144)
-                                        tail_b = rfh.read(262144)
+                                            rfh.seek(rsize - 262144 - 1)
+                                            buf = rfh.read(262145)
+                                            drop_first = buf[:1] != b"\n"
+                                            tail_b = buf[1:]
+                                        else:
+                                            tail_b = rfh.read(262144)
                                         rep_txt = _extract_bound_report(
                                             tail_b.decode("utf-8", errors="replace"),
                                             exp_diff,
                                             truncated=file_trunc,
+                                            drop_first_line=drop_first,
                                         )
                         if not fresh_file_seen and not rep_txt and last_agent_text:
+                            agent_trunc = len(last_agent_text) > 65536
                             rep_txt = _extract_bound_report(
                                 last_agent_text[-65536:],
                                 exp_diff,
-                                truncated=len(last_agent_text) > 65536,
+                                truncated=agent_trunc,
+                                drop_first_line=agent_trunc and last_agent_text[-65537] != "\n",
                             )
                         verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)
                         if verdicts:
