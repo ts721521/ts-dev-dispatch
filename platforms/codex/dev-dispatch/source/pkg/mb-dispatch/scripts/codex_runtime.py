@@ -1296,6 +1296,10 @@ def run_worker(
                 completed = False
                 error = ""
                 capacity_error = False
+                policy_rejections = 0
+                commands_run = 0
+                commands_failed = 0
+                last_agent_text = ""
                 attempt_effort = align_effort(attempt_model, reasoning, explicit=False)
                 command = build_command(attempt_model, attempt_effort, resume)
                 with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as prompt_stream:
@@ -1536,6 +1540,11 @@ def run_worker(
                                         rfh.seek(max(16384, rsize - 49152))
                                         rbytes = head_b + b"\n" + rfh.read(49152)
                                 rep_txt = rbytes.decode("utf-8", errors="replace")
+                                # Guard against reading a stale previous-round `<card>-review.md` if
+                                # this round's diff_sha256 is known and missing from the file on disk.
+                                exp_diff = str(run_entry.get("diff_sha256") or "").strip().lower()
+                                if exp_diff and exp_diff not in rep_txt.lower():
+                                    rep_txt = ""
                         if not rep_txt and last_agent_text:
                             rep_txt = last_agent_text[-65536:]
                         verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)

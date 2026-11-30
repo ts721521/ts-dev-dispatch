@@ -41,7 +41,11 @@ def _version_order_key(version: str) -> tuple:
     ver = str(version or "").strip()
     m = SEMVER_RE.fullmatch(ver)
     if not m:
-        raise DeploymentError(f"invalid version: {version!r}")
+        if not ver or packaging.VERSION_RE.fullmatch(ver) is None:
+            raise DeploymentError(f"invalid version: {version!r}")
+        # Accept legacy packaging-contract versions (e.g. "1") strictly below SemVer 2.0 releases.
+        parts = tuple((0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.split(r"[._+-]+", ver) if t)
+        return (0, parts)
     core = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
     pre = m.group(4)
     build = m.group(5) or ""
@@ -58,9 +62,9 @@ def _version_order_key(version: str) -> tuple:
                 ids.append((1, 0, tok))
         pre_flag, pre_ids = 0, tuple(ids)
     if not build:
-        return (core, pre_flag, pre_ids, 0, ())
+        return (1, core, pre_flag, pre_ids, 0, ())
     b_ids = tuple((0, int(t), "") if t.isdigit() else (1, 0, t) for t in build.split("."))
-    return (core, pre_flag, pre_ids, 1, b_ids)
+    return (1, core, pre_flag, pre_ids, 1, b_ids)
 
 
 def _reject_link(path: Path) -> None:

@@ -1014,10 +1014,17 @@ def cmd_accept(num: str, head: str, title: str, body: str,
                 "rework_count": int(_w.get("reworkCount") or 0),
             },
             cfg=None,
+            sync=False,
         )
     except Exception:  # noqa: BLE001
         pass
     _auto_deploy()  # #438 W-4：合并成功即部署快进（API 直合与本地兜底两路径同达此处）
+    try:
+        import dispatch_telemetry as _dt_post
+
+        _dt_post.sync_to_hub(cfg=None)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def self_test() -> tuple[bool, str]:

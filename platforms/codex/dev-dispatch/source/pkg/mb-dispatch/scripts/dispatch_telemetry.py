@@ -975,6 +975,45 @@ def _validate_record_for_sync(raw_line: bytes) -> tuple[str, bytes] | None:
     ).encode("utf-8")
 
 
+def _ensure_newline_prefix(path: Path) -> bytes:
+    """Return `b'\\n'` if `path` exists, is non-empty, and does not end with a newline."""
+    try:
+        rfd = open_verified_local_fd(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return b""
+    with os.fdopen(rfd, "rb") as rfh:
+        rsz = os.fstat(rfh.fileno()).st_size
+        if rsz > 0:
+            rfh.seek(rsz - 1)
+            if rfh.read(1) != b"\n":
+                return b"\n"
+    return b""
+
+
+def _local_ledger_contains_eid(ledger: Path, eid_lower: str) -> bool:
+    """Bounded scan of local ledger for an existing deterministic `eid` to prevent duplicate appends."""
+    needle = eid_lower.lower()
+    try:
+        fd = open_verified_local_fd(ledger, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    with os.fdopen(fd, "rb") as fh:
+        while True:
+            raw_ln = fh.readline(MAX_EVENT_LINE_BYTES + 1)
+            if not raw_ln:
+                break
+            if len(raw_ln) > MAX_EVENT_LINE_BYTES and not raw_ln.endswith(b"\n"):
+                while True:
+                    extra = fh.readline(MAX_EVENT_LINE_BYTES + 1)
+                    if not extra or extra.endswith(b"\n"):
+                        break
+                continue
+            res = _validate_record_for_sync(raw_ln)
+            if res is not None and res[0] == needle:
+                return True
+    return False
+
+
 def record_event(
     event_type: str,
     payload: dict[str, object],
@@ -1020,9 +1059,12 @@ def record_event(
         eff_home.mkdir(parents=True, exist_ok=True)
         ledger = eff_home / LOCAL_LEDGER_NAME
         with file_lock(eff_home / "dispatch-telemetry.lock"):
+            if eid_seed and _local_ledger_contains_eid(ledger, eid):
+                return record
+            prefix_nl = _ensure_newline_prefix(ledger)
             fd = open_verified_local_fd(ledger, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
             try:
-                _write_all_fd(fd, line)
+                _write_all_fd(fd, prefix_nl + line)
                 os.fsync(fd)
             finally:
                 os.close(fd)
@@ -1070,24 +1112,37 @@ def _local_prefix_fingerprint(local_file: Path, upto_offset: int) -> tuple[int, 
         return _file_prefix_fingerprint_fh(fh, upto_offset)
 
 
-def _find_hub_existing_eids(hub_file: Path, needle_eids: set[str]) -> set[str]:
-    """Stream-scan `hub_file` with bounded line reads and return the subset of `needle_eids` already present."""
+def _find_hub_existing_eids(
+    hub_file: Path, needle_eids: set[str], *, max_bytes: int | None = None
+) -> set[str]:
+    """Stream-scan `hub_file` (bounded by `max_bytes` if set) and return `needle_eids` already present."""
     found: set[str] = set()
-    if not needle_eids:
+    if not needle_eids or (max_bytes is not None and max_bytes <= 0):
         return found
     try:
         fd = open_verified_local_fd(hub_file, os.O_RDONLY)
     except FileNotFoundError:
         return found
     with os.fdopen(fd, "rb") as fh:
+        scanned = 0
         while len(found) < len(needle_eids):
-            raw_ln = fh.readline(MAX_EVENT_LINE_BYTES + 1)
+            if max_bytes is not None and scanned >= max_bytes:
+                break
+            read_cap = MAX_EVENT_LINE_BYTES + 1
+            if max_bytes is not None:
+                read_cap = min(read_cap, max_bytes - scanned)
+            raw_ln = fh.readline(read_cap)
             if not raw_ln:
                 break
+            scanned += len(raw_ln)
             if len(raw_ln) > MAX_EVENT_LINE_BYTES and not raw_ln.endswith(b"\n"):
-                while True:
-                    extra = fh.readline(MAX_EVENT_LINE_BYTES + 1)
-                    if not extra or extra.endswith(b"\n"):
+                while max_bytes is None or scanned < max_bytes:
+                    rc = MAX_EVENT_LINE_BYTES + 1 if max_bytes is None else min(MAX_EVENT_LINE_BYTES + 1, max_bytes - scanned)
+                    extra = fh.readline(rc)
+                    if not extra:
+                        break
+                    scanned += len(extra)
+                    if extra.endswith(b"\n"):
                         break
                 continue
             res = _validate_record_for_sync(raw_ln)
@@ -1149,6 +1204,7 @@ def sync_to_hub(
             offset = 0
             checkpoint_valid = False
             reconcile_until = 0
+            reconcile_hub_limit = 0
             total_synced = 0
             catchup_pending = False
             candidates: list[tuple[str, bytes]] = []
@@ -1170,8 +1226,11 @@ def sync_to_hub(
                             offset = cp_off
                             checkpoint_valid = True
                             reconcile_until = max(0, safe_int(st_data.get("reconcile_until"), 0))
+                            reconcile_hub_limit = max(0, safe_int(st_data.get("reconcile_hub_limit"), 0))
                 if not checkpoint_valid:
-                    reconcile_until = total_len
+                    # Only scan pre-existing Hub bytes (`hub_sz`); empty Hub needs 0 remote reads.
+                    reconcile_until = total_len if hub_sz > 0 else 0
+                    reconcile_hub_limit = hub_sz
                 batch_start_offset = offset
                 lf.seek(offset)
                 read_bytes = 0
@@ -1207,13 +1266,16 @@ def sync_to_hub(
                 _, local_prefix_sha = _file_prefix_fingerprint_fh(lf, offset)
 
             batch = bytearray()
-            needs_remote_dedup = (not checkpoint_valid) or (batch_start_offset < reconcile_until)
+            needs_remote_dedup = (
+                reconcile_hub_limit > 0
+                and ((not checkpoint_valid) or (batch_start_offset < reconcile_until))
+            )
             if candidates:
-                # When checkpoint matches BOTH local prefix and hub file fingerprints (and no recovery
-                # reconciliation window remains), newly appended local bytes are guaranteed fresh (O(1) I/O).
+                # Only scan pre-existing Hub bytes `[0, reconcile_hub_limit]` during recovery;
+                # empty Hub backlogs and verified incremental syncs read 0 remote bytes.
                 already_on_hub = (
-                    _find_hub_existing_eids(hub_file, batch_seen)
-                    if (hub_sz > 0 and needs_remote_dedup)
+                    _find_hub_existing_eids(hub_file, batch_seen, max_bytes=reconcile_hub_limit)
+                    if needs_remote_dedup
                     else set()
                 )
                 for eid_k, norm_b in candidates:
@@ -1233,20 +1295,7 @@ def sync_to_hub(
                                 "hub_file": str(hub_file),
                                 "reason": re_err2 or "hub_changed_or_disabled",
                             }
-                    # If a prior interrupted SMB write left hub_file without a trailing newline,
-                    # prepend '\n' so the newly appended record begins on a clean line boundary.
-                    prefix_nl = b""
-                    try:
-                        rfd = open_verified_local_fd(hub_file, os.O_RDONLY)
-                    except FileNotFoundError:
-                        rfd = -1
-                    if rfd >= 0:
-                        with os.fdopen(rfd, "rb") as rfh:
-                            rsz = os.fstat(rfh.fileno()).st_size
-                            if rsz > 0:
-                                rfh.seek(rsz - 1)
-                                if rfh.read(1) != b"\n":
-                                    prefix_nl = b"\n"
+                    prefix_nl = _ensure_newline_prefix(hub_file)
                     hfd = open_verified_local_fd(hub_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
                     try:
                         _write_all_fd(hfd, prefix_nl + bytes(batch))
@@ -1257,6 +1306,7 @@ def sync_to_hub(
                 hub_sz, hub_tail = _hub_file_fingerprint(hub_file)
 
             next_reconcile = reconcile_until if offset < reconcile_until else 0
+            next_hub_limit = reconcile_hub_limit if next_reconcile > 0 else 0
             cp_payload = (
                 json.dumps(
                     {
@@ -1266,6 +1316,7 @@ def sync_to_hub(
                         "hub_tail_sha": hub_tail,
                         "local_prefix_sha": local_prefix_sha,
                         "reconcile_until": next_reconcile,
+                        "reconcile_hub_limit": next_hub_limit,
                     },
                     ensure_ascii=False,
                 )

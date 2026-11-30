@@ -824,11 +824,16 @@ def sync_desktop_for_version(
     hub_dir: Path | None = None,
     _already_deploy_locked: bool = False,
 ) -> dict[str, object]:
-    ver = validate_version(version)
     eff_home, eff_root, _ = _resolve_sync_roots(home, codex_root)
     desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
     if desk is None:
-        return {"status": "skipped", "version": ver, "reason": "desktop_unavailable"}
+        return {"status": "skipped", "version": str(version or "").strip(), "reason": "desktop_unavailable"}
+    try:
+        ver = validate_version(version)
+    except ValueError:
+        if not require_pinned and not pinned_exe_sha256:
+            return {"status": "skipped", "version": str(version or "").strip(), "reason": "non_semver_legacy"}
+        raise
 
     pinned = load_pinned_release_manifest(eff_root, ver, strict_io=True)
     pin_sha = (
@@ -930,37 +935,69 @@ def retire_newer_desktop_exes(
     home: Path | None = None,
 ) -> dict[str, object]:
     """Retire Desktop EXEs strictly newer than legacy pre-desktop `version` during rollback."""
-    ver = validate_version(version)
     eff_home, eff_root, _ = _resolve_sync_roots(home, codex_root)
     desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
     if desk is None:
-        return {"status": "skipped", "version": ver, "reason": "desktop_unavailable"}
+        return {"status": "skipped", "version": str(version or "").strip(), "reason": "desktop_unavailable"}
     dispatch_telemetry.reject_reparse_chain(desk)
     if not desk.is_dir():
         raise ValueError(f"桌面目录不可用: {desk}")
-    target_key = version_order_key(ver)
+    try:
+        ver = validate_version(version)
+        target_key: tuple | None = version_order_key(ver)
+    except ValueError:
+        ver = str(version or "").strip()
+        target_key = None
     removed: list[str] = []
-    with file_lock(desk / ".ts-dispatch-desktop.lock"):
-        for item in sorted(desk.iterdir(), key=lambda p: p.name.casefold()):
-            m = DESKTOP_APP_RE.match(item.name)
-            if not m or m.group(1) is None:
-                continue
+    rb_dir = Path(tempfile.mkdtemp(prefix="ts-desk-legacy-rb-"))
+    preserve_rb = False
+    retired_baks: list[tuple[Path, Path]] = []
+    try:
+        with file_lock(desk / ".ts-dispatch-desktop.lock"):
             try:
-                if version_order_key(m.group(1)) <= target_key:
-                    continue
-            except ValueError:
-                continue
-            st_item = _lstat_if_exists(item)
-            if st_item is None or stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & REPARSE_POINT) or not stat.S_ISREG(st_item.st_mode):
-                continue
-            try:
-                item.unlink()
-                removed.append(item.name)
-            except PermissionError as exc:
-                raise PermissionError(
-                    f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚至 v{ver}"
-                ) from exc
-    return {"status": "retired_for_legacy", "version": ver, "removed_newer": removed}
+                for item in sorted(desk.iterdir(), key=lambda p: p.name.casefold()):
+                    m = DESKTOP_APP_RE.match(item.name)
+                    if not m or m.group(1) is None:
+                        continue
+                    try:
+                        if target_key is not None and version_order_key(m.group(1)) <= target_key:
+                            continue
+                    except ValueError:
+                        continue
+                    st_item = _lstat_if_exists(item)
+                    if st_item is None or stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & REPARSE_POINT) or not stat.S_ISREG(st_item.st_mode):
+                        continue
+                    bak_p = rb_dir / f"newer-{len(retired_baks)}.bak"
+                    _copy_bounded_file(item, bak_p, max_bytes=MAX_EXE_BYTES)
+                    try:
+                        item.unlink()
+                    except PermissionError as exc:
+                        raise PermissionError(
+                            f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚至 v{ver}"
+                        ) from exc
+                    removed.append(item.name)
+                    retired_baks.append((item, bak_p))
+            except BaseException as orig_exc:
+                comp_errors: list[str] = []
+                for old_item, bak_item in reversed(retired_baks):
+                    rest_i = desk / f".{old_item.name}.restore.{os.getpid()}.tmp"
+                    try:
+                        _copy_bounded_file(bak_item, rest_i, max_bytes=MAX_EXE_BYTES)
+                        os.replace(rest_i, old_item)
+                    except OSError as exc:
+                        preserve_rb = True
+                        comp_errors.append(f"restore {old_item.name}: {exc}")
+                    finally:
+                        rest_i.unlink(missing_ok=True)
+                if comp_errors:
+                    raise RuntimeError(
+                        f"旧版回滚清理失败且恢复补偿不完整（{'; '.join(comp_errors)}）: {orig_exc}"
+                    ) from orig_exc
+                raise
+        return {"status": "retired_for_legacy", "version": ver, "removed_newer": removed}
+    finally:
+        if not preserve_rb:
+            shutil.rmtree(rb_dir, ignore_errors=True)
 
 
 def place_for_active_skill(

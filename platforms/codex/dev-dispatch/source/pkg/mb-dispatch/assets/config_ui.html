@@ -531,12 +531,18 @@ function switchFormation(mode) {
 }
 function choose(id) {
   const p=profile(id); if(!p)return; selected=id;
+  const activeHasHub=Boolean(state.active && state.active.config && Object.prototype.hasOwnProperty.call(state.active.config,'hub_dir'));
   if(!drafts.has(id)){
     const copy=clone(p);
-    if(id!=='current' && state.active && state.active.config && Object.prototype.hasOwnProperty.call(state.active.config,'hub_dir')){
-      copy.config.hub_dir=state.active.config.hub_dir;
+    if(id!=='current'){
+      if(activeHasHub) copy.config.hub_dir=state.active.config.hub_dir;
+      else delete copy.config.hub_dir;
     }
     drafts.set(id,{...copy,editName:p.name+(p.builtin?'（自定义）':''),dirty:false});
+  }else if(id!=='current' && !drafts.get(id).dirty){
+    const existingDraft=drafts.get(id);
+    if(activeHasHub) existingDraft.config.hub_dir=state.active.config.hub_dir;
+    else delete existingDraft.config.hub_dir;
   }
   draft=drafts.get(id); fill();
   message(draft.dirty?'已恢复这个方案尚未保存的草稿。':'已选中方案，点击应用才改变后续派单。'); schedulePreview();
@@ -711,7 +717,10 @@ $('tele-local').addEventListener('click',()=>perform(()=>fetchTelemetry('local')
 $('tele-refresh').addEventListener('click',()=>perform(async()=>{await fetchTelemetry(teleScope);message('已刷新使用统计与 AI 复盘诊断数据。');}));
 $('apply').addEventListener('click',()=>perform(async()=>{
   collect();const result=await api('/api/apply',{id:selected,mode:draft.mode,config:draft.config});state=result.state;
-  if(selected!=='current')drafts.delete('current');draft.dirty=false;renderState();updateSyncTag();$('personal').value=personal()?selected:'';
+  if(selected!=='current')drafts.delete('current');draft.dirty=false;
+  const appliedHasHub=Boolean(state.active&&state.active.config&&Object.prototype.hasOwnProperty.call(state.active.config,'hub_dir'));
+  drafts.forEach((d,k)=>{if(k!==selected){if(appliedHasHub)d.config.hub_dir=state.active.config.hub_dir;else delete d.config.hub_dir;}});
+  renderState();updateSyncTag();$('personal').value=personal()?selected:'';
   if(state.deferred_external)refreshExternalAsync();
   message('已正式生效：'+state.active.mode_label+' ｜ '+state.active.combo_name+'。'+(draft.dirty?'':'当前已启动的旧任务保持原配置。'));
 }));
