@@ -1570,9 +1570,8 @@ def run_worker(
                     if fallback_from
                     else "none"
                 )
-                dispatch_telemetry.record_event(
-                    "run_finished",
-                    {
+                owner_repo = str(run_entry.get("repo") or "").strip()
+                run_ev_payload: dict[str, object] = {
                         "track": track,
                         "task_id": str(runs_key),
                         "role": role,
@@ -1599,10 +1598,16 @@ def run_worker(
                         "fallback_from": fallback_from,
                         "fallback_error_kind": fb_err_kind,
                         "error_kind": err_kind,
-                    },
+                }
+                if owner_repo:
+                    run_ev_payload["project"] = owner_repo
+                dispatch_telemetry.record_event(
+                    "run_finished",
+                    run_ev_payload,
                     cfg=None,
                     cwd=cwd,
                     sync=False,
+                    lock_timeout=1.5,
                 )
                 if role == "reviewer" and rc == 0 and completed:
                     m_rev = re.match(r"^(.+)-review(?:-[ab])?\Z", str(runs_key))
@@ -1643,9 +1648,8 @@ def run_worker(
                             )
                             w_combo_id = str(w_entry.get("comboId") or "").strip() or eff_combo_id
                             w_d_mode = str(w_entry.get("dispatchMode") or "").strip() or d_mode
-                            dispatch_telemetry.record_event(
-                                "review_verdict",
-                                {
+                            rev_owner_repo = str(run_entry.get("repo") or w_entry.get("repo") or "").strip()
+                            verdict_payload: dict[str, object] = {
                                     "track": track,
                                     "task_id": base_cid,
                                     "tier": w_tier,
@@ -1656,11 +1660,17 @@ def run_worker(
                                     "worker_role": w_role,
                                     "reviewer_model": attempt_model,
                                     "anchor_count": anchors,
-                                },
+                            }
+                            if rev_owner_repo:
+                                verdict_payload["project"] = rev_owner_repo
+                            dispatch_telemetry.record_event(
+                                "review_verdict",
+                                verdict_payload,
                                 cfg=None,
                                 cwd=cwd,
                                 sync=False,
                                 eid_seed=f"verdict|{track}|{base_cid}|{rev_anchor}",
+                                lock_timeout=1.5,
                             )
         except Exception:  # noqa: BLE001
             pass

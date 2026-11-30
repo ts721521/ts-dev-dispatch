@@ -1020,9 +1020,16 @@ def cmd_accept(num: str, head: str, title: str, body: str,
         pass
     _auto_deploy()  # #438 W-4：合并成功即部署快进（API 直合与本地兜底两路径同达此处）
     try:
-        import dispatch_telemetry as _dt_post
-
-        _dt_post.sync_to_hub(cfg=None)
+        tele_script = Path(__file__).with_name("dispatch_telemetry.py")
+        if tele_script.is_file():
+            subprocess.Popen(
+                [sys.executable, str(tele_script), "sync"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
     except Exception:  # noqa: BLE001
         pass
 

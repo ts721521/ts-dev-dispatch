@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -470,16 +469,19 @@ def _load_trusted_deploy_modules():
                 sys.path.insert(0, s_base)
                 added = True
             try:
-                spec_p = importlib.util.spec_from_file_location("codex_release_packaging", pkg_f)
-                assert spec_p and spec_p.loader
-                mod_p = importlib.util.module_from_spec(spec_p)
-                sys.modules["codex_release_packaging"] = mod_p
-                spec_p.loader.exec_module(mod_p)
+                import types
 
-                spec_d = importlib.util.spec_from_file_location("codex_generic_deploy", dep_f)
-                assert spec_d and spec_d.loader
-                mod_d = importlib.util.module_from_spec(spec_d)
-                spec_d.loader.exec_module(mod_d)
+                def _exec_verified_source(mod_name: str, src_path: Path):
+                    code = compile(src_path.read_bytes(), str(src_path), "exec")
+                    mod = types.ModuleType(mod_name)
+                    mod.__file__ = str(src_path)
+                    mod.__package__ = ""
+                    sys.modules[mod_name] = mod
+                    exec(code, mod.__dict__)
+                    return mod
+
+                mod_p = _exec_verified_source("codex_release_packaging", pkg_f)
+                mod_d = _exec_verified_source("codex_generic_deploy", dep_f)
                 return mod_d, mod_p
             finally:
                 if added and s_base in sys.path:
@@ -608,56 +610,27 @@ def find_verified_exe_source(
     exp_zip = expected_zip_sha256.strip().lower() if expected_zip_sha256 else None
     exp_tree = expected_tree_sha256.strip().lower() if expected_tree_sha256 else None
 
-    candidates: list[tuple[Path, str | None]] = []
+    local_candidates: list[tuple[Path, str | None]] = []
     if getattr(sys, "frozen", False):
         self_exe = Path(sys.executable)
         if self_exe.is_file() and not _is_link(self_exe):
-            candidates.append((self_exe, exp))
+            local_candidates.append((self_exe, exp))
     if desktop_dir is not None and exp is not None:
         desk_exe = desktop_dir / desktop_exe_name(ver)
         if desk_exe.is_file() and not _is_link(desk_exe):
-            candidates.append((desk_exe, exp))
+            local_candidates.append((desk_exe, exp))
     if codex_root is not None and exp is not None:
         cached = _exe_cache_dir(codex_root) / f"{exp}.exe"
         if cached.is_file() and not _is_link(cached):
-            candidates.append((cached, exp))
+            local_candidates.append((cached, exp))
     if archive_path is not None and exp is not None:
         sib_exe = archive_path.parent / "TS-Dispatch-Config.exe"
         if sib_exe.is_file() and not _is_link(sib_exe):
-            candidates.append((sib_exe, exp))
-    target_hub = hub_dir if hub_dir is not None else dispatch_telemetry.resolve_hub_dir(cfg, home)
-    if target_hub is not None:
-        rel_dir = target_hub / RELEASES_SUBDIR / f"v{ver}"
-        hub_exe = rel_dir / "TS-Dispatch-Config.exe"
-        hub_mf = rel_dir / "build-manifest.json"
-        hub_sha = exp
-        hub_build_matches = True
-        if (hub_sha is None or exp_zip or exp_tree) and hub_mf.is_file() and not _is_link(hub_mf):
-            try:
-                mf = _read_json_bounded(hub_mf)
-                if str(mf.get("version") or "").strip() != ver:
-                    hub_build_matches = False
-                else:
-                    sa = mf.get("skill_archive") if isinstance(mf.get("skill_archive"), dict) else {}
-                    sa_zip = str(sa.get("sha256") or "").strip().lower()
-                    sa_tree = str(sa.get("tree_sha256") or "").strip().lower()
-                    # Always enforce same-build archive/tree match when supplied, even if candidate EXE hash was passed!
-                    if exp_zip and sa_zip != exp_zip:
-                        hub_build_matches = False
-                    elif exp_tree and sa_tree != exp_tree:
-                        hub_build_matches = False
-                    if hub_build_matches and hub_sha is None:
-                        cand_h = str((mf.get("config_app") or {}).get("sha256") or "").strip().lower()
-                        if SHA256_HEX_RE.fullmatch(cand_h):
-                            hub_sha = cand_h
-            except (OSError, ValueError):
-                hub_build_matches = False
-        elif (exp_zip or exp_tree) and not hub_mf.is_file():
-            hub_build_matches = False
-        if hub_build_matches and hub_exe.is_file() and not _is_link(hub_exe):
-            candidates.append((hub_exe, hub_sha))
+            local_candidates.append((sib_exe, exp))
 
-    for cand_path, cand_exp in candidates:
+    # Verify all local candidates BEFORE probing any SMB hub so offline/permission-denied shares
+    # never abort rollback or repair when a verified local/Desktop/cached copy is already available!
+    for cand_path, cand_exp in local_candidates:
         if not cand_exp:
             continue
         try:
@@ -666,7 +639,69 @@ def find_verified_exe_source(
                 return cand_path, actual
         except (OSError, ValueError):
             continue
+
+    target_hub = hub_dir if hub_dir is not None else dispatch_telemetry.resolve_hub_dir(cfg, home)
+    if target_hub is not None:
+        try:
+            rel_dir = target_hub / RELEASES_SUBDIR / f"v{ver}"
+            hub_exe = rel_dir / "TS-Dispatch-Config.exe"
+            hub_mf = rel_dir / "build-manifest.json"
+            hub_sha = exp
+            hub_build_matches = True
+            if (hub_sha is None or exp_zip or exp_tree) and hub_mf.is_file() and not _is_link(hub_mf):
+                try:
+                    mf = _read_json_bounded(hub_mf)
+                    if str(mf.get("version") or "").strip() != ver:
+                        hub_build_matches = False
+                    else:
+                        sa = mf.get("skill_archive") if isinstance(mf.get("skill_archive"), dict) else {}
+                        sa_zip = str(sa.get("sha256") or "").strip().lower()
+                        sa_tree = str(sa.get("tree_sha256") or "").strip().lower()
+                        if exp_zip and sa_zip != exp_zip:
+                            hub_build_matches = False
+                        elif exp_tree and sa_tree != exp_tree:
+                            hub_build_matches = False
+                        if hub_build_matches and hub_sha is None:
+                            cand_h = str((mf.get("config_app") or {}).get("sha256") or "").strip().lower()
+                            if SHA256_HEX_RE.fullmatch(cand_h):
+                                hub_sha = cand_h
+                except (OSError, ValueError):
+                    hub_build_matches = False
+            elif (exp_zip or exp_tree) and not hub_mf.is_file():
+                hub_build_matches = False
+            if hub_build_matches and hub_sha and hub_exe.is_file() and not _is_link(hub_exe):
+                actual = _sha256_file(hub_exe, max_bytes=MAX_EXE_BYTES)
+                if actual == hub_sha:
+                    return hub_exe, actual
+        except (OSError, ValueError):
+            return None
     return None
+
+
+def _known_pinned_exe_shas(codex_root: Path | None) -> set[str]:
+    """Return SHA-256 digests of known locally pinned releases so unversioned cleanup never deletes new installers."""
+    shas: set[str] = set()
+    if codex_root is None:
+        return shas
+    for store_name in ("ts-dev-dispatch", "dev-dispatch"):
+        sdir = codex_root / "skill-releases" / store_name
+        try:
+            if not sdir.is_dir() or _is_link(sdir):
+                continue
+            for vdir in sdir.iterdir():
+                mf_p = vdir / "build-manifest.json"
+                if not mf_p.is_file() or _is_link(mf_p):
+                    continue
+                try:
+                    mf = _read_json_bounded(mf_p)
+                    h = str((mf.get("config_app") or {}).get("sha256") or "").strip().lower()
+                    if SHA256_HEX_RE.fullmatch(h):
+                        shas.add(h)
+                except (OSError, ValueError):
+                    continue
+        except OSError:
+            continue
+    return shas
 
 
 def place_versioned_desktop_exe(
@@ -677,6 +712,7 @@ def place_versioned_desktop_exe(
     *,
     allow_downgrade: bool = False,
     post_place_hook: Callable[[], None] | None = None,
+    managed_unversioned_shas: set[str] | None = None,
 ) -> dict[str, object]:
     """Atomically place verified `TS-Dispatch-Config-v<ver>.exe` on Desktop and prune older copies."""
     ver = validate_version(version)
@@ -801,7 +837,8 @@ def place_versioned_desktop_exe(
                 ) from orig_exc
             raise
 
-        # Post-commit best-effort retirement of older/unversioned EXEs (never fails a committed placement)
+        # Post-commit best-effort retirement of older/known-managed unversioned EXEs
+        allowed_unver = set(managed_unversioned_shas or ()) | {exp_sha}
         try:
             items = sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold())
         except OSError:
@@ -823,9 +860,13 @@ def place_versioned_desktop_exe(
                 st_item = _lstat_if_exists(item)
                 if st_item is None or stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & REPARSE_POINT) or not stat.S_ISREG(st_item.st_mode):
                     continue
+                if other_raw is None:
+                    # Only retire unversioned `TS-Dispatch-Config.exe` when its digest matches a known managed EXE.
+                    if _sha256_file(item, max_bytes=MAX_EXE_BYTES) not in allowed_unver:
+                        continue
                 item.unlink()
                 removed.append(item.name)
-            except OSError:
+            except (OSError, ValueError):
                 deferred.append(item.name)
 
         return {
@@ -1038,6 +1079,7 @@ def sync_desktop_for_version(
         )
         _cache_verified_exe_for_rollback(eff_root, src_path, actual_sha)
 
+    managed_shas = _known_pinned_exe_shas(eff_root)
     lock_path = desk / ".ts-dispatch-desktop.lock"
     with file_lock(lock_path):
         return place_versioned_desktop_exe(
@@ -1047,6 +1089,7 @@ def sync_desktop_for_version(
             desk,
             allow_downgrade=allow_downgrade,
             post_place_hook=_pin_hook,
+            managed_unversioned_shas=managed_shas,
         )
 
 
@@ -1057,7 +1100,7 @@ def retire_superseded_desktop_exes(
     desktop_dir: Path | None = None,
     home: Path | None = None,
 ) -> list[str]:
-    """Best-effort retry removing older/unversioned Desktop EXEs once `version` is verified synced."""
+    """Best-effort retry removing older/known-managed unversioned Desktop EXEs once `version` is synced."""
     ver = validate_version(version)
     eff_home, eff_root, _ = _resolve_sync_roots(home, codex_root)
     desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
@@ -1065,6 +1108,7 @@ def retire_superseded_desktop_exes(
         return []
     target_name = desktop_exe_name(ver)
     target_key = version_order_key(ver)
+    managed_shas = _known_pinned_exe_shas(eff_root)
     removed: list[str] = []
     try:
         dispatch_telemetry.reject_reparse_chain(desk)
@@ -1088,9 +1132,11 @@ def retire_superseded_desktop_exes(
                     st_item = _lstat_if_exists(item)
                     if st_item is None or stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & REPARSE_POINT) or not stat.S_ISREG(st_item.st_mode):
                         continue
+                    if other_raw is None and _sha256_file(item, max_bytes=MAX_EXE_BYTES) not in managed_shas:
+                        continue
                     item.unlink()
                     removed.append(item.name)
-                except OSError:
+                except (OSError, ValueError):
                     continue
     except (OSError, ValueError):
         pass

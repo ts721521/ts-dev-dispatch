@@ -6,8 +6,6 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
-import importlib.machinery
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -403,19 +401,21 @@ def _run_desktop_sync(
     saved_mods = {m: sys.modules.pop(m, None) for m in ("dispatch_lock", "dispatch_telemetry", "desktop_sync")}
     prev_dont_write = sys.dont_write_bytecode
     try:
-        # Load helper modules directly from verified `.py` source files (never from unhashed `__pycache__/*.pyc`).
+        # Compile and exec verified `.py` source bytes directly (never reads `__pycache__/*.pyc`).
         sys.dont_write_bytecode = True
+        import types
+
         for mod_name in ("dispatch_lock", "dispatch_telemetry", "desktop_sync"):
             mod_path = script.parent / f"{mod_name}.py"
             if not mod_path.is_file():
                 continue
-            loader = importlib.machinery.SourceFileLoader(mod_name, str(mod_path))
-            spec = importlib.util.spec_from_loader(mod_name, loader)
-            if spec is None or spec.loader is None:
-                raise DeploymentError(f"cannot load verified helper module: {mod_name}")
-            loaded = importlib.util.module_from_spec(spec)
+            src_bytes = mod_path.read_bytes()
+            code = compile(src_bytes, str(mod_path), "exec")
+            loaded = types.ModuleType(mod_name)
+            loaded.__file__ = str(mod_path)
+            loaded.__package__ = ""
             sys.modules[mod_name] = loaded
-            spec.loader.exec_module(loaded)
+            exec(code, loaded.__dict__)
         mod = sys.modules["desktop_sync"]
         if retire_newer_only:
             return mod.retire_newer_desktop_exes(

@@ -657,12 +657,14 @@ $('probe').addEventListener('click',()=>perform(async()=>{
   });
   message(res.ok?'当前配置全部角色模型实测连通正常，可以放心派单！':'部分角色模型实测失败，请更换上方组合后重试。', !res.ok);
 }));
+let extReqSeq = 0;
 function refreshExternalAsync(){
   if(!token)return;
-  const seq = teleReqSeq;
-  const markInitFail=(msg)=>{if(seq!==teleReqSeq)return;state.deferred_external=false;state.telemetry={...(state.telemetry||{}),loading:false,ok:false,error:msg||'统计状态加载失败'};renderTelemetry(state.telemetry);};
+  const extSeq = ++extReqSeq;
+  const tSeq = ++teleReqSeq;
+  const markInitFail=(msg)=>{if(tSeq!==teleReqSeq)return;state.deferred_external=false;state.telemetry={...(state.telemetry||{}),loading:false,ok:false,error:msg||'统计状态加载失败'};renderTelemetry(state.telemetry);};
   fetch('/api/state?tele_scope='+encodeURIComponent(teleScope)+'&token='+encodeURIComponent(token))
-    .then(async r=>{const s=await r.json().catch(()=>null);if(!r.ok||!s)throw new Error((s&&s.error)||('HTTP '+r.status));state.desktop_sync=s.desktop_sync;state.deferred_external=false;renderSkillBar();if(seq===teleReqSeq){state.telemetry=s.telemetry;renderTelemetry(state.telemetry);}})
+    .then(async r=>{const s=await r.json().catch(()=>null);if(!r.ok||!s)throw new Error((s&&s.error)||('HTTP '+r.status));if(extSeq===extReqSeq){state.desktop_sync=s.desktop_sync;state.deferred_external=false;renderSkillBar();}if(tSeq===teleReqSeq){state.telemetry=s.telemetry;renderTelemetry(state.telemetry);}})
     .catch(e=>markInitFail(e&&e.message?e.message:'统计状态加载失败'));
 }
 $('refresh-models').addEventListener('click',()=>perform(async()=>{

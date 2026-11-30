@@ -77,6 +77,19 @@ python tools/codex_generic_deploy.py install \
   --execute
 ```
 
+若需要离线一键同步放置桌面版绿色配置程序（`TS-Dispatch-Config-v<VERSION>.exe`），请将同版本的 `TS-Dispatch-Config.exe` 放在 ZIP 同目录，并传入已核验的可信 EXE 摘要与强校验开关：
+
+```bash
+EXE_SHA=<与构建清单一致的 TS-Dispatch-Config.exe sha256>
+python tools/codex_generic_deploy.py install \
+  --archive "/z/00_temp/skill-release/ts-dev-dispatch-${VERSION}.zip" \
+  --sha "$SHA" \
+  --exe-sha "$EXE_SHA" \
+  --require-desktop \
+  --codex-root /c/Users/<你的用户名>/.agents \
+  --execute
+```
+
 安装器会：
 
 1. 校验 ZIP 内容、路径和摘要；

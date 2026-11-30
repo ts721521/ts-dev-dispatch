@@ -588,12 +588,17 @@ def _detect_project(cwd: Path | None) -> str:
             check=False,
         )
         if cp.returncode == 0 and cp.stdout.strip():
-            url = _URL_CRED_RE.sub(r"\1", cp.stdout.strip())
+            raw_url = cp.stdout.strip()
+            url = _URL_CRED_RE.sub(r"\1", raw_url)
             url = re.sub(r"\.git$", "", url).rstrip("/")
-            if ":" in url and not url.startswith(("http://", "https://", "ssh://")):
+            is_hosted = bool(
+                url.startswith(("http://", "https://", "ssh://", "git://"))
+                or re.match(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:", url)
+            )
+            if is_hosted and ":" in url and not url.startswith(("http://", "https://", "ssh://", "git://")):
                 url = url.split(":", 1)[1]
-            parts = [p for p in re.split(r"[\\/]+", url) if p and not p.startswith(("http:", "https:", "ssh:"))]
-            if len(parts) >= 2:
+            parts = [p for p in re.split(r"[\\/]+", url) if p and not p.startswith(("http:", "https:", "ssh:", "git:", "file:"))]
+            if is_hosted and len(parts) >= 2:
                 return _sanitize_project_slug(f"{parts[-2]}/{parts[-1]}")
             if parts:
                 return _sanitize_project_slug(parts[-1])
@@ -1059,6 +1064,7 @@ def record_event(
     cwd: Path | None = None,
     sync: bool = True,
     eid_seed: str | None = None,
+    lock_timeout: float = 3.0,
 ) -> dict[str, object] | None:
     """Append one strictly allowlisted telemetry event locally, optionally syncing to LAN hub."""
     if is_telemetry_disabled() or event_type not in ALLOWED_EVENTS:
@@ -1095,7 +1101,7 @@ def record_event(
         eff_home.mkdir(parents=True, exist_ok=True)
         ledger = eff_home / LOCAL_LEDGER_NAME
         recent_file = eff_home / RECENT_EIDS_NAME
-        with file_lock(eff_home / "dispatch-telemetry.lock"):
+        with file_lock(eff_home / "dispatch-telemetry.lock", timeout=lock_timeout, poll=0.1):
             recent_eids: list[str] | None = None
             if eid_seed:
                 recent_eids = _read_recent_eids(recent_file)
@@ -1111,10 +1117,10 @@ def record_event(
             if recent_eids is not None:
                 recent_eids.append(eid.lower())
                 _write_recent_eids(recent_file, recent_eids)
-    except (OSError, ValueError):
+    except (OSError, ValueError, TimeoutError):
         return None
     if sync:
-        sync_to_hub(home=eff_home, cfg=cfg)
+        sync_to_hub(home=eff_home, cfg=cfg, lock_timeout=lock_timeout)
     return record
 
 
@@ -1200,6 +1206,7 @@ def sync_to_hub(
     cfg: dict | None = None,
     hub_dir: Path | None = None,
     full_resync: bool = False,
+    lock_timeout: float = 3.0,
 ) -> dict[str, object]:
     """Incrementally push validated local events to `<hub_dir>/09_使用统计/machines/<machine>.jsonl`."""
     if is_telemetry_disabled():
@@ -1211,13 +1218,13 @@ def sync_to_hub(
         return {"ok": True, "synced_bytes": 0, "hub_file": None, "reason": "no_local_events"}
 
     def _locked_intent() -> tuple[str, Path | None, str | None]:
-        with file_lock(eff_home / "dispatch-hub-setting.lock"):
+        with file_lock(eff_home / "dispatch-hub-setting.lock", timeout=lock_timeout, poll=0.1):
             return _read_local_hub_intent(eff_home, cfg=cfg, hub_dir=hub_dir)
 
     try:
         reject_reparse_chain(local_file)
         reject_reparse_chain(sync_state_file)
-        with file_lock(eff_home / "dispatch-telemetry-upload.lock"):
+        with file_lock(eff_home / "dispatch-telemetry-upload.lock", timeout=lock_timeout, poll=0.1):
             init_intent, init_exp, init_err = _locked_intent()
             if init_intent == "explicit" and init_exp is not None:
                 target_hub: Path | None = init_exp
@@ -1336,7 +1343,8 @@ def sync_to_hub(
                 # Hold hub-setting lock across BOTH final destination re-check and remote append
                 # so hub changes strictly serialize with SMB writes without blocking unrelated model saves.
                 prev_hub_sz = hub_sz
-                with file_lock(eff_home / "dispatch-hub-setting.lock"):
+                prev_hub_tail = hub_tail
+                with file_lock(eff_home / "dispatch-hub-setting.lock", timeout=lock_timeout, poll=0.1):
                     if hub_dir is None:
                         re_i2, re_e2, re_err2 = _read_local_hub_intent(eff_home, cfg=cfg, hub_dir=hub_dir)
                         if re_err2 or re_i2 != init_intent or (re_i2 == "explicit" and re_e2 != target_hub):
@@ -1363,8 +1371,8 @@ def sync_to_hub(
                         os.close(hfd)
                 total_synced = len(batch)
                 hub_sz, hub_tail = _hub_file_fingerprint(hub_file)
-                # Confirm the current file at `hub_file` actually ends with our appended batch
-                # so a same-sized or larger rotated replacement can never be checkpointed as synced.
+                # Confirm BOTH the previously checkpointed prefix [0, prev_hub_sz] AND the newly appended
+                # tail on the exact same open handle so no same-size rotation can bypass checkpointing.
                 tail_check = bytes(batch[-min(len(batch), 4096):])
                 batch_present = False
                 if hub_tail and hub_sz >= prev_hub_sz + len(batch):
@@ -1372,7 +1380,11 @@ def sync_to_hub(
                         vfd = open_verified_local_fd(hub_file, os.O_RDONLY)
                         with os.fdopen(vfd, "rb") as vfh:
                             vsz = os.fstat(vfh.fileno()).st_size
-                            if vsz == hub_sz and vsz >= len(tail_check):
+                            prefix_ok = True
+                            if prev_hub_sz > 0:
+                                got_poff, got_psha = _file_prefix_fingerprint_fh(vfh, prev_hub_sz)
+                                prefix_ok = got_poff == prev_hub_sz and got_psha == prev_hub_tail
+                            if prefix_ok and vsz == hub_sz and vsz >= len(tail_check):
                                 vfh.seek(vsz - len(tail_check))
                                 batch_present = vfh.read(len(tail_check)) == tail_check
                     except (OSError, ValueError):
@@ -1426,7 +1438,7 @@ def sync_to_hub(
                 "hub_file": str(hub_file),
                 "catchup_pending": catchup_pending,
             }
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, TimeoutError) as exc:
         return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": redact_text(exc, max_len=120)}
 
 

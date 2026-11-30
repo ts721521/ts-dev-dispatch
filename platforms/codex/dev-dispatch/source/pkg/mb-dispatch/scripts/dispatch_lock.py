@@ -32,9 +32,17 @@ def reject_reparse_chain(path: Path) -> None:
             raise ValueError(f"unsafe link or reparse path: {node}")
 
 
-def open_verified_local_fd(path: Path, flags: int, mode: int = 0o600) -> int:
+def open_verified_local_fd(path: Path, flags: int, mode: int = 0o600, *, check_ancestors: bool = True) -> int:
     """Open `path` and verify the opened handle is a regular, single-link, non-reparse file."""
-    reject_reparse_chain(path)
+    if check_ancestors:
+        reject_reparse_chain(path)
+    else:
+        try:
+            st_leaf = path.lstat()
+        except FileNotFoundError:
+            st_leaf = None
+        if st_leaf is not None and _is_link_or_reparse_stat(st_leaf):
+            raise ValueError(f"unsafe link or reparse path: {path}")
     full_flags = flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(str(path), full_flags, mode)
     try:
@@ -63,9 +71,12 @@ def file_lock(path: Path, *, timeout=1800, poll=1, announce=None):
     A live owner is never evicted on age alone. Metadata is replaced only after
     acquisition, so stale PID records cannot block or steal ownership.
     """
-    reject_reparse_chain(path.parent)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = open_verified_local_fd(path, os.O_CREAT | os.O_RDWR | os.O_APPEND)
+    # Resolve the configured root parent once so valid Windows junctions on CODEX_HOME or
+    # WORKERS_ROOT keep working, while still enforcing link/reparse rejection on the lock file itself.
+    parent = path.parent.resolve()
+    parent.mkdir(parents=True, exist_ok=True)
+    lock_target = parent / path.name
+    fd = open_verified_local_fd(lock_target, os.O_CREAT | os.O_RDWR | os.O_APPEND, check_ancestors=False)
     started = time.monotonic()
     waited = False
     with os.fdopen(fd, "a+b") as handle:

@@ -139,7 +139,10 @@ def _publish_release_artifacts(
                     completed.append((dst, bak))
         except BaseException as pub_exc:
             rb_errs: list[str] = []
-            for dst, bak in reversed(completed):
+            # Restore non-manifest binaries FIRST; only republish `build-manifest.json` if every binary restored cleanly!
+            non_mf = [(d, b) for d, b in reversed(completed) if d.name != "build-manifest.json"]
+            mf_only = [(d, b) for d, b in reversed(completed) if d.name == "build-manifest.json"]
+            for dst, bak in non_mf:
                 try:
                     if bak is not None:
                         os.replace(bak, dst)
@@ -147,6 +150,15 @@ def _publish_release_artifacts(
                         dst.unlink(missing_ok=True)
                 except BaseException as rb_exc:  # noqa: BLE001
                     rb_errs.append(f"{dst.name}: {rb_exc}")
+            if not rb_errs:
+                for dst, bak in mf_only:
+                    try:
+                        if bak is not None:
+                            os.replace(bak, dst)
+                        else:
+                            dst.unlink(missing_ok=True)
+                    except BaseException as rb_exc:  # noqa: BLE001
+                        rb_errs.append(f"{dst.name}: {rb_exc}")
             if rb_errs:
                 raise RuntimeError(
                     f"{pub_exc}; artifact rollback failed ({', '.join(rb_errs)}; recovery copies preserved in {backup_dir})"

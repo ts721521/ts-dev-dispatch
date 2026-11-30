@@ -250,7 +250,7 @@ def _sync_desktop_and_hub() -> None:
 
         cfg = _crt.load_config(eff_home / "dispatch.json")
         if not _dt.is_telemetry_disabled():
-            _dt.sync_to_hub(home=eff_home, cfg=None)
+            _dt.sync_to_hub(home=eff_home, cfg=None, lock_timeout=1.5)
         st = _ds.check_status(None, codex_root=eff_codex_root, cfg=cfg, home=eff_home)
         if not st.get("desktop_synced"):
             # Re-verify active version & local pin strictly inside `.deploy.lock` + desktop locks!

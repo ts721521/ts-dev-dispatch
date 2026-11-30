@@ -589,6 +589,7 @@ def accept_local(
                 },
                 cfg=None,
                 cwd=repo,
+                sync=False,
             )
         except Exception:  # noqa: BLE001
             pass
@@ -662,6 +663,7 @@ def accept_local(
             },
             cfg=None,
             cwd=repo,
+            sync=False,
         )
     except Exception:  # noqa: BLE001
         pass
