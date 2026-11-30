@@ -1654,10 +1654,30 @@ def run_worker(
                     m_rev = re.match(r"^(.+)-review(?:-[ab])?\Z", str(runs_key))
                     if m_rev:
                         base_cid = m_rev.group(1)
-                        def _extract_unquoted_report(raw_txt: str) -> str:
+                        def _extract_bound_report(raw_txt: str, target_diff: str) -> str:
                             unq = "\n".join(ln for ln in raw_txt.splitlines() if not ln.lstrip().startswith(">"))
-                            mh = re.search(r"(?m)^\s*###\s+T3\s+预审报告\b", unq)
-                            return unq[mh.start():] if mh else unq
+                            heads = list(re.finditer(r"(?m)^\s*###\s+T3\s+预审报告\b", unq))
+                            if heads:
+                                sections = [
+                                    unq[heads[i].start():(heads[i + 1].start() if i + 1 < len(heads) else len(unq))]
+                                    for i in range(len(heads))
+                                ]
+                            else:
+                                sections = [unq]
+                            for sec in reversed(sections):
+                                if not re.search(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", sec, re.IGNORECASE):
+                                    continue
+                                if target_diff:
+                                    labeled = [
+                                        s.lower()
+                                        for s in re.findall(
+                                            r"(?i)diff[-_ ]?sha256\s*[：:=]\s*`?([0-9a-f]{64})`?", sec
+                                        )
+                                    ]
+                                    if not labeled or set(labeled) != {target_diff}:
+                                        continue
+                                return sec
+                            return ""
 
                         rep_txt = ""
                         exp_diff = str(run_entry.get("diff_sha256") or "").strip().lower()
@@ -1674,15 +1694,11 @@ def run_worker(
                                             head_b = rfh.read(16384)
                                             rfh.seek(max(16384, rsize - 49152))
                                             rbytes = head_b + b"\n" + rfh.read(49152)
-                                        cand_body = _extract_unquoted_report(rbytes.decode("utf-8", errors="replace"))
-                                        # Guard against reading a stale previous-round `<card>-review.md` if
-                                        # this round's diff_sha256 is known and missing from the unquoted report.
-                                        if not exp_diff or exp_diff in cand_body.lower():
-                                            rep_txt = cand_body
+                                        rep_txt = _extract_bound_report(
+                                            rbytes.decode("utf-8", errors="replace"), exp_diff
+                                        )
                         if not rep_txt and last_agent_text:
-                            cand_body = _extract_unquoted_report(last_agent_text[-65536:])
-                            if not exp_diff or exp_diff in cand_body.lower():
-                                rep_txt = cand_body
+                            rep_txt = _extract_bound_report(last_agent_text[-65536:], exp_diff)
                         verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)
                         if verdicts:
                             verdict_u = verdicts[-1].upper()

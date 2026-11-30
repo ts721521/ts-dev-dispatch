@@ -243,11 +243,12 @@ def cmd_comment(num: str, text: str, body_file: str | None = None) -> None:
     print(f"comment -> #{num} ({st})")
     if st in (200, 201) and "### T3 预审报告" in text:
         try:
-            # Strip Markdown blockquotes so quoted historical reports can never overwrite the active round.
+            # Strip Markdown blockquotes and parse only the newest unquoted report section so
+            # quoted or earlier reports can never mix digests and verdicts across sections.
             unquoted = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith(">"))
-            m_head = re.search(r"(?m)^\s*###\s+T3\s+预审报告\b", unquoted)
-            if m_head:
-                report_body = unquoted[m_head.start():]
+            sec_matches = list(re.finditer(r"(?m)^\s*###\s+T3\s+预审报告\b", unquoted))
+            if sec_matches:
+                report_body = unquoted[sec_matches[-1].start():]
                 verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", report_body, re.IGNORECASE)
                 diff_shas = re.findall(r"(?i)diff-sha256[：:]\s*`?([0-9a-f]{64})`?", report_body)
                 if verdicts and diff_shas:
@@ -261,7 +262,7 @@ def cmd_comment(num: str, text: str, body_file: str | None = None) -> None:
                     _w_c = _runs_c.get(str(num), {})
                     _w_diff_c = str(_w_c.get("diff_sha256") or "").strip().lower()
                     _r_c = {}
-                    if not _w_diff_c or dsha == _w_diff_c:
+                    if _w_diff_c and dsha == _w_diff_c:
                         for _rk_c in (
                             _w_c.get("review_keys")
                             if isinstance(_w_c.get("review_keys"), list) and _w_c.get("review_keys")

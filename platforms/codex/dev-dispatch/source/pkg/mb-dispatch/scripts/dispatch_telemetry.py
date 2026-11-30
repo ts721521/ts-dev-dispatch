@@ -1250,11 +1250,35 @@ def _find_hub_existing_eids(
     return found
 
 
+def _coverage_gap_eid(mach: str, line_offset: int, raw_prefix: bytes) -> str:
+    """Deterministic per-dropped-line gap ID independent of sync batch boundaries."""
+    line_hash = hashlib.sha256(raw_prefix).hexdigest()[:16]
+    return hashlib.sha256(f"coverage_gap|{mach}|{line_offset}|{line_hash}".encode("utf-8")).hexdigest()[:12]
+
+
+def _make_coverage_gap_line(mach: str, line_offset: int, raw_prefix: bytes) -> tuple[str, bytes]:
+    now_gap = datetime.now(timezone.utc)
+    gap_eid = _coverage_gap_eid(mach, line_offset, raw_prefix)
+    gap_rec = {
+        "v": 1,
+        "eid": gap_eid,
+        "ts": now_gap.isoformat(timespec="seconds"),
+        "epoch": round(now_gap.timestamp(), 3),
+        "event": "coverage_gap",
+        "machine": mach,
+        "skill_version": _skill_version(),
+        "project": "unknown",
+        "dropped_lines": 1,
+    }
+    return gap_eid, (json.dumps(gap_rec, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+
+
 def _collect_local_eids(
     local_file: Path,
     start_offset: int,
     end_offset: int,
     *,
+    mach: str = "",
     max_eids: int = MAX_RECOVERY_EIDS,
 ) -> tuple[set[str], int]:
     """Stream local ledger bytes `[start_offset, end_offset)` and return `(eids, covered_until)`."""
@@ -1277,6 +1301,7 @@ def _collect_local_eids(
                 and pos + len(raw_ln) >= total_len
             ):
                 break
+            line_start = pos
             next_pos = pos + len(raw_ln)
             if not raw_ln.endswith(b"\n") and next_pos < total_len:
                 while next_pos < total_len:
@@ -1286,6 +1311,14 @@ def _collect_local_eids(
                     next_pos += len(extra)
                     if extra.endswith(b"\n"):
                         break
+                if mach:
+                    gap_k = _coverage_gap_eid(mach, line_start, raw_ln)
+                    if gap_k not in eids and len(eids) >= max_eids:
+                        break
+                    eids.add(gap_k)
+                pos = next_pos
+                continue
+            if not raw_ln.strip():
                 pos = next_pos
                 continue
             validated = _validate_record_for_sync(raw_ln)
@@ -1294,6 +1327,11 @@ def _collect_local_eids(
                 if eid_k not in eids and len(eids) >= max_eids:
                     break
                 eids.add(eid_k)
+            elif mach:
+                gap_k = _coverage_gap_eid(mach, line_start, raw_ln)
+                if gap_k not in eids and len(eids) >= max_eids:
+                    break
+                eids.add(gap_k)
             pos = next_pos
     return eids, pos
 
@@ -1359,10 +1397,12 @@ def sync_to_hub(
             candidates: list[tuple[str, bytes]] = []
             batch_seen: set[str] = set()
             local_prefix_sha = ""
+            gap_mach = machine_id(eff_home)
             with os.fdopen(open_verified_local_fd(local_file, os.O_RDONLY), "rb") as lf:
                 total_len = os.fstat(lf.fileno()).st_size
                 if (
                     isinstance(st_data, dict)
+                    and st_data.get("sync_v") == 2
                     and st_data.get("hub_file") == str(hub_file)
                     and st_data.get("hub_size") == hub_sz
                     and st_data.get("hub_tail_sha") == hub_tail
@@ -1383,7 +1423,6 @@ def sync_to_hub(
                 batch_start_offset = offset
                 lf.seek(offset)
                 read_bytes = 0
-                dropped_in_batch = 0
                 while offset < total_len:
                     raw_ln = lf.readline(MAX_EVENT_LINE_BYTES + 1)
                     if not raw_ln:
@@ -1395,10 +1434,14 @@ def sync_to_hub(
                         and offset + len(raw_ln) >= total_len
                     ):
                         break
+                    line_start = offset
                     offset += len(raw_ln)
                     read_bytes += len(raw_ln)
                     if not raw_ln.endswith(b"\n") and offset < total_len:
-                        dropped_in_batch += 1
+                        gap_eid, gap_line = _make_coverage_gap_line(gap_mach, line_start, raw_ln)
+                        if gap_eid not in batch_seen:
+                            batch_seen.add(gap_eid)
+                            candidates.append((gap_eid, gap_line))
                         # Skip oversized line tail while strictly charging batch byte budget!
                         while offset < total_len and read_bytes < MAX_SYNC_BATCH_BYTES:
                             extra = lf.readline(MAX_EVENT_LINE_BYTES + 1)
@@ -1424,31 +1467,13 @@ def sync_to_hub(
                             batch_seen.add(eid_k)
                             candidates.append((eid_k, norm_b))
                     else:
-                        dropped_in_batch += 1
+                        gap_eid, gap_line = _make_coverage_gap_line(gap_mach, line_start, raw_ln)
+                        if gap_eid not in batch_seen:
+                            batch_seen.add(gap_eid)
+                            candidates.append((gap_eid, gap_line))
                     if read_bytes >= MAX_SYNC_BATCH_BYTES:
                         catchup_pending = offset < total_len
                         break
-                if dropped_in_batch > 0:
-                    now_gap = datetime.now(timezone.utc)
-                    gap_mach = machine_id(eff_home)
-                    gap_eid = hashlib.sha256(
-                        f"coverage_gap|{gap_mach}|{batch_start_offset}|{offset}|{dropped_in_batch}".encode("utf-8")
-                    ).hexdigest()[:12]
-                    gap_rec = {
-                        "v": 1,
-                        "eid": gap_eid,
-                        "ts": now_gap.isoformat(timespec="seconds"),
-                        "epoch": round(now_gap.timestamp(), 3),
-                        "event": "coverage_gap",
-                        "machine": gap_mach,
-                        "skill_version": _skill_version(),
-                        "project": "unknown",
-                        "dropped_lines": dropped_in_batch,
-                    }
-                    gap_line = (json.dumps(gap_rec, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-                    if gap_eid not in batch_seen:
-                        batch_seen.add(gap_eid)
-                        candidates.append((gap_eid, gap_line))
                 _, local_prefix_sha = _file_prefix_fingerprint_fh(lf, offset)
 
             batch = bytearray()
@@ -1473,7 +1498,7 @@ def sync_to_hub(
                         already_on_hub = batch_seen & _recovery_cache["found"]  # type: ignore[index,operator]
                     elif isinstance(_recovery_cache, dict) and reconcile_until > offset:
                         window_eids, covered_until = _collect_local_eids(
-                            local_file, batch_start_offset, reconcile_until
+                            local_file, batch_start_offset, reconcile_until, mach=gap_mach
                         )
                         window_eids |= batch_seen
                         covered_until = max(covered_until, offset)
@@ -1572,6 +1597,7 @@ def sync_to_hub(
             cp_payload = (
                 json.dumps(
                     {
+                        "sync_v": 2,
                         "hub_file": str(hub_file),
                         "offset": offset,
                         "hub_size": hub_sz,

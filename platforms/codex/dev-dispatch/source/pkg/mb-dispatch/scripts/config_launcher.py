@@ -196,28 +196,42 @@ def run_desktop(
                     serve_thread.join(timeout=1.0)
                     if not serve_thread.is_alive():
                         break
-                    now_ts = time.monotonic()
-                    req_close_ts = float(getattr(server, "shutdown_requested_at", 0.0) or 0.0)
-                    last_ping_ts = float(getattr(server, "last_ping", 0.0) or 0.0)
-                    # A newer page reload or heartbeat cancels any stale `/api/close` request.
-                    close_active = req_close_ts > 0.0 and last_ping_ts <= req_close_ts
-                    idle_expired = (
-                        server.client_connected and now_ts - last_ping_ts > 15.0
-                    ) or (not server.client_connected and now_ts - start_ts > 45.0)
-                    if not close_active and not idle_expired:
-                        continue
-                    # Honor a 1.5s reload grace period after `/api/close` even with 0 active mutations.
-                    if close_active and now_ts - req_close_ts < 1.5:
-                        continue
-                    # Close mutation admission atomically under activity_lock so no staging thread can enter
-                    # a local install/placement after we decide to shut down.
+                    # Re-evaluate close/idle predicates and close mutation admission atomically under
+                    # activity_lock so a concurrent page reload/heartbeat or staging thread cannot race.
                     act_lock = getattr(server, "activity_lock", None)
+                    should_shutdown = False
                     if act_lock is not None:
                         with act_lock:
-                            if getattr(server, "active_mutations", 0) > 0:
-                                continue
+                            now_ts = time.monotonic()
+                            req_close_ts = float(getattr(server, "shutdown_requested_at", 0.0) or 0.0)
+                            last_ping_ts = float(getattr(server, "last_ping", 0.0) or 0.0)
+                            close_active = req_close_ts > 0.0 and last_ping_ts <= req_close_ts
+                            idle_expired = (
+                                server.client_connected and now_ts - last_ping_ts > 15.0
+                            ) or (not server.client_connected and now_ts - start_ts > 45.0)
+                            if (
+                                (close_active or idle_expired)
+                                and not (close_active and now_ts - req_close_ts < 1.5)
+                                and getattr(server, "active_mutations", 0) == 0
+                            ):
+                                server.closing = True
+                                should_shutdown = True
+                    else:
+                        now_ts = time.monotonic()
+                        req_close_ts = float(getattr(server, "shutdown_requested_at", 0.0) or 0.0)
+                        last_ping_ts = float(getattr(server, "last_ping", 0.0) or 0.0)
+                        close_active = req_close_ts > 0.0 and last_ping_ts <= req_close_ts
+                        idle_expired = (
+                            server.client_connected and now_ts - last_ping_ts > 15.0
+                        ) or (not server.client_connected and now_ts - start_ts > 45.0)
+                        if (
+                            (close_active or idle_expired)
+                            and not (close_active and now_ts - req_close_ts < 1.5)
+                            and _pending_mutations(server) == 0
+                        ):
                             server.closing = True
-                    elif _pending_mutations(server) > 0:
+                            should_shutdown = True
+                    if not should_shutdown:
                         continue
                     server.shutdown()
                     break
