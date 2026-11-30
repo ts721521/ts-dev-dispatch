@@ -542,7 +542,7 @@ def render_page() -> bytes:
     return _render_page_from_state(state())
 
 
-def _handle_desktop_sync_action(data: dict, cfg: dict) -> dict:
+def _handle_desktop_sync_action(data: dict, cfg: dict, *, on_local_mutation=None) -> dict:
     """Execute explicit `verify` | `place` | `upgrade` desktop operation with confirmed digests."""
     action = str(data.get("action") or "").strip().lower()
     root = codex_skills_root()
@@ -564,6 +564,7 @@ def _handle_desktop_sync_action(data: dict, cfg: dict) -> dict:
             only_if_pinned=require_pinned,
             codex_root=root,
             cfg=cfg,
+            on_local_mutation=on_local_mutation,
         )
     if action == "upgrade":
         exp_ver = str(data.get("expected_version") or "").strip()
@@ -578,6 +579,7 @@ def _handle_desktop_sync_action(data: dict, cfg: dict) -> dict:
             expected_zip_sha256=exp_zip,
             codex_root=root,
             cfg=cfg,
+            on_local_mutation=on_local_mutation,
         )
     raise ValueError("桌面操作请求必须明确指定 action（verify / place / upgrade）")
 
@@ -793,20 +795,25 @@ class ConfigHandler(BaseHTTPRequestHandler):
             if path == "/api/sync-desktop":
                 if getattr(self.server, "desktop_mode", False):
                     self.server.last_ping = __import__("time").monotonic()
-                is_mut_sync = str(data.get("action") or "verify").strip().lower() != "verify"
-                if is_mut_sync and act_lock is not None:
-                    with act_lock:
-                        self.server.active_mutations = getattr(self.server, "active_mutations", 0) + 1
-                try:
-                    with self.server.config_lock:
-                        cfg = codex_runtime.load_config()
-                    synced = _handle_desktop_sync_action(data, cfg)
-                finally:
-                    if is_mut_sync and act_lock is not None:
+                import contextlib as _cl
+
+                @_cl.contextmanager
+                def _local_mutation_guard():
+                    if act_lock is not None:
                         with act_lock:
-                            self.server.active_mutations = max(
-                                0, getattr(self.server, "active_mutations", 1) - 1
-                            )
+                            self.server.active_mutations = getattr(self.server, "active_mutations", 0) + 1
+                    try:
+                        yield
+                    finally:
+                        if act_lock is not None:
+                            with act_lock:
+                                self.server.active_mutations = max(
+                                    0, getattr(self.server, "active_mutations", 1) - 1
+                                )
+
+                with self.server.config_lock:
+                    cfg = codex_runtime.load_config()
+                synced = _handle_desktop_sync_action(data, cfg, on_local_mutation=_local_mutation_guard)
                 with self.server.config_lock:
                     base_st = _local_state()
                 self._json({"sync": synced, "state": _attach_external_state(base_st, tele_scope=t_scope)})

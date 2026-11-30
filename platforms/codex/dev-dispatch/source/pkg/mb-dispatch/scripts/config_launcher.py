@@ -209,7 +209,8 @@ def run_desktop(
             finally:
                 interrupted_mutation = False
                 if server is not None:
-                    while _pending_mutations(server) > 0:
+                    drain_deadline = time.monotonic() + 15.0
+                    while _pending_mutations(server) > 0 and time.monotonic() < drain_deadline:
                         time.sleep(0.05)
                     interrupted_mutation = _pending_mutations(server) > 0
                     server.server_close()

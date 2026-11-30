@@ -1270,15 +1270,16 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                 )
                 _prev_diff = str(prev_entry.get("diff_sha256") or "").strip()
                 _prev_rev = {}
-                for _rk in _cur_rkeys:
-                    _cand = _all_r.get(str(_rk))
-                    if not (isinstance(_cand, dict) and _cand.get("status") == "completed" and bool(_cand.get("model"))):
-                        continue
-                    _c_diff = str(_cand.get("diff_sha256") or "").strip()
-                    if _prev_diff and _c_diff != _prev_diff:
-                        continue
-                    _prev_rev = _cand
-                    break
+                if _prev_diff:
+                    for _rk in _cur_rkeys:
+                        _cand = _all_r.get(str(_rk))
+                        if not (isinstance(_cand, dict) and _cand.get("status") == "completed" and bool(_cand.get("model"))):
+                            continue
+                        _c_diff = str(_cand.get("diff_sha256") or "").strip()
+                        if _c_diff != _prev_diff:
+                            continue
+                        _prev_rev = _cand
+                        break
                 if _prev_rev:
                     _rev_anchor = str(
                         _prev_rev.get("sessionId")
@@ -1299,6 +1300,7 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                             "worker_role": str(prev_entry.get("role") or ("complex" if tier == "T3" else "worker")),
                             "reviewer_model": str(_prev_rev.get("model") or ""),
                             "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rework or "")),
+                            "round_key": _prev_diff[:16],
                         },
                         cfg=None,
                         cwd=workdir,

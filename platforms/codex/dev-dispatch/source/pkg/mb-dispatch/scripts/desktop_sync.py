@@ -7,6 +7,7 @@ no-downgrade guards, and clean rollback on failure.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -1174,6 +1175,7 @@ def sync_desktop_for_version(
     home: Path | None = None,
     hub_dir: Path | None = None,
     _already_deploy_locked: bool = False,
+    on_local_mutation: Callable[[], object] | None = None,
 ) -> dict[str, object]:
     eff_home, eff_root, _ = _resolve_sync_roots(home, codex_root)
     desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
@@ -1226,7 +1228,8 @@ def sync_desktop_for_version(
 
     managed_shas = _known_pinned_exe_shas(eff_root, max_version=ver, extra_target_sha=actual_sha)
     lock_path = desk / ".ts-dispatch-desktop.lock"
-    with file_lock(lock_path):
+    mut_ctx = on_local_mutation() if on_local_mutation is not None else nullcontext()
+    with mut_ctx, file_lock(lock_path):
         return place_versioned_desktop_exe(
             src_path,
             actual_sha,
@@ -1369,6 +1372,7 @@ def place_for_active_skill(
     cfg: dict | None = None,
     home: Path | None = None,
     hub_dir: Path | None = None,
+    on_local_mutation: Callable[[], object] | None = None,
 ) -> dict[str, object]:
     eff_home, eff_root, _ = _resolve_sync_roots(home, codex_root)
     with file_lock(eff_root / ".deploy.lock"):
@@ -1392,6 +1396,7 @@ def place_for_active_skill(
             home=eff_home,
             hub_dir=hub_dir,
             _already_deploy_locked=True,
+            on_local_mutation=on_local_mutation,
         )
         if desktop_dir is not None and dres.get("status") == "skipped":
             raise ValueError(f"指定的桌面目录不可用: {desktop_dir}")
@@ -1414,6 +1419,7 @@ def upgrade_to_latest(
     cfg: dict | None = None,
     home: Path | None = None,
     hub_dir: Path | None = None,
+    on_local_mutation: Callable[[], object] | None = None,
 ) -> dict[str, object]:
     eff_home, eff_root, _ = _resolve_sync_roots(home, codex_root)
     desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
@@ -1425,6 +1431,7 @@ def upgrade_to_latest(
     latest_ver = str(latest["version"])
     latest_exe_sha = str(latest["exe_sha256"])
     latest_zip_sha = str(latest["zip_sha256"])
+    expected_hub_tree = str(latest.get("tree_sha256") or "").strip().lower()
 
     if expected_version and validate_version(expected_version) != latest_ver:
         raise ValueError(f"发布中心最新版本已变更为 v{latest_ver}，请刷新确认")
@@ -1433,20 +1440,28 @@ def upgrade_to_latest(
     if expected_zip_sha256 and expected_zip_sha256.strip().lower() != latest_zip_sha:
         raise ValueError("发布中心技能包摘要与确认值不符")
 
-    codex_generic_deploy, _ = _load_trusted_deploy_modules()
-    with file_lock(eff_root / ".deploy.lock"):
-        cur_ver = _detect_installed_version(eff_root, strict_io=True)
-        if cur_ver and _version_compare_key(cur_ver) > _version_compare_key(latest_ver):
-            raise ValueError(f"本机技能版本 v{cur_ver} 高于发布中心版本 v{latest_ver}，拒绝降级")
+    codex_generic_deploy, codex_release_packaging = _load_trusted_deploy_modules()
+    # Stage and verify remote artifacts BEFORE entering the local mutation window so a stalled SMB
+    # read cannot hold the configurator shutdown guard open.
+    stg_dir = Path(tempfile.mkdtemp(prefix="ts-upgrade-stg-"))
+    try:
+        stg_zip = stg_dir / Path(str(latest["zip_path"])).name
+        stg_exe = stg_dir / "TS-Dispatch-Config.exe"
+        if _copy_bounded_file(Path(str(latest["zip_path"])), stg_zip, max_bytes=MAX_ZIP_BYTES) != latest_zip_sha:
+            raise ValueError("发布中心技能包 SHA-256 校验失败")
+        if _copy_bounded_file(Path(str(latest["exe_path"])), stg_exe, max_bytes=MAX_EXE_BYTES) != latest_exe_sha:
+            raise ValueError("发布中心桌面程序 SHA-256 校验失败")
+        if expected_hub_tree:
+            zip_mf, _ = codex_release_packaging.audit_zip(stg_zip.read_bytes(), latest_zip_sha)
+            actual_zip_tree = str(zip_mf.get("tree_sha256") or "").strip().lower()
+            if actual_zip_tree != expected_hub_tree:
+                raise ValueError("发布中心技能包内部 tree_sha256 与发布清单不一致，拒绝升级/修复")
 
-        stg_dir = Path(tempfile.mkdtemp(prefix="ts-upgrade-stg-"))
-        try:
-            stg_zip = stg_dir / Path(str(latest["zip_path"])).name
-            stg_exe = stg_dir / "TS-Dispatch-Config.exe"
-            if _copy_bounded_file(Path(str(latest["zip_path"])), stg_zip, max_bytes=MAX_ZIP_BYTES) != latest_zip_sha:
-                raise ValueError("发布中心技能包 SHA-256 校验失败")
-            if _copy_bounded_file(Path(str(latest["exe_path"])), stg_exe, max_bytes=MAX_EXE_BYTES) != latest_exe_sha:
-                raise ValueError("发布中心桌面程序 SHA-256 校验失败")
+        mut_ctx = on_local_mutation() if on_local_mutation is not None else nullcontext()
+        with mut_ctx, file_lock(eff_root / ".deploy.lock"):
+            cur_ver = _detect_installed_version(eff_root, strict_io=True)
+            if cur_ver and _version_compare_key(cur_ver) > _version_compare_key(latest_ver):
+                raise ValueError(f"本机技能版本 v{cur_ver} 高于发布中心版本 v{latest_ver}，拒绝降级")
 
             desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
             if desktop_dir is not None and desk is None:
@@ -1472,8 +1487,8 @@ def upgrade_to_latest(
                 "skill_upgraded": True,
                 "desktop": inst_res.get("desktop") or {"status": "skipped"},
             }
-        finally:
-            shutil.rmtree(stg_dir, ignore_errors=True)
+    finally:
+        shutil.rmtree(stg_dir, ignore_errors=True)
 
 
 def _self_test() -> tuple[bool, str]:

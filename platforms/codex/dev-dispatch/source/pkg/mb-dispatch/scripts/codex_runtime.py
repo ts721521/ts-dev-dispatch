@@ -1654,6 +1654,7 @@ def run_worker(
                     if m_rev:
                         base_cid = m_rev.group(1)
                         rep_txt = ""
+                        exp_diff = str(run_entry.get("diff_sha256") or "").strip().lower()
                         if track == "local_card":
                             rep_file = runs_path.parent / "local_cards" / f"{base_cid}-review.md"
                             if rep_file.is_file() and not rep_file.is_symlink():
@@ -1668,11 +1669,12 @@ def run_worker(
                                 rep_txt = rbytes.decode("utf-8", errors="replace")
                                 # Guard against reading a stale previous-round `<card>-review.md` if
                                 # this round's diff_sha256 is known and missing from the file on disk.
-                                exp_diff = str(run_entry.get("diff_sha256") or "").strip().lower()
                                 if exp_diff and exp_diff not in rep_txt.lower():
                                     rep_txt = ""
                         if not rep_txt and last_agent_text:
-                            rep_txt = last_agent_text[-65536:]
+                            cand_txt = last_agent_text[-65536:]
+                            if not exp_diff or exp_diff in cand_txt.lower():
+                                rep_txt = cand_txt
                         verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)
                         if verdicts:
                             all_runs = _read_runs(runs_path)
@@ -1701,6 +1703,8 @@ def run_worker(
                                     "reviewer_model": attempt_model,
                                     "anchor_count": anchors,
                             }
+                            if exp_diff:
+                                verdict_payload["round_key"] = exp_diff[:16]
                             if rev_owner_repo:
                                 verdict_payload["project"] = rev_owner_repo
                             dispatch_telemetry.record_event(

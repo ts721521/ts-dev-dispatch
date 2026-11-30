@@ -978,15 +978,16 @@ def cmd_accept(num: str, head: str, title: str, body: str,
         )
         _w_diff = str(_w.get("diff_sha256") or "").strip()
         _r = {}
-        for _rk in _cur_rkeys:
-            _cand = _runs.get(str(_rk))
-            if not (isinstance(_cand, dict) and _cand.get("status") == "completed" and bool(_cand.get("model"))):
-                continue
-            _c_diff = str(_cand.get("diff_sha256") or "").strip()
-            if _w_diff and _c_diff != _w_diff:
-                continue
-            _r = _cand
-            break
+        if _w_diff:
+            for _rk in _cur_rkeys:
+                _cand = _runs.get(str(_rk))
+                if not (isinstance(_cand, dict) and _cand.get("status") == "completed" and bool(_cand.get("model"))):
+                    continue
+                _c_diff = str(_cand.get("diff_sha256") or "").strip()
+                if _c_diff != _w_diff:
+                    continue
+                _r = _cand
+                break
         _w_tier = str(_w.get("tier") or tier or "T1")
         _w_role = str(_w.get("role") or ("complex" if _w_tier == "T3" else "worker"))
         _d_mode = str(_w.get("dispatchMode") or _mode)
@@ -1021,6 +1022,7 @@ def cmd_accept(num: str, head: str, title: str, body: str,
                     "worker_role": _w_role,
                     "reviewer_model": str(_r.get("model") or ""),
                     "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", body or "")),
+                    **({"round_key": _w_diff[:16]} if _w_diff else {}),
                 },
                 cfg=None,
                 sync=False,
@@ -2095,15 +2097,19 @@ def self_test() -> tuple[bool, str]:
                 r_runs_multi.write_text(
                     json.dumps(
                         {
+                            "9902": {"diff_sha256": "a" * 64},
                             "9902-review": {
                                 "status": "completed",
                                 "sessionId": "sess-9902",
                                 "model": "gpt-6-astra",
+                                "diff_sha256": "a" * 64,
                             },
+                            "9903": {"diff_sha256": "b" * 64},
                             "9903-review": {
                                 "status": "completed",
                                 "sessionId": "sess-9903",
                                 "model": "gpt-6-astra",
+                                "diff_sha256": "b" * 64,
                             },
                         }
                     ),

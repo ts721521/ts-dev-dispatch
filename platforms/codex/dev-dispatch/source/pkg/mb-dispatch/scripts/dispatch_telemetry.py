@@ -688,7 +688,9 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
         verdict = str(payload.get("verdict") or "").strip().upper()
         if verdict not in ("ACCEPT", "REWORK"):
             verdict = "UNKNOWN"
-        return {
+        rk_raw = str(payload.get("round_key") or "").strip().lower()
+        rk_clean = rk_raw[:32] if re.fullmatch(r"[0-9a-f]{8,64}", rk_raw) else ""
+        res_rv: dict[str, object] = {
             "track": _clean_simple_id(payload.get("track"), default="gitea", max_len=24),
             "task_id": _clean_task_id(payload.get("task_id")),
             "tier": _clean_simple_id(payload.get("tier"), default="T1", max_len=12),
@@ -700,6 +702,9 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
             "reviewer_model": _clean_model_slug(payload.get("reviewer_model"), default=""),
             "anchor_count": max(0, safe_int(payload.get("anchor_count"), 0)),
         }
+        if rk_clean:
+            res_rv["round_key"] = rk_clean
+        return res_rv
     if event_type == "gate_result":
         clean_gates: list[str] = []
         for g in (payload.get("red_gates") if isinstance(payload.get("red_gates"), list) else [])[:12]:
@@ -773,7 +778,7 @@ _EVENT_KEYS: dict[str, frozenset[str]] = {
         {
             "v", "eid", "ts", "epoch", "event", "machine", "skill_version", "project",
             "track", "task_id", "tier", "dispatch_mode", "combo_id", "verdict",
-            "worker_model", "worker_role", "reviewer_model", "anchor_count",
+            "worker_model", "worker_role", "reviewer_model", "anchor_count", "round_key",
         }
     ),
     "gate_result": frozenset(
@@ -930,6 +935,10 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
             return None
     if "verdict" in item:
         if not isinstance(item["verdict"], str) or item["verdict"] not in ("ACCEPT", "REWORK", "UNKNOWN"):
+            return None
+    if "round_key" in item:
+        rkv = item["round_key"]
+        if not isinstance(rkv, str) or not re.fullmatch(r"[0-9a-f]{8,32}", rkv):
             return None
     for mk in ("model_requested", "model_actual", "fallback_from", "worker_model", "reviewer_model"):
         if mk in item and item[mk] not in ("", None):
@@ -1836,7 +1845,9 @@ def summarize_telemetry(
                         )
                         if ptkey in prior_review_by_task:
                             pe, pv = prior_review_by_task[ptkey]
-                            if ev_ep < pe or (ev_ep == pe and p_verd == "REWORK" and pv != "REWORK"):
+                            if p_verd == "REWORK" or pv == "REWORK":
+                                prior_review_by_task[ptkey] = (min(ev_ep, pe), "REWORK")
+                            elif ev_ep < pe:
                                 prior_review_by_task[ptkey] = (ev_ep, p_verd)
                         elif len(prior_review_by_task) < MAX_FIRST_REVIEW_TASKS:
                             prior_review_by_task[ptkey] = (ev_ep, p_verd)
@@ -1913,9 +1924,12 @@ def summarize_telemetry(
                         else f"{ev.get('project')}|{ev.get('track')}|{ev.get('task_id')}"
                     )
                     ev_ep = safe_float(ev.get("epoch"), 0.0)
+                    # A task passes first-pass review only if it has ZERO REWORK verdicts (across any seat or prior round).
                     if tkey in first_review_by_task:
                         prev_ep, prev_v = first_review_by_task[tkey]
-                        if ev_ep < prev_ep or (ev_ep == prev_ep and verdict == "REWORK" and prev_v != "REWORK"):
+                        if verdict == "REWORK" or prev_v == "REWORK":
+                            first_review_by_task[tkey] = (min(ev_ep, prev_ep), "REWORK")
+                        elif ev_ep < prev_ep:
                             first_review_by_task[tkey] = (ev_ep, verdict)
                     elif len(first_review_by_task) < MAX_FIRST_REVIEW_TASKS:
                         first_review_by_task[tkey] = (ev_ep, verdict)

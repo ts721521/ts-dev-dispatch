@@ -838,6 +838,30 @@ def install(
         )
 
 
+def _is_desktop_applicable(codex_root: Path, desktop_dir: Path | None) -> bool:
+    """Match desktop_sync.resolve_desktop_dir applicability before requiring a Desktop EXE pin."""
+    if desktop_dir is not None:
+        return True
+    env_desk = os.environ.get("TS_DISPATCH_DESKTOP_DIR")
+    if env_desk is not None:
+        trimmed = env_desk.strip()
+        return bool(trimmed) and trimmed.lower() not in ("off", "none", "false", "0")
+    if os.name != "nt":
+        return False
+    try:
+        is_def_root = os.path.normcase(str(codex_root.resolve())) == os.path.normcase(
+            str((Path.home() / ".agents").resolve())
+        )
+        raw_ch = os.environ.get("CODEX_HOME", "").strip()
+        is_def_home = (not raw_ch) or (
+            os.path.normcase(str(Path(raw_ch).expanduser().resolve()))
+            == os.path.normcase(str((Path.home() / ".codex").resolve()))
+        )
+        return is_def_root and is_def_home
+    except OSError:
+        return False
+
+
 def rollback(
     codex_root: Path,
     version: str,
@@ -860,10 +884,7 @@ def rollback(
             raise DeploymentError("rollback release has the wrong platform")
         pinned_exe_sha = _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
         target_has_desktop_sync = (release / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
-        env_desk = os.environ.get("TS_DISPATCH_DESKTOP_DIR", "").strip().lower()
-        desktop_enabled = bool(
-            sync_desktop and (desktop_dir is not None or env_desk not in ("off", "none", "false", "0"))
-        )
+        desktop_enabled = bool(sync_desktop and _is_desktop_applicable(codex_root, desktop_dir))
         if desktop_enabled and target_has_desktop_sync and not pinned_exe_sha:
             raise DeploymentError(
                 f"cannot roll back Desktop EXE for v{version}: pinned build-manifest.json lacks a valid EXE digest"
