@@ -244,6 +244,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
             current = codex_root / "skills/ts-dev-dispatch"
             current.mkdir(parents=True)
             (current / "keep.txt").write_text("previous dev-dispatch", encoding="utf-8")
+            (current / "RELEASE.json").write_text('{"version": "0.1.0-dev.3"}\n', encoding="utf-8")
             legacy = codex_root / "skills/mb-dispatch-any"
             legacy.mkdir(parents=True)
             (legacy / "SKILL.md").write_text("legacy router", encoding="utf-8")
@@ -2732,17 +2733,11 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 cli_agents = temporary / "cli_install_agents"
                 cli_desk = temporary / "cli_install_desk"
                 cli_desk.mkdir()
-                real_p_unlink = Path.unlink
 
-                def _unlink_deny_cli_33(self_p: Path, *ua, **ukw):
-                    if self_p == (cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe"):
-                        raise PermissionError("cli residual exe locked")
-                    return real_p_unlink(self_p, *ua, **ukw)
-
-                # Swap destination inode right after `os.replace` onto `cli_desk` so real `_sync_desktop_post_install`
-                # triggers post-replace identity mismatch + unlink cleanup failure!
+                # Swap destination inode right after `os.replace` onto `cli_desk`:
+                # Pass #4 P0 #1: Once identity is lost, installer MUST preserve the concurrent replacement file intact!
                 bystander_exe = temporary / "cli_swapped_identity.exe"
-                bystander_exe.write_bytes(fake_bytes)
+                bystander_exe.write_bytes(b"CONCURRENT-OTHER-PROCESS-EXE")
                 real_os_rep_cli = os.replace
 
                 def _swap_after_replace_cli(src_p, dst_p, *ra, **rkw):
@@ -2755,9 +2750,9 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     return res_r
 
                 buf_inst = io.StringIO()
-                with patch.object(os, "replace", side_effect=_swap_after_replace_cli), patch.object(
-                    Path, "unlink", _unlink_deny_cli_33
-                ), contextlib.redirect_stdout(buf_inst):
+                with patch.object(os, "replace", side_effect=_swap_after_replace_cli), contextlib.redirect_stdout(
+                    buf_inst
+                ):
                     rc_inst = deploy.main(
                         [
                             "install",
@@ -2778,8 +2773,32 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 cli_inst_json = json.loads(buf_inst.getvalue())
                 self.assertFalse(cli_inst_json["ok"])
                 self.assertIn(str(cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe"), cli_inst_json["error"])
-                self.assertIn("cli residual exe locked", cli_inst_json["error"])
-                real_p_unlink(cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe", missing_ok=True)
+                # Concurrent replacement file MUST still exist untouched!
+                self.assertEqual(
+                    (cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes(),
+                    b"CONCURRENT-OTHER-PROCESS-EXE",
+                )
+                (cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").unlink(missing_ok=True)
+
+                # Also verify `+b2` installed locally refuses downgrade to `+b1`, and unreadable active version fails closed
+                self.assertGreater(
+                    deploy._version_order_key("0.1.0-dev.33+b2"),
+                    deploy._version_order_key("0.1.0-dev.33+b1"),
+                )
+                dmg_both_agents = temporary / "dmg_both_ver_agents"
+                deploy.install(u_zip, str(meta33["sha256"]), dmg_both_agents, sync_desktop=False)
+                (dmg_both_agents / "skills/ts-dev-dispatch/RELEASE.json").unlink()
+                (dmg_both_agents / "skills/ts-dev-dispatch/MANIFEST.json").unlink()
+                with self.assertRaises(deploy.DeploymentError):
+                    deploy.install(v32_zip, str(meta32["sha256"]), dmg_both_agents, sync_desktop=False)
+                rec_explicit = deploy.install(
+                    u_zip,
+                    str(meta33["sha256"]),
+                    dmg_both_agents,
+                    sync_desktop=False,
+                    forbid_downgrade=False,
+                )
+                self.assertEqual(rec_explicit["version"], "0.1.0-dev.33")
 
                 # 9. `TS_DISPATCH_TELEMETRY=off` MUST block `anyinit.py ready` AND `sync_to_hub()` from uploading
                 #    pre-existing unsynced backlog events or advancing local checkpoint!

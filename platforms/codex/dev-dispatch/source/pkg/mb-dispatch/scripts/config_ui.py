@@ -358,6 +358,56 @@ def _local_state(*, include_magpie_cli: bool = False) -> dict:
     }
 
 
+def _attach_deferred_external_state(base: dict, *, tele_scope: str = "lan") -> dict:
+    """Fast local-only placeholder for `GET /?desktop=1` so initial window open never blocks on SMB."""
+    inst_ver = base["skill_install"].get("installed_version")
+    base["deferred_external"] = True
+    base["desktop_sync"] = {
+        "installed_version": inst_ver,
+        "desktop_dir": None,
+        "desktop_app": None,
+        "desktop_synced": False,
+        "desktop_verified": False,
+        "hub_latest_version": None,
+        "skill_update_available": False,
+        "can_sync_or_upgrade": False,
+    }
+    base["telemetry"] = {
+        "ok": True,
+        "scope_requested": tele_scope,
+        "scope_effective": "local",
+        "hub_dir": None,
+        "hub_connected": False,
+        "days": 30,
+        "totals": {
+            "events": 0,
+            "runs": 0,
+            "completed_runs": 0,
+            "failed_runs": 0,
+            "ok_rate": None,
+            "merged_tasks": 0,
+            "first_pass_merges": 0,
+            "accept_reviews": 0,
+            "rework_reviews": 0,
+            "review_accept_rate": None,
+            "review_round_accept_rate": None,
+            "avg_duration_sec": None,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "machines_count": 0,
+            "projects_count": 0,
+            "machines": [],
+            "projects": [],
+        },
+        "by_model": [],
+        "by_combo": [],
+        "gate_hotspots": [],
+        "pain_points": [],
+        "recent_failures": [],
+    }
+    return base
+
+
 def _attach_external_state(base: dict, *, tele_scope: str = "lan") -> dict:
     """Populate LAN/Desktop status outside `config_lock` so SMB latency never blocks UI mutations."""
     cfg = base["active"]["config"]
@@ -634,7 +684,12 @@ class ConfigHandler(BaseHTTPRequestHandler):
                     t_scope = "lan"
                 with self.server.config_lock:
                     base_st = _local_state()
-                full_st = _attach_external_state(base_st, tele_scope=t_scope)
+                is_desktop_boot = path == "/" and q.get("desktop", ["0"])[0] == "1"
+                full_st = (
+                    _attach_deferred_external_state(base_st, tele_scope=t_scope)
+                    if is_desktop_boot
+                    else _attach_external_state(base_st, tele_scope=t_scope)
+                )
                 if path == "/":
                     self._send(HTTPStatus.OK, _render_page_from_state(full_st), "text/html; charset=utf-8")
                 else:
@@ -779,6 +834,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
 
 def make_server(port: int = 0, token: str | None = None) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", port), ConfigHandler)
+    server.daemon_threads = True
     server.token = token or secrets.token_urlsafe(24)
     server.config_lock = threading.Lock()
     server.activity_lock = threading.Lock()

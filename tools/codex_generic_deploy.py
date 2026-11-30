@@ -59,6 +59,31 @@ def _semver_sort_key(version: str) -> tuple:
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0, tuple(parts))
 
 
+def _version_order_key(version: str) -> tuple:
+    """Total ordering across SemVer precedence + build metadata (`+b1` < `+b2` < `+b10`)."""
+    ver = str(version or "").strip()
+    if ver.lower().startswith("v") and len(ver) > 1 and ver[1].isdigit():
+        ver = ver[1:]
+    m = _SEMVER_RE.fullmatch(ver)
+    if m is None:
+        raise DeploymentError(f"invalid semver version: {version!r}")
+    base_key = _semver_sort_key(ver)
+    build_meta = m.group(5)
+    if not build_meta:
+        return (*base_key, 0, ())
+    b_parts: list[tuple[int, int | str]] = []
+    for seg in build_meta.split("."):
+        b_parts.append(
+            (
+                0 if seg.isdigit() else 1,
+                int(seg)
+                if seg.isdigit()
+                else tuple((0, int(tok)) if tok.isdigit() else (1, tok) for tok in re.findall(r"\d+|\D+", seg)),
+            )
+        )
+    return (*base_key, 1, tuple(b_parts))
+
+
 def _lstat_if_exists(path: Path) -> os.stat_result | None:
     try:
         return path.lstat()
@@ -144,7 +169,7 @@ def _read_active_version(codex_root: Path) -> str | None:
             continue
     if not valid_versions:
         return None
-    return max(valid_versions, key=lambda v: (_semver_sort_key(v), v))
+    return max(valid_versions, key=_version_order_key)
 
 
 def _validate_version_token(version: object) -> str:
@@ -974,12 +999,19 @@ def _install_unlocked(
         raise DeploymentError("archive is not a Codex generic release")
     version = str(manifest["version"])
     if forbid_downgrade:
-        active_ver = _read_active_version(codex_root)
-        if active_ver and _semver_sort_key(active_ver) > _semver_sort_key(version):
-            raise DeploymentError(
-                f"本机已安装更高版本技能 v{active_ver}（拒绝由 v{version} 覆盖降级）；"
-                "请使用最新版配置程序，或显式运行 rollback 执行受控回滚"
-            )
+        active_dir = skills / SKILL_NAME
+        if _lstat_if_exists(active_dir) is not None:
+            active_ver = _read_active_version(codex_root)
+            if active_ver is None:
+                raise DeploymentError(
+                    "现有活动技能目录版本元数据缺失或已损坏，为防止静默降级已拒绝直接覆盖；"
+                    "请传入 --allow-downgrade 确认恢复安装，或显式使用 rollback"
+                )
+            if _version_order_key(active_ver) > _version_order_key(version):
+                raise DeploymentError(
+                    f"本机已安装更高版本技能 v{active_ver}（拒绝由 v{version} 覆盖降级）；"
+                    "请使用最新版配置程序，或显式运行 rollback 执行受控回滚"
+                )
     release = store / version
 
     release_existed_before = _lstat_if_exists(release) is not None
@@ -1304,6 +1336,7 @@ def main(argv: list[str] | None = None) -> int:
     install_parser.add_argument("--codex-root", required=True, type=Path)
     install_parser.add_argument("--desktop-dir", type=Path)
     install_parser.add_argument("--no-desktop", action="store_true")
+    install_parser.add_argument("--allow-downgrade", action="store_true")
     install_parser.add_argument("--execute", action="store_true")
     rollback_parser = sub.add_parser("rollback")
     rollback_parser.add_argument("--version", required=True)
@@ -1327,7 +1360,7 @@ def main(argv: list[str] | None = None) -> int:
                 sync_desktop=not args.no_desktop,
                 require_desktop=explicit_desktop,
                 desktop_dir=args.desktop_dir,
-                forbid_downgrade=True,
+                forbid_downgrade=not args.allow_downgrade,
             )
         else:
             result = rollback(

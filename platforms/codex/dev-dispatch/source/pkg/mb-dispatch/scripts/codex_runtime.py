@@ -1013,12 +1013,7 @@ def _load_config_snapshot(target: Path, home: Path) -> object:
 def load_config(path: Path | None = None, *, _already_locked: bool = False) -> dict:
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
-    lock_file = home / "dispatch-telemetry-sync.lock"
-    if not _already_locked and lock_file.exists() and not lock_file.is_symlink():
-        with file_lock(lock_file):
-            raw = _load_config_snapshot(target, home)
-    else:
-        raw = _load_config_snapshot(target, home)
+    raw = _load_config_snapshot(target, home)
     return validate_config(raw, migrate=True, home=home)
 
 
@@ -1474,99 +1469,108 @@ def run_worker(
         try:
             import dispatch_telemetry
 
-            run_entry = _read_runs(runs_path).get(runs_key, {})
-            d_mode = str(run_entry.get("dispatchMode") or "")
-            if not d_mode:
-                try:
-                    import dispatch_mode as _dm
+            if not dispatch_telemetry.is_telemetry_disabled():
+                run_entry = _read_runs(runs_path).get(runs_key, {})
+                d_mode = str(run_entry.get("dispatchMode") or "")
+                if not d_mode:
+                    try:
+                        import dispatch_mode as _dm
 
-                    d_mode = str(_dm.load_mode().get("mode") or "flash-all")
-                except Exception:  # noqa: BLE001
-                    d_mode = "flash-all"
-            matched = match_active_combo(cfg, d_mode) if d_mode in MODES else None
-            track = "local_card" if str(runs_key).upper().startswith("L") else "gitea"
-            err_kind = dispatch_telemetry.classify_error(
-                error,
-                policy_rejections=policy_rejections,
-                exit_code=rc,
-                completed=completed,
-            )
-            dispatch_telemetry.record_event(
-                "run_finished",
-                {
-                    "track": track,
-                    "task_id": str(runs_key),
-                    "role": role,
-                    "tier": str(run_entry.get("tier") or "T1"),
-                    "dispatch_mode": d_mode,
-                    "combo_id": matched["id"] if matched else "custom",
-                    "provider": eff_provider,
-                    "sandbox_mode": cfg.get("sandbox_mode", "workspace-write"),
-                    "model_requested": model,
-                    "model_actual": attempt_model,
-                    "reasoning": reasoning,
-                    "is_resume": bool(resume),
-                    "auto_review": bool(run_entry.get("autoReview", False)),
-                    "status": updates["status"],
-                    "exit_code": rc,
-                    "duration_sec": round(time.monotonic() - run_t0, 2),
-                    "input_tokens": in_tokens,
-                    "cached_input_tokens": cached_tokens,
-                    "output_tokens": out_tokens,
-                    "reasoning_tokens": rsn_tokens,
-                    "commands_run": commands_run,
-                    "commands_failed": commands_failed,
-                    "policy_rejections": policy_rejections,
-                    "fallback_from": fallback_from,
-                    "error_kind": err_kind,
-                },
-                cfg=None,
-                cwd=cwd,
-                sync=False,
-            )
-            if role == "reviewer" and rc == 0 and completed:
-                m_rev = re.match(r"^(.+)-review(?:-[ab])?\Z", str(runs_key))
-                if m_rev:
-                    base_cid = m_rev.group(1)
-                    rep_txt = ""
-                    if track == "local_card":
-                        rep_file = runs_path.parent / "local_cards" / f"{base_cid}-review.md"
-                        if rep_file.is_file():
-                            rep_txt = rep_file.read_text(encoding="utf-8", errors="replace")
-                    if not rep_txt and last_agent_text:
-                        rep_txt = last_agent_text
-                    verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)
-                    if verdicts:
-                        all_runs = _read_runs(runs_path)
-                        w_entry = all_runs.get(base_cid, {})
-                        w_tier = str(w_entry.get("tier") or run_entry.get("tier") or "T1")
-                        w_role = str(w_entry.get("role") or ("complex" if w_tier == "T3" else "worker"))
-                        anchors = len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rep_txt))
-                        rev_anchor = str(
-                            thread_id
-                            or run_entry.get("diff_sha256")
-                            or run_entry.get("startedAt")
-                            or runs_key
-                        )
-                        dispatch_telemetry.record_event(
-                            "review_verdict",
-                            {
-                                "track": track,
-                                "task_id": base_cid,
-                                "tier": w_tier,
-                                "dispatch_mode": d_mode,
-                                "combo_id": matched["id"] if matched else "custom",
-                                "verdict": verdicts[-1].upper(),
-                                "worker_model": str(w_entry.get("model") or ""),
-                                "worker_role": w_role,
-                                "reviewer_model": attempt_model,
-                                "anchor_count": anchors,
-                            },
-                            cfg=None,
-                            cwd=cwd,
-                            sync=False,
-                            eid_seed=f"verdict|{track}|{base_cid}|{rev_anchor}",
-                        )
+                        d_mode = str(_dm.load_mode().get("mode") or "flash-all")
+                    except Exception:  # noqa: BLE001
+                        d_mode = "flash-all"
+                matched = match_active_combo(cfg, d_mode) if d_mode in MODES else None
+                track = "local_card" if str(runs_key).upper().startswith("L") else "gitea"
+                err_kind = dispatch_telemetry.classify_error(
+                    error,
+                    policy_rejections=policy_rejections,
+                    exit_code=rc,
+                    completed=completed,
+                )
+                dispatch_telemetry.record_event(
+                    "run_finished",
+                    {
+                        "track": track,
+                        "task_id": str(runs_key),
+                        "role": role,
+                        "tier": str(run_entry.get("tier") or "T1"),
+                        "dispatch_mode": d_mode,
+                        "combo_id": matched["id"] if matched else "custom",
+                        "provider": eff_provider,
+                        "sandbox_mode": cfg.get("sandbox_mode", "workspace-write"),
+                        "model_requested": model,
+                        "model_actual": attempt_model,
+                        "reasoning": reasoning,
+                        "is_resume": bool(resume),
+                        "auto_review": bool(run_entry.get("autoReview", False)),
+                        "status": updates["status"],
+                        "exit_code": rc,
+                        "duration_sec": round(time.monotonic() - run_t0, 2),
+                        "input_tokens": in_tokens,
+                        "cached_input_tokens": cached_tokens,
+                        "output_tokens": out_tokens,
+                        "reasoning_tokens": rsn_tokens,
+                        "commands_run": commands_run,
+                        "commands_failed": commands_failed,
+                        "policy_rejections": policy_rejections,
+                        "fallback_from": fallback_from,
+                        "error_kind": err_kind,
+                    },
+                    cfg=None,
+                    cwd=cwd,
+                    sync=False,
+                )
+                if role == "reviewer" and rc == 0 and completed:
+                    m_rev = re.match(r"^(.+)-review(?:-[ab])?\Z", str(runs_key))
+                    if m_rev:
+                        base_cid = m_rev.group(1)
+                        rep_txt = ""
+                        if track == "local_card":
+                            rep_file = runs_path.parent / "local_cards" / f"{base_cid}-review.md"
+                            if rep_file.is_file() and not rep_file.is_symlink():
+                                with rep_file.open("rb") as rfh:
+                                    rsize = os.fstat(rfh.fileno()).st_size
+                                    if rsize <= 65536:
+                                        rbytes = rfh.read(65536)
+                                    else:
+                                        head_b = rfh.read(16384)
+                                        rfh.seek(max(16384, rsize - 49152))
+                                        rbytes = head_b + b"\n" + rfh.read(49152)
+                                rep_txt = rbytes.decode("utf-8", errors="replace")
+                        if not rep_txt and last_agent_text:
+                            rep_txt = last_agent_text[-65536:]
+                        verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)
+                        if verdicts:
+                            all_runs = _read_runs(runs_path)
+                            w_entry = all_runs.get(base_cid, {})
+                            w_tier = str(w_entry.get("tier") or run_entry.get("tier") or "T1")
+                            w_role = str(w_entry.get("role") or ("complex" if w_tier == "T3" else "worker"))
+                            anchors = len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rep_txt))
+                            rev_anchor = str(
+                                thread_id
+                                or run_entry.get("diff_sha256")
+                                or run_entry.get("startedAt")
+                                or runs_key
+                            )
+                            dispatch_telemetry.record_event(
+                                "review_verdict",
+                                {
+                                    "track": track,
+                                    "task_id": base_cid,
+                                    "tier": w_tier,
+                                    "dispatch_mode": d_mode,
+                                    "combo_id": matched["id"] if matched else "custom",
+                                    "verdict": verdicts[-1].upper(),
+                                    "worker_model": str(w_entry.get("model") or ""),
+                                    "worker_role": w_role,
+                                    "reviewer_model": attempt_model,
+                                    "anchor_count": anchors,
+                                },
+                                cfg=None,
+                                cwd=cwd,
+                                sync=False,
+                                eid_seed=f"verdict|{track}|{base_cid}|{rev_anchor}",
+                            )
         except Exception:  # noqa: BLE001
             pass
         # Launch automatic review handoff BEFORE any LAN telemetry sync so a slow SMB share never delays dispatch!

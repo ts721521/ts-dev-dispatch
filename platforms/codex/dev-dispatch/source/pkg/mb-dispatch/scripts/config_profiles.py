@@ -145,12 +145,7 @@ def _load_profiles_snapshot(target: Path, home: Path) -> list[dict]:
 def load_profiles(path: Path | None = None, *, _already_locked: bool = False) -> list[dict]:
     target = path or profiles_path()
     home = target.parent if path is not None else codex_runtime.codex_home()
-    lock_file = home / "dispatch-telemetry-sync.lock"
-    if not _already_locked and lock_file.exists() and not lock_file.is_symlink():
-        with codex_runtime.file_lock(lock_file):
-            raw = _load_profiles_snapshot(target, home)
-    else:
-        raw = _load_profiles_snapshot(target, home)
+    raw = _load_profiles_snapshot(target, home)
     if not raw:
         return []
     profiles = [_validate_record(item, migrate=True, home=home) for item in raw]

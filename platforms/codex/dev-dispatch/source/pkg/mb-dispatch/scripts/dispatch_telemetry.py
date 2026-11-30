@@ -57,6 +57,8 @@ MAX_DIGEST_TOTAL_SCAN_BYTES = 256 * 1024 * 1024
 MAX_LOADED_EVENTS = 10000
 MAX_SEEN_EIDS = 2_000_000
 MAX_FIRST_REVIEW_TASKS = 65536
+MAX_SAFE_INT = 1_000_000_000_000_000
+MAX_SAFE_FLOAT = 1e15
 REPARSE_POINT = 0x400
 
 ALLOWED_EVENTS = frozenset(
@@ -106,12 +108,18 @@ def safe_int(value: object, default: int = 0) -> int:
     if isinstance(value, bool):
         return default
     if isinstance(value, int):
-        return value
+        return value if abs(value) <= MAX_SAFE_INT else default
     if isinstance(value, float):
-        return int(value) if math.isfinite(value) else default
+        if not math.isfinite(value) or abs(value) > MAX_SAFE_INT:
+            return default
+        return int(value)
     if isinstance(value, str):
+        s = value.strip()
+        if len(s) > 20:
+            return default
         try:
-            return int(value.strip())
+            v = int(s)
+            return v if abs(v) <= MAX_SAFE_INT else default
         except ValueError:
             return default
     return default
@@ -123,13 +131,13 @@ def safe_float(value: object, default: float = 0.0) -> float:
     if isinstance(value, (int, float)):
         try:
             f = float(value)
-            return f if math.isfinite(f) else default
+            return f if (math.isfinite(f) and abs(f) <= MAX_SAFE_FLOAT) else default
         except (ValueError, OverflowError):
             return default
     if isinstance(value, str):
         try:
             f = float(value.strip())
-            return f if math.isfinite(f) else default
+            return f if (math.isfinite(f) and abs(f) <= MAX_SAFE_FLOAT) else default
         except (ValueError, OverflowError):
             return default
     return default
@@ -786,6 +794,38 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
     if item.get("outcome") not in (None, "") and item["outcome"] not in ("merged", "rejected"):
         return None
 
+    for num_key in (
+        "input_tokens",
+        "cached_input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "commands_run",
+        "commands_failed",
+        "policy_rejections",
+        "anchor_count",
+        "waived_count",
+        "rework_count",
+    ):
+        nv = item.get(num_key)
+        if nv is not None:
+            if isinstance(nv, bool) or not isinstance(nv, (int, float)):
+                return None
+            if isinstance(nv, float) and not math.isfinite(nv):
+                return None
+            if nv < 0 or nv > MAX_SAFE_INT:
+                return None
+    for flt_key in ("duration_sec", "epoch"):
+        fv = item.get(flt_key)
+        if fv is not None:
+            if isinstance(fv, bool) or not isinstance(fv, (int, float)):
+                return None
+            try:
+                ff = float(fv)
+            except (ValueError, OverflowError):
+                return None
+            if not math.isfinite(ff) or abs(ff) > MAX_SAFE_FLOAT:
+                return None
+
     if "red_gates" in item and item["red_gates"] is not None:
         rg = item["red_gates"]
         if not isinstance(rg, list) or len(rg) > 24:
@@ -1343,6 +1383,7 @@ def sync_to_hub(
                         prev_full = True
                         prev_skipping = False
                         prev_hub_scan_pos = 0
+                        prev_matched_eids: set[str] = set()
                         local_tr = _BoundaryTracker(0, b"", b"")
 
                         if _attempt == 0 and not full_resync and sync_state_file.exists():
@@ -1360,6 +1401,16 @@ def sync_to_hub(
                                     p_full = bool(st.get("full_scan", False))
                                     p_skip = bool(st.get("skipping_oversized", False))
                                     p_hscan = max(0, safe_int(st.get("hub_scan_pos"), 0))
+                                    raw_m_eids = st.get("hub_matched_eids")
+                                    p_matched = (
+                                        {
+                                            x.lower()
+                                            for x in raw_m_eids[:8192]
+                                            if isinstance(x, str) and re.fullmatch(r"[0-9a-fA-F]{12}", x)
+                                        }
+                                        if (p_hscan > 0 and isinstance(raw_m_eids, list))
+                                        else set()
+                                    )
                                     if (
                                         (0 < prev_off <= total_len or (prev_off == 0 and p_hscan > 0))
                                         and c_hsize >= 0
@@ -1380,6 +1431,7 @@ def sync_to_hub(
                                             prev_full = p_full
                                             prev_skipping = p_skip
                                             prev_hub_scan_pos = p_hscan
+                                            prev_matched_eids = p_matched
                             except (OSError, ValueError, TypeError, RecursionError):
                                 offset = 0
 
@@ -1391,6 +1443,7 @@ def sync_to_hub(
                             full_scan_mode = (prev_full or prev_skipping) and offset < total_len
                             skipping_oversized = prev_skipping
                             hub_scan_pos = min(prev_hub_scan_pos, init_hub_size)
+                            hub_matched_eids = set(prev_matched_eids) if hub_scan_pos > 0 else set()
                             checkpoint_valid = True
                         else:
                             offset = 0
@@ -1398,6 +1451,7 @@ def sync_to_hub(
                             full_scan_mode = True
                             skipping_oversized = False
                             hub_scan_pos = 0
+                            hub_matched_eids = set()
                             checkpoint_valid = False
 
                         initial_offset = offset
@@ -1471,12 +1525,14 @@ def sync_to_hub(
                                         local_tr = cand_tr
                                         offset = found_nl_end
                                         hub_scan_pos = 0
+                                        hub_matched_eids.clear()
                                         continue
                                     if scan_pos < total_len:
                                         # Exceeded 4 MiB budget before newline or EOF: checkpoint progress safely!
                                         local_tr = cand_tr
                                         offset = scan_pos
                                         hub_scan_pos = 0
+                                        hub_matched_eids.clear()
                                         skipping_oversized = True
                                         oversized_budget_hit = True
                                         break
@@ -1492,6 +1548,8 @@ def sync_to_hub(
                                     if validated is None:
                                         continue
                                     eid, clean_bytes = validated
+                                    if eid in hub_matched_eids:
+                                        continue
                                     if eid in tail_eids:
                                         tail_eids.move_to_end(eid)
                                         continue
@@ -1503,16 +1561,19 @@ def sync_to_hub(
                                         catchup_budget_hit = True
                                         break
                                     scan_end = min(check_limit, hub_scan_pos + remote_scan_budget)
+                                    before_scan_keys = set(batch_candidates.keys())
                                     used_rem = _filter_existing_hub_eids_in_prefix(
                                         hub_file, hub_scan_pos, scan_end, batch_candidates
                                     )
+                                    hub_matched_eids.update(before_scan_keys - set(batch_candidates.keys()))
                                     remote_scan_budget = max(0, remote_scan_budget - max(used_rem, scan_end - hub_scan_pos))
                                     if batch_candidates and scan_end < check_limit:
-                                        # Bound per-call remote SMB scan to <= 8 MiB; resume from `scan_end` next call!
+                                        # Bound per-call remote SMB scan to <= 8 MiB; persist matched EIDs & resume at `scan_end`!
                                         hub_scan_pos = scan_end
                                         catchup_budget_hit = True
                                         break
                                 hub_scan_pos = 0
+                                hub_matched_eids.clear()
                                 bytes_budget -= consumed
 
                                 out_buf = bytearray()
@@ -1575,6 +1636,8 @@ def sync_to_hub(
                                 ckpt_payload["skipping_oversized"] = True
                             if hub_scan_pos > 0:
                                 ckpt_payload["hub_scan_pos"] = hub_scan_pos
+                                if hub_matched_eids:
+                                    ckpt_payload["hub_matched_eids"] = sorted(hub_matched_eids)[:8192]
                             _write_sync_checkpoint(sync_state_file, ckpt_payload)
                         if aborted_mid_sync:
                             return {
@@ -3201,6 +3264,62 @@ def _self_test() -> tuple[bool, str]:
             os.link(home_p3_nl / LOCAL_LEDGER_NAME, hl_mach / "pc-hardlink.jsonl")
             sum_hl_read = summarize_telemetry(scope="lan", days=0, home=root / "empty_h", hub_dir=hl_hub)
             assert sum_hl_read["totals"]["runs"] == 0
+
+            # Astra Pass #4 regressions:
+            # 1) Multi-call resync continuation with `[existing, new]` under small `MAX_REMOTE_DEDUP_SCAN_BYTES`
+            #    preserves `hub_matched_eids` and appends `existing` 0 times + `new` 1 time!
+            home_p4 = root / "home_p4"
+            hub_p4 = root / "hub_p4"
+            home_p4.mkdir()
+            os.environ["TS_DISPATCH_MACHINE_ID"] = "pc-p4"
+            p4_pad = "P" * 36
+            p4_hub_lines = [
+                (
+                    f'{{"v":1,"eid":"e{k:011x}","ts":"2026-11-30T10:00:00Z","epoch":1796032800.0,'
+                    f'"event":"run_finished","machine":"pc-p4","skill_version":"0.1.0-dev.33",'
+                    f'"project":"org/p4","task_id":"{p4_pad}{k}","status":"completed","exit_code":0}}\n'
+                ).encode("utf-8")
+                for k in range(1, 60)
+            ]
+            p4_new_line = (
+                '{"v":1,"eid":"eff000000099","ts":"2026-11-30T10:00:00Z","epoch":1796032800.0,'
+                '"event":"run_finished","machine":"pc-p4","skill_version":"0.1.0-dev.33",'
+                '"project":"org/p4","task_id":"NEW-ONLY-ONCE","status":"completed","exit_code":0}\n'
+            ).encode("utf-8")
+            p4_mach = hub_p4 / TELEMETRY_SUBDIR / MACHINES_SUBDIR
+            p4_mach.mkdir(parents=True)
+            p4_rem = p4_mach / "pc-p4.jsonl"
+            p4_rem.write_bytes(b"".join(p4_hub_lines))
+            (home_p4 / LOCAL_LEDGER_NAME).write_bytes(p4_hub_lines[0] + p4_new_line)
+            old_rscan = globals()["MAX_REMOTE_DEDUP_SCAN_BYTES"]
+            old_mded = globals()["MAX_DEDUP_EIDS"]
+            try:
+                globals()["MAX_REMOTE_DEDUP_SCAN_BYTES"] = 2048
+                globals()["MAX_DEDUP_EIDS"] = 8
+                r_c1 = sync_to_hub(home=home_p4, hub_dir=hub_p4, full_resync=True)
+                assert r_c1["ok"] is True and r_c1.get("catchup_pending") is True
+                for _ in range(10):
+                    r_cn = sync_to_hub(home=home_p4, hub_dir=hub_p4, full_resync=False)
+                    if not r_cn.get("catchup_pending"):
+                        break
+                assert not r_cn.get("catchup_pending")
+                final_txt = p4_rem.read_text(encoding="utf-8")
+                assert final_txt.count('"eid":"e00000000001"') == 1
+                assert final_txt.count('"eid":"eff000000099"') == 1
+            finally:
+                globals()["MAX_REMOTE_DEDUP_SCAN_BYTES"] = old_rscan
+                globals()["MAX_DEDUP_EIDS"] = old_mded
+
+            # 2) Huge integer `10**400` in `output_tokens` rejected cleanly without `OverflowError` in digest!
+            huge_tok_line = (
+                f'{{"v":1,"eid":"badd00000001","ts":"2026-11-30T10:00:00Z","epoch":1796032800.0,'
+                f'"event":"run_finished","machine":"pc-p4","skill_version":"0.1.0-dev.33",'
+                f'"project":"org/p4","task_id":"HUGE","status":"completed","exit_code":0,"output_tokens":{10**400}}}\n'
+            ).encode("utf-8")
+            with (home_p4 / LOCAL_LEDGER_NAME).open("ab") as htfh:
+                htfh.write(huge_tok_line)
+            sum_p4 = summarize_telemetry(scope="local", days=0, home=home_p4)
+            assert sum_p4["ok"] is True and sum_p4["totals"]["runs"] == 2
         finally:
             for k, v in old_env.items():
                 if v is None:
@@ -3278,6 +3397,8 @@ def main(argv: list[str] | None = None) -> int:
         if steps > 0 and res.get("ok"):
             res = dict(res)
             res["synced_bytes"] = total_b
+        if res.get("catchup_pending"):
+            res = {**res, "ok": False, "reason": "catchup_incomplete"}
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("ok") else 1
 

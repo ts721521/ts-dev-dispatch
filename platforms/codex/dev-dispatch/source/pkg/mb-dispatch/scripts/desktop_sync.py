@@ -104,6 +104,28 @@ def version_sort_key(version: str) -> tuple:
     return (major, minor, patch, 0, tuple(pre_parts))
 
 
+def version_order_key(version: str) -> tuple:
+    """Unified total ordering across SemVer precedence + build metadata (`+b1` < `+b2` < `+b10`)."""
+    ver = validate_version(version)
+    m = SEMVER_RE.fullmatch(ver)
+    assert m is not None
+    base_key = version_sort_key(ver)
+    build_meta = m.group(5)
+    if not build_meta:
+        return (*base_key, 0, ())
+    b_parts: list[tuple[int, int | tuple]] = []
+    for seg in build_meta.split("."):
+        b_parts.append(
+            (
+                0 if seg.isdigit() else 1,
+                int(seg)
+                if seg.isdigit()
+                else tuple((0, int(tok)) if tok.isdigit() else (1, tok) for tok in re.findall(r"\d+|\D+", seg)),
+            )
+        )
+    return (*base_key, 1, tuple(b_parts))
+
+
 def desktop_exe_name(version: str) -> str:
     return f"TS-Dispatch-Config-v{validate_version(version)}.exe"
 
@@ -352,7 +374,7 @@ def _detect_installed_version(
             continue
     if not valid_versions:
         return None
-    return max(valid_versions, key=lambda v: (version_sort_key(v), v))
+    return max(valid_versions, key=version_order_key)
 
 
 def _resolve_sync_roots(
@@ -553,7 +575,7 @@ def inspect_desktop_apps(desktop_dir: Path | None) -> list[dict[str, str]]:
 
     found.sort(
         key=lambda x: (
-            version_sort_key(x["version"]) if x["version"] != "unversioned" else (-1, 0, 0, 0, ()),
+            version_order_key(x["version"]) if x["version"] != "unversioned" else (-1, 0, 0, 0, (), 0, ()),
             x["version"],
         ),
         reverse=True,
@@ -621,7 +643,7 @@ def discover_hub_releases(
                 if parsed is not None:
                     items.append(parsed)
         items.sort(
-            key=lambda x: (version_sort_key(str(x["version"])), str(x["version"])),
+            key=lambda x: version_order_key(str(x["version"])),
             reverse=True,
         )
         return items
@@ -985,6 +1007,7 @@ def place_versioned_desktop_exe(
             existing_sha = ""
 
         copied = False
+        placed_dev_ino: tuple[int, int] | None = None
         if target_bak_file is not None and existing_sha == exp_sha:
             copied = False
         else:
@@ -1021,20 +1044,19 @@ def place_versioned_desktop_exe(
                             and (tmp_st.st_dev, tmp_st.st_ino) != (tgt_st.st_dev, tgt_st.st_ino)
                         ):
                             raise ValueError("桌面目标文件身份发生变化，拒绝继续")
+                        placed_dev_ino = (tgt_st.st_dev, tgt_st.st_ino)
                     finally:
                         os.close(ver_fd)
                 except BaseException as id_exc:
-                    err_id_rev = _restore_or_unlink_target_from_file(target, target_bak_file)
-                    if err_id_rev is not None:
-                        if target_bak_file is not None:
-                            src_hint = _stage_desktop_salvage_from_file(target.name, target_bak_file, desktop_dir)
-                            raise OSError(
-                                f"{id_exc}；原桌面文件 {target} 恢复失败（{err_id_rev}；可用恢复来源：{src_hint}）"
-                            ) from id_exc
-                        raise OSError(
-                            f"{id_exc}；未通过身份校验的残留桌面程序 {target} 清理失败（{err_id_rev}）"
+                    # Once identity is lost, `target` belongs to another concurrent process — NEVER unlink or overwrite it!
+                    if target_bak_file is not None:
+                        src_hint = _stage_desktop_salvage_from_file(target.name, target_bak_file, desktop_dir)
+                        raise ValueError(
+                            f"{id_exc}（已保留桌面当前并发替换文件 {target} 未覆盖；原版本备份已另存于：{src_hint}）"
                         ) from id_exc
-                    raise
+                    raise ValueError(
+                        f"{id_exc}（已保留桌面当前并发替换文件 {target} 未删除）"
+                    ) from id_exc
                 copied = True
             finally:
                 if tmp_path is not None:
@@ -1043,7 +1065,7 @@ def place_versioned_desktop_exe(
                     except OSError:
                         pass
 
-        target_key = version_sort_key(ver)
+        target_key = version_order_key(ver)
         removed: list[str] = []
         removed_backups: list[tuple[Path, Path]] = []
         deferred: list[str] = []
@@ -1051,13 +1073,33 @@ def place_versioned_desktop_exe(
         def _revert_desktop_changes() -> list[str]:
             failures: list[str] = []
             if copied:
-                err_tgt = _restore_or_unlink_target_from_file(target, target_bak_file)
-                if err_tgt is not None:
+                same_identity = True
+                if placed_dev_ino is not None and placed_dev_ino[1]:
+                    try:
+                        st_now = _lstat_if_exists(target)
+                        if (
+                            st_now is None
+                            or stat.S_ISLNK(st_now.st_mode)
+                            or bool(getattr(st_now, "st_file_attributes", 0) & REPARSE_POINT)
+                            or (st_now.st_ino and (st_now.st_dev, st_now.st_ino) != placed_dev_ino)
+                        ):
+                            same_identity = False
+                    except OSError:
+                        same_identity = False
+                if not same_identity:
                     if target_bak_file is not None:
                         src_hint = _stage_desktop_salvage_from_file(target.name, target_bak_file, desktop_dir)
-                        failures.append(f"原桌面文件 {target} 恢复失败（{err_tgt}；可用恢复来源：{src_hint}）")
-                    else:
-                        failures.append(f"未完成投放的桌面文件 {target} 回退清理失败（{err_tgt}）")
+                        failures.append(
+                            f"桌面目标文件 {target} 已被其他进程替换，已保留该新文件并将原备份另存于：{src_hint}"
+                        )
+                else:
+                    err_tgt = _restore_or_unlink_target_from_file(target, target_bak_file)
+                    if err_tgt is not None:
+                        if target_bak_file is not None:
+                            src_hint = _stage_desktop_salvage_from_file(target.name, target_bak_file, desktop_dir)
+                            failures.append(f"原桌面文件 {target} 恢复失败（{err_tgt}；可用恢复来源：{src_hint}）")
+                        else:
+                            failures.append(f"未完成投放的桌面文件 {target} 回退清理失败（{err_tgt}）")
             for old_path, old_bak_file in reversed(removed_backups):
                 err_old = _restore_or_unlink_target_from_file(old_path, old_bak_file)
                 if err_old is not None:
@@ -1077,7 +1119,7 @@ def place_versioned_desktop_exe(
                 is_newer = False
                 if other_raw is not None:
                     try:
-                        other_key = version_sort_key(other_raw)
+                        other_key = version_order_key(other_raw)
                     except ValueError:
                         continue
                     is_newer = other_key > target_key
@@ -1582,18 +1624,11 @@ def check_status(
         active_dir_present
         and not active_healthy
         and hub_ver
-        and (inst_ver is None or version_sort_key(hub_ver) >= version_sort_key(inst_ver))
-    )
-    hub_differs_same_precedence = bool(
-        hub_ver
-        and inst_ver
-        and hub_ver != inst_ver
-        and version_sort_key(hub_ver) == version_sort_key(inst_ver)
+        and (inst_ver is None or version_order_key(hub_ver) >= version_order_key(inst_ver))
     )
     skill_outdated = bool(
         active_unhealthy_for_hub
-        or hub_differs_same_precedence
-        or (hub_ver and (inst_ver is None or version_sort_key(hub_ver) > version_sort_key(inst_ver)))
+        or (hub_ver and (inst_ver is None or version_order_key(hub_ver) > version_order_key(inst_ver)))
     )
 
     pinned = _read_pinned_release_manifest(eff_codex_root, inst_ver) if inst_ver else None
@@ -1778,9 +1813,9 @@ def upgrade_to_latest(
             if latest is None or str(latest["version"]) != exp_ver:
                 raise ValueError("局域网发布中心最新版本已变化，请先刷新界面确认后再升级")
 
-        # Do not downgrade Desktop EXE when local installed version leads Hub (#16)
+        # Do not downgrade Desktop EXE when local installed version leads Hub (#16, including build metadata `+b2` > `+b1`)
         if latest is None or (
-            inst_ver and version_sort_key(inst_ver) > version_sort_key(str(latest["version"]))
+            inst_ver and version_order_key(inst_ver) > version_order_key(str(latest["version"]))
         ):
             if not inst_ver:
                 raise ValueError("未在局域网发布中心发现经过校验的可用版本")
@@ -1875,7 +1910,7 @@ def upgrade_to_latest(
                 inst_ver is None
                 or not same_exact_version
                 or not active_healthy
-                or version_sort_key(latest_ver) > version_sort_key(inst_ver)
+                or version_order_key(latest_ver) > version_order_key(inst_ver)
             )
             # Read-only pin check BEFORE skill publish or Desktop EXE placement!
             _preflight_pin_write(eff_codex_root, latest_ver, staged_mf_bytes)
@@ -2209,33 +2244,46 @@ def _self_test() -> tuple[bool, str]:
         assert (desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes() == b34
         assert not (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").exists()
 
-        # First-time Desktop EXE placement (`prev_bytes is None`) where BOTH post-replace identity check AND
-        # cleanup unlink fail MUST raise `OSError` listing residual EXE path and cleanup error!
+        # Post-replace identity mismatch MUST preserve concurrent replacement untouched (never unlinking or overwriting it)
+        # AND stage prior backup separately on reinstall!
         real_open_ver_fd = open_verified_local_fd
+        post_rep_phase = {"armed": False}
 
         def _fail_post_replace_identity(path_p: Path, flags: int, *ofa, **ofkw) -> int:
-            if Path(path_p) == (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe"):
+            if post_rep_phase["armed"] and Path(path_p) == (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe"):
                 raise ValueError("post-replace identity mismatch")
             return real_open_ver_fd(path_p, flags, *ofa, **ofkw)
 
-        def _fail_residual_32_unlink(self_p: Path, *ua, **ukw):
-            if self_p.name == "TS-Dispatch-Config-v0.1.0-dev.32.exe":
-                raise PermissionError("residual v32 locked during cleanup")
-            return real_unlink(self_p, *ua, **ukw)
-
         globals()["open_verified_local_fd"] = _fail_post_replace_identity
-        Path.unlink = _fail_residual_32_unlink  # type: ignore[method-assign]
         try:
+            post_rep_phase["armed"] = True
             try:
                 place_versioned_desktop_exe(src32_exe, s32, "0.1.0-dev.32", desk)
-                raise AssertionError("should raise OSError when identity check and unlink both fail")
-            except OSError as dual_err:
-                dual_txt = str(dual_err)
-                assert str(desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe") in dual_txt
-                assert "residual v32 locked during cleanup" in dual_txt
+                raise AssertionError("should raise ValueError on post-replace identity mismatch")
+            except ValueError as id_err:
+                assert str(desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe") in str(id_err)
+                assert (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").is_file()
+
+            # Reinstall case: initial backup succeeds, post-replace identity fails -> replacement kept & backup salvaged!
+            (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").write_bytes(b"PRIOR-BACKUP-V32")
+            seen_32_opens = {"n": 0}
+
+            def _fail_second_open_32(path_p: Path, flags: int, *ofa, **ofkw) -> int:
+                if Path(path_p) == (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe"):
+                    seen_32_opens["n"] += 1
+                    if seen_32_opens["n"] >= 2:
+                        raise ValueError("reinstall post-replace identity mismatch")
+                return real_open_ver_fd(path_p, flags, *ofa, **ofkw)
+
+            globals()["open_verified_local_fd"] = _fail_second_open_32
+            try:
+                place_versioned_desktop_exe(src32_exe, s32, "0.1.0-dev.32", desk)
+                raise AssertionError("should raise ValueError on reinstall identity mismatch")
+            except ValueError as id_re_err:
+                assert "原版本备份已另存于" in str(id_re_err)
+                assert (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").is_file()
         finally:
             globals()["open_verified_local_fd"] = real_open_ver_fd
-            Path.unlink = real_unlink  # type: ignore[method-assign]
         (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").unlink(missing_ok=True)
 
         # Ordinary upgrade (`.32 -> .33`, `allow_downgrade=False`):

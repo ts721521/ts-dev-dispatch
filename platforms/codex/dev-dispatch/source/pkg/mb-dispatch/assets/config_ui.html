@@ -726,4 +726,10 @@ $('current').addEventListener('click',()=>choose('current'));
 $('personal').addEventListener('change',()=>{if($('personal').value)choose($('personal').value);});
 window.addEventListener('beforeunload',event=>{if([...drafts.values()].some(d=>d.dirty)){event.preventDefault();event.returnValue='';}});
 renderState();createControls();choose(state.active.id);
+if(state.deferred_external&&token){
+  fetch('/api/state?tele_scope='+encodeURIComponent(teleScope)+'&token='+encodeURIComponent(token))
+    .then(r=>r.ok?r.json():null)
+    .then(s=>{if(s){state.desktop_sync=s.desktop_sync;state.telemetry=s.telemetry;state.deferred_external=false;renderSkillBar();renderTelemetry(state.telemetry);}})
+    .catch(()=>{});
+}
 </script></body></html>
