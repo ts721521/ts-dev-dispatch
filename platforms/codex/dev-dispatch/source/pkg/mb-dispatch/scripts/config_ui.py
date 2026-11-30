@@ -191,7 +191,7 @@ def install_bundled_skill() -> dict:
     root = codex_skills_root()
     cur_ver = desktop_sync._detect_installed_version(root, strict_io=True)
     if cur_ver and bundled_ver:
-        if desktop_sync.version_sort_key(cur_ver) > desktop_sync.version_sort_key(bundled_ver):
+        if desktop_sync._version_compare_key(cur_ver) > desktop_sync._version_compare_key(bundled_ver):
             raise ValueError(
                 f"本机已安装更高版本技能 v{cur_ver}（当前打开窗口内置 v{bundled_ver}）；"
                 "请从桌面打开最新版配置程序，或使用 codex_generic_deploy.py rollback 执行受控回滚"
@@ -575,45 +575,75 @@ def _handle_desktop_sync_action(data: dict, cfg: dict) -> dict:
     raise ValueError("桌面操作请求必须明确指定 action（verify / place / upgrade）")
 
 
-def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -> None:
-    """Atomically save config, hub setting, and mode under `dispatch-telemetry-sync.lock`."""
+def _save_configuration(
+    changes: dict,
+    mode: str,
+    profile_id: str = "current",
+    *,
+    preserve_hub_dir: bool = False,
+) -> None:
+    """Atomically save config and mode; only lock `dispatch-hub-setting.lock` when `hub_dir` changes."""
     cfg_path = codex_runtime.config_path()
-    hub_path = codex_runtime.hub_config_path(cfg_path.parent)
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    with codex_runtime.file_lock(cfg_path.parent / "dispatch-telemetry-sync.lock"):
-        previous: dict[Path, bytes | None] = {}
-        for path in (cfg_path, hub_path, dispatch_mode.MODE_FILE):
-            try:
-                previous[path] = path.read_bytes()
-            except FileNotFoundError:
-                previous[path] = None
-        try:
-            codex_runtime.replace_config(changes, path=cfg_path, _already_locked=True)
-            dispatch_mode.set_mode(mode, note="profile:" + profile_id)
-        except (OSError, ValueError) as exc:
-            failures = []
-            for path, data in previous.items():
-                temporary = None
+    home = cfg_path.parent
+    hub_path = codex_runtime.hub_config_path(home)
+    home.mkdir(parents=True, exist_ok=True)
+    with codex_runtime.file_lock(home / "dispatch-config.lock"):
+        eff_changes = dict(changes)
+        cur_hub = codex_runtime._normalize_hub_val(codex_runtime._read_hub_dir_file(home))
+        if preserve_hub_dir:
+            if cur_hub is not None:
+                eff_changes["hub_dir"] = cur_hub
+            else:
+                eff_changes.pop("hub_dir", None)
+        desired_hub = codex_runtime._normalize_hub_val(eff_changes.get("hub_dir"))
+        hub_changed = desired_hub != cur_hub
+
+        def _do_atomic_save() -> None:
+            tracked = (cfg_path, hub_path, dispatch_mode.MODE_FILE) if hub_changed else (cfg_path, dispatch_mode.MODE_FILE)
+            previous: dict[Path, bytes | None] = {}
+            for path in tracked:
                 try:
-                    if data is None:
-                        path.unlink(missing_ok=True)
-                    else:
-                        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-                            temporary = stream.name
-                            stream.write(data)
-                        os.replace(temporary, path)
-                        temporary = None
-                except OSError:
-                    failures.append(path.name)
-                finally:
-                    if temporary and os.path.exists(temporary):
-                        try:
-                            os.unlink(temporary)
-                        except OSError:
-                            failures.append(path.name + "（临时文件）")
-            if failures:
-                raise OSError(f"{exc}；原配置恢复未完成：{', '.join(failures)}，请检查文件权限") from exc
-            raise
+                    previous[path] = path.read_bytes()
+                except FileNotFoundError:
+                    previous[path] = None
+            try:
+                codex_runtime.replace_config(
+                    eff_changes,
+                    path=cfg_path,
+                    _already_locked=True,
+                    _hub_lock_held=hub_changed,
+                )
+                dispatch_mode.set_mode(mode, note="profile:" + profile_id)
+            except (OSError, ValueError) as exc:
+                failures = []
+                for path, data in previous.items():
+                    temporary = None
+                    try:
+                        if data is None:
+                            path.unlink(missing_ok=True)
+                        else:
+                            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+                                temporary = stream.name
+                                stream.write(data)
+                            os.replace(temporary, path)
+                            temporary = None
+                    except OSError:
+                        failures.append(path.name)
+                    finally:
+                        if temporary and os.path.exists(temporary):
+                            try:
+                                os.unlink(temporary)
+                            except OSError:
+                                failures.append(path.name + "（临时文件）")
+                if failures:
+                    raise OSError(f"{exc}；原配置恢复未完成：{', '.join(failures)}，请检查文件权限") from exc
+                raise
+
+        if hub_changed:
+            with codex_runtime.file_lock(home / "dispatch-hub-setting.lock"):
+                _do_atomic_save()
+        else:
+            _do_atomic_save()
 
 
 class ConfigHandler(BaseHTTPRequestHandler):
@@ -835,7 +865,21 @@ class ConfigHandler(BaseHTTPRequestHandler):
                             )
                             if not isinstance(profile_id, str) or profile_id not in allowed:
                                 raise ValueError("方案已变更，请重新选择")
-                            _save_configuration(config, mode, profile_id)
+                            raw_cfg_payload = data.get("config")
+                            hub_explicit = (
+                                data.get("hub_dir_edited") is True
+                                or (
+                                    "hub_dir_edited" not in data
+                                    and isinstance(raw_cfg_payload, dict)
+                                    and "hub_dir" in raw_cfg_payload
+                                )
+                            )
+                            _save_configuration(
+                                config,
+                                mode,
+                                profile_id,
+                                preserve_hub_dir=not hub_explicit,
+                            )
                             base_st_after = _local_state()
                             result = {}
                     else:

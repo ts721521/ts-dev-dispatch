@@ -515,9 +515,12 @@ function createControls() {
     message('已填入 OpenAI GPT-6 默认三档模型，点击“应用此方案”即可生效。');
   });
   $('editor').querySelectorAll('select:not(#single-reasoning),input,textarea').forEach(el=>el.addEventListener(el.tagName==='SELECT'?'change':'input',()=>{
+    if(el.id==='hub-dir'){ hubDirEdited=true; pendingHubDir=el.value.trim(); }
     collect(); draft.dirty=true; syncSingleReasoning();renderCombos();renderQuickScenes();updateSyncTag();message('修改已保留在页面草稿中；可以保存为方案，也可以直接应用。');schedulePreview();
   }));
 }
+let hubDirEdited = false;
+let pendingHubDir = '';
 function switchFormation(mode) {
   selected = 'builtin:' + mode;
   if (!draft) { choose(selected); return; }
@@ -531,18 +534,10 @@ function switchFormation(mode) {
 }
 function choose(id) {
   const p=profile(id); if(!p)return; selected=id;
-  const activeHasHub=Boolean(state.active && state.active.config && Object.prototype.hasOwnProperty.call(state.active.config,'hub_dir'));
   if(!drafts.has(id)){
     const copy=clone(p);
-    if(id!=='current'){
-      if(activeHasHub) copy.config.hub_dir=state.active.config.hub_dir;
-      else delete copy.config.hub_dir;
-    }
+    delete copy.config.hub_dir;
     drafts.set(id,{...copy,editName:p.name+(p.builtin?'（自定义）':''),dirty:false});
-  }else if(id!=='current' && !drafts.get(id).dirty){
-    const existingDraft=drafts.get(id);
-    if(activeHasHub) existingDraft.config.hub_dir=state.active.config.hub_dir;
-    else delete existingDraft.config.hub_dir;
   }
   draft=drafts.get(id); fill();
   message(draft.dirty?'已恢复这个方案尚未保存的草稿。':'已选中方案，点击应用才改变后续派单。'); schedulePreview();
@@ -563,7 +558,7 @@ function fill() {
   $('sandbox-mode').value=draft.config.sandbox_mode||'workspace-write';
   $('auto-review').value=draft.config.auto_review===false?'off':'on';
   $('gate-profile').value=draft.config.default_gate_profile||'auto';
-  if($('hub-dir'))$('hub-dir').value=draft.config.hub_dir||'';
+  if($('hub-dir'))$('hub-dir').value=hubDirEdited?pendingHubDir:((state.active&&state.active.config&&state.active.config.hub_dir)||'');
   for(const key of ['fast_model','standard_model','strong_model'])$(key).value=draft.config[key];
   $('single-model').value=draft.config.single_model;
   const rules=draft.config.modes[draft.mode]||{};
@@ -588,7 +583,7 @@ function collect() {
   if($('auto-review').value==='off') draft.config.auto_review=false; else delete draft.config.auto_review;
   const gp=$('gate-profile').value;
   if(gp && gp!=='auto') draft.config.default_gate_profile=gp; else delete draft.config.default_gate_profile;
-  if($('hub-dir')){const hd=$('hub-dir').value.trim(); if(hd && hd!=='auto') draft.config.hub_dir=hd; else delete draft.config.hub_dir;}
+  delete draft.config.hub_dir;
   for(const key of ['fast_model','standard_model','strong_model'])draft.config[key]=$(key).value;
   draft.config.single_model=$('single-model').value;
   const rules={};
@@ -716,23 +711,25 @@ $('tele-lan').addEventListener('click',()=>perform(()=>fetchTelemetry('lan')));
 $('tele-local').addEventListener('click',()=>perform(()=>fetchTelemetry('local')));
 $('tele-refresh').addEventListener('click',()=>perform(async()=>{await fetchTelemetry(teleScope);message('已刷新使用统计与 AI 复盘诊断数据。');}));
 $('apply').addEventListener('click',()=>perform(async()=>{
-  collect();const result=await api('/api/apply',{id:selected,mode:draft.mode,config:draft.config});state=result.state;
+  collect();
+  const applyCfg=clone(draft.config);
+  delete applyCfg.hub_dir;
+  if(hubDirEdited){
+    const hd=pendingHubDir.trim();
+    if(hd && hd!=='auto') applyCfg.hub_dir=hd;
+  }
+  const result=await api('/api/apply',{id:selected,mode:draft.mode,config:applyCfg,hub_dir_edited:hubDirEdited});state=result.state;
+  hubDirEdited=false;pendingHubDir='';
   if(selected!=='current')drafts.delete('current');draft.dirty=false;
-  const appliedHasHub=Boolean(state.active&&state.active.config&&Object.prototype.hasOwnProperty.call(state.active.config,'hub_dir'));
-  drafts.forEach((d,k)=>{if(k!==selected){if(appliedHasHub)d.config.hub_dir=state.active.config.hub_dir;else delete d.config.hub_dir;}});
-  renderState();updateSyncTag();$('personal').value=personal()?selected:'';
+  renderState();fill();$('personal').value=personal()?selected:'';
   if(state.deferred_external)refreshExternalAsync();
   message('已正式生效：'+state.active.mode_label+' ｜ '+state.active.combo_name+'。'+(draft.dirty?'':'当前已启动的旧任务保持原配置。'));
 }));
 $('save').addEventListener('click',()=>perform(async()=>{
   collect();
-  const hasDraftHub=Object.prototype.hasOwnProperty.call(draft.config,'hub_dir');
-  const keepHub=hasDraftHub?draft.config.hub_dir:(state.active&&state.active.config&&Object.prototype.hasOwnProperty.call(state.active.config,'hub_dir')?state.active.config.hub_dir:undefined);
   const result=await api('/api/profiles',{id:personal()?selected:undefined,name:draft.editName.trim(),mode:draft.mode,config:draft.config});
   const old=selected;state=result.state;drafts.delete(old);
-  const savedCopy=clone(result.profile);
-  if(keepHub!==undefined)savedCopy.config.hub_dir=keepHub;
-  drafts.set(result.profile.id,{...savedCopy,editName:result.profile.name,dirty:false});renderState();choose(result.profile.id);
+  drafts.set(result.profile.id,{...clone(result.profile),editName:result.profile.name,dirty:false});renderState();choose(result.profile.id);
   if(state.deferred_external)refreshExternalAsync();
   message('方案已保存。当前派单配置未改变，点击“应用此方案”即可启用。');
 }));

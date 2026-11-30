@@ -222,6 +222,32 @@ def resolve_desktop_dir(
         return None
 
 
+_LEGACY_VER_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}\Z")
+
+
+def _validate_installed_version(version: str) -> str:
+    """Accept SemVer 2.0 or legacy packaging-contract versions (e.g. '1')."""
+    ver = str(version or "").strip()
+    try:
+        return validate_version(ver)
+    except ValueError:
+        if ver and _LEGACY_VER_RE.fullmatch(ver):
+            return ver
+        raise
+
+
+def _version_compare_key(version: str) -> tuple:
+    """Order SemVer 2.0 releases strictly above legacy non-SemVer versions."""
+    ver = str(version or "").strip()
+    try:
+        return (1, version_order_key(ver))
+    except ValueError:
+        if not ver or not _LEGACY_VER_RE.fullmatch(ver):
+            raise
+        parts = tuple((0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.split(r"[._+-]+", ver) if t)
+        return (0, parts)
+
+
 def _detect_installed_version(codex_root: Path, *, strict_io: bool = False) -> str | None:
     skill_dir = codex_root / "skills" / "ts-dev-dispatch"
     for fname in ("RELEASE.json", "MANIFEST.json"):
@@ -232,7 +258,7 @@ def _detect_installed_version(codex_root: Path, *, strict_io: bool = False) -> s
             data = _read_json_bounded(p)
             ver = str(data.get("version") or "").strip()
             if ver:
-                return validate_version(ver)
+                return _validate_installed_version(ver)
         except (OSError, ValueError):
             if strict_io:
                 raise
@@ -713,9 +739,16 @@ def check_status(
     hub_dir: Path | None = None,
 ) -> dict[str, object]:
     eff_home, eff_root, _ = _resolve_sync_roots(home, codex_root)
-    inst_ver = validate_version(installed_version) if installed_version else _detect_installed_version(eff_root)
+    inst_ver = _validate_installed_version(installed_version) if installed_version else _detect_installed_version(eff_root)
+    inst_is_semver = False
+    if inst_ver:
+        try:
+            validate_version(inst_ver)
+            inst_is_semver = True
+        except ValueError:
+            inst_is_semver = False
     desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
-    pinned = load_pinned_release_manifest(eff_root, inst_ver) if inst_ver else None
+    pinned = load_pinned_release_manifest(eff_root, inst_ver) if (inst_ver and inst_is_semver) else None
     pinned_exe_sha = (
         str((pinned.get("config_app") or {}).get("sha256") or "").strip().lower()
         if isinstance(pinned, dict)
@@ -725,7 +758,7 @@ def check_status(
     desktop_app: str | None = None
     desktop_synced = False
     desktop_verified = False
-    if desk is not None and inst_ver:
+    if desk is not None and inst_ver and inst_is_semver:
         expected_path = desk / desktop_exe_name(inst_ver)
         if expected_path.is_file() and not _is_link(expected_path):
             desktop_app = str(expected_path)
@@ -738,18 +771,18 @@ def check_status(
 
     latest = find_latest_hub_release(hub_dir=hub_dir, cfg=cfg, home=eff_home)
     hub_ver = str(latest["version"]) if latest else None
-    skill_healthy = _active_skill_is_healthy(eff_root, inst_ver) if inst_ver else False
+    skill_healthy = _active_skill_is_healthy(eff_root, inst_ver) if (inst_ver and inst_is_semver) else False
     update_avail = False
     if latest and hub_ver:
         if not inst_ver:
             update_avail = True
-        elif version_order_key(hub_ver) > version_order_key(inst_ver):
+        elif _version_compare_key(hub_ver) > _version_compare_key(inst_ver):
             update_avail = True
         elif hub_ver == inst_ver and not skill_healthy:
             update_avail = True
 
     cand_exe_sha = ""
-    if inst_ver and not pinned_exe_sha:
+    if inst_ver and inst_is_semver and not pinned_exe_sha:
         src = find_verified_exe_source(inst_ver, hub_dir=hub_dir, cfg=cfg, home=eff_home)
         if src:
             cand_exe_sha = src[1]
@@ -1071,7 +1104,7 @@ def upgrade_to_latest(
     codex_generic_deploy, _ = _load_trusted_deploy_modules()
     with file_lock(eff_root / ".deploy.lock"):
         cur_ver = _detect_installed_version(eff_root, strict_io=True)
-        if cur_ver and version_order_key(cur_ver) > version_order_key(latest_ver):
+        if cur_ver and _version_compare_key(cur_ver) > _version_compare_key(latest_ver):
             raise ValueError(f"本机技能版本 v{cur_ver} 高于发布中心版本 v{latest_ver}，拒绝降级")
 
         stg_dir = Path(tempfile.mkdtemp(prefix="ts-upgrade-stg-"))

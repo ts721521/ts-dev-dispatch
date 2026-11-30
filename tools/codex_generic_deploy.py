@@ -560,6 +560,7 @@ def _install_unlocked(
 
         desktop_info: dict[str, object] = {"status": "skipped"}
         if sync_desktop or require_desktop:
+            target_has_desktop_sync = (active_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
             helper = _find_verified_desktop_helper(codex_root, active_skill, previous)
             if helper is not None:
                 desktop_info = _run_desktop_sync(
@@ -572,10 +573,11 @@ def _install_unlocked(
                     expected_zip_sha256=archive_sha,
                     expected_tree_sha256=str(manifest["tree_sha256"]),
                     allow_downgrade=is_downgrade or not forbid_downgrade,
+                    retire_newer_only=is_downgrade and not target_has_desktop_sync,
                 )
             elif require_desktop:
                 desktop_info = {"status": "unavailable"}
-            if require_desktop and desktop_info.get("status") not in ("updated", "up_to_date"):
+            if require_desktop and desktop_info.get("status") not in ("updated", "up_to_date", "retired_for_legacy"):
                 raise DeploymentError(f"desktop sync failed or unavailable: {desktop_info}")
     except BaseException:
         active_skill = skills / SKILL_NAME

@@ -1168,7 +1168,7 @@ def sync_to_hub(
         return {"ok": True, "synced_bytes": 0, "hub_file": None, "reason": "no_local_events"}
 
     def _locked_intent() -> tuple[str, Path | None, str | None]:
-        with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
+        with file_lock(eff_home / "dispatch-hub-setting.lock"):
             return _read_local_hub_intent(eff_home, cfg=cfg, hub_dir=hub_dir)
 
     try:
@@ -1238,6 +1238,13 @@ def sync_to_hub(
                     raw_ln = lf.readline(MAX_EVENT_LINE_BYTES + 1)
                     if not raw_ln:
                         break
+                    # Leave an unterminated trailing record at EOF pending until the writer finishes it.
+                    if (
+                        not raw_ln.endswith(b"\n")
+                        and len(raw_ln) <= MAX_EVENT_LINE_BYTES
+                        and offset + len(raw_ln) >= total_len
+                    ):
+                        break
                     offset += len(raw_ln)
                     read_bytes += len(raw_ln)
                     if not raw_ln.endswith(b"\n") and offset < total_len:
@@ -1283,9 +1290,10 @@ def sync_to_hub(
                         batch.extend(norm_b)
 
             if batch:
-                # Hold settings lock across BOTH final destination re-check and remote append
-                # so a concurrent settings save cannot return before an in-flight write finishes.
-                with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
+                # Hold hub-setting lock across BOTH final destination re-check and remote append
+                # so hub changes strictly serialize with SMB writes without blocking unrelated model saves.
+                prev_hub_sz = hub_sz
+                with file_lock(eff_home / "dispatch-hub-setting.lock"):
                     if hub_dir is None:
                         re_i2, re_e2, re_err2 = _read_local_hub_intent(eff_home, cfg=cfg, hub_dir=hub_dir)
                         if re_err2 or re_i2 != init_intent or (re_i2 == "explicit" and re_e2 != target_hub):
@@ -1304,6 +1312,13 @@ def sync_to_hub(
                         os.close(hfd)
                 total_synced = len(batch)
                 hub_sz, hub_tail = _hub_file_fingerprint(hub_file)
+                if not hub_tail or hub_sz < prev_hub_sz + len(batch):
+                    return {
+                        "ok": False,
+                        "synced_bytes": 0,
+                        "hub_file": str(hub_file),
+                        "reason": "hub_rotated_during_sync",
+                    }
 
             next_reconcile = reconcile_until if offset < reconcile_until else 0
             next_hub_limit = reconcile_hub_limit if next_reconcile > 0 else 0
@@ -1847,6 +1862,31 @@ def atomic_write_export_json(output_path: Path, summary: dict[str, object]) -> N
     reject_reparse_chain(output_path)
     if _is_link_or_reparse(output_path):
         raise ValueError("导出目标路径不能是符号链接或重解析点")
+    if output_path.suffix.lower() == ".jsonl" or output_path.name in (
+        LOCAL_LEDGER_NAME,
+        SYNC_STATE_NAME,
+        HUB_CONFIG_NAME,
+        "dispatch.json",
+        "dispatch-presets.json",
+    ):
+        raise ValueError("拒绝覆盖使用统计账本或配置文件，请导出至独立的 .json 文件")
+    resolved_out = output_path.resolve()
+    eff_home = _codex_home()
+    for protected in (
+        eff_home / LOCAL_LEDGER_NAME,
+        eff_home / SYNC_STATE_NAME,
+        eff_home / HUB_CONFIG_NAME,
+    ):
+        if os.path.normcase(str(resolved_out)) == os.path.normcase(str(protected.resolve())):
+            raise ValueError("拒绝覆盖本机使用统计账本或状态文件")
+    hub_str = summary.get("hub_dir")
+    if isinstance(hub_str, str) and hub_str.strip():
+        try:
+            machines_root = (Path(hub_str) / TELEMETRY_SUBDIR / MACHINES_SUBDIR).resolve()
+            if os.path.normcase(str(resolved_out)).startswith(os.path.normcase(str(machines_root)) + os.sep):
+                raise ValueError("拒绝将汇总 JSON 写入局域网原始账本目录")
+        except OSError:
+            pass
     output_path.parent.mkdir(parents=True, exist_ok=True)
     payload = (json.dumps(summary, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     tmp_name = ""

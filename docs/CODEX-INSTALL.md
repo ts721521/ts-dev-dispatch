@@ -55,11 +55,12 @@ git switch -c codex/local-skill-install
 
 ```bash
 COMMIT=$(git rev-parse HEAD)
+VERSION=$(python -c "import json, subprocess; print(json.loads(subprocess.check_output(['git', 'show', f'{subprocess.check_output([\"git\", \"rev-parse\", \"HEAD\"], text=True).strip()}:platforms/codex/dev-dispatch/source/RELEASE.json'], text=True))['version'])")
 mkdir -p /z/00_temp/skill-release   # 没有 Z 盘时改用本机临时目录
 python tools/build_codex_generic.py \
   --repo-root . \
-  --output /z/00_temp/skill-release/ts-dev-dispatch-0.1.0-dev.24.zip \
-  --version 0.1.0-dev.24 \
+  --output "/z/00_temp/skill-release/ts-dev-dispatch-${VERSION}.zip" \
+  --version "$VERSION" \
   --source-commit "$COMMIT"
 ```
 
@@ -70,7 +71,7 @@ python tools/build_codex_generic.py \
 ```bash
 SHA=<上一步输出的 sha256>
 python tools/codex_generic_deploy.py install \
-  --archive /z/00_temp/skill-release/ts-dev-dispatch-0.1.0-dev.24.zip \
+  --archive "/z/00_temp/skill-release/ts-dev-dispatch-${VERSION}.zip" \
   --sha "$SHA" \
   --codex-root /c/Users/<你的用户名>/.agents \
   --execute
@@ -79,7 +80,7 @@ python tools/codex_generic_deploy.py install \
 安装器会：
 
 1. 校验 ZIP 内容、路径和摘要；
-2. 将版本保存到 `skill-releases/ts-dev-dispatch/0.1.0-dev.24`；
+2. 将版本保存到 `skill-releases/ts-dev-dispatch/<VERSION>`；
 3. 原子替换 `skills/ts-dev-dispatch` 并保留上一版备份；
 4. 对 `SKILL.md`、workflow 和关键脚本做结构/语法检查；
 5. 对确属旧 Codex generic 的 `dev-dispatch` 旧名做退休处理，未知目录不擅自删除。

@@ -1027,7 +1027,14 @@ def load_config(path: Path | None = None, *, _already_locked: bool = False) -> d
     return validate_config(raw, migrate=True, home=home)
 
 
-def _persist_split_config(target: Path, home: Path, cfg: dict) -> dict:
+def _normalize_hub_val(hub_val: object) -> str | None:
+    if not isinstance(hub_val, str):
+        return None
+    cleaned = hub_val.strip()
+    return None if (not cleaned or cleaned.lower() == "auto") else cleaned
+
+
+def _persist_split_config(target: Path, home: Path, cfg: dict, *, hub_lock_held: bool = False) -> dict:
     """Persist core settings in `dispatch.json` (v32-compatible) and `hub_dir` in `dispatch-hub.json`."""
     disk_cfg = dict(cfg)
     hub_val = disk_cfg.pop("hub_dir", None)
@@ -1037,22 +1044,37 @@ def _persist_split_config(target: Path, home: Path, cfg: dict) -> dict:
         _atomic_write_json(target, disk_cfg)
         return cfg
 
-    try:
-        prev_target: bytes | None = target.read_bytes()
-    except FileNotFoundError:
-        prev_target = None
-    _atomic_write_json(target, disk_cfg)
-    try:
-        _write_hub_dir_file(home, hub_val if isinstance(hub_val, str) else None)
-    except BaseException:
+    desired_hub = _normalize_hub_val(hub_val)
+    cur_hub = _normalize_hub_val(_read_hub_dir_file(home))
+    hub_changed = desired_hub != cur_hub
+
+    def _commit_files() -> None:
         try:
-            if prev_target is None:
-                target.unlink(missing_ok=True)
-            else:
-                _atomic_write_bytes(target, prev_target)
-        except OSError:
-            pass
-        raise
+            prev_target: bytes | None = target.read_bytes()
+        except FileNotFoundError:
+            prev_target = None
+        _atomic_write_json(target, disk_cfg)
+        if not hub_changed:
+            return
+        try:
+            _write_hub_dir_file(home, desired_hub)
+        except BaseException:
+            try:
+                if prev_target is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    _atomic_write_bytes(target, prev_target)
+            except OSError:
+                pass
+            raise
+
+    # Only acquire `dispatch-hub-setting.lock` when `hub_dir` itself changes so a stalled SMB
+    # telemetry upload never blocks unrelated model-only configuration saves.
+    if hub_changed and not hub_lock_held:
+        with file_lock(home / "dispatch-hub-setting.lock"):
+            _commit_files()
+    else:
+        _commit_files()
     return cfg
 
 
@@ -1060,7 +1082,7 @@ def save_config(changes: dict, path: Path | None = None) -> dict:
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
     home.mkdir(parents=True, exist_ok=True)
-    with file_lock(home / "dispatch-telemetry-sync.lock"):
+    with file_lock(home / "dispatch-config.lock"):
         cfg = load_config(target, _already_locked=True)
         cfg.update(changes)
         if changes.get("provider") == "auto":
@@ -1076,18 +1098,22 @@ def save_config(changes: dict, path: Path | None = None) -> dict:
 
 
 def replace_config(
-    config: dict, path: Path | None = None, *, _already_locked: bool = False
+    config: dict,
+    path: Path | None = None,
+    *,
+    _already_locked: bool = False,
+    _hub_lock_held: bool = False,
 ) -> dict:
-    """Atomically replace full saved configuration under telemetry sync lock."""
+    """Atomically replace full saved configuration under config (and conditional hub) locks."""
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
     home.mkdir(parents=True, exist_ok=True)
     if _already_locked:
         cfg = validate_config(config, home=home)
-        return _persist_split_config(target, home, cfg)
-    with file_lock(home / "dispatch-telemetry-sync.lock"):
+        return _persist_split_config(target, home, cfg, hub_lock_held=_hub_lock_held)
+    with file_lock(home / "dispatch-config.lock"):
         cfg = validate_config(config, home=home)
-        return _persist_split_config(target, home, cfg)
+        return _persist_split_config(target, home, cfg, hub_lock_held=_hub_lock_held)
 
 
 def role_route(

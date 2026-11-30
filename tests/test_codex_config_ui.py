@@ -631,9 +631,15 @@ class CodexConfigUiTests(unittest.TestCase):
             raw_dispatch_on_disk = json.loads(self.ui.codex_runtime.config_path().read_text(encoding="utf-8"))
             self.assertNotIn("hub_dir", raw_dispatch_on_disk)
 
+            # Unrelated model-only apply without hub_dir_edited preserves saved hub_dir sidecar
+            cfg_model_only = self.factory(fast_model="gpt-6.1-sol")
+            self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_model_only, "hub_dir_edited": False})
+            self.assertEqual(self.ui.codex_runtime.load_config().get("hub_dir"), str(Path(hub_a).resolve()))
+
+            # Explicit hub_dir_edited=True clears dispatch-hub.json back to auto
             cfg_cleared = self.factory()
             self.assertNotIn("hub_dir", cfg_cleared)
-            self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_cleared})
+            self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_cleared, "hub_dir_edited": True})
             self.assertNotIn("hub_dir", self.ui.codex_runtime.load_config())
 
             cfg_file = self.ui.codex_runtime.config_path()
