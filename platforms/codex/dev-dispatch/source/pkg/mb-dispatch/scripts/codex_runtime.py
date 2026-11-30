@@ -1654,34 +1654,34 @@ def run_worker(
                     m_rev = re.match(r"^(.+)-review(?:-[ab])?\Z", str(runs_key))
                     if m_rev:
                         base_cid = m_rev.group(1)
-                        def _extract_bound_report(raw_txt: str, target_diff: str) -> str:
+                        def _extract_bound_report(
+                            raw_txt: str, target_diff: str, *, truncated: bool = False
+                        ) -> str:
                             unq = "\n".join(ln for ln in raw_txt.splitlines() if not ln.lstrip().startswith(">"))
                             heads = list(re.finditer(r"(?m)^\s*###\s+T3\s+预审报告\b", unq))
                             if heads:
-                                sections = [
-                                    unq[heads[i].start():(heads[i + 1].start() if i + 1 < len(heads) else len(unq))]
-                                    for i in range(len(heads))
-                                ]
+                                # Only evaluate the single newest report section; never revive an older one.
+                                sec = unq[heads[-1].start():]
+                            elif truncated:
+                                return ""
                             else:
-                                sections = [unq]
-                            for sec in reversed(sections):
-                                if not re.search(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", sec, re.IGNORECASE):
-                                    continue
-                                if target_diff:
-                                    labeled = [
-                                        s.lower()
-                                        for s in re.findall(
-                                            r"(?im)\bdiff[-_ ]?sha256\s*[：:=][ \t]*`?([^\s`]*)", sec
-                                        )
-                                    ]
-                                    if (
-                                        not labeled
-                                        or any(not re.fullmatch(r"[0-9a-f]{64}", s) for s in labeled)
-                                        or set(labeled) != {target_diff}
-                                    ):
-                                        continue
-                                return sec
-                            return ""
+                                sec = unq
+                            if not re.search(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", sec, re.IGNORECASE):
+                                return ""
+                            if target_diff:
+                                labeled = [
+                                    s.lower()
+                                    for s in re.findall(
+                                        r"(?im)\bdiff[-_ ]?sha256\s*[：:=][ \t]*`?([^\s`]*)", sec
+                                    )
+                                ]
+                                if (
+                                    not labeled
+                                    or any(not re.fullmatch(r"[0-9a-f]{64}", s) for s in labeled)
+                                    or set(labeled) != {target_diff}
+                                ):
+                                    return ""
+                            return sec
 
                         rep_txt = ""
                         fresh_file_seen = False
@@ -1694,16 +1694,23 @@ def run_worker(
                                     if rf_st.st_mtime >= run_wall_start - 1.0:
                                         fresh_file_seen = True
                                         rsize = rf_st.st_size
-                                        # Only parse contiguous bytes ending at EOF (up to 256 KiB) so
-                                        # a truncated prefix can never hide a later REWORK verdict at EOF.
-                                        if rsize > 262144:
+                                        # Only parse contiguous bytes ending at EOF (up to 256 KiB);
+                                        # if truncated, require a complete report heading inside the tail.
+                                        file_trunc = rsize > 262144
+                                        if file_trunc:
                                             rfh.seek(rsize - 262144)
                                         tail_b = rfh.read(262144)
                                         rep_txt = _extract_bound_report(
-                                            tail_b.decode("utf-8", errors="replace"), exp_diff
+                                            tail_b.decode("utf-8", errors="replace"),
+                                            exp_diff,
+                                            truncated=file_trunc,
                                         )
                         if not fresh_file_seen and not rep_txt and last_agent_text:
-                            rep_txt = _extract_bound_report(last_agent_text[-65536:], exp_diff)
+                            rep_txt = _extract_bound_report(
+                                last_agent_text[-65536:],
+                                exp_diff,
+                                truncated=len(last_agent_text) > 65536,
+                            )
                         verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)
                         if verdicts:
                             verdict_u = verdicts[-1].upper()
