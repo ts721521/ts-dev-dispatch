@@ -716,6 +716,7 @@ def rollback(
                         archive=None,
                         codex_root=codex_root,
                         desktop_dir=desktop_dir,
+                        expected_tree_sha256=str(manifest["tree_sha256"]),
                         allow_downgrade=True,
                         require_pinned=True,
                         retire_newer_only=not (target_has_desktop_sync and target_has_pin),

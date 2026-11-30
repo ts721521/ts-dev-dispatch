@@ -27,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 
-from dispatch_lock import file_lock
+from dispatch_lock import file_lock, open_verified_local_fd as _lock_open_verified_fd, reject_reparse_chain as _lock_reject_reparse
 
 TELEMETRY_SUBDIR = "09_使用统计"
 MACHINES_SUBDIR = "machines"
@@ -210,53 +210,26 @@ def _is_link_or_reparse(path: Path) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & REPARSE_POINT)
 
 
-def reject_reparse_chain(path: Path) -> None:
-    """Refuse symlinks/reparse points on `path` and its existing parent directories."""
-    cur = path
-    seen: set[str] = set()
-    while True:
-        key = os.path.normcase(str(cur))
-        if key in seen:
-            break
-        seen.add(key)
-        try:
-            st = cur.lstat()
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            if cur == path or len(cur.parts) > 1:
-                raise OSError(f"无法检查路径安全状态 {cur}: {exc}") from exc
-            break
-        else:
-            if stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & REPARSE_POINT):
-                raise ValueError(f"拒绝访问符号链接或重解析点路径: {cur}")
-        if cur.parent == cur:
-            break
-        cur = cur.parent
+def reject_reparse_chain(path: Path, *, stop_at: Path | None = None) -> None:
+    """Refuse symlinks/reparse points on `path` and its existing parent directories up to `stop_at`."""
+    _lock_reject_reparse(path, stop_at=stop_at)
 
 
-def open_verified_local_fd(path: Path, flags: int, mode: int = 0o600) -> int:
-    """Open regular single-link non-reparse file descriptor safely."""
-    reject_reparse_chain(path)
-    eff_flags = flags | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(str(path), eff_flags, mode)
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"拒绝访问非常规文件: {path}")
-        if getattr(st, "st_nlink", 1) > 1:
-            raise ValueError(f"拒绝访问多硬链接文件: {path}")
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
+def open_verified_local_fd(path: Path, flags: int, mode: int = 0o600, *, stop_at: Path | None = None) -> int:
+    """Open regular single-link non-reparse file descriptor safely (kernel no-follow on Windows & POSIX)."""
+    return _lock_open_verified_fd(path, flags, mode, check_ancestors=True, stop_at=stop_at)
 
 
 def _codex_home(home: Path | None = None) -> Path:
     if home is not None:
-        return home
-    configured = os.environ.get("CODEX_HOME")
-    return Path(configured).expanduser() if configured else (Path.home() / ".codex")
+        raw = home
+    else:
+        configured = os.environ.get("CODEX_HOME")
+        raw = Path(configured).expanduser() if configured else (Path.home() / ".codex")
+    try:
+        return raw.resolve()
+    except OSError:
+        return raw
 
 
 def _is_default_codex_home(home: Path) -> bool:
@@ -1071,14 +1044,16 @@ def record_event(
         return None
     eff_home = _codex_home(home)
     norm = _normalize_event_payload(event_type, payload)
+    raw_proj_key = str(payload["project"]).strip() if payload.get("project") else ""
     proj = (
-        _sanitize_project_slug(str(payload["project"]))
-        if payload.get("project")
+        _sanitize_project_slug(raw_proj_key)
+        if raw_proj_key
         else _detect_project(cwd)
     )
     now = datetime.now(timezone.utc)
+    eid_proj_identity = raw_proj_key or proj
     eid = (
-        hashlib.sha256(f"{proj}|{event_type}|{eid_seed}".encode("utf-8")).hexdigest()[:12]
+        hashlib.sha256(f"{eid_proj_identity}|{event_type}|{eid_seed}".encode("utf-8")).hexdigest()[:12]
         if eid_seed
         else secrets.token_hex(6)
     )

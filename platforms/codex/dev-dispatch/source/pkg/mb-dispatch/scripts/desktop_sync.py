@@ -305,21 +305,84 @@ def _detect_installed_version(codex_root: Path, *, strict_io: bool = False) -> s
 
 
 def _active_skill_tree_sha(codex_root: Path, expected_version: str | None = None) -> tuple[bool, str | None]:
+    """Pure read-only verification of active skill manifest, full file inventory, and canonical tree_sha256."""
+    import hmac
+
     skill_dir = codex_root / "skills" / "ts-dev-dispatch"
-    if not (skill_dir / "MANIFEST.json").is_file() or _is_link(skill_dir):
+    mf_path = skill_dir / "MANIFEST.json"
+    if not mf_path.is_file() or _is_link(skill_dir) or _is_link(mf_path):
         return False, None
     try:
-        exp_ver = validate_version(expected_version) if expected_version else None
-        codex_generic_deploy, _ = _load_trusted_deploy_modules()
-        mf = codex_generic_deploy._verify_release_tree(
-            skill_dir,
-            expected_version=exp_ver,
-            allow_pin=True,
-            ignore_pycache=True,
-        )
+        mf = _read_json_bounded(mf_path)
+        required = {"schema", "platform", "variant", "source_commit", "tree_sha256", "version", "files"}
+        if set(mf.keys()) != required or type(mf.get("schema")) is not int or mf["schema"] != 1:
+            return False, None
+        if mf.get("platform") != "codex" or mf.get("variant") != "generic":
+            return False, None
+        ver = _validate_installed_version(str(mf.get("version") or ""))
+        if expected_version and ver != _validate_installed_version(expected_version):
+            return False, None
+        files = mf.get("files")
+        if not isinstance(files, dict) or not files:
+            return False, None
+        ordered_files: dict[str, dict[str, object]] = {}
+        for rel in sorted(files.keys()):
+            meta = files[rel]
+            if (
+                not isinstance(rel, str)
+                or not rel
+                or rel.startswith("/")
+                or "\\" in rel
+                or ".." in rel.split("/")
+                or rel.casefold() == "manifest.json"
+                or not isinstance(meta, dict)
+                or set(meta.keys()) != {"sha256", "size", "mode"}
+                or not isinstance(meta["sha256"], str)
+                or not SHA256_HEX_RE.fullmatch(meta["sha256"])
+                or type(meta["size"]) is not int
+                or meta["size"] < 0
+                or meta["mode"] not in (0o644, 0o755)
+            ):
+                return False, None
+            ordered_files[rel] = meta
+        # Verify canonical tree_sha256 matches the exact manifest inventory.
+        canon = json.dumps(ordered_files, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        calc_tree = hashlib.sha256(canon).hexdigest()
         tsha = str(mf.get("tree_sha256") or "").strip().lower()
-        return (bool(SHA256_HEX_RE.fullmatch(tsha)), tsha or None)
-    except Exception:  # noqa: BLE001
+        if not SHA256_HEX_RE.fullmatch(tsha) or not hmac.compare_digest(tsha, calc_tree):
+            return False, None
+        # Walk active tree to verify no extra unmanifested files and every manifested file matches size & sha256.
+        seen_rels: set[str] = set()
+        for cur_root, dirs, fnames in os.walk(skill_dir):
+            cur_p = Path(cur_root)
+            if _is_link(cur_p):
+                return False, None
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for d in dirs:
+                if _is_link(cur_p / d):
+                    return False, None
+            for fn in fnames:
+                fp = cur_p / fn
+                if _is_link(fp):
+                    return False, None
+                rel_p = fp.relative_to(skill_dir).as_posix()
+                if rel_p in ("MANIFEST.json", "build-manifest.json"):
+                    continue
+                if rel_p not in ordered_files:
+                    return False, None
+                seen_rels.add(rel_p)
+                meta = ordered_files[rel_p]
+                st_f = fp.lstat()
+                if not stat.S_ISREG(st_f.st_mode) or getattr(st_f, "st_nlink", 1) > 1:
+                    return False, None
+                if st_f.st_size != meta["size"]:
+                    return False, None
+                if _sha256_file(fp, max_bytes=16 * 1024 * 1024) != meta["sha256"]:
+                    return False, None
+        if seen_rels != set(ordered_files.keys()):
+            return False, None
+        return True, tsha
+    except (OSError, ValueError):
         return False, None
 
 
@@ -456,7 +519,7 @@ def _load_trusted_deploy_modules():
         candidates.insert(0, Path(meipass))
     for anc in here.parents:
         tdir = anc / "tools"
-        if (tdir / "codex_generic_deploy.py").is_file():
+        if (anc / ".git").exists() and (tdir / "codex_generic_deploy.py").is_file():
             candidates.append(tdir)
             break
     for base in candidates:
@@ -987,6 +1050,8 @@ def verify_desktop_only(
         home=home,
         hub_dir=hub_dir,
     )
+    if desktop_dir is not None and not st.get("desktop_dir"):
+        raise ValueError(f"指定的桌面目录不可用: {desktop_dir}")
     inst_ver = st.get("installed_version")
     if not st.get("desktop_dir"):
         d_status = "skipped"

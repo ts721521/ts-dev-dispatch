@@ -252,7 +252,7 @@ def _sync_desktop_and_hub() -> None:
         if not _dt.is_telemetry_disabled():
             _dt.sync_to_hub(home=eff_home, cfg=None, lock_timeout=1.5)
         st = _ds.check_status(None, codex_root=eff_codex_root, cfg=cfg, home=eff_home)
-        if not st.get("desktop_synced"):
+        if st.get("desktop_dir") and not st.get("desktop_synced"):
             # Re-verify active version & local pin strictly inside `.deploy.lock` + desktop locks!
             p_res = _ds.place_for_active_skill(
                 codex_root=eff_codex_root,
