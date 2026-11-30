@@ -1359,21 +1359,49 @@ def _classify_nonjson_error_hint(line: str) -> str:
 
 
 def _extract_labeled_diff_shas(text: str) -> list[str]:
-    """Extract all `diff[-_ ]?sha256` field values (preserving invalid/empty ones for strict validation)."""
+    """Extract all `diff[-_ ]?sha256` field values in O(N) time (preserving invalid/empty ones)."""
     out: list[str] = []
-    for m in re.finditer(
-        r"(?im)(?<![A-Za-z0-9])([`*_]*)diff[-_ ]?sha256([`*_]*)\s*[：:=]([`*_]*)[ \t]*([^\s]*)",
-        text,
-    ):
-        open_w, close_w, post_w, raw_tok = m.group(1), m.group(2), m.group(3), m.group(4)
-        tok = raw_tok
-        if open_w and not close_w and not post_w:
-            if open_w == "`":
+    n = len(text)
+    for m in re.finditer(r"(?i)(?<![A-Za-z0-9])diff[-_ ]?sha256", text):
+        # Match up to 2 immediate opening Markdown wrappers (e.g. `**` + `` ` ``) strictly to the left.
+        open_stack: list[str] = []
+        lpos = m.start()
+        for _ in range(2):
+            for w in ("**", "__", "`", "*", "_"):
+                if lpos >= len(w) and text[lpos - len(w) : lpos] == w:
+                    open_stack.append(w)
+                    lpos -= len(w)
+                    break
+            else:
+                break
+        pos = m.end()
+        # Close matching inner wrappers appearing before the separator.
+        while open_stack and text.startswith(open_stack[0], pos):
+            pos += len(open_stack.pop(0))
+        while pos < n and text[pos] in " \t":
+            pos += 1
+        if pos >= n or text[pos] not in ":：=":
+            continue
+        pos += 1
+        # Close matching label wrapper(s) immediately following the colon (e.g. `**diff_sha256:** val`).
+        while open_stack and text.startswith(open_stack[0], pos):
+            pos += len(open_stack.pop(0))
+        while pos < n and text[pos] in " \t":
+            pos += 1
+        end = pos
+        while end < n and not text[end].isspace():
+            end += 1
+        tok = text[pos:end]
+        # Close remaining outer wrapper(s) that spanned both label and value (e.g. `` `diff-sha256: <hex>` ``).
+        while open_stack:
+            w = open_stack.pop(0)
+            if w == "`":
                 m_bt = re.match(r"^([^`]*)`(?:[^\w]|$)", tok)
                 if m_bt:
                     tok = m_bt.group(1)
-            elif tok.endswith(open_w):
-                tok = tok[: -len(open_w)]
+            elif tok.endswith(w):
+                tok = tok[: -len(w)]
+        # Strip only balanced Markdown emphasis/code pairs around the value itself.
         while len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("`", "*", "_"):
             tok = tok[1:-1]
         out.append(tok.lower())
