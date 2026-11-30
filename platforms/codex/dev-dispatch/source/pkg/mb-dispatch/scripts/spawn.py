@@ -1264,31 +1264,36 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                     _prev_combo_id = _matched_c["id"] if _matched_c else "custom"
                 _all_r = codex_runtime._read_runs(RUNS) if RUNS.is_file() else {}
                 _prev_rev = _all_r.get(f"{num}-review") or _all_r.get(f"{num}-review-a") or {}
-                _rev_anchor = str(
-                    _prev_rev.get("sessionId")
-                    or _prev_rev.get("diff_sha256")
-                    or _prev_rev.get("startedAt")
-                    or f"rework-{prev_rework_count + 1}"
-                )
-                _dt.record_event(
-                    "review_verdict",
-                    {
-                        "track": "gitea",
-                        "task_id": str(num),
-                        "tier": tier,
-                        "dispatch_mode": _prev_mode,
-                        "combo_id": _prev_combo_id,
-                        "verdict": "REWORK",
-                        "worker_model": str(prev_entry.get("model") or run_model),
-                        "worker_role": str(prev_entry.get("role") or ("complex" if tier == "T3" else "worker")),
-                        "reviewer_model": str(_prev_rev.get("model") or ""),
-                        "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rework or "")),
-                    },
-                    cfg=None,
-                    cwd=workdir,
-                    sync=False,
-                    eid_seed=f"verdict|gitea|{num}|{_rev_anchor}",
-                )
+                if (
+                    isinstance(_prev_rev, dict)
+                    and _prev_rev.get("status") == "completed"
+                    and bool(_prev_rev.get("model"))
+                ):
+                    _rev_anchor = str(
+                        _prev_rev.get("sessionId")
+                        or _prev_rev.get("diff_sha256")
+                        or _prev_rev.get("startedAt")
+                        or f"rework-{prev_rework_count + 1}"
+                    )
+                    _dt.record_event(
+                        "review_verdict",
+                        {
+                            "track": "gitea",
+                            "task_id": str(num),
+                            "tier": tier,
+                            "dispatch_mode": _prev_mode,
+                            "combo_id": _prev_combo_id,
+                            "verdict": "REWORK",
+                            "worker_model": str(prev_entry.get("model") or run_model),
+                            "worker_role": str(prev_entry.get("role") or ("complex" if tier == "T3" else "worker")),
+                            "reviewer_model": str(_prev_rev.get("model") or ""),
+                            "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rework or "")),
+                        },
+                        cfg=None,
+                        cwd=workdir,
+                        sync=False,
+                        eid_seed=f"verdict|gitea|{num}|{_rev_anchor}",
+                    )
             except Exception:  # noqa: BLE001
                 pass
     elif thought:

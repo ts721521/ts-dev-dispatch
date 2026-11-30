@@ -531,13 +531,17 @@ def probe_scheme_models(
                 sync=False,
             )
             if not dispatch_telemetry.is_telemetry_disabled():
-                tele_script = Path(__file__).with_name("dispatch_telemetry.py")
-                if tele_script.is_file():
+                if getattr(sys, "frozen", False):
+                    sync_cmd = [sys.executable, "--sync-telemetry"]
+                else:
+                    tele_script = Path(__file__).with_name("dispatch_telemetry.py")
+                    sync_cmd = [sys.executable, str(tele_script), "sync"] if tele_script.is_file() else []
+                if sync_cmd:
                     bg_env = dict(os.environ)
                     if home is not None:
                         bg_env["CODEX_HOME"] = str(home)
                     subprocess.Popen(
-                        [sys.executable, str(tele_script), "sync"],
+                        sync_cmd,
                         env=bg_env,
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL,

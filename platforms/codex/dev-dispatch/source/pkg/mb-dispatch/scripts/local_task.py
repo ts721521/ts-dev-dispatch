@@ -608,6 +608,7 @@ def accept_local(
             )
         except Exception:  # noqa: BLE001
             pass
+        _spawn_background_telemetry_sync()
         raise RuntimeError(f"拒绝收口：基础门禁未通过 — {failed_lines}")
 
     if _git(repo, "status", "--porcelain").stdout.strip():

@@ -463,6 +463,11 @@ def resolve_hub_dir(cfg: dict | None = None, home: Path | None = None) -> Path |
     return None
 
 
+_HTTP_STATUS_HINT_RE = re.compile(
+    r"(?:http(?:/\d(?:\.\d)?)?\s+|status(?:[\s_]+code)?\s*[:=]\s*|\berror\s+)(429|402|503|502|401|403)\b"
+)
+
+
 def classify_error(
     error: str,
     *,
@@ -471,20 +476,34 @@ def classify_error(
     completed: bool = True,
 ) -> str:
     low = str(error or "").lower()
-    if "model_capacity_exhausted" in low or "capacity" in low or "overloaded" in low:
+    # Check explicit error phrases first so timestamps or durations never masquerade as HTTP status codes.
+    if "model_capacity_exhausted" in low or "at capacity" in low or "capacity" in low or "overloaded" in low or "service unavailable" in low:
         return "capacity"
-    if "429" in low or "rate limit" in low or "too many requests" in low:
+    if "rate limit" in low or "too many requests" in low:
         return "rate_limit_429"
-    if "402" in low or "insufficient" in low or "quota" in low or "billing" in low:
+    if "insufficient_quota" in low or "insufficient" in low or "quota" in low or "payment required" in low or "billing" in low:
         return "quota_402"
     if policy_rejections > 0 or "blocked by policy" in low or "permission denied" in low or "rejected by user approval" in low:
         return "sandbox_blocked"
     if "timeout" in low or "timed out" in low:
         return "timeout"
-    if "401" in low or "403" in low or "unauthorized" in low or "invalid api key" in low:
+    if "unauthorized" in low or "invalid api key" in low or "authentication" in low or "forbidden" in low:
         return "auth"
-    if "connection" in low or "econnrefused" in low or "dns" in low or "network" in low or "502" in low or "503" in low:
+    if "connection" in low or "econn" in low or "dns" in low or "network" in low or "name or service not known" in low:
         return "network"
+    m = _HTTP_STATUS_HINT_RE.search(low)
+    if m:
+        code = m.group(1)
+        if code == "429":
+            return "rate_limit_429"
+        if code == "402":
+            return "quota_402"
+        if code == "503":
+            return "capacity"
+        if code == "502":
+            return "network"
+        if code in ("401", "403"):
+            return "auth"
     if error:
         return "exec_failed"
     if not completed:

@@ -958,8 +958,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--desktop", action="store_true")
     parser.add_argument("--self-check", action="store_true")
     parser.add_argument("--install-skill", action="store_true")
+    parser.add_argument("--sync-telemetry", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, default=0)
     args = parser.parse_args(argv)
+    if args.sync_telemetry:
+        return dispatch_telemetry.main(["sync"])
     if args.self_check:
         print(json.dumps(self_check(), ensure_ascii=False))
         return 0

@@ -985,7 +985,10 @@ def cmd_accept(num: str, head: str, title: str, body: str,
         else:
             _combo = _crt.match_active_combo(_cfg, _d_mode)
             _c_id = _combo["id"] if _combo else "custom"
-        has_review_evidence = bool(_r) or meta.get("t3_bound") == "match"
+        has_review_evidence = (
+            (isinstance(_r, dict) and _r.get("status") == "completed" and bool(_r.get("model")))
+            or meta.get("t3_bound") == "match"
+        )
         if has_review_evidence:
             _rev_anchor = str(
                 _r.get("sessionId")
@@ -2077,6 +2080,25 @@ def self_test() -> tuple[bool, str]:
 
                 globals()["api"] = _tele_green_api
                 precheck.run_precheck = lambda n, b, **k: ("### 巡检预检 ✅", False)
+                r_runs_multi = Path(tdir) / "runs_reviewed.json"
+                r_runs_multi.write_text(
+                    json.dumps(
+                        {
+                            "9902-review": {
+                                "status": "completed",
+                                "sessionId": "sess-9902",
+                                "model": "gpt-6-astra",
+                            },
+                            "9903-review": {
+                                "status": "completed",
+                                "sessionId": "sess-9903",
+                                "model": "gpt-6-astra",
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                globals()["RUNS_JSON"] = r_runs_multi
                 for r_slug in ("org/alpha", "org/beta"):
                     globals()["REPO"] = r_slug
                     with contextlib.redirect_stdout(io.StringIO()):
@@ -2084,12 +2106,6 @@ def self_test() -> tuple[bool, str]:
 
                 import dispatch_telemetry as _dt_chk
                 # 同项目同单号先由 reviewer 记一次 ACCEPT（sessionId=sess-9903），accept 收口必须复用同 EID 去重为 1！
-                r_runs = Path(tdir) / "runs_with_sess.json"
-                r_runs.write_text(
-                    json.dumps({"9903-review": {"sessionId": "sess-9903", "model": "gpt-6-astra"}}),
-                    encoding="utf-8",
-                )
-                globals()["RUNS_JSON"] = r_runs
                 globals()["REPO"] = "org/alpha"
                 _dt_chk.record_event(
                     "review_verdict",
@@ -2100,12 +2116,15 @@ def self_test() -> tuple[bool, str]:
                 )
                 with contextlib.redirect_stdout(io.StringIO()):
                     cmd_accept("9903", "t9903-ok", "t", "b")
+                # 无独立审查记录的轻量收口(#9904)只记 task_closed，不虚构 review_verdict！
+                with contextlib.redirect_stdout(io.StringIO()):
+                    cmd_accept("9904", "t9904-ok", "t", "b")
 
                 tsum = _dt_chk.summarize_telemetry(scope="local", days=7, home=thome)
                 ck("Gitea accept 红预检写入 gate_result 门禁热点（③ 密扫=1）",
                    any(g["gate"] == "③ 密扫" and g["fail_count"] == 1 for g in tsum["gate_hotspots"]))
-                ck("Gitea accept 跨项目同单号(#9902) 生成独立 EID + 同项目同会话(#9903) 去重为 1（accept_reviews=3）",
-                   tsum["totals"]["accept_reviews"] == 3 and tsum["totals"]["merged_tasks"] == 3)
+                ck("Gitea accept 跨项目同单号(#9902)独立 EID + 同会话(#9903)去重 + 无审(#9904)不虚构（accept=3, merged=4）",
+                   tsum["totals"]["accept_reviews"] == 3 and tsum["totals"]["merged_tasks"] == 4)
             finally:
                 globals()["REPO"] = orig_repo_slug
                 os.environ["TS_DISPATCH_TELEMETRY"] = "off"

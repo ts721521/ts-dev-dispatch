@@ -475,6 +475,7 @@ def _verify_release_pins(
     expected_tree = tree_sha256.strip().lower()
     expected_zip = archive_sha256.strip().lower() if archive_sha256 else None
     seen_exe_sha: str | None = None
+    seen_zip_sha: str | None = None
     for store_name in (SKILL_NAME, PREVIOUS_SKILL_NAME):
         pin_path = codex_root / "skill-releases" / store_name / version / "build-manifest.json"
         if _lstat_if_exists(pin_path) is None:
@@ -503,10 +504,18 @@ def _verify_release_pins(
             if not isinstance(sa, dict):
                 raise DeploymentError(f"invalid skill_archive in pinned build-manifest.json: {pin_path}")
             pin_zip = str(sa.get("sha256") or "").strip().lower()
-            if expected_zip and pin_zip and pin_zip != expected_zip:
-                raise DeploymentError(
-                    f"release archive sha256 conflicts with pinned build-manifest.json ({pin_path})"
-                )
+            if pin_zip:
+                if not SHA256_HEX_RE.fullmatch(pin_zip):
+                    raise DeploymentError(f"invalid skill_archive.sha256 in pinned build-manifest.json: {pin_path}")
+                if seen_zip_sha is not None and seen_zip_sha != pin_zip:
+                    raise DeploymentError(
+                        f"conflicting pinned skill_archive.sha256 across release stores for v{version}"
+                    )
+                seen_zip_sha = pin_zip
+                if expected_zip and pin_zip != expected_zip:
+                    raise DeploymentError(
+                        f"release archive sha256 conflicts with pinned build-manifest.json ({pin_path})"
+                    )
             pin_tree = str(sa.get("tree_sha256") or "").strip().lower()
             if pin_tree and pin_tree != expected_tree:
                 raise DeploymentError(
@@ -848,7 +857,11 @@ def rollback(
                     (codex_root / "skill-releases" / sn / version / "build-manifest.json").is_file()
                     for sn in (SKILL_NAME, PREVIOUS_SKILL_NAME)
                 )
-                retire_only = not (target_has_desktop_sync and target_has_pin)
+                retire_only = not target_has_desktop_sync
+                if target_has_desktop_sync and not target_has_pin:
+                    raise DeploymentError(
+                        f"cannot roll back Desktop EXE for v{version}: pinned build-manifest.json is missing"
+                    )
                 helper = _find_verified_desktop_helper(codex_root, active_skill, previous)
                 if helper is not None:
                     desktop_info = _run_desktop_sync(

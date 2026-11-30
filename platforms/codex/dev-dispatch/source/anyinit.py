@@ -270,11 +270,29 @@ def _run_desktop_and_hub_sync_impl() -> None:
                 codex_root=eff_codex_root,
                 home=eff_home,
             )
+        hint_file = eff_home / "dispatch-update-hint.json"
         if st.get("skill_update_available") and st.get("hub_latest_version"):
-            print(
-                f"  [update-hint] 局域网发布中心已发布新版本 v{st['hub_latest_version']}"
-                "（可打开桌面配置中心点击“🚀 升级至最新版”一键同步）"
+            hint_payload = json.dumps(
+                {
+                    "installed_version": str(st.get("installed_version") or ""),
+                    "hub_latest_version": str(st["hub_latest_version"]),
+                    "skill_update_available": True,
+                },
+                ensure_ascii=False,
             )
+            try:
+                _dt.reject_reparse_chain(hint_file)
+                eff_home.mkdir(parents=True, exist_ok=True)
+                tmp_hint = eff_home / f".dispatch-update-hint.{os.getpid()}.tmp"
+                tmp_hint.write_text(hint_payload, encoding="utf-8")
+                os.replace(tmp_hint, hint_file)
+            except (OSError, ValueError):
+                pass
+        else:
+            try:
+                hint_file.unlink(missing_ok=True)
+            except OSError:
+                pass
     except Exception as exc:  # noqa: BLE001
         print(f"  [desktop][warn] 桌面配置中心同步跳过：{exc}")
     finally:
@@ -283,10 +301,26 @@ def _run_desktop_and_hub_sync_impl() -> None:
 
 
 def _sync_desktop_and_hub() -> None:
-    """Spawn detached background sync so a stalled LAN share never blocks local dispatch startup."""
-    _eff_home, _eff_codex_root, is_user_install = _resolve_anyinit_home()
+    """Display any locally cached update hint and spawn detached background sync (never blocks on SMB)."""
+    eff_home, eff_codex_root, is_user_install = _resolve_anyinit_home()
     if not is_user_install:
         return
+    try:
+        hint_file = eff_home / "dispatch-update-hint.json"
+        if hint_file.is_file() and not hint_file.is_symlink() and hint_file.stat().st_size <= 16 * 1024:
+            hint = json.loads(hint_file.read_text(encoding="utf-8"))
+            if isinstance(hint, dict) and hint.get("skill_update_available") and hint.get("hub_latest_version"):
+                cur_mf = eff_codex_root / "skills" / "ts-dev-dispatch" / "MANIFEST.json"
+                cur_ver = ""
+                if cur_mf.is_file() and not cur_mf.is_symlink():
+                    cur_ver = str(json.loads(cur_mf.read_text(encoding="utf-8")).get("version") or "").strip()
+                if not cur_ver or cur_ver == str(hint.get("installed_version") or "").strip():
+                    print(
+                        f"  [update-hint] 局域网发布中心已发布新版本 v{hint['hub_latest_version']}"
+                        "（可打开桌面配置中心点击“🚀 升级至最新版”一键同步）"
+                    )
+    except (OSError, ValueError):
+        pass
     try:
         subprocess.Popen(
             [sys.executable, str(Path(__file__).resolve()), "--bg-sync-hub"],
