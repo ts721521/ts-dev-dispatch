@@ -1671,10 +1671,14 @@ def run_worker(
                                     labeled = [
                                         s.lower()
                                         for s in re.findall(
-                                            r"(?i)diff[-_ ]?sha256\s*[：:=]\s*`?([0-9a-f]{64})`?", sec
+                                            r"(?i)\bdiff[-_ ]?sha256\s*[：:=]\s*`?([0-9a-f]+)\b`?", sec
                                         )
                                     ]
-                                    if not labeled or set(labeled) != {target_diff}:
+                                    if (
+                                        not labeled
+                                        or any(len(s) != 64 for s in labeled)
+                                        or set(labeled) != {target_diff}
+                                    ):
                                         continue
                                 return sec
                             return ""
@@ -1688,21 +1692,14 @@ def run_worker(
                                     rf_st = os.fstat(rfh.fileno())
                                     if rf_st.st_mtime >= run_wall_start - 1.0:
                                         rsize = rf_st.st_size
-                                        # Read contiguous up to 256 KiB; if larger, inspect tail and head
-                                        # separately so an omitted span can never splice two sections together.
-                                        if rsize <= 262144:
-                                            chunks = [rfh.read(262144)]
-                                        else:
-                                            head_b = rfh.read(65536)
-                                            rfh.seek(max(65536, rsize - 196608))
-                                            tail_b = rfh.read(196608)
-                                            chunks = [tail_b, head_b]
-                                        for chunk_b in chunks:
-                                            rep_txt = _extract_bound_report(
-                                                chunk_b.decode("utf-8", errors="replace"), exp_diff
-                                            )
-                                            if rep_txt:
-                                                break
+                                        # Only parse contiguous bytes ending at EOF (up to 256 KiB) so
+                                        # a truncated prefix can never hide a later REWORK verdict at EOF.
+                                        if rsize > 262144:
+                                            rfh.seek(rsize - 262144)
+                                        tail_b = rfh.read(262144)
+                                        rep_txt = _extract_bound_report(
+                                            tail_b.decode("utf-8", errors="replace"), exp_diff
+                                        )
                         if not rep_txt and last_agent_text:
                             rep_txt = _extract_bound_report(last_agent_text[-65536:], exp_diff)
                         verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)

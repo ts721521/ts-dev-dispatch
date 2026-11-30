@@ -1417,6 +1417,7 @@ def sync_to_hub(
                 if (
                     isinstance(st_data, dict)
                     and st_data.get("sync_v") == 2
+                    and isinstance(st_data.get("skip_to_nl"), bool)
                     and st_data.get("hub_file") == str(hub_file)
                     and st_data.get("hub_size") == hub_sz
                     and st_data.get("hub_tail_sha") == hub_tail
@@ -1842,7 +1843,7 @@ def _discover_ledger_files(
             if (
                 isinstance(cp, dict)
                 and cp.get("sync_v") == 2
-                and not cp.get("skip_to_nl")
+                and cp.get("skip_to_nl") is False
                 and cp.get("hub_file") == str(files[0])
             ):
                 try:

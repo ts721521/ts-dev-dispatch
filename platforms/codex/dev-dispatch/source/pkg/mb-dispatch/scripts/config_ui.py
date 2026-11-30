@@ -791,24 +791,35 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 elif cancel_close:
                     self.server.shutdown_requested_at = 0.0
 
-        if act_lock is not None:
-            with act_lock:
-                self.server.active_requests = getattr(self.server, "active_requests", 0) + 1
-                if getattr(self.server, "desktop_mode", False):
-                    self.server.last_ping = __import__("time").monotonic()
-                    if path != "/api/close":
-                        self.server.shutdown_requested_at = 0.0
-        elif getattr(self.server, "desktop_mode", False):
-            self.server.last_ping = __import__("time").monotonic()
-            if path != "/api/close":
-                self.server.shutdown_requested_at = 0.0
+        req_tracked = False
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 2 * 1024 * 1024:
                 raise ValueError("请求大小无效")
-            data = json.loads(self.rfile.read(size))
+            old_timeout = self.connection.gettimeout() if getattr(self, "connection", None) is not None else None
+            if getattr(self, "connection", None) is not None:
+                self.connection.settimeout(10.0)
+            try:
+                raw_body = self.rfile.read(size)
+            finally:
+                if getattr(self, "connection", None) is not None:
+                    self.connection.settimeout(old_timeout)
+            data = json.loads(raw_body)
             if not isinstance(data, dict):
                 raise TypeError("配置请求必须是对象")
+            # Start idle-shutdown protection only after the complete request body has arrived.
+            if act_lock is not None:
+                with act_lock:
+                    self.server.active_requests = getattr(self.server, "active_requests", 0) + 1
+                    req_tracked = True
+                    if getattr(self.server, "desktop_mode", False):
+                        self.server.last_ping = __import__("time").monotonic()
+                        if path != "/api/close":
+                            self.server.shutdown_requested_at = 0.0
+            elif getattr(self.server, "desktop_mode", False):
+                self.server.last_ping = __import__("time").monotonic()
+                if path != "/api/close":
+                    self.server.shutdown_requested_at = 0.0
             t_scope = data.get("tele_scope") if data.get("tele_scope") in ("lan", "local") else "lan"
             if path == "/api/probe":
                 _touch_activity(cancel_close=True)
@@ -927,7 +938,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
         except (OSError, ValueError, TypeError, RuntimeError) as exc:
             self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
         finally:
-            if act_lock is not None:
+            if req_tracked and act_lock is not None:
                 with act_lock:
                     self.server.active_requests = max(0, getattr(self.server, "active_requests", 1) - 1)
 
