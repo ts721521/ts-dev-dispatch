@@ -189,7 +189,7 @@ def install_bundled_skill() -> dict:
         raise ValueError("内置技能发布信息格式无效")
     bundled_ver = str(info.get("version") or "")
     root = codex_skills_root()
-    cur_ver = desktop_sync._detect_installed_version(root)
+    cur_ver = desktop_sync._detect_installed_version(root, strict_io=True)
     if cur_ver and bundled_ver:
         if desktop_sync.version_sort_key(cur_ver) > desktop_sync.version_sort_key(bundled_ver):
             raise ValueError(

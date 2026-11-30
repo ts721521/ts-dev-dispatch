@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1690,6 +1691,286 @@ class CodexGenericReleaseTests(unittest.TestCase):
                             json.dumps({"sandbox_mode": "workspace-write", "hub_dir": str(hub_sim)}) + "\n",
                             encoding="utf-8",
                         )
+
+                        # R15 #1: Higher-version `.35` whose `RELEASE.json` is truncated to valid `"0.1.0-dev.3"` AND
+                        # whose `MANIFEST.json` (`"0.1.0-dev.35"`) temporarily raises `PermissionError` MUST abort
+                        # BOTH `desktop_sync.upgrade_to_latest` AND `codex_generic_deploy.install(forbid_downgrade=True)`,
+                        # and once readable again MUST preserve `.35`!
+                        r15_1_agents = temporary / "r15_1_agents"
+                        r15_1_desk = temporary / "r15_1_desk"
+                        r15_1_desk.mkdir()
+                        deploy.install(zip35, str(meta35["sha256"]), r15_1_agents, sync_desktop=False)
+                        exe35_bytes = b"MZ-exe-v35-keep"
+                        (r15_1_desk / "TS-Dispatch-Config-v0.1.0-dev.35.exe").write_bytes(exe35_bytes)
+                        (r15_1_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                            '{"version": "0.1.0-dev.3"}\n', encoding="utf-8"
+                        )
+                        active_mf35 = (r15_1_agents / "skills/ts-dev-dispatch/MANIFEST.json").resolve()
+                        real_read_text = Path.read_text
+
+                        def _deny_mf35_read_text(self_p: Path, *rta, **rtkw):
+                            if self_p.resolve() == active_mf35:
+                                raise PermissionError("transient lock on active MANIFEST.json")
+                            return real_read_text(self_p, *rta, **rtkw)
+
+                        with patch.object(Path, "read_text", _deny_mf35_read_text):
+                            with self.assertRaises(PermissionError):
+                                ui_mod_dmg.desktop_sync.upgrade_to_latest(
+                                    codex_root=r15_1_agents,
+                                    desktop_dir=r15_1_desk,
+                                    home=home,
+                                    hub_dir=hub_sim,
+                                )
+
+                        real_rvf = deploy._read_verified_single_file
+
+                        def _deny_mf35_rvf(path_p: Path) -> bytes:
+                            if path_p.resolve() == active_mf35:
+                                raise PermissionError("transient lock on active MANIFEST.json in deploy")
+                            return real_rvf(path_p)
+
+                        with patch.object(deploy, "_read_verified_single_file", _deny_mf35_rvf):
+                            with self.assertRaises(PermissionError):
+                                deploy.install(
+                                    zip34,
+                                    str(meta34["sha256"]),
+                                    r15_1_agents,
+                                    sync_desktop=False,
+                                    forbid_downgrade=True,
+                                )
+
+                        r15_1_after = ui_mod_dmg.desktop_sync.upgrade_to_latest(
+                            codex_root=r15_1_agents,
+                            desktop_dir=r15_1_desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                        self.assertEqual(r15_1_after["version"], "0.1.0-dev.35")
+                        self.assertFalse(r15_1_after["skill_upgraded"])
+                        self.assertEqual(
+                            json.loads(active_mf35.read_text(encoding="utf-8"))["version"],
+                            "0.1.0-dev.35",
+                        )
+                        self.assertEqual(
+                            (r15_1_desk / "TS-Dispatch-Config-v0.1.0-dev.35.exe").read_bytes(),
+                            exe35_bytes,
+                        )
+
+                        # R15 #2: Post-publish `PermissionError` inside `_retire_legacy_generic` (`skills/mb-dispatch-any`)
+                        # before `install()` returns MUST revert active `.33` tree, preserve `.33` pin & Desktop EXE,
+                        # and leave no `.34` release/pin!
+                        r15_2_agents = temporary / "r15_2_agents"
+                        r15_2_desk = temporary / "r15_2_desk"
+                        r15_2_desk.mkdir()
+                        deploy.install(
+                            u_zip,
+                            str(meta33["sha256"]),
+                            r15_2_agents,
+                            exe_sha256=fake_sha,
+                            desktop_dir=r15_2_desk,
+                        )
+                        orig_r15_2_pin33 = (
+                            r15_2_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.33/build-manifest.json"
+                        ).read_bytes()
+                        legacy_entry = (r15_2_agents.resolve() / "skills/mb-dispatch-any")
+                        once_leg_perm = {"hit": False}
+                        real_exists_r15 = Path.exists
+
+                        def _fail_legacy_exists_once(self_p: Path, *ea, **ekw):
+                            if not once_leg_perm["hit"] and self_p == legacy_entry:
+                                once_leg_perm["hit"] = True
+                                raise PermissionError("PermissionError probing legacy mb-dispatch-any")
+                            return real_exists_r15(self_p, *ea, **ekw)
+
+                        with patch.object(ui_mod_dmg, "codex_skills_root", return_value=r15_2_agents), patch.dict(
+                            os.environ, {"TS_DISPATCH_DESKTOP_DIR": str(r15_2_desk)}
+                        ), patch.object(Path, "exists", _fail_legacy_exists_once):
+                            with self.assertRaises(PermissionError):
+                                ui_mod_dmg._handle_desktop_sync_action(
+                                    {
+                                        "action": "upgrade",
+                                        "expected_version": "0.1.0-dev.34",
+                                        "expected_exe_sha256": exe34_sha,
+                                        "expected_zip_sha256": str(meta34["sha256"]),
+                                    },
+                                    vt34_st["active"]["config"],
+                                )
+                        self.assertTrue(once_leg_perm["hit"])
+                        self.assertEqual(
+                            deploy._verify_release_tree(
+                                r15_2_agents / "skills/ts-dev-dispatch",
+                                expected_version="0.1.0-dev.33",
+                                allow_pin=False,
+                                ignore_pycache=False,
+                            )["tree_sha256"],
+                            meta33["tree_sha256"],
+                        )
+                        self.assertEqual(
+                            (
+                                r15_2_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.33/build-manifest.json"
+                            ).read_bytes(),
+                            orig_r15_2_pin33,
+                        )
+                        self.assertFalse(
+                            (r15_2_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34").exists()
+                        )
+                        self.assertEqual(
+                            hashlib.sha256(
+                                (r15_2_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes()
+                            ).hexdigest(),
+                            fake_sha,
+                        )
+
+                        # R15 #3: Pre-existing conflicting `.34` pin temporarily unreadable right before `_atomic_write_pin`
+                        # MUST abort upgrade and preserve original `.34` pin byte-for-byte!
+                        r15_3_agents = temporary / "r15_3_agents"
+                        r15_3_desk = temporary / "r15_3_desk"
+                        r15_3_desk.mkdir()
+                        deploy.install(
+                            u_zip,
+                            str(meta33["sha256"]),
+                            r15_3_agents,
+                            exe_sha256=fake_sha,
+                            desktop_dir=r15_3_desk,
+                        )
+                        r15_3_rel34 = r15_3_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34"
+                        r15_3_rel34.mkdir(parents=True)
+                        r15_3_pin34 = r15_3_rel34 / "build-manifest.json"
+                        conflict_pin34_bytes = (
+                            json.dumps(
+                                {
+                                    "version": "0.1.0-dev.34",
+                                    "config_app": {"sha256": "f" * 64},
+                                    "skill_archive": {
+                                        "sha256": str(meta34["sha256"]),
+                                        "tree_sha256": str(meta34["tree_sha256"]),
+                                    },
+                                },
+                                indent=2,
+                                sort_keys=True,
+                            )
+                            + "\n"
+                        ).encode("utf-8")
+                        r15_3_pin34.write_bytes(conflict_pin34_bytes)
+
+                        def _stub_install_34(arc_p, sha_s, root_p, **_ikw):
+                            act_d = root_p / "skills/ts-dev-dispatch"
+                            bak_d = root_p / "skills/.ts-dev-dispatch.backup"
+                            if bak_d.exists():
+                                shutil.rmtree(bak_d)
+                            os.replace(act_d, bak_d)
+                            act_d.mkdir(parents=True)
+                            (act_d / "RELEASE.json").write_text('{"version": "0.1.0-dev.34"}\n', encoding="utf-8")
+                            return {"version": "0.1.0-dev.34", "backup": str(bak_d)}
+
+                        # Control: readable conflicting pin is rejected
+                        with patch.object(deploy, "install", _stub_install_34):
+                            with self.assertRaises(ValueError):
+                                ui_mod_dmg.desktop_sync.upgrade_to_latest(
+                                    codex_root=r15_3_agents,
+                                    desktop_dir=r15_3_desk,
+                                    home=home,
+                                    hub_dir=hub_sim,
+                                )
+                        self.assertEqual(r15_3_pin34.read_bytes(), conflict_pin34_bytes)
+
+                        # Fault: 1-shot `PermissionError` reading existing `.34` pin right before `_atomic_write_pin`
+                        real_read_bytes_r15 = Path.read_bytes
+                        once_pin34_read = {"hit": False}
+
+                        def _deny_pin34_read_once(self_p: Path, *rba, **rbkw):
+                            if not once_pin34_read["hit"] and self_p.resolve() == r15_3_pin34.resolve():
+                                once_pin34_read["hit"] = True
+                                raise PermissionError("transient lock reading existing .34 build-manifest.json")
+                            return real_read_bytes_r15(self_p, *rba, **rbkw)
+
+                        with patch.object(deploy, "install", _stub_install_34), patch.object(
+                            Path, "read_bytes", _deny_pin34_read_once
+                        ):
+                            with self.assertRaises(PermissionError):
+                                ui_mod_dmg.desktop_sync.upgrade_to_latest(
+                                    codex_root=r15_3_agents,
+                                    desktop_dir=r15_3_desk,
+                                    home=home,
+                                    hub_dir=hub_sim,
+                                )
+                        self.assertTrue(once_pin34_read["hit"])
+                        self.assertEqual(r15_3_pin34.read_bytes(), conflict_pin34_bytes)
+                        self.assertEqual(
+                            deploy._verify_release_tree(
+                                r15_3_agents / "skills/ts-dev-dispatch",
+                                expected_version="0.1.0-dev.33",
+                                allow_pin=False,
+                                ignore_pycache=False,
+                            )["tree_sha256"],
+                            meta33["tree_sha256"],
+                        )
+                        self.assertEqual(
+                            hashlib.sha256(
+                                (r15_3_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes()
+                            ).hexdigest(),
+                            fake_sha,
+                        )
+
+                        # R15 Bonus: Healthy active `.34` with missing `skill-releases/ts-dev-dispatch/0.1.0-dev.34`
+                        # directory MUST materialize the pin on BOTH `upgrade` AND explicit `place` so subsequent
+                        # `verify` and `only_if_pinned` self-heal succeed!
+                        r15_4_agents = temporary / "r15_4_agents"
+                        r15_4_desk = temporary / "r15_4_desk"
+                        r15_4_desk.mkdir()
+                        deploy.install(zip34, str(meta34["sha256"]), r15_4_agents, sync_desktop=False)
+                        shutil.rmtree(r15_4_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34")
+                        up_nocache = ui_mod_dmg.desktop_sync.upgrade_to_latest(
+                            codex_root=r15_4_agents,
+                            desktop_dir=r15_4_desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                        self.assertTrue(up_nocache["ok"])
+                        self.assertTrue(
+                            (r15_4_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34/build-manifest.json").is_file()
+                        )
+                        ver_nocache_up = ui_mod_dmg.desktop_sync.verify_desktop_only(
+                            codex_root=r15_4_agents,
+                            desktop_dir=r15_4_desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                        self.assertTrue(ver_nocache_up["ok"])
+                        self.assertEqual(ver_nocache_up["desktop"]["status"], "up_to_date")
+
+                        shutil.rmtree(r15_4_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34")
+                        (r15_4_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").unlink()
+                        pl_nocache = ui_mod_dmg.desktop_sync.place_for_active_skill(
+                            expected_version="0.1.0-dev.34",
+                            expected_exe_sha256=exe34_sha,
+                            codex_root=r15_4_agents,
+                            desktop_dir=r15_4_desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                        self.assertTrue(pl_nocache["ok"])
+                        self.assertTrue(
+                            (r15_4_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34/build-manifest.json").is_file()
+                        )
+                        ver_nocache_pl = ui_mod_dmg.desktop_sync.verify_desktop_only(
+                            codex_root=r15_4_agents,
+                            desktop_dir=r15_4_desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                        self.assertTrue(ver_nocache_pl["ok"])
+                        self.assertEqual(ver_nocache_pl["desktop"]["status"], "up_to_date")
+                        (r15_4_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").unlink()
+                        heal_nocache = ui_mod_dmg.desktop_sync.place_for_active_skill(
+                            only_if_pinned=True,
+                            codex_root=r15_4_agents,
+                            desktop_dir=r15_4_desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                        self.assertTrue(heal_nocache["ok"])
+                        self.assertEqual(heal_nocache["desktop"]["status"], "updated")
                 finally:
                     sys.path.remove(str(ui_scripts_src))
                     for mod_n in (

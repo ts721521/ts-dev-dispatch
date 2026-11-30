@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -57,6 +58,17 @@ def _semver_sort_key(version: str) -> tuple:
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0, tuple(parts))
 
 
+def _lstat_if_exists(path: Path) -> os.stat_result | None:
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ENOTDIR:
+            return None
+        raise
+
+
 def _reject_link(path: Path) -> None:
     if not path.exists() and not path.is_symlink():
         return
@@ -106,21 +118,28 @@ def _manifest_from_release(root: Path) -> dict[str, object]:
 
 def _read_active_version(codex_root: Path) -> str | None:
     active = codex_root / "skills" / SKILL_NAME
-    if not active.is_dir():
+    st_active = _lstat_if_exists(active)
+    if st_active is None:
         return None
     _reject_link(active)
+    if not stat.S_ISDIR(st_active.st_mode):
+        raise DeploymentError("active skill path is not a directory")
     valid_versions: list[str] = []
     for fname in ("RELEASE.json", packaging.MANIFEST_NAME):
         fpath = active / fname
+        if _lstat_if_exists(fpath) is None:
+            continue
         try:
-            if not fpath.is_file():
-                continue
-            data = json.loads(_read_verified_single_file(fpath).decode("utf-8"))
+            raw_bytes = _read_verified_single_file(fpath)
+        except FileNotFoundError:
+            continue
+        try:
+            data = json.loads(raw_bytes.decode("utf-8"))
             if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"].strip():
                 cand_ver = data["version"].strip()
                 _semver_sort_key(cand_ver)
                 valid_versions.append(cand_ver)
-        except (DeploymentError, OSError, UnicodeDecodeError, ValueError, TypeError):
+        except (DeploymentError, UnicodeDecodeError, ValueError, TypeError):
             continue
     if not valid_versions:
         return None
@@ -871,15 +890,31 @@ def _install_unlocked(
             )
     release = store / version
 
+    release_existed_before = _lstat_if_exists(release) is not None
     existing_pin_bytes: bytes | None = None
-    if release.exists():
+    if release_existed_before:
         _reject_link(release)
-        existing = _manifest_from_release(release)
-        if existing.get("tree_sha256") != manifest["tree_sha256"]:
-            raise DeploymentError("version already exists with different content")
         pin_cand = release / "build-manifest.json"
-        if pin_cand.is_file():
+        if _lstat_if_exists(pin_cand) is not None:
             existing_pin_bytes = _read_verified_single_file(pin_cand)
+            try:
+                pin_obj = json.loads(existing_pin_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise DeploymentError("existing build-manifest.json is corrupted") from exc
+            s_arc = pin_obj.get("skill_archive") if isinstance(pin_obj, dict) else None
+            if (
+                not isinstance(pin_obj, dict)
+                or pin_obj.get("version") != version
+                or not isinstance(s_arc, dict)
+                or str(s_arc.get("tree_sha256") or "").strip().lower() != str(manifest["tree_sha256"]).lower()
+            ):
+                raise DeploymentError("existing pinned build-manifest conflicts with archive")
+        if _lstat_if_exists(release / packaging.MANIFEST_NAME) is not None:
+            existing = _manifest_from_release(release)
+            if existing.get("tree_sha256") != manifest["tree_sha256"]:
+                raise DeploymentError("version already exists with different content")
+        elif existing_pin_bytes is None:
+            raise DeploymentError("release manifest missing")
 
     # Always extract fresh verified bytes from `raw` so cached scripts are never trusted blindly!
     extract_name = f".{version}.extract.{secrets.token_hex(4)}"
@@ -906,24 +941,68 @@ def _install_unlocked(
         if extracted.exists():
             _remove_directory(extracted, store)
 
-    previous = _publish_release(release, codex_root)
-    retired = _retire_legacy_generic(codex_root)
-    renamed = _retire_legacy_generic(codex_root, PREVIOUS_SKILL_NAME)
-    desktop_info = (
-        _sync_desktop_post_install(
-            skills / SKILL_NAME,
-            version,
-            codex_root,
-            pinned_exe_sha256=exe_sha256,
-            expected_zip_sha256=archive_sha,
-            expected_tree_sha256=str(manifest["tree_sha256"]),
-            archive=archive,
-            desktop_dir=desktop_dir,
-            _already_deploy_locked=True,
+    previous: Path | None = None
+    published = False
+    retired: dict[str, object] | None = None
+    renamed: dict[str, object] | None = None
+    try:
+        previous = _publish_release(release, codex_root)
+        published = True
+        retired = _retire_legacy_generic(codex_root)
+        renamed = _retire_legacy_generic(codex_root, PREVIOUS_SKILL_NAME)
+        desktop_info = (
+            _sync_desktop_post_install(
+                skills / SKILL_NAME,
+                version,
+                codex_root,
+                pinned_exe_sha256=exe_sha256,
+                expected_zip_sha256=archive_sha,
+                expected_tree_sha256=str(manifest["tree_sha256"]),
+                archive=archive,
+                desktop_dir=desktop_dir,
+                _already_deploy_locked=True,
+            )
+            if sync_desktop
+            else {"status": "disabled"}
         )
-        if sync_desktop
-        else {"status": "disabled"}
-    )
+    except BaseException as post_exc:
+        comp_errors: list[str] = []
+        active_skill = skills / SKILL_NAME
+        if published:
+            try:
+                if _lstat_if_exists(active_skill) is not None:
+                    _remove_directory(active_skill, skills)
+                if previous is not None and _lstat_if_exists(previous) is not None:
+                    os.replace(previous, active_skill)
+                    try:
+                        _strip_pycache(active_skill)
+                    except (DeploymentError, OSError):
+                        pass
+            except BaseException as rev_exc:  # noqa: BLE001
+                comp_errors.append(f"active skill revert failed ({previous}): {rev_exc}")
+        for leg_info, leg_name in (
+            (renamed, PREVIOUS_SKILL_NAME),
+            (retired, LEGACY_SKILL_NAME),
+        ):
+            if isinstance(leg_info, dict) and leg_info.get("status") == "retired" and leg_info.get("path"):
+                ret_path = Path(str(leg_info["path"]))
+                orig_leg = skills / leg_name
+                try:
+                    if _lstat_if_exists(ret_path) is not None and _lstat_if_exists(orig_leg) is None:
+                        _reject_link(ret_path)
+                        os.replace(ret_path, orig_leg)
+                except BaseException as leg_exc:  # noqa: BLE001
+                    comp_errors.append(f"legacy skill revert failed ({ret_path}): {leg_exc}")
+        if not release_existed_before:
+            try:
+                if _lstat_if_exists(release) is not None:
+                    _remove_directory(release, store)
+            except BaseException:  # noqa: BLE001
+                pass
+        if comp_errors:
+            raise DeploymentError(f"{post_exc}; {'; '.join(comp_errors)}") from post_exc
+        raise
+
     return {
         "version": version,
         "tree_sha256": manifest["tree_sha256"],

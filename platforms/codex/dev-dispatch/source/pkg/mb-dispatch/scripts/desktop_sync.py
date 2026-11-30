@@ -15,6 +15,7 @@ Security & consistency invariants:
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -41,6 +42,17 @@ DESKTOP_APP_RE = re.compile(
 )
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}\Z")
 REPARSE_POINT = 0x400
+
+
+def _lstat_if_exists(path: Path) -> os.stat_result | None:
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ENOTDIR:
+            return None
+        raise
 
 
 def _is_link(path: Path) -> bool:
@@ -153,43 +165,86 @@ def _synthesize_manifest_bytes(
     return raw if parse_build_manifest_bytes(raw) is not None else None
 
 
-def _read_pinned_release_manifest(codex_root: Path | None, version: str) -> dict[str, str] | None:
+def _read_pinned_release_manifest(
+    codex_root: Path | None, version: str, *, strict_io: bool = False
+) -> dict[str, str] | None:
     if codex_root is None:
         return None
     try:
         ver = validate_version(version)
-        mf_path = codex_root / "skill-releases" / "ts-dev-dispatch" / ver / "build-manifest.json"
-        if not mf_path.is_file() or _is_link(mf_path):
-            return None
-        parsed = parse_build_manifest_bytes(mf_path.read_bytes())
-        if parsed and parsed["version"] == ver:
-            return parsed
-    except (OSError, ValueError):
+    except ValueError:
+        if strict_io:
+            raise
         return None
+    mf_path = codex_root / "skill-releases" / "ts-dev-dispatch" / ver / "build-manifest.json"
+    try:
+        st = _lstat_if_exists(mf_path)
+    except OSError:
+        if strict_io:
+            raise
+        return None
+    if st is None:
+        return None
+    if (
+        stat.S_ISLNK(st.st_mode)
+        or bool(getattr(st, "st_file_attributes", 0) & REPARSE_POINT)
+        or not stat.S_ISREG(st.st_mode)
+        or st.st_nlink > 1
+    ):
+        if strict_io:
+            raise ValueError(f"本机固定摘要文件不安全（符号链接、硬链接或非常规文件）: {mf_path}")
+        return None
+    try:
+        dispatch_telemetry.reject_reparse_chain(mf_path)
+        raw = mf_path.read_bytes()
+    except (OSError, ValueError):
+        if strict_io:
+            raise
+        return None
+    parsed = parse_build_manifest_bytes(raw)
+    if parsed is not None and parsed["version"] == ver:
+        return parsed
+    if strict_io:
+        raise ValueError(f"本机已有固定摘要 {mf_path} 内容损坏或版本不匹配，拒绝覆盖")
     return None
 
 
 def _atomic_write_pin(codex_root: Path | None, version: str, mf_bytes: bytes | None) -> bool:
-    """Atomically write `build-manifest.json` pin after verifying no conflicting pin exists."""
+    """Atomically write `build-manifest.json` pin after verifying no conflicting/unreadable pin exists."""
     if codex_root is None or not mf_bytes:
         return False
     parsed = parse_build_manifest_bytes(mf_bytes)
     if parsed is None:
-        return False
+        raise ValueError("待固定的构建清单格式或摘要无效")
     ver = validate_version(version)
     if parsed["version"] != ver:
-        return False
+        raise ValueError(f"待固定的构建清单版本 ({parsed['version']}) 与目标版本 ({ver}) 不一致")
     rel_store = codex_root / "skill-releases" / "ts-dev-dispatch" / ver
-    if not rel_store.is_dir() or _is_link(rel_store):
-        return False
-    existing = _read_pinned_release_manifest(codex_root, ver)
+    dispatch_telemetry.reject_reparse_chain(rel_store)
+    st_rel = _lstat_if_exists(rel_store)
+    if st_rel is not None and (
+        stat.S_ISLNK(st_rel.st_mode)
+        or bool(getattr(st_rel, "st_file_attributes", 0) & REPARSE_POINT)
+        or not stat.S_ISDIR(st_rel.st_mode)
+    ):
+        raise ValueError(f"本机技能版本缓存路径异常（符号链接或非目录）: {rel_store}")
+    existing = _read_pinned_release_manifest(codex_root, ver, strict_io=True)
     if existing is not None:
         if existing != parsed:
             raise ValueError(f"版本 {ver} 的本机固定摘要与新清单冲突，拒绝覆盖")
         return True
+    created_rel_store = st_rel is None
+    if created_rel_store:
+        rel_store.mkdir(parents=True, exist_ok=True)
+        dispatch_telemetry.reject_reparse_chain(rel_store)
     pin_file = rel_store / "build-manifest.json"
-    if _is_link(pin_file):
-        raise ValueError("本机固定摘要路径不能是符号链接")
+    st_pin = _lstat_if_exists(pin_file)
+    if st_pin is not None and (
+        stat.S_ISLNK(st_pin.st_mode)
+        or bool(getattr(st_pin, "st_file_attributes", 0) & REPARSE_POINT)
+        or not stat.S_ISREG(st_pin.st_mode)
+    ):
+        raise ValueError("本机固定摘要路径不能是符号链接或非常规文件")
     tmp_name = ""
     try:
         with tempfile.NamedTemporaryFile(
@@ -202,28 +257,75 @@ def _atomic_write_pin(codex_root: Path | None, version: str, mf_bytes: bytes | N
         os.replace(tmp_name, pin_file)
         tmp_name = ""
         return True
-    finally:
+    except BaseException:
         if tmp_name:
             try:
                 Path(tmp_name).unlink(missing_ok=True)
             except OSError:
                 pass
+        if created_rel_store:
+            try:
+                if rel_store.is_dir() and not _is_link(rel_store) and not any(rel_store.iterdir()):
+                    rel_store.rmdir()
+            except OSError:
+                pass
+        raise
 
 
-def _detect_installed_version(codex_root: Path | None) -> str | None:
+def _detect_installed_version(
+    codex_root: Path | None, *, strict_io: bool = False
+) -> str | None:
     if codex_root is None:
         return None
     active = codex_root / "skills" / "ts-dev-dispatch"
+    try:
+        st_active = _lstat_if_exists(active)
+    except OSError:
+        if strict_io:
+            raise
+        return None
+    if st_active is None:
+        return None
+    if (
+        stat.S_ISLNK(st_active.st_mode)
+        or bool(getattr(st_active, "st_file_attributes", 0) & REPARSE_POINT)
+        or not stat.S_ISDIR(st_active.st_mode)
+    ):
+        if strict_io:
+            raise ValueError(f"本机活动技能路径异常（符号链接或非目录）: {active}")
+        return None
     valid_versions: list[str] = []
     for fname in ("RELEASE.json", "MANIFEST.json"):
         fpath = active / fname
         try:
-            if not fpath.is_file() or _is_link(fpath):
-                continue
-            data = json.loads(fpath.read_text(encoding="utf-8"))
+            st_f = _lstat_if_exists(fpath)
+        except OSError:
+            if strict_io:
+                raise
+            return None
+        if st_f is None:
+            continue
+        if (
+            stat.S_ISLNK(st_f.st_mode)
+            or bool(getattr(st_f, "st_file_attributes", 0) & REPARSE_POINT)
+            or not stat.S_ISREG(st_f.st_mode)
+        ):
+            if strict_io:
+                raise ValueError(f"活动技能版本文件异常（符号链接或非常规文件）: {fpath}")
+            return None
+        try:
+            raw_text = fpath.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        except OSError:
+            if strict_io:
+                raise
+            return None
+        try:
+            data = json.loads(raw_text)
             if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"].strip():
                 valid_versions.append(validate_version(data["version"].strip()))
-        except (OSError, UnicodeDecodeError, ValueError, TypeError):
+        except (ValueError, TypeError):
             continue
     if not valid_versions:
         return None
@@ -535,6 +637,7 @@ def find_verified_exe_source(
     expected_tree_sha256: str | None = None,
     pinned_exe_sha256: str | None = None,
     require_pinned: bool = False,
+    strict_io: bool = False,
     archive_path: Path | None = None,
     codex_root: Path | None = None,
     cfg: dict | None = None,
@@ -543,7 +646,7 @@ def find_verified_exe_source(
 ) -> tuple[Path, str, bytes | None] | None:
     """Return `(exe_path, expected_exe_sha256, manifest_bytes)` bound to `version`."""
     ver = validate_version(version)
-    pinned = _read_pinned_release_manifest(codex_root, ver)
+    pinned = _read_pinned_release_manifest(codex_root, ver, strict_io=strict_io)
     eff_pin_exe = (pinned_exe_sha256.strip().lower() if pinned_exe_sha256 else None) or (
         pinned["exe_sha256"] if pinned else None
     )
@@ -594,7 +697,8 @@ def find_verified_exe_source(
                             self_sha = _sha256_file(cur_exe)
                             if not eff_pin_exe or self_sha == eff_pin_exe:
                                 synth_mf = _synthesize_manifest_bytes(ver, self_sha, b_zip, b_tree)
-                                return cur_exe, self_sha, synth_mf
+                                if synth_mf is not None:
+                                    return cur_exe, self_sha, synth_mf
                 except (OSError, ValueError, TypeError):
                     pass
 
@@ -849,15 +953,25 @@ def place_versioned_desktop_exe(
     }
 
 
-def _active_skill_is_healthy(
+def _classify_active_skill_health(
     codex_root: Path | None, expected_version: str | None = None
-) -> bool:
-    """Verify `skills/ts-dev-dispatch` is a complete, unmodified release tree matching `expected_version`."""
+) -> str:
+    """Return `'healthy' | 'damaged' | 'uncertain'` for `skills/ts-dev-dispatch`."""
     if codex_root is None:
-        return False
+        return "damaged"
     active_dir = codex_root / "skills" / "ts-dev-dispatch"
-    if not active_dir.is_dir() or _is_link(active_dir):
-        return False
+    try:
+        st_act = _lstat_if_exists(active_dir)
+    except OSError:
+        return "uncertain"
+    if st_act is None:
+        return "damaged"
+    if (
+        stat.S_ISLNK(st_act.st_mode)
+        or bool(getattr(st_act, "st_file_attributes", 0) & REPARSE_POINT)
+        or not stat.S_ISDIR(st_act.st_mode)
+    ):
+        return "damaged"
     added_paths = _ensure_deploy_import_paths()
     try:
         import codex_generic_deploy
@@ -868,31 +982,67 @@ def _active_skill_is_healthy(
             allow_pin=False,
             ignore_pycache=True,
         )
-        return True
+        return "healthy"
+    except FileNotFoundError:
+        return "damaged"
+    except OSError:
+        return "uncertain"
     except Exception:  # noqa: BLE001
-        return False
+        return "damaged"
     finally:
         for ap in added_paths:
             if ap in sys.path:
                 sys.path.remove(ap)
 
 
-def _installed_tree_sha(codex_root: Path | None, version: str) -> str | None:
+def _active_skill_is_healthy(
+    codex_root: Path | None, expected_version: str | None = None
+) -> bool:
+    """Verify `skills/ts-dev-dispatch` is a complete, unmodified release tree matching `expected_version`."""
+    return _classify_active_skill_health(codex_root, expected_version) == "healthy"
+
+
+def _installed_tree_sha(
+    codex_root: Path | None, version: str, *, strict_io: bool = False
+) -> str | None:
     if codex_root is None:
         return None
     for cand in (
         codex_root / "skill-releases" / "ts-dev-dispatch" / version / "MANIFEST.json",
         codex_root / "skills" / "ts-dev-dispatch" / "MANIFEST.json",
     ):
-        if cand.is_file() and not _is_link(cand):
-            try:
-                mf = json.loads(cand.read_text(encoding="utf-8"))
-                if isinstance(mf, dict) and str(mf.get("version") or "") == version:
-                    ts = str(mf.get("tree_sha256") or "").strip().lower()
-                    if SHA256_HEX_RE.fullmatch(ts):
-                        return ts
-            except (OSError, ValueError, TypeError):
-                pass
+        try:
+            st_c = _lstat_if_exists(cand)
+        except OSError:
+            if strict_io:
+                raise
+            return None
+        if st_c is None:
+            continue
+        if (
+            stat.S_ISLNK(st_c.st_mode)
+            or bool(getattr(st_c, "st_file_attributes", 0) & REPARSE_POINT)
+            or not stat.S_ISREG(st_c.st_mode)
+        ):
+            if strict_io:
+                raise ValueError(f"技能清单文件异常（符号链接或非常规文件）: {cand}")
+            return None
+        try:
+            raw_mf = cand.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        except OSError:
+            if strict_io:
+                raise
+            return None
+        try:
+            mf = json.loads(raw_mf)
+            if isinstance(mf, dict) and str(mf.get("version") or "") == version:
+                ts = str(mf.get("tree_sha256") or "").strip().lower()
+                if SHA256_HEX_RE.fullmatch(ts):
+                    return ts
+        except (ValueError, TypeError):
+            continue
     return None
 
 
@@ -911,13 +1061,14 @@ def _sync_desktop_locked(
     cfg: dict | None,
     hub_dir: Path | None,
 ) -> dict[str, object]:
-    tree_sha = expected_tree_sha256 or _installed_tree_sha(eff_codex_root, ver)
+    tree_sha = expected_tree_sha256 or _installed_tree_sha(eff_codex_root, ver, strict_io=True)
     src = find_verified_exe_source(
         ver,
         expected_zip_sha256=expected_zip_sha256,
         expected_tree_sha256=tree_sha,
         pinned_exe_sha256=pinned_exe_sha256,
         require_pinned=require_pinned,
+        strict_io=True,
         archive_path=archive_path,
         codex_root=eff_codex_root,
         cfg=cfg,
@@ -928,7 +1079,8 @@ def _sync_desktop_locked(
         if src is not None and eff_codex_root is not None and src[2]:
             exe_path, exe_sha, mf_bytes = src
             if _sha256_file(exe_path) == exe_sha:
-                _atomic_write_pin(eff_codex_root, ver, mf_bytes)
+                if not _atomic_write_pin(eff_codex_root, ver, mf_bytes):
+                    raise OSError(f"无法写入版本 {ver} 的本机固定摘要")
         return {"status": "skipped", "reason": "desktop_disabled_or_isolated"}
 
     if src is None:
@@ -936,15 +1088,20 @@ def _sync_desktop_locked(
     exe_path, exe_sha, mf_bytes = src
     if _sha256_file(exe_path) != exe_sha:
         raise ValueError("源配置程序 SHA-256 校验失败")
+    if eff_codex_root is not None and not mf_bytes:
+        raise ValueError("缺少可固定的版本构建清单摘要")
 
-    pin_file = (
-        eff_codex_root / "skill-releases" / "ts-dev-dispatch" / ver / "build-manifest.json"
+    rel_ver_dir = (
+        eff_codex_root / "skill-releases" / "ts-dev-dispatch" / ver
         if eff_codex_root is not None
         else None
     )
+    pin_file = rel_ver_dir / "build-manifest.json" if rel_ver_dir is not None else None
+    had_rel_ver_dir = bool(rel_ver_dir and rel_ver_dir.exists())
     had_pin = bool(pin_file and pin_file.exists())
     if mf_bytes and eff_codex_root is not None:
-        _atomic_write_pin(eff_codex_root, ver, mf_bytes)
+        if not _atomic_write_pin(eff_codex_root, ver, mf_bytes):
+            raise OSError(f"无法写入版本 {ver} 的本机固定摘要")
     try:
         return place_versioned_desktop_exe(
             exe_path, exe_sha, ver, desk, allow_downgrade=allow_downgrade
@@ -954,6 +1111,12 @@ def _sync_desktop_locked(
             try:
                 if pin_file.exists() and not _is_link(pin_file):
                     pin_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if not had_rel_ver_dir and rel_ver_dir is not None:
+            try:
+                if rel_ver_dir.is_dir() and not _is_link(rel_ver_dir) and not any(rel_ver_dir.iterdir()):
+                    rel_ver_dir.rmdir()
             except OSError:
                 pass
         raise
@@ -993,7 +1156,7 @@ def sync_desktop_for_version(
             lock_stack.enter_context(file_lock(eff_codex_root / ".deploy.lock"))
         lock_stack.enter_context(_desktop_sync_locks(eff_home, desk, lock_base_dir=lock_base))
         if eff_codex_root is not None and not allow_downgrade:
-            active_ver = _detect_installed_version(eff_codex_root)
+            active_ver = _detect_installed_version(eff_codex_root, strict_io=True)
             if require_active_match and active_ver != ver:
                 raise ValueError(
                     f"本机活动技能版本已变更为 v{active_ver or '未安装'}，请先刷新界面确认后再投放"
@@ -1053,7 +1216,12 @@ def place_for_active_skill(
     with file_lock(eff_codex_root / ".deploy.lock"), _desktop_sync_locks(
         eff_home, desk, lock_base_dir=lock_base
     ):
-        inst_ver = _detect_installed_version(eff_codex_root)
+        try:
+            inst_ver = _detect_installed_version(eff_codex_root, strict_io=True)
+        except (OSError, ValueError):
+            if only_if_pinned:
+                return {"ok": False, "version": None, "skill_upgraded": False, "desktop": {"status": "unavailable"}}
+            raise
         if not inst_ver:
             if only_if_pinned:
                 return {"ok": False, "version": None, "skill_upgraded": False, "desktop": {"status": "unpinned"}}
@@ -1063,7 +1231,12 @@ def place_for_active_skill(
                 raise ValueError(
                     f"本机活动技能版本已变更为 v{inst_ver}，请先刷新界面确认后再投放桌面程序"
                 )
-        pinned = _read_pinned_release_manifest(eff_codex_root, inst_ver)
+        try:
+            pinned = _read_pinned_release_manifest(eff_codex_root, inst_ver, strict_io=True)
+        except (OSError, ValueError):
+            if only_if_pinned:
+                return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unavailable"}}
+            raise
         if pinned is not None:
             if expected_exe_sha256 and expected_exe_sha256.strip().lower() != pinned["exe_sha256"]:
                 raise ValueError("桌面程序校验摘要与本机固定摘要不一致，请刷新界面确认后重试")
@@ -1234,15 +1407,21 @@ def verify_desktop_only(
 
     lock_base = eff_codex_root if isolated_no_home else None
     with _desktop_sync_locks(eff_home, desk, lock_base_dir=lock_base):
-        inst_ver = (
-            validate_version(installed_version)
-            if installed_version
-            else _detect_installed_version(eff_codex_root)
-        )
+        try:
+            inst_ver = (
+                validate_version(installed_version)
+                if installed_version
+                else _detect_installed_version(eff_codex_root, strict_io=True)
+            )
+        except (OSError, ValueError):
+            return {"ok": False, "version": None, "skill_upgraded": False, "desktop": {"status": "unavailable"}}
         if not inst_ver:
             return {"ok": False, "version": None, "skill_upgraded": False, "desktop": {"status": "unpinned"}}
 
-        pinned = _read_pinned_release_manifest(eff_codex_root, inst_ver)
+        try:
+            pinned = _read_pinned_release_manifest(eff_codex_root, inst_ver, strict_io=True)
+        except (OSError, ValueError):
+            return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unavailable"}}
         if pinned is None:
             return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unpinned"}}
 
@@ -1318,7 +1497,7 @@ def upgrade_to_latest(
         eff_home, desk, lock_base_dir=lock_base
     ):
         # Always trust the active version read on disk inside `.deploy.lock` over a potentially stale caller hint!
-        detected_ver = _detect_installed_version(eff_codex_root)
+        detected_ver = _detect_installed_version(eff_codex_root, strict_io=True)
         inst_ver: str | None = (
             detected_ver
             if detected_ver is not None
@@ -1338,10 +1517,11 @@ def upgrade_to_latest(
         ):
             if not inst_ver:
                 raise ValueError("未在局域网发布中心发现经过校验的可用版本")
-            tree_sha = _installed_tree_sha(eff_codex_root, inst_ver)
+            tree_sha = _installed_tree_sha(eff_codex_root, inst_ver, strict_io=True)
             src = find_verified_exe_source(
                 inst_ver,
                 expected_tree_sha256=tree_sha,
+                strict_io=True,
                 codex_root=eff_codex_root,
                 cfg=cfg,
                 home=eff_home,
@@ -1354,9 +1534,29 @@ def upgrade_to_latest(
             else:
                 if _sha256_file(src[0]) != src[1]:
                     raise ValueError("源配置程序 SHA-256 校验失败")
+                lead_rel_dir = eff_codex_root / "skill-releases" / "ts-dev-dispatch" / inst_ver
+                lead_pin = lead_rel_dir / "build-manifest.json"
+                lead_had_dir = lead_rel_dir.exists()
+                lead_had_pin = lead_pin.exists()
                 if src[2]:
-                    _atomic_write_pin(eff_codex_root, inst_ver, src[2])
-                desk_res = place_versioned_desktop_exe(src[0], src[1], inst_ver, desk)
+                    if not _atomic_write_pin(eff_codex_root, inst_ver, src[2]):
+                        raise OSError(f"无法写入版本 {inst_ver} 的本机固定摘要")
+                try:
+                    desk_res = place_versioned_desktop_exe(src[0], src[1], inst_ver, desk)
+                except BaseException:
+                    if not lead_had_pin:
+                        try:
+                            if lead_pin.exists() and not _is_link(lead_pin):
+                                lead_pin.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    if not lead_had_dir:
+                        try:
+                            if lead_rel_dir.is_dir() and not _is_link(lead_rel_dir) and not any(lead_rel_dir.iterdir()):
+                                lead_rel_dir.rmdir()
+                        except OSError:
+                            pass
+                    raise
             return {
                 "ok": desk_res.get("status") in ("updated", "up_to_date", "skipped"),
                 "version": inst_ver,
@@ -1392,9 +1592,13 @@ def upgrade_to_latest(
                 raise ValueError(f"发布中心 {latest_ver} 配置程序本地副本 SHA-256 校验失败")
 
             same_exact_version = inst_ver == latest_ver
-            active_healthy = bool(
-                same_exact_version and _active_skill_is_healthy(eff_codex_root, latest_ver)
-            )
+            if same_exact_version:
+                act_state = _classify_active_skill_health(eff_codex_root, latest_ver)
+                if act_state == "uncertain":
+                    raise OSError("本机活动技能文件当前无法读取，已中止升级以保护现有安装与回滚备份")
+                active_healthy = act_state == "healthy"
+            else:
+                active_healthy = False
             need_skill = (
                 inst_ver is None
                 or not same_exact_version
@@ -1448,15 +1652,16 @@ def upgrade_to_latest(
                     if str(installed_info.get("version") or "") != latest_ver:
                         raise ValueError("技能安装后版本号核对不一致")
                 else:
-                    local_tree = _installed_tree_sha(eff_codex_root, latest_ver)
-                    if local_tree and local_tree != tree_sha:
+                    local_tree = _installed_tree_sha(eff_codex_root, latest_ver, strict_io=True)
+                    if not local_tree or local_tree != tree_sha:
                         raise ValueError("发布中心清单 tree_sha256 与本机已装版本不一致，拒绝覆盖桌面程序")
-                    existing_pin = _read_pinned_release_manifest(eff_codex_root, latest_ver)
+                    existing_pin = _read_pinned_release_manifest(eff_codex_root, latest_ver, strict_io=True)
                     if existing_pin is not None and existing_pin != parsed:
                         raise ValueError("发布中心同版本清单摘要与本机固定摘要冲突，拒绝覆盖")
 
                 had_pin = pin_file.exists()
-                _atomic_write_pin(eff_codex_root, latest_ver, staged_mf_bytes)
+                if not _atomic_write_pin(eff_codex_root, latest_ver, staged_mf_bytes):
+                    raise OSError(f"无法写入版本 {latest_ver} 的本机固定摘要")
                 if desk is not None:
                     desk_res = place_versioned_desktop_exe(staged_exe, exe_sha, latest_ver, desk)
                 else:
@@ -1487,6 +1692,9 @@ def upgrade_to_latest(
                     try:
                         if installed_backup is not None and installed_backup.is_dir() and not _is_link(installed_backup):
                             os.replace(installed_backup, active_dir)
+                            for pyc_d in list(active_dir.rglob("__pycache__")):
+                                if pyc_d.is_dir() and not _is_link(pyc_d):
+                                    shutil.rmtree(pyc_d, ignore_errors=True)
                     except OSError as bak_exc:
                         restore_errors.append(
                             f"原技能自动恢复失败（备份已保留于 {installed_backup}: {bak_exc}）"
@@ -1518,6 +1726,12 @@ def upgrade_to_latest(
                                 shutil.rmtree(rel_ver_dir, ignore_errors=True)
                         except OSError:
                             pass
+                elif not had_rel_ver_dir:
+                    try:
+                        if rel_ver_dir.is_dir() and not _is_link(rel_ver_dir) and not any(rel_ver_dir.iterdir()):
+                            rel_ver_dir.rmdir()
+                    except OSError:
+                        pass
                 if restore_errors:
                     raise OSError(f"{orig_exc}；{'; '.join(restore_errors)}") from orig_exc
                 raise
