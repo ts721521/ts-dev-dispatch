@@ -369,7 +369,8 @@ def _find_verified_desktop_helper(
         if not script.is_file():
             continue
         try:
-            _verify_release_tree(tree, allow_pin=True, ignore_pycache=True)
+            mf = _verify_release_tree(tree, allow_pin=True, ignore_pycache=True)
+            _verify_release_pins(codex_root, str(mf["version"]), str(mf["tree_sha256"]))
             return tree
         except (DeploymentError, OSError):
             continue
@@ -446,9 +447,16 @@ def _run_desktop_sync(
             sys.path.remove(scripts_dir)
 
 
-def _verify_release_pins(codex_root: Path, version: str, tree_sha256: str) -> None:
-    """Verify any locally pinned `build-manifest.json` for `version` before publishing or running helpers."""
+def _verify_release_pins(
+    codex_root: Path,
+    version: str,
+    tree_sha256: str,
+    *,
+    archive_sha256: str | None = None,
+) -> None:
+    """Verify any locally pinned `build-manifest.json` for `version` before caching, publishing, or running helpers."""
     expected_tree = tree_sha256.strip().lower()
+    expected_zip = archive_sha256.strip().lower() if archive_sha256 else None
     for store_name in (SKILL_NAME, PREVIOUS_SKILL_NAME):
         pin_path = codex_root / "skill-releases" / store_name / version / "build-manifest.json"
         if _lstat_if_exists(pin_path) is None:
@@ -467,6 +475,11 @@ def _verify_release_pins(codex_root: Path, version: str, tree_sha256: str) -> No
         if sa is not None:
             if not isinstance(sa, dict):
                 raise DeploymentError(f"invalid skill_archive in pinned build-manifest.json: {pin_path}")
+            pin_zip = str(sa.get("sha256") or "").strip().lower()
+            if expected_zip and pin_zip and pin_zip != expected_zip:
+                raise DeploymentError(
+                    f"release archive sha256 conflicts with pinned build-manifest.json ({pin_path})"
+                )
             pin_tree = str(sa.get("tree_sha256") or "").strip().lower()
             if pin_tree and pin_tree != expected_tree:
                 raise DeploymentError(
@@ -560,6 +573,7 @@ def _install_unlocked(
 
     release = store / version
     pin_only_manifest: bytes | None = None
+    _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]), archive_sha256=archive_sha)
     if release.exists():
         if (release / packaging.MANIFEST_NAME).is_file():
             existing = _verify_release_tree(release, expected_version=version, allow_pin=True, ignore_pycache=True)
@@ -571,6 +585,10 @@ def _install_unlocked(
             pin_file = release / "build-manifest.json"
             if entries != ["build-manifest.json"] or not pin_file.is_file() or pin_file.is_symlink():
                 raise DeploymentError("version directory exists without a valid manifest")
+            _reject_link(pin_file)
+            pin_st = pin_file.lstat()
+            if not stat.S_ISREG(pin_st.st_mode) or getattr(pin_st, "st_nlink", 1) > 1 or pin_st.st_size > 256 * 1024:
+                raise DeploymentError(f"unsafe pinned build-manifest.json: {pin_file}")
             try:
                 pin_raw = pin_file.read_bytes()
                 pin_obj = json.loads(pin_raw.decode("utf-8"))
@@ -618,8 +636,6 @@ def _install_unlocked(
             if extracted.exists():
                 _remove_directory(extracted, store)
             raise
-
-    _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
 
     prior_baks: list[Path] = []
     previous: Path | None = None

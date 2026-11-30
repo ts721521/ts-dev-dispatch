@@ -53,6 +53,9 @@ ALLOWED_EVENTS = frozenset(
     {"run_finished", "review_verdict", "gate_result", "task_closed", "probe_finished"}
 )
 ALLOWED_PROVIDERS = frozenset({"auto", "magpie", "openai", "custom"})
+ALLOWED_REASONING_EFFORTS = frozenset(
+    {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto", "unknown"}
+)
 ALLOWED_ERROR_KINDS = frozenset(
     {
         "none",
@@ -529,9 +532,10 @@ def _sanitize_project_slug(raw_proj: str) -> str:
     cleaned = _SAFE_PROJ_RE.sub("-", raw).strip("/-")
     parts = [p for p in cleaned.split("/") if p and p not in (".", "..")]
     if not parts:
-        return "unknown"
+        return f"proj-{digest}"
     joined = "/".join(parts[-2:])
-    if len(joined) > 64:
+    lossy = len(joined) > 64 or (joined != raw.strip("/"))
+    if lossy:
         prefix = joined[:55].rstrip("/-")
         slug = f"{prefix}-{digest}" if prefix else f"proj-{digest}"
     else:
@@ -622,7 +626,15 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
             "sandbox_mode": _clean_simple_id(payload.get("sandbox_mode"), default="workspace-write", max_len=32),
             "model_requested": _clean_model_slug(payload.get("model_requested")),
             "model_actual": _clean_model_slug(payload.get("model_actual") or payload.get("model_requested")),
-            "reasoning": _clean_simple_id(payload.get("reasoning"), default="medium", max_len=16),
+            "reasoning": (
+                "medium"
+                if not str(payload.get("reasoning") or "").strip()
+                else (
+                    str(payload.get("reasoning")).strip().lower()
+                    if str(payload.get("reasoning")).strip().lower() in ALLOWED_REASONING_EFFORTS
+                    else "unknown"
+                )
+            ),
             "is_resume": bool(payload.get("is_resume", False)),
             "auto_review": bool(payload.get("auto_review", False)),
             "status": _clean_simple_id(payload.get("status"), default="completed", max_len=24),
@@ -869,6 +881,9 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
             return None
     if "provider" in item:
         if not isinstance(item["provider"], str) or item["provider"] not in ALLOWED_PROVIDERS:
+            return None
+    if "reasoning" in item:
+        if not isinstance(item["reasoning"], str) or item["reasoning"] not in ALLOWED_REASONING_EFFORTS:
             return None
     if "task_id" in item:
         tid = item["task_id"]

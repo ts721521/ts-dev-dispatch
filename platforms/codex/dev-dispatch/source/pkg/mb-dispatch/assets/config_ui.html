@@ -461,7 +461,7 @@ function updateSyncTag() {
     && (ac.auto_review !== false) === (dc.auto_review !== false)
     && (ac.default_gate_profile || 'auto') === (dc.default_gate_profile || 'auto')
     && (ac.sandbox_mode || 'workspace-write') === (dc.sandbox_mode || 'workspace-write')
-    && (ac.hub_dir || '') === (dc.hub_dir || '');
+    && (ac.hub_dir || '') === (hubDirEdited ? pendingHubDir : (ac.hub_dir || ''));
   const synced = sameMode && sameCfg;
   tag.className = 'draft-tag ' + (synced ? 'synced' : 'pending');
   tag.textContent = synced ? '✓ 已与本机当前生效配置同步' : '● 预览中（点右侧“应用此方案”才生效）';

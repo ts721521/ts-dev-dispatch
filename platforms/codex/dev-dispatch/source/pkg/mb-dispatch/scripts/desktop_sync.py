@@ -757,7 +757,10 @@ def _known_pinned_exe_shas(codex_root: Path | None) -> set[str]:
                     continue
                 try:
                     mf = _read_json_bounded(mf_p)
-                    h = str((mf.get("config_app") or {}).get("sha256") or "").strip().lower()
+                    cfg_app = mf.get("config_app")
+                    if not isinstance(cfg_app, dict):
+                        continue
+                    h = str(cfg_app.get("sha256") or "").strip().lower()
                     if SHA256_HEX_RE.fullmatch(h):
                         shas.add(h)
                 except (OSError, ValueError):
