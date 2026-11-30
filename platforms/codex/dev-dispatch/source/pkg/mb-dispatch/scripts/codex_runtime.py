@@ -1657,6 +1657,10 @@ def run_worker(
                         def _extract_bound_report(
                             raw_txt: str, target_diff: str, *, truncated: bool = False
                         ) -> str:
+                            if truncated:
+                                # Discard the potentially mid-line first fragment so every remaining line
+                                # starts at a true line boundary (preventing sliced `> ###` blockquotes).
+                                raw_txt = raw_txt.split("\n", 1)[1] if "\n" in raw_txt else ""
                             unq = "\n".join(ln for ln in raw_txt.splitlines() if not ln.lstrip().startswith(">"))
                             heads = list(re.finditer(r"(?m)^\s*###\s+T3\s+预审报告\b", unq))
                             if heads:
@@ -1672,7 +1676,7 @@ def run_worker(
                                 labeled = [
                                     s.lower()
                                     for s in re.findall(
-                                        r"(?im)\bdiff[-_ ]?sha256\s*[：:=][ \t]*`?([^\s`]*)", sec
+                                        r"(?im)\bdiff[-_ ]?sha256[`*]*\s*[：:=][ \t]*[`*]*([^\s`*]*)", sec
                                     )
                                 ]
                                 if (
