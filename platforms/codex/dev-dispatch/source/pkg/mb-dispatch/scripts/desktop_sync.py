@@ -412,6 +412,10 @@ def load_pinned_release_manifest(
         cand = codex_root / "skill-releases" / store_name / ver / "build-manifest.json"
         if cand not in candidates:
             candidates.append(cand)
+    preferred_mf: dict | None = None
+    seen_exe: str | None = None
+    seen_zip: str | None = None
+    seen_tree: str | None = None
     for p in candidates:
         try:
             st = _lstat_if_exists(p)
@@ -426,17 +430,48 @@ def load_pinned_release_manifest(
             if str(mf.get("version") or "").strip() != ver:
                 if strict_io:
                     raise ValueError(f"本机固定摘要文件版本不匹配: {p}")
-                continue
+                return None
             cfg_app = mf.get("config_app")
-            if isinstance(cfg_app, dict) and SHA256_HEX_RE.fullmatch(str(cfg_app.get("sha256") or "").strip().lower()):
-                return mf
-            if strict_io:
-                raise ValueError(f"本机固定摘要文件缺少有效 config_app.sha256: {p}")
+            exe_h = (
+                str(cfg_app.get("sha256") or "").strip().lower()
+                if isinstance(cfg_app, dict)
+                else ""
+            )
+            if not SHA256_HEX_RE.fullmatch(exe_h):
+                if strict_io:
+                    raise ValueError(f"本机固定摘要文件缺少有效 config_app.sha256: {p}")
+                return None
+            sa = mf.get("skill_archive")
+            if sa is not None and not isinstance(sa, dict):
+                if strict_io:
+                    raise ValueError(f"本机固定摘要文件 skill_archive 格式无效: {p}")
+                return None
+            zip_h = str((sa or {}).get("sha256") or "").strip().lower()
+            tree_h = str((sa or {}).get("tree_sha256") or "").strip().lower()
+            if seen_exe is not None and seen_exe != exe_h:
+                if strict_io:
+                    raise ValueError(f"本机多个发布存储目录中 v{ver} 的固定 EXE 摘要冲突")
+                return None
+            if zip_h and seen_zip is not None and seen_zip != zip_h:
+                if strict_io:
+                    raise ValueError(f"本机多个发布存储目录中 v{ver} 的固定技能包摘要冲突")
+                return None
+            if tree_h and seen_tree is not None and seen_tree != tree_h:
+                if strict_io:
+                    raise ValueError(f"本机多个发布存储目录中 v{ver} 的固定技能树摘要冲突")
+                return None
+            seen_exe = exe_h
+            if zip_h:
+                seen_zip = zip_h
+            if tree_h:
+                seen_tree = tree_h
+            if preferred_mf is None:
+                preferred_mf = mf
         except (OSError, ValueError) as exc:
             if strict_io:
                 raise ValueError(f"本机固定摘要文件不可读或已损坏 {p}: {exc}") from exc
-            continue
-    return None
+            return None
+    return preferred_mf
 
 
 def save_pinned_release_manifest(

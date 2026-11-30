@@ -528,7 +528,23 @@ def probe_scheme_models(
                 },
                 home=home,
                 cfg=None,
+                sync=False,
             )
+            if not dispatch_telemetry.is_telemetry_disabled():
+                tele_script = Path(__file__).with_name("dispatch_telemetry.py")
+                if tele_script.is_file():
+                    bg_env = dict(os.environ)
+                    if home is not None:
+                        bg_env["CODEX_HOME"] = str(home)
+                    subprocess.Popen(
+                        [sys.executable, str(tele_script), "sync"],
+                        env=bg_env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        close_fds=True,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
         except Exception:  # noqa: BLE001
             pass
     return out
@@ -1327,20 +1343,37 @@ def update_run(path: Path, key: str, updates: dict, *, replace: bool = False) ->
                     pass
 
 
+_HTTP_STATUS_HINT_RE = re.compile(
+    r"(?:http(?:/\d(?:\.\d)?)?\s+|status(?:[\s_]+code)?\s*[:=]\s*|\berror\s+)(429|402|503|401|403)\b"
+)
+
+
 def _classify_nonjson_error_hint(low: str) -> str:
     """Classify plain-text child failure output into a fixed telemetry error_kind without retaining raw text."""
-    if any(k in low for k in ("429", "rate limit", "too many requests")):
+    # Check explicit error phrases first so timestamps or durations never masquerade as HTTP status codes.
+    if any(k in low for k in ("rate limit", "too many requests")):
         return "rate_limit_429"
-    if any(k in low for k in ("402", "insufficient_quota", "quota", "billing")):
+    if any(k in low for k in ("insufficient_quota", "exceeded your current quota", "payment required", "billing")):
         return "quota_402"
-    if any(k in low for k in ("at capacity", "overloaded", "503")):
+    if any(k in low for k in ("at capacity", "overloaded", "service unavailable")):
         return "capacity"
-    if any(k in low for k in ("401", "403", "unauthorized", "invalid api key", "authentication")):
+    if any(k in low for k in ("unauthorized", "invalid api key", "authentication failed", "forbidden")):
         return "auth"
     if any(k in low for k in ("timed out", "timeout")):
         return "timeout"
     if any(k in low for k in ("connection refused", "connection reset", "econn", "name or service not known")):
         return "network"
+    m = _HTTP_STATUS_HINT_RE.search(low)
+    if m:
+        code = m.group(1)
+        if code == "429":
+            return "rate_limit_429"
+        if code == "402":
+            return "quota_402"
+        if code == "503":
+            return "capacity"
+        if code in ("401", "403"):
+            return "auth"
     return ""
 
 

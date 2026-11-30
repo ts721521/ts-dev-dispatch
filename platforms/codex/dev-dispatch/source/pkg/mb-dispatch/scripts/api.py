@@ -841,8 +841,19 @@ def cmd_accept(num: str, head: str, title: str, body: str,
                         "waived_count": waived_cnt,
                     },
                     cfg=None,
-                    sync=do_sync,
+                    sync=False,
                 )
+                if do_sync and not _dt_gate.is_telemetry_disabled():
+                    tele_script = Path(__file__).with_name("dispatch_telemetry.py")
+                    if tele_script.is_file():
+                        subprocess.Popen(
+                            [sys.executable, str(tele_script), "sync"],
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            close_fds=True,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
             except Exception:  # noqa: BLE001
                 pass
 
@@ -974,31 +985,33 @@ def cmd_accept(num: str, head: str, title: str, body: str,
         else:
             _combo = _crt.match_active_combo(_cfg, _d_mode)
             _c_id = _combo["id"] if _combo else "custom"
-        _rev_anchor = str(
-            _r.get("sessionId")
-            or _r.get("diff_sha256")
-            or _r.get("startedAt")
-            or f"accept-{num}"
-        )
-        _dt.record_event(
-            "review_verdict",
-            {
-                "project": REPO,
-                "track": "gitea",
-                "task_id": str(num),
-                "tier": _w_tier,
-                "dispatch_mode": _d_mode,
-                "combo_id": _c_id,
-                "verdict": "ACCEPT",
-                "worker_model": str(_w.get("model") or ""),
-                "worker_role": _w_role,
-                "reviewer_model": str(_r.get("model") or ""),
-                "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", body or "")),
-            },
-            cfg=None,
-            sync=False,
-            eid_seed=f"verdict|gitea|{num}|{_rev_anchor}",
-        )
+        has_review_evidence = bool(_r) or meta.get("t3_bound") == "match"
+        if has_review_evidence:
+            _rev_anchor = str(
+                _r.get("sessionId")
+                or _r.get("diff_sha256")
+                or _r.get("startedAt")
+                or f"accept-{num}"
+            )
+            _dt.record_event(
+                "review_verdict",
+                {
+                    "project": REPO,
+                    "track": "gitea",
+                    "task_id": str(num),
+                    "tier": _w_tier,
+                    "dispatch_mode": _d_mode,
+                    "combo_id": _c_id,
+                    "verdict": "ACCEPT",
+                    "worker_model": str(_w.get("model") or ""),
+                    "worker_role": _w_role,
+                    "reviewer_model": str(_r.get("model") or ""),
+                    "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", body or "")),
+                },
+                cfg=None,
+                sync=False,
+                eid_seed=f"verdict|gitea|{num}|{_rev_anchor}",
+            )
         _dt.record_event(
             "task_closed",
             {

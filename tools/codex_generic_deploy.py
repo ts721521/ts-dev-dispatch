@@ -569,6 +569,31 @@ def _installed_version_if_any(codex_root: Path, *, strict: bool = False) -> str 
     return None
 
 
+def _restore_pin_only_release(
+    store: Path, version: str, release: Path, pin_only_manifest: bytes
+) -> None:
+    """Atomically restore an intact pin-only directory from in-memory bytes without losing `build-manifest.json`."""
+    restored_pin = store / f".{version}.restorepin.{os.getpid()}"
+    failed_rel = store / f".{version}.failedrel.{os.getpid()}"
+    if _lstat_if_exists(restored_pin) is not None:
+        _remove_directory(restored_pin, store)
+    if _lstat_if_exists(failed_rel) is not None:
+        _remove_directory(failed_rel, store)
+    restored_pin.mkdir(parents=True, exist_ok=True)
+    (restored_pin / "build-manifest.json").write_bytes(pin_only_manifest)
+    os.replace(release, failed_rel)
+    try:
+        os.replace(restored_pin, release)
+    except BaseException:
+        if _lstat_if_exists(release) is None and _lstat_if_exists(failed_rel) is not None:
+            os.replace(failed_rel, release)
+        raise
+    try:
+        _remove_directory(failed_rel, store)
+    except (DeploymentError, OSError):
+        pass
+
+
 def _install_unlocked(
     archive: Path,
     sha256: str,
@@ -666,21 +691,8 @@ def _install_unlocked(
                 try:
                     _remove_directory(old_pin_dir, store)
                 except BaseException:
-                    if _lstat_if_exists(old_pin_dir) is not None and _lstat_if_exists(release) is not None:
-                        failed_rel = store / f".{version}.failedrel.{os.getpid()}"
-                        if _lstat_if_exists(failed_rel) is not None:
-                            _remove_directory(failed_rel, store)
-                        os.replace(release, failed_rel)
-                        try:
-                            os.replace(old_pin_dir, release)
-                        except BaseException:
-                            if _lstat_if_exists(release) is None and _lstat_if_exists(failed_rel) is not None:
-                                os.replace(failed_rel, release)
-                            raise
-                        try:
-                            _remove_directory(failed_rel, store)
-                        except (DeploymentError, OSError):
-                            pass
+                    if _lstat_if_exists(release) is not None:
+                        _restore_pin_only_release(store, version, release, pin_only_manifest)
                     raise
             else:
                 os.replace(extracted, release)
@@ -736,25 +748,7 @@ def _install_unlocked(
             except (DeploymentError, OSError):
                 pass
         elif replaced_pin_only and pin_only_manifest is not None and _lstat_if_exists(release) is not None:
-            restored_pin = store / f".{version}.restorepin.{os.getpid()}"
-            failed_rel = store / f".{version}.failedrel.{os.getpid()}"
-            if restored_pin.exists():
-                _remove_directory(restored_pin, store)
-            if failed_rel.exists():
-                _remove_directory(failed_rel, store)
-            restored_pin.mkdir(parents=True, exist_ok=True)
-            (restored_pin / "build-manifest.json").write_bytes(pin_only_manifest)
-            os.replace(release, failed_rel)
-            try:
-                os.replace(restored_pin, release)
-            except BaseException:
-                if _lstat_if_exists(release) is None and _lstat_if_exists(failed_rel) is not None:
-                    os.replace(failed_rel, release)
-                raise
-            try:
-                _remove_directory(failed_rel, store)
-            except (DeploymentError, OSError):
-                pass
+            _restore_pin_only_release(store, version, release, pin_only_manifest)
         raise
 
     # Post-commit cleanup: legacy retirement and stale backup deletion never roll back a committed install.
