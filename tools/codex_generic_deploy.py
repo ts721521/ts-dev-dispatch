@@ -264,11 +264,13 @@ def _publish_release(
         _reject_link(path)
     if staging.exists():
         raise DeploymentError("Codex staging directory already exists")
-    shutil.copytree(
-        release,
-        staging,
-        ignore=shutil.ignore_patterns("build-manifest.json", "__pycache__", "*.pyc", "*.pyo"),
-    )
+    def _stage_ignore(src: str, names: list[str]) -> list[str]:
+        ignored = [n for n in names if n == "__pycache__" or n.endswith((".pyc", ".pyo"))]
+        if Path(src) == release and "build-manifest.json" in names:
+            ignored.append("build-manifest.json")
+        return ignored
+
+    shutil.copytree(release, staging, ignore=_stage_ignore)
     previous: Path | None = None
     prior_backup: Path | None = None
     published = False
@@ -684,6 +686,7 @@ def rollback(
             desktop_info: dict[str, object] = {"status": "skipped"}
             if sync_desktop:
                 target_has_desktop_sync = (active_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
+                target_has_pin = (release / "build-manifest.json").is_file()
                 helper = _find_verified_desktop_helper(codex_root, active_skill, previous)
                 if helper is not None:
                     desktop_info = _run_desktop_sync(
@@ -694,7 +697,7 @@ def rollback(
                         desktop_dir=desktop_dir,
                         allow_downgrade=True,
                         require_pinned=True,
-                        retire_newer_only=not target_has_desktop_sync,
+                        retire_newer_only=not (target_has_desktop_sync and target_has_pin),
                     )
                 elif desktop_dir is not None:
                     raise DeploymentError("no verified desktop_sync helper available for explicit desktop rollback")

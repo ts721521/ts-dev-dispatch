@@ -146,6 +146,40 @@ def _copy_bounded_file(src_path: Path, dst_path: Path, *, max_bytes: int) -> str
     return hasher.hexdigest()
 
 
+def _restore_file_atomically(bak_path: Path, target: Path, *, max_bytes: int = MAX_EXE_BYTES) -> None:
+    """Restore `target` from `bak_path` via an exclusively created temp handle (never truncates existing files)."""
+    dispatch_telemetry.reject_reparse_chain(bak_path)
+    tmp_name = ""
+    try:
+        total = 0
+        with bak_path.open("rb") as sfh:
+            if os.fstat(sfh.fileno()).st_size > max_bytes:
+                raise ValueError(f"恢复备份体积超出上限: {bak_path.name}")
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=target.parent,
+                prefix=f".{target.name}.restore.",
+                suffix=".tmp",
+                delete=False,
+            ) as dfh:
+                tmp_name = dfh.name
+                for chunk in iter(lambda: sfh.read(1024 * 1024), b""):
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ValueError(f"恢复备份体积超出上限: {bak_path.name}")
+                    dfh.write(chunk)
+                dfh.flush()
+                os.fsync(dfh.fileno())
+        os.replace(tmp_name, target)
+        tmp_name = ""
+    finally:
+        if tmp_name:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _resolve_sync_roots(
     home: Path | None = None, codex_root: Path | None = None
 ) -> tuple[Path, Path, bool]:
@@ -252,9 +286,9 @@ def _detect_installed_version(codex_root: Path, *, strict_io: bool = False) -> s
     skill_dir = codex_root / "skills" / "ts-dev-dispatch"
     for fname in ("MANIFEST.json", "RELEASE.json"):
         p = skill_dir / fname
-        if _lstat_if_exists(p) is None:
-            continue
         try:
+            if _lstat_if_exists(p) is None:
+                continue
             data = _read_json_bounded(p)
             ver = str(data.get("version") or "").strip()
             if ver:
@@ -587,25 +621,30 @@ def find_verified_exe_source(
         hub_exe = rel_dir / "TS-Dispatch-Config.exe"
         hub_mf = rel_dir / "build-manifest.json"
         hub_sha = exp
-        if hub_sha is None and hub_mf.is_file() and not _is_link(hub_mf):
+        hub_build_matches = True
+        if (hub_sha is None or exp_zip or exp_tree) and hub_mf.is_file() and not _is_link(hub_mf):
             try:
                 mf = _read_json_bounded(hub_mf)
-                if str(mf.get("version") or "").strip() == ver:
+                if str(mf.get("version") or "").strip() != ver:
+                    hub_build_matches = False
+                else:
                     sa = mf.get("skill_archive") if isinstance(mf.get("skill_archive"), dict) else {}
                     sa_zip = str(sa.get("sha256") or "").strip().lower()
                     sa_tree = str(sa.get("tree_sha256") or "").strip().lower()
-                    # Refuse mixing an EXE from a different same-version hub build than the local skill package.
+                    # Always enforce same-build archive/tree match when supplied, even if candidate EXE hash was passed!
                     if exp_zip and sa_zip != exp_zip:
-                        mf = {}
+                        hub_build_matches = False
                     elif exp_tree and sa_tree != exp_tree:
-                        mf = {}
-                    if mf:
+                        hub_build_matches = False
+                    if hub_build_matches and hub_sha is None:
                         cand_h = str((mf.get("config_app") or {}).get("sha256") or "").strip().lower()
                         if SHA256_HEX_RE.fullmatch(cand_h):
                             hub_sha = cand_h
             except (OSError, ValueError):
-                pass
-        if hub_exe.is_file() and not _is_link(hub_exe):
+                hub_build_matches = False
+        elif (exp_zip or exp_tree) and not hub_mf.is_file():
+            hub_build_matches = False
+        if hub_build_matches and hub_exe.is_file() and not _is_link(hub_exe):
             candidates.append((hub_exe, hub_sha))
 
     for cand_path, cand_exp in candidates:
@@ -715,26 +754,18 @@ def place_versioned_desktop_exe(
         except BaseException as orig_exc:
             comp_errors: list[str] = []
             for old_item, bak_item in reversed(retired_newer_baks):
-                rest_i = desktop_dir / f".{old_item.name}.restore.{os.getpid()}.tmp"
                 try:
-                    _copy_bounded_file(bak_item, rest_i, max_bytes=MAX_EXE_BYTES)
-                    os.replace(rest_i, old_item)
+                    _restore_file_atomically(bak_item, old_item, max_bytes=MAX_EXE_BYTES)
                 except OSError as exc:
                     preserve_rb = True
                     comp_errors.append(f"restore {old_item.name}: {exc}")
-                finally:
-                    rest_i.unlink(missing_ok=True)
             if copied:
                 if target_bak is not None and target_bak.is_file():
-                    rest_tmp = desktop_dir / f".{target_name}.restore.{os.getpid()}.tmp"
                     try:
-                        _copy_bounded_file(target_bak, rest_tmp, max_bytes=MAX_EXE_BYTES)
-                        os.replace(rest_tmp, target)
+                        _restore_file_atomically(target_bak, target, max_bytes=MAX_EXE_BYTES)
                     except OSError as exc:
                         preserve_rb = True
                         comp_errors.append(f"restore {target.name}: {exc}")
-                    finally:
-                        rest_tmp.unlink(missing_ok=True)
                 else:
                     try:
                         target.unlink(missing_ok=True)
@@ -835,7 +866,7 @@ def check_status(
 
     latest = find_latest_hub_release(hub_dir=hub_dir, cfg=cfg, home=eff_home)
     hub_ver = str(latest["version"]) if latest else None
-    skill_healthy = _active_skill_is_healthy(eff_root, inst_ver) if (inst_ver and inst_is_semver) else False
+    skill_healthy, skill_tree_sha = _active_skill_tree_sha(eff_root, inst_ver) if (inst_ver and inst_is_semver) else (False, None)
     update_avail = False
     if latest and hub_ver:
         if not inst_ver:
@@ -846,8 +877,15 @@ def check_status(
             update_avail = True
 
     cand_exe_sha = ""
-    if inst_ver and inst_is_semver and not pinned_exe_sha:
-        src = find_verified_exe_source(inst_ver, hub_dir=hub_dir, cfg=cfg, home=eff_home)
+    if inst_ver and inst_is_semver and skill_healthy and not pinned_exe_sha:
+        src = find_verified_exe_source(
+            inst_ver,
+            expected_tree_sha256=skill_tree_sha,
+            codex_root=eff_root,
+            hub_dir=hub_dir,
+            cfg=cfg,
+            home=eff_home,
+        )
         if src:
             cand_exe_sha = src[1]
 
@@ -1087,15 +1125,11 @@ def retire_newer_desktop_exes(
             except BaseException as orig_exc:
                 comp_errors: list[str] = []
                 for old_item, bak_item in reversed(retired_baks):
-                    rest_i = desk / f".{old_item.name}.restore.{os.getpid()}.tmp"
                     try:
-                        _copy_bounded_file(bak_item, rest_i, max_bytes=MAX_EXE_BYTES)
-                        os.replace(rest_i, old_item)
+                        _restore_file_atomically(bak_item, old_item, max_bytes=MAX_EXE_BYTES)
                     except OSError as exc:
                         preserve_rb = True
                         comp_errors.append(f"restore {old_item.name}: {exc}")
-                    finally:
-                        rest_i.unlink(missing_ok=True)
                 if comp_errors:
                     raise RuntimeError(
                         f"旧版回滚清理失败且恢复补偿不完整（{'; '.join(comp_errors)}）: {orig_exc}"
@@ -1163,6 +1197,9 @@ def upgrade_to_latest(
     hub_dir: Path | None = None,
 ) -> dict[str, object]:
     eff_home, eff_root, _ = _resolve_sync_roots(home, codex_root)
+    desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
+    if desktop_dir is not None and desk is None:
+        raise ValueError(f"指定的桌面目录不可用: {desktop_dir}")
     latest = find_latest_hub_release(hub_dir=hub_dir, cfg=cfg, home=eff_home)
     if not latest:
         raise ValueError("未连接局域网发布中心或未找到有效发布版本")

@@ -782,13 +782,13 @@ class ConfigHandler(BaseHTTPRequestHandler):
             if path == "/api/sync-desktop":
                 if getattr(self.server, "desktop_mode", False):
                     self.server.last_ping = __import__("time").monotonic()
-                with self.server.config_lock:
-                    cfg = codex_runtime.load_config()
                 is_mut_sync = str(data.get("action") or "verify").strip().lower() != "verify"
                 if is_mut_sync and act_lock is not None:
                     with act_lock:
                         self.server.active_mutations = getattr(self.server, "active_mutations", 0) + 1
                 try:
+                    with self.server.config_lock:
+                        cfg = codex_runtime.load_config()
                     synced = _handle_desktop_sync_action(data, cfg)
                 finally:
                     if is_mut_sync and act_lock is not None:

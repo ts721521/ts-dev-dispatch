@@ -968,7 +968,23 @@ def _read_hub_dir_file(home: Path, *, fail_closed_on_error: bool = True) -> str 
         return None
     if not isinstance(val, str):
         return "off" if fail_closed_on_error else (_ for _ in ()).throw(ConfigError(f"共享中心配置 hub_dir 必须是字符串: {hpath}"))
-    return val.strip() or None
+    cleaned = val.strip()
+    if not cleaned:
+        return None
+    if not _is_valid_hub_setting(cleaned):
+        if fail_closed_on_error:
+            return "off"
+        raise ConfigError(f"共享中心配置 hub_dir 非法: {cleaned!r}")
+    return cleaned
+
+
+def _is_valid_hub_setting(val: str) -> bool:
+    try:
+        import dispatch_telemetry as _dt_hv
+
+        return _dt_hv.is_valid_hub_path_str(val)
+    except Exception:  # noqa: BLE001
+        return val.lower() in ("off", "none", "auto") or Path(val).is_absolute()
 
 
 def _read_effective_hub_dir(home: Path, target: Path | None = None) -> tuple[str | None, bool]:
@@ -1066,23 +1082,26 @@ def _persist_split_config(
         return cfg
 
     desired_hub = _normalize_hub_val(hub_val)
-    try:
-        prev_target: bytes | None = target.read_bytes()
-    except FileNotFoundError:
-        prev_target = None
-    _atomic_write_json(target, disk_cfg)
-    if not write_hub_sidecar:
-        return cfg
-    try:
-        _write_hub_dir_file(home, desired_hub)
-    except BaseException:
+    hpath = hub_config_path(home)
+    prev_hub: bytes | None = None
+    if write_hub_sidecar:
         try:
-            if prev_target is None:
-                target.unlink(missing_ok=True)
-            else:
-                _atomic_write_bytes(target, prev_target)
-        except OSError:
-            pass
+            prev_hub = hpath.read_bytes()
+        except FileNotFoundError:
+            prev_hub = None
+        # Write sidecar BEFORE rewriting `dispatch.json` so crash during legacy migration never drops `hub_dir=off`.
+        _write_hub_dir_file(home, desired_hub)
+    try:
+        _atomic_write_json(target, disk_cfg)
+    except BaseException:
+        if write_hub_sidecar:
+            try:
+                if prev_hub is None:
+                    hpath.unlink(missing_ok=True)
+                else:
+                    _atomic_write_bytes(hpath, prev_hub)
+            except OSError:
+                pass
         raise
     return cfg
 

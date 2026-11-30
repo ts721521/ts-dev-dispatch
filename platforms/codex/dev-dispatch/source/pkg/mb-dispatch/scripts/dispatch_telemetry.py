@@ -1505,6 +1505,7 @@ def _discover_ledger_files(
 
     hub_connected = False
     dir_capped = False
+    discovery_errors = 0
     files: list[Path] = []
     other_files: list[Path] = []
     own_name = f"{machine_id(eff_home)}.jsonl".lower()
@@ -1521,12 +1522,15 @@ def _discover_ledger_files(
                             continue
                         p = Path(dent.path)
                         if _is_link_or_reparse(p):
+                            discovery_errors += 1
                             continue
                         try:
                             st_p = dent.stat(follow_symlinks=False)
                         except OSError:
+                            discovery_errors += 1
                             continue
                         if not stat.S_ISREG(st_p.st_mode) or st_p.st_nlink > 1:
+                            discovery_errors += 1
                             continue
                         if dent.name.lower() == own_name:
                             files.insert(0, p)
@@ -1576,6 +1580,7 @@ def _discover_ledger_files(
         "hub_connected": hub_connected,
         "days": days,
         "dir_capped": dir_capped,
+        "discovery_errors": discovery_errors,
         "local_file": str(local_file),
         "local_start_off": local_start_off,
     }
@@ -1861,6 +1866,7 @@ def summarize_telemetry(
     )
     partial_coverage = bool(
         meta["dir_capped"]
+        or int(meta.get("discovery_errors") or 0) > 0
         or task_capped
         or dedup_capped
         or scan_stats["truncated_files"] > 0
