@@ -1,16 +1,16 @@
 # Codex `ts-dev-dispatch` 安装、升级与回滚指南
 
-> 适用版本：`0.1.0-dev.32`
+> 适用版本：`0.1.0-dev.33`
 > 目标读者：在其他工作区/机器上使用 Codex（直连或接入 Magpie 网关）的用户与 AI。
 > 本技能是开发调度工具，不是 ModelBridge 产品本体；支持远端 Gitea 工单与免开单本地任务卡双轨编排。
 
-## 0. 最简方式：使用绿色配置程序（推荐）
+## 0. 最简方式：使用绿色配置程序（推荐 · 自动投放带版本号桌面图标）
 
-从本仓 Gitea Releases 下载单文件绿色配置程序 **`TS-Dispatch-Config.exe`**，双击直接打开独立桌面窗口：
-1. 若本机尚未安装或需升级技能，点击顶部 **“一键安装 / 更新技能到本机”**（自动校验内置发布包摘要并安装到 `~/.agents/skills/ts-dev-dispatch`，旧版自动备份）；
-2. 选择 **A / B / C / D 四种协同阵型** 并从 **9 套内置模型分配组合** 中点选（例如 **Magpie 三分组黄金协同**：`coding-fast` 干活 + `coding-main` 协调 + `coding-deep` 全量严审，以及 Claude/GPT 跨家族盲审等组合），顶部实时预览四步流水线与角色分工；也可展开“编辑方案”调整 **完工自动送审（`auto_review`）** 与 **默认收口门禁严格度（`default_gate_profile`）**；
-3. 点击 **“应用此方案”** 即完成全局配置，关闭窗口即可使用；
-4. 进入任意目标 Git 仓库运行 **`python <技能目录>/anyinit.py ready`**，一条命令即可完成模型核验、现场铺设、模式加载与协调者守则输出（无 Gitea 远端仓库自动启用 `local_task.py` 本地任务卡模式）。
+从本仓 Gitea Releases 或局域网发布中心（`Z:\10_Projects\mb-dispatch-maintenance\08_正式发布\v0.1.0-dev.33\`）获取单文件绿色配置程序 **`TS-Dispatch-Config.exe`**（AI 自动安装时可直接运行 `"TS-Dispatch-Config.exe" --install-skill`，或走下方 `codex_generic_deploy.py install`——安装器与 `anyinit.py ready` 会自动校验 SHA-256 并将最新版 **`TS-Dispatch-Config-v0.1.0-dev.33.exe`** 投放到本机桌面、自动清理旧版桌面程序）：
+1. 双击桌面上的 **`TS-Dispatch-Config-v0.1.0-dev.33.exe`** 打开独立窗口；若局域网发布中心有更新版本，顶部状态栏会自动提示 **“一键升级至最新版（同步更新技能与桌面程序）”**；
+2. 选择 **A / B / C / D 四种协同阵型** 或顶部 **5 个一键场景胶囊** 并搭配 **9 套内置模型组合**，点击 **“应用此方案”** 即可生效（下方「📊 使用统计与 AI 集中复盘看板」实时展示全局域网与本机的模型成功率、一次通过率与痛点诊断）；
+3. 进入任意目标 Git 仓库运行 **`python <技能目录>/anyinit.py ready`**，一条命令即可完成「桌面已装版本程序摘要校验/自愈与新版提示 + 模型核验 + 现场铺设 + 协调者守则输出」；
+4. 需要集中复盘全网使用记录优化本技能时，AI 直接运行 **`python <技能脚本目录>/dispatch_telemetry.py digest --scope lan`** 即可读取 `09_使用统计/machines/*.jsonl` 跨机器脱敏汇总与根因处方（共享盘权限建议：`08_正式发布` 仅发布管理员可写、全员只读；`09_使用统计/machines` 允许开发机追加写入各自机器账本）。
 
 ## 1. 支持范围与前置条件
 
@@ -55,11 +55,12 @@ git switch -c codex/local-skill-install
 
 ```bash
 COMMIT=$(git rev-parse HEAD)
+VERSION=$(python -c "import json, subprocess; print(json.loads(subprocess.check_output(['git', 'show', f'{subprocess.check_output([\"git\", \"rev-parse\", \"HEAD\"], text=True).strip()}:platforms/codex/dev-dispatch/source/RELEASE.json'], text=True))['version'])")
 mkdir -p /z/00_temp/skill-release   # 没有 Z 盘时改用本机临时目录
 python tools/build_codex_generic.py \
   --repo-root . \
-  --output /z/00_temp/skill-release/ts-dev-dispatch-0.1.0-dev.24.zip \
-  --version 0.1.0-dev.24 \
+  --output "/z/00_temp/skill-release/ts-dev-dispatch-${VERSION}.zip" \
+  --version "$VERSION" \
   --source-commit "$COMMIT"
 ```
 
@@ -70,8 +71,21 @@ python tools/build_codex_generic.py \
 ```bash
 SHA=<上一步输出的 sha256>
 python tools/codex_generic_deploy.py install \
-  --archive /z/00_temp/skill-release/ts-dev-dispatch-0.1.0-dev.24.zip \
+  --archive "/z/00_temp/skill-release/ts-dev-dispatch-${VERSION}.zip" \
   --sha "$SHA" \
+  --codex-root /c/Users/<你的用户名>/.agents \
+  --execute
+```
+
+若需要离线一键同步放置桌面版绿色配置程序（`TS-Dispatch-Config-v<VERSION>.exe`），请将同版本的 `TS-Dispatch-Config.exe` 放在 ZIP 同目录，并传入已核验的可信 EXE 摘要与强校验开关：
+
+```bash
+EXE_SHA=<与构建清单一致的 TS-Dispatch-Config.exe sha256>
+python tools/codex_generic_deploy.py install \
+  --archive "/z/00_temp/skill-release/ts-dev-dispatch-${VERSION}.zip" \
+  --sha "$SHA" \
+  --exe-sha "$EXE_SHA" \
+  --require-desktop \
   --codex-root /c/Users/<你的用户名>/.agents \
   --execute
 ```
@@ -79,7 +93,7 @@ python tools/codex_generic_deploy.py install \
 安装器会：
 
 1. 校验 ZIP 内容、路径和摘要；
-2. 将版本保存到 `skill-releases/ts-dev-dispatch/0.1.0-dev.24`；
+2. 将版本保存到 `skill-releases/ts-dev-dispatch/<VERSION>`；
 3. 原子替换 `skills/ts-dev-dispatch` 并保留上一版备份；
 4. 对 `SKILL.md`、workflow 和关键脚本做结构/语法检查；
 5. 对确属旧 Codex generic 的 `dev-dispatch` 旧名做退休处理，未知目录不擅自删除。

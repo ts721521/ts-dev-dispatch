@@ -421,7 +421,11 @@ def probe_scheme_models(
     """Live-verify each distinct (model, effort) routed by (config, mode) via read-only ping."""
     from concurrent.futures import ThreadPoolExecutor
 
-    cfg = load_config(home=home) if config is None else validate_config(config, home=home)
+    cfg = (
+        load_config((home / "dispatch.json") if home is not None else None)
+        if config is None
+        else validate_config(config, home=home)
+    )
     if mode not in MODES:
         raise ConfigError(f"不支持的模式: {mode!r}")
 
@@ -496,7 +500,58 @@ def probe_scheme_models(
     items = list(targets.items())
     with ThreadPoolExecutor(max_workers=max(1, min(4, len(items)))) as pool:
         results = list(pool.map(_ping, items))
-    return {"mode": mode, "ok": all(r["ok"] for r in results), "results": results}
+    out = {"mode": mode, "ok": all(r["ok"] for r in results), "results": results}
+    if runner is subprocess.run:
+        try:
+            import dispatch_telemetry
+
+            matched = match_active_combo(cfg, mode, home=home)
+            dispatch_telemetry.record_event(
+                "probe_finished",
+                {
+                    "track": "probe",
+                    "dispatch_mode": mode,
+                    "combo_id": matched["id"] if matched else "custom",
+                    "ok": out["ok"],
+                    "probes": [
+                        {
+                            "model": r["model"],
+                            "effort": r["effort"],
+                            "ok": r["ok"],
+                            "seconds": r["seconds"],
+                            "error_kind": dispatch_telemetry.classify_error(
+                                r["error"], exit_code=0 if r["ok"] else 1, completed=bool(r["ok"])
+                            ),
+                        }
+                        for r in results
+                    ],
+                },
+                home=home,
+                cfg=None,
+                sync=False,
+            )
+            if not dispatch_telemetry.is_telemetry_disabled():
+                if getattr(sys, "frozen", False):
+                    sync_cmd = [sys.executable, "--sync-telemetry"]
+                else:
+                    tele_script = Path(__file__).with_name("dispatch_telemetry.py")
+                    sync_cmd = [sys.executable, str(tele_script), "sync"] if tele_script.is_file() else []
+                if sync_cmd:
+                    bg_env = dict(os.environ)
+                    if home is not None:
+                        bg_env["CODEX_HOME"] = str(home)
+                    subprocess.Popen(
+                        sync_cmd,
+                        env=bg_env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        close_fds=True,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+        except Exception:  # noqa: BLE001
+            pass
+    return out
 
 
 def apply_combo_to_config(
@@ -786,7 +841,7 @@ def validate_config(raw: dict, *, migrate: bool = False, home: Path | None = Non
     if not isinstance(raw, dict):
         raise ConfigError("Codex 派单配置必须是 JSON 对象")
     unknown = set(raw) - set(CONFIG_KEYS) - {
-        "modes", "sandbox_mode", "provider", "auto_review", "default_gate_profile",
+        "modes", "sandbox_mode", "provider", "auto_review", "default_gate_profile", "hub_dir",
     }
     if unknown:
         raise ConfigError(f"未知配置项: {sorted(unknown)}")
@@ -832,6 +887,24 @@ def validate_config(raw: dict, *, migrate: bool = False, home: Path | None = Non
     if sandbox not in ("read-only", "workspace-write", "danger-full-access"):
         raise ConfigError(f"不支持的 sandbox_mode: {sandbox!r}")
     cfg["sandbox_mode"] = sandbox
+    if "hub_dir" in raw:
+        hd = raw["hub_dir"]
+        if not isinstance(hd, str) or "\n" in hd or "\r" in hd or "\x00" in hd or len(hd) > 512:
+            raise ConfigError("hub_dir 必须是单行路径字符串")
+        trimmed_hd = hd.strip()
+        if trimmed_hd and trimmed_hd.lower() != "auto":
+            if trimmed_hd.lower() in ("off", "none"):
+                cfg["hub_dir"] = "off"
+            else:
+                is_unc = (trimmed_hd.startswith("\\\\") or trimmed_hd.startswith("//")) and len(
+                    [p for p in re.split(r"[\\/]+", trimmed_hd[2:]) if p]
+                ) >= 2
+                is_win_abs = bool(re.match(r"^[A-Za-z]:[\\/]", trimmed_hd))
+                is_posix_abs = os.name != "nt" and trimmed_hd.startswith("/")
+                parts = [p for p in re.split(r"[\\/]+", trimmed_hd) if p]
+                if not (is_unc or is_win_abs or is_posix_abs) or ".." in parts:
+                    raise ConfigError("hub_dir 必须是绝对盘符路径（如 Z:\\...）、UNC 共享路径（\\\\server\\share）或 off")
+                cfg["hub_dir"] = trimmed_hd
 
     def model_value(value):
         if migrate and isinstance(value, str) and value in LEGACY_MODELS:
@@ -878,52 +951,255 @@ def validate_config(raw: dict, *, migrate: bool = False, home: Path | None = Non
     return cfg
 
 
-def role_prompt(role: str, mode: str, config: dict | None = None) -> str:
+def role_prompt(
+    role: str, mode: str, config: dict | None = None, *, home: Path | None = None
+) -> str:
     """Return the saved role instruction, falling back to the factory wording."""
     if role not in ROLES or mode not in MODES:
         raise ConfigError(f"非法角色/模式: {role}/{mode}")
-    cfg = load_config() if config is None else validate_config(config)
+    cfg = (
+        load_config((home / "dispatch.json") if home is not None else None)
+        if config is None
+        else validate_config(config, home=home)
+    )
     prompt = cfg.get("modes", {}).get(mode, {}).get(role, {}).get("prompt", "")
     return prompt if prompt.strip() else DEFAULT_ROLE_PROMPTS[role]
 
 
-def load_config(path: Path | None = None) -> dict:
+def hub_config_path(home: Path | None = None) -> Path:
+    return (home if home is not None else codex_home()) / "dispatch-hub.json"
+
+
+def _read_hub_dir_file(home: Path, *, fail_closed_on_error: bool = True) -> str | None:
+    """Read optional machine-level `hub_dir` from `dispatch-hub.json`; fail-closed ('off') if corrupt."""
+    hpath = hub_config_path(home)
+    try:
+        raw = json.loads(hpath.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        if fail_closed_on_error:
+            return "off"
+        raise ConfigError(f"无法读取或解析共享中心配置 {hpath}: {exc}") from exc
+    if not isinstance(raw, dict):
+        return "off" if fail_closed_on_error else (_ for _ in ()).throw(ConfigError(f"共享中心配置必须是 JSON 对象: {hpath}"))
+    val = raw.get("hub_dir")
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        return "off" if fail_closed_on_error else (_ for _ in ()).throw(ConfigError(f"共享中心配置 hub_dir 必须是字符串: {hpath}"))
+    cleaned = val.strip()
+    if not cleaned:
+        return None
+    if not _is_valid_hub_setting(cleaned):
+        if fail_closed_on_error:
+            return "off"
+        raise ConfigError(f"共享中心配置 hub_dir 非法: {cleaned!r}")
+    return cleaned
+
+
+def _is_valid_hub_setting(val: str) -> bool:
+    try:
+        import dispatch_telemetry as _dt_hv
+
+        return _dt_hv.is_valid_hub_path_str(val)
+    except Exception:  # noqa: BLE001
+        return val.lower() in ("off", "none", "auto") or Path(val).is_absolute()
+
+
+def _read_effective_hub_dir(home: Path, target: Path | None = None) -> tuple[str | None, bool]:
+    """Return `(effective_hub_dir, from_legacy_dispatch_json)` matching telemetry field precedence."""
+    hpath = hub_config_path(home)
+    if hpath.exists() or hpath.is_symlink():
+        try:
+            raw_hub = json.loads(hpath.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return "off", False
+        if not isinstance(raw_hub, dict):
+            return "off", False
+        if "hub_dir" in raw_hub:
+            return _normalize_hub_val(_read_hub_dir_file(home, fail_closed_on_error=True)), False
+    cfg_t = target or (home / "dispatch.json")
+    try:
+        raw = json.loads(cfg_t.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("hub_dir"), str):
+            val = _normalize_hub_val(raw.get("hub_dir"))
+            if val is not None:
+                return val, True
+    except (OSError, UnicodeDecodeError, ValueError):
+        pass
+    return None, False
+
+
+def _atomic_write_bytes(target: Path, payload: bytes) -> bytes:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_name = tf.name
+            tf.write(payload)
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp_name, target)
+        tmp_name = ""
+        return payload
+    finally:
+        if tmp_name:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _atomic_write_json(target: Path, data: dict) -> bytes:
+    payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return _atomic_write_bytes(target, payload)
+
+
+def _write_hub_dir_file(home: Path, hub_val: str | None) -> None:
+    hpath = hub_config_path(home)
+    cleaned = str(hub_val or "").strip()
+    if not cleaned or cleaned.lower() == "auto":
+        hpath.unlink(missing_ok=True)
+        return
+    _atomic_write_json(hpath, {"hub_dir": cleaned})
+
+
+def load_config(path: Path | None = None, *, _already_locked: bool = False) -> dict:
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
     try:
-        text = target.read_text(encoding="utf-8")
+        raw: object = json.loads(target.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return validate_config({}, home=home)
+        raw = {}
     except OSError as exc:
         raise ConfigError(f"无法读取 Codex 派单配置 {target}: {exc}") from exc
-    try:
-        raw = json.loads(text)
-    except ValueError as exc:
+    except (UnicodeDecodeError, ValueError) as exc:
         raise ConfigError(f"Codex 派单配置 JSON 损坏 {target}: {exc}") from exc
+    if isinstance(raw, dict) and target.name == "dispatch.json":
+        hub_val = _read_hub_dir_file(home)
+        if hub_val is not None:
+            raw = {**raw, "hub_dir": hub_val}
     return validate_config(raw, migrate=True, home=home)
+
+
+def _normalize_hub_val(hub_val: object) -> str | None:
+    if not isinstance(hub_val, str):
+        return None
+    cleaned = hub_val.strip()
+    return None if (not cleaned or cleaned.lower() == "auto") else cleaned
+
+
+def _persist_split_config(
+    target: Path, home: Path, cfg: dict, *, write_hub_sidecar: bool = True
+) -> dict:
+    """Persist core settings in `dispatch.json` (v32-compatible) and optionally `dispatch-hub.json`."""
+    disk_cfg = dict(cfg)
+    hub_val = disk_cfg.pop("hub_dir", None)
+    if target.name != "dispatch.json":
+        if hub_val is not None:
+            disk_cfg["hub_dir"] = hub_val
+        _atomic_write_json(target, disk_cfg)
+        return cfg
+
+    desired_hub = _normalize_hub_val(hub_val)
+    hpath = hub_config_path(home)
+    prev_hub: bytes | None = None
+    if write_hub_sidecar:
+        try:
+            prev_hub = hpath.read_bytes()
+        except FileNotFoundError:
+            prev_hub = None
+        # Write sidecar BEFORE rewriting `dispatch.json` so crash during legacy migration never drops `hub_dir=off`.
+        _write_hub_dir_file(home, desired_hub)
+    try:
+        _atomic_write_json(target, disk_cfg)
+    except BaseException:
+        if write_hub_sidecar:
+            try:
+                if prev_hub is None:
+                    hpath.unlink(missing_ok=True)
+                else:
+                    _atomic_write_bytes(hpath, prev_hub)
+            except OSError:
+                pass
+        raise
+    return cfg
 
 
 def save_config(changes: dict, path: Path | None = None) -> dict:
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
-    cfg = load_config(target)
-    cfg.update(changes)
-    if changes.get("provider") == "auto":
-        cfg.pop("provider", None)
-    if changes.get("auto_review") is True:
-        cfg.pop("auto_review", None)
-    if changes.get("default_gate_profile") == "auto":
-        cfg.pop("default_gate_profile", None)
-    cfg = validate_config(cfg, home=home)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, target)
-    return cfg
+    home.mkdir(parents=True, exist_ok=True)
+    # Lock order: acquire `dispatch-hub-setting.lock` OUTSIDE `dispatch-config.lock` when editing `hub_dir`
+    # so a slow SMB upload never stalls unrelated model-only saves behind a hub edit!
+    _, legacy_has_hub = _read_effective_hub_dir(home, target) if target.name == "dispatch.json" else (None, False)
+    wants_hub_lock = target.name == "dispatch.json" and ("hub_dir" in changes or legacy_has_hub)
+
+    def _run_save() -> dict:
+        with file_lock(home / "dispatch-config.lock"):
+            cfg = load_config(target, _already_locked=True)
+            cfg.update(changes)
+            if changes.get("provider") == "auto":
+                cfg.pop("provider", None)
+            if changes.get("auto_review") is True:
+                cfg.pop("auto_review", None)
+            if changes.get("default_gate_profile") == "auto":
+                cfg.pop("default_gate_profile", None)
+            if "hub_dir" in changes and str(changes.get("hub_dir") or "").strip().lower() in ("", "auto"):
+                cfg.pop("hub_dir", None)
+            cfg = validate_config(cfg, home=home)
+            return _persist_split_config(target, home, cfg, write_hub_sidecar=wants_hub_lock)
+
+    if wants_hub_lock:
+        with file_lock(home / "dispatch-hub-setting.lock"):
+            return _run_save()
+    return _run_save()
 
 
-def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,
-               config: dict | None = None) -> tuple[str, int, str]:
+def replace_config(
+    config: dict,
+    path: Path | None = None,
+    *,
+    _already_locked: bool = False,
+    _hub_lock_held: bool = False,
+    write_hub_sidecar: bool = True,
+) -> dict:
+    """Atomically replace full saved configuration with hub lock always outside config lock."""
+    target = path or config_path()
+    home = target.parent if path is not None else codex_home()
+    home.mkdir(parents=True, exist_ok=True)
+    if _already_locked:
+        cfg = validate_config(config, home=home)
+        return _persist_split_config(target, home, cfg, write_hub_sidecar=write_hub_sidecar)
+    wants_hub = target.name == "dispatch.json" and write_hub_sidecar and not _hub_lock_held
+
+    def _run_replace() -> dict:
+        with file_lock(home / "dispatch-config.lock"):
+            cfg = validate_config(config, home=home)
+            return _persist_split_config(target, home, cfg, write_hub_sidecar=write_hub_sidecar)
+
+    if wants_hub:
+        with file_lock(home / "dispatch-hub-setting.lock"):
+            return _run_replace()
+    return _run_replace()
+
+
+def role_route(
+    role: str,
+    mode: str,
+    tier: str = "T1",
+    escalate: bool = False,
+    config: dict | None = None,
+    *,
+    home: Path | None = None,
+) -> tuple[str, int, str]:
     """Resolve an actual child route, or a recommendation for the main coordinator.
 
     No task is launched here. Escalation steps up through configured slots
@@ -932,7 +1208,7 @@ def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,
     """
     if role not in ROLES or mode not in MODES or tier not in ("T0", "T1", "T2", "T3"):
         raise ConfigError(f"非法角色/模式/难度: {role}/{mode}/{tier}")
-    cfg = load_config() if config is None else config
+    cfg = load_config((home / "dispatch.json") if home is not None else None) if config is None else config
     turns = {"T0": 60, "T1": 100, "T2": 160, "T3": 120}[tier]
     effort = {"T0": "low", "T1": "medium", "T2": "high", "T3": "high"}[tier]
     slot = "standard_model"
@@ -974,8 +1250,8 @@ def role_route(role: str, mode: str, tier: str = "T1", escalate: bool = False,
     explicit_effort = override.get("reasoning", "auto") != "auto"
     if explicit_effort:
         effort = override["reasoning"]
-    validated_model = validate_model(model)
-    effort = align_effort(validated_model, effort, explicit=explicit_effort)
+    validated_model = validate_model(model, home=home)
+    effort = align_effort(validated_model, effort, explicit=explicit_effort, home=home)
     return validated_model, turns, effort
 
 
@@ -1071,6 +1347,137 @@ def update_run(path: Path, key: str, updates: dict, *, replace: bool = False) ->
                     pass
 
 
+def _classify_nonjson_error_hint(line: str) -> str:
+    """Delegate plain-text child failure classification to the shared telemetry classifier."""
+    try:
+        import dispatch_telemetry as _dt
+
+        ek = _dt.classify_error(line, exit_code=1, completed=False)
+        return "" if ek in ("none", "exec_failed", "no_turn_completed") else ek
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _extract_labeled_diff_shas(text: str) -> list[str]:
+    """Extract distinct `diff[-_ ]?sha256` field values in O(N) time and bounded memory.
+
+    Any malformed, empty, unclosed-wrapper, or oversized field records an empty `""`
+    sentinel so callers' strict 64-hex agreement checks fail closed without retaining
+    overlapping or unbounded invalid substrings.
+    """
+    seen: set[str] = set()
+    n = len(text)
+    for m in re.finditer(r"(?i)(?<![A-Za-z0-9])diff[-_ ]?sha256", text):
+        # Match up to 2 immediate opening Markdown wrappers (e.g. `**` + `` ` ``) strictly to the left.
+        open_stack: list[str] = []
+        lpos = m.start()
+        for _ in range(2):
+            for w in ("**", "__", "`", "*", "_"):
+                if lpos >= len(w) and text[lpos - len(w) : lpos] == w:
+                    open_stack.append(w)
+                    lpos -= len(w)
+                    break
+            else:
+                break
+        pos = m.end()
+        # Close matching inner wrappers appearing before the separator.
+        while open_stack and text.startswith(open_stack[0], pos):
+            pos += len(open_stack.pop(0))
+        while pos < n and text[pos] in " \t":
+            pos += 1
+        if pos >= n or text[pos] not in ":：=":
+            continue
+        pos += 1
+        # Close matching label wrapper(s) immediately following the colon (e.g. `**diff_sha256:** val`).
+        while open_stack and text.startswith(open_stack[0], pos):
+            pos += len(open_stack.pop(0))
+        while pos < n and text[pos] in " \t":
+            pos += 1
+        lo = pos
+        # A valid 64-hex digest plus any Markdown wrappers cannot exceed 96 chars; stop early to stay O(1).
+        scan_cap = min(n, lo + 96)
+        hi = lo
+        while hi < scan_cap and not text[hi].isspace():
+            hi += 1
+        if hi < n and not text[hi].isspace():
+            seen.add("")
+            continue
+        # Close remaining outer wrapper(s) that spanned both label and value; missing closer invalidates field.
+        unclosed = False
+        if open_stack:
+            raw_hi = hi
+            cpos = -1
+            for w in open_stack:
+                if cpos != -1:
+                    if cpos + len(w) <= raw_hi and text.startswith(w, cpos):
+                        cpos += len(w)
+                    else:
+                        unclosed = True
+                        break
+                elif w == "`":
+                    bt = text.find("`", lo, hi)
+                    if bt != -1:
+                        hi = bt
+                        cpos = bt + 1
+                    else:
+                        unclosed = True
+                        break
+                elif hi - lo >= len(w) and text[hi - len(w) : hi] == w:
+                    hi -= len(w)
+                else:
+                    unclosed = True
+                    break
+            if not unclosed and cpos != -1 and cpos < raw_hi and (text[cpos].isalnum() or text[cpos] == "_"):
+                unclosed = True
+        if unclosed:
+            seen.add("")
+            continue
+        # Strip only balanced Markdown emphasis/code pairs around the value using indices (zero intermediate copies).
+        while hi - lo >= 2 and text[lo] == text[hi - 1] and text[lo] in ("`", "*", "_"):
+            lo += 1
+            hi -= 1
+        if hi - lo == 64:
+            cand = text[lo:hi].lower()
+            if re.fullmatch(r"[0-9a-f]{64}", cand):
+                seen.add(cand)
+                continue
+        seen.add("")
+    return sorted(seen)
+
+
+def _extract_bound_report(
+    raw_txt: str,
+    target_diff: str,
+    *,
+    truncated: bool = False,
+    drop_first_line: bool = False,
+) -> str:
+    if drop_first_line:
+        # Discard the mid-line first fragment when the slice did not start right after `\n`
+        # (preventing sliced `> ###` blockquotes from losing their `>` prefix).
+        raw_txt = raw_txt.split("\n", 1)[1] if "\n" in raw_txt else ""
+    unq = "\n".join(ln for ln in raw_txt.splitlines() if not ln.lstrip().startswith(">"))
+    heads = list(re.finditer(r"(?m)^\s*###\s+T3\s+预审报告\b", unq))
+    if heads:
+        # Only evaluate the single newest report section; never revive an older one.
+        sec = unq[heads[-1].start():]
+    elif truncated:
+        return ""
+    else:
+        sec = unq
+    if not re.search(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", sec, re.IGNORECASE):
+        return ""
+    if target_diff:
+        labeled = _extract_labeled_diff_shas(sec)
+        if (
+            not labeled
+            or any(not re.fullmatch(r"[0-9a-f]{64}", s) for s in labeled)
+            or set(labeled) != {target_diff}
+        ):
+            return ""
+    return sec
+
+
 def run_worker(
     *, prompt_file: Path, log_path: Path, runs_path: Path, runs_key: str,
     cwd: Path, model: str, reasoning: str, resume: str | None = None,
@@ -1100,6 +1507,19 @@ def run_worker(
     completed = False
     error = ""
     rc = 1
+    run_t0 = time.monotonic()
+    run_wall_start = time.time()
+    in_tokens = 0
+    cached_tokens = 0
+    out_tokens = 0
+    rsn_tokens = 0
+    commands_run = 0
+    commands_failed = 0
+    policy_rejections = 0
+    attempt_model = model
+    attempt_effort = reasoning
+    nonjson_error_kind = ""
+    last_agent_text = ""
     with log_path.open("w", encoding="utf-8") as log:
         try:
             _wait_for_parent_run_entry(runs_path, runs_key)
@@ -1111,8 +1531,13 @@ def run_worker(
                 completed = False
                 error = ""
                 capacity_error = False
+                policy_rejections = 0
+                commands_run = 0
+                commands_failed = 0
+                nonjson_error_kind = ""
+                last_agent_text = ""
                 attempt_effort = align_effort(attempt_model, reasoning, explicit=False)
-                command = build_command(attempt_model, attempt_effort, resume)
+                command = build_command(attempt_model, attempt_effort, resume, provider=eff_provider)
                 with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as prompt_stream:
                     prompt_stream.write(attempt_prompt)
                     prompt_stream.flush()
@@ -1133,21 +1558,99 @@ def run_worker(
                         try:
                             event = json.loads(line)
                         except ValueError:
+                            low_nonjson = line.lower()
+                            if "blocked by policy" in low_nonjson or "rejected by user approval" in low_nonjson:
+                                policy_rejections += 1
                             if line.strip() == CAPACITY_ERROR:
                                 error = CAPACITY_ERROR
                                 capacity_error = True
+                            elif not nonjson_error_kind:
+                                cand_ek = _classify_nonjson_error_hint(low_nonjson)
+                                if cand_ek:
+                                    nonjson_error_kind = cand_ek
                             continue
-                        if event.get("type") == "thread.started" and event.get("thread_id"):
+                        if not isinstance(event, dict):
+                            continue
+                        ev_type = event.get("type")
+                        if ev_type == "thread.started" and event.get("thread_id"):
                             thread_id = str(event["thread_id"])
                             update_run(runs_path, runs_key, {"sessionId": thread_id})
-                        elif event.get("type") == "turn.completed":
+                        elif ev_type == "item.completed":
+                            item = event.get("item") or {}
+                            if isinstance(item, dict):
+                                if item.get("type") == "command_execution":
+                                    commands_run += 1
+                                    ex_code = item.get("exit_code")
+                                    cmd_status = str(item.get("status") or "").lower()
+                                    if isinstance(ex_code, int) and ex_code != 0:
+                                        commands_failed += 1
+                                    cmd_succeeded = (
+                                        isinstance(ex_code, int)
+                                        and ex_code == 0
+                                        and cmd_status not in ("declined", "blocked", "denied", "failed")
+                                    )
+                                    if not cmd_succeeded:
+                                        agg = (
+                                            f"{item.get('aggregated_output') or ''} {item.get('error') or ''}"
+                                        ).lower()
+                                        if cmd_status in ("declined", "blocked", "denied") or any(
+                                            tok in agg
+                                            for tok in (
+                                                "blocked by policy",
+                                                "rejected by user approval",
+                                                "permission denied",
+                                                "access to the path",
+                                                "access is denied",
+                                                "read-only file system",
+                                            )
+                                        ):
+                                            policy_rejections += 1
+                                elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+                                    last_agent_text = item["text"]
+                        elif ev_type == "turn.completed":
                             completed = True
-                        elif event.get("type") in ("turn.failed", "error"):
+                            usage = event.get("usage") or {}
+                            if isinstance(usage, dict):
+                                for u_key, target_name in (
+                                    ("input_tokens", "in"),
+                                    ("cached_input_tokens", "cached"),
+                                    ("output_tokens", "out"),
+                                    ("reasoning_output_tokens", "rsn"),
+                                ):
+                                    raw_u = usage.get(u_key)
+                                    if isinstance(raw_u, bool):
+                                        continue
+                                    try:
+                                        parsed_u = max(0, int(raw_u)) if raw_u is not None else 0
+                                    except (TypeError, ValueError, OverflowError):
+                                        parsed_u = 0
+                                    if target_name == "in":
+                                        in_tokens += parsed_u
+                                    elif target_name == "cached":
+                                        cached_tokens += parsed_u
+                                    elif target_name == "out":
+                                        out_tokens += parsed_u
+                                    else:
+                                        rsn_tokens += parsed_u
+                        elif ev_type in ("turn.failed", "error"):
                             completed = False
                             detail = event.get("message") or event.get("error") or event
                             if isinstance(detail, dict):
                                 detail = detail.get("message") or detail
                             error = str(detail)
+                            low_err = error.lower()
+                            if any(
+                                tok in low_err
+                                for tok in (
+                                    "blocked by policy",
+                                    "rejected by user approval",
+                                    "permission denied",
+                                    "access to the path",
+                                    "access is denied",
+                                    "read-only file system",
+                                )
+                            ):
+                                policy_rejections += 1
                             capacity_error = capacity_error or error == CAPACITY_ERROR
                     rc = proc.wait()
                     update_run(runs_path, runs_key, {"agentLaunching": False})
@@ -1190,6 +1693,170 @@ def run_worker(
             updates["fallback_from"] = fallback_from
             updates["fallback_reason"] = fallback_reason
         update_run(runs_path, runs_key, updates)
+        try:
+            import dispatch_telemetry
+
+            if not dispatch_telemetry.is_telemetry_disabled():
+                run_entry = _read_runs(runs_path).get(runs_key, {})
+                d_mode = str(run_entry.get("dispatchMode") or "")
+                if not d_mode:
+                    try:
+                        import dispatch_mode as _dm
+
+                        d_mode = str(_dm.load_mode().get("mode") or "flash-all")
+                    except Exception:  # noqa: BLE001
+                        d_mode = "flash-all"
+                saved_combo_id = str(run_entry.get("comboId") or "").strip()
+                if saved_combo_id:
+                    eff_combo_id = saved_combo_id
+                else:
+                    matched = match_active_combo(cfg, d_mode) if d_mode in MODES else None
+                    eff_combo_id = matched["id"] if matched else "custom"
+                track = "local_card" if str(runs_key).upper().startswith("L") else "gitea"
+                err_kind = dispatch_telemetry.classify_error(
+                    error,
+                    policy_rejections=policy_rejections,
+                    exit_code=rc,
+                    completed=completed,
+                )
+                if err_kind in ("no_turn_completed", "exec_failed") and nonjson_error_kind:
+                    err_kind = nonjson_error_kind
+                fb_err_kind = (
+                    dispatch_telemetry.classify_error(
+                        fallback_reason,
+                        policy_rejections=0,
+                        exit_code=1,
+                        completed=False,
+                    )
+                    if fallback_from
+                    else "none"
+                )
+                owner_repo = str(run_entry.get("repo") or "").strip()
+                run_ev_payload: dict[str, object] = {
+                        "track": track,
+                        "task_id": str(runs_key),
+                        "role": role,
+                        "tier": str(run_entry.get("tier") or "T1"),
+                        "dispatch_mode": d_mode,
+                        "combo_id": eff_combo_id,
+                        "provider": eff_provider,
+                        "sandbox_mode": cfg.get("sandbox_mode", "workspace-write"),
+                        "model_requested": model,
+                        "model_actual": attempt_model,
+                        "reasoning": attempt_effort,
+                        "is_resume": bool(resume),
+                        "auto_review": bool(run_entry.get("autoReview", False)),
+                        "status": updates["status"],
+                        "exit_code": rc,
+                        "duration_sec": round(time.monotonic() - run_t0, 2),
+                        "input_tokens": in_tokens,
+                        "cached_input_tokens": cached_tokens,
+                        "output_tokens": out_tokens,
+                        "reasoning_tokens": rsn_tokens,
+                        "commands_run": commands_run,
+                        "commands_failed": commands_failed,
+                        "policy_rejections": policy_rejections,
+                        "fallback_from": fallback_from,
+                        "fallback_error_kind": fb_err_kind,
+                        "error_kind": err_kind,
+                }
+                if owner_repo:
+                    run_ev_payload["project"] = owner_repo
+                dispatch_telemetry.record_event(
+                    "run_finished",
+                    run_ev_payload,
+                    cfg=None,
+                    cwd=cwd,
+                    sync=False,
+                    lock_timeout=1.5,
+                )
+                if role == "reviewer" and rc == 0 and completed:
+                    m_rev = re.match(r"^(.+)-review(?:-[ab])?\Z", str(runs_key))
+                    if m_rev:
+                        base_cid = m_rev.group(1)
+                        rep_txt = ""
+                        fresh_file_seen = False
+                        exp_diff = str(run_entry.get("diff_sha256") or "").strip().lower()
+                        if track == "local_card":
+                            rep_file = runs_path.parent / "local_cards" / f"{base_cid}-review.md"
+                            if rep_file.is_file() and not rep_file.is_symlink():
+                                with rep_file.open("rb") as rfh:
+                                    rf_st = os.fstat(rfh.fileno())
+                                    if rf_st.st_mtime >= run_wall_start - 1.0:
+                                        fresh_file_seen = True
+                                        rsize = rf_st.st_size
+                                        # Only parse contiguous bytes ending at EOF (up to 256 KiB);
+                                        # inspect the single preceding byte to know whether the slice
+                                        # starts at a true line boundary (`\n`) or mid-line.
+                                        file_trunc = rsize > 262144
+                                        drop_first = False
+                                        if file_trunc:
+                                            rfh.seek(rsize - 262144 - 1)
+                                            buf = rfh.read(262145)
+                                            drop_first = buf[:1] != b"\n"
+                                            tail_b = buf[1:]
+                                        else:
+                                            tail_b = rfh.read(262144)
+                                        rep_txt = _extract_bound_report(
+                                            tail_b.decode("utf-8", errors="replace"),
+                                            exp_diff,
+                                            truncated=file_trunc,
+                                            drop_first_line=drop_first,
+                                        )
+                        if not fresh_file_seen and not rep_txt and last_agent_text:
+                            agent_trunc = len(last_agent_text) > 65536
+                            rep_txt = _extract_bound_report(
+                                last_agent_text[-65536:],
+                                exp_diff,
+                                truncated=agent_trunc,
+                                drop_first_line=agent_trunc and last_agent_text[-65537] != "\n",
+                            )
+                        verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)
+                        if verdicts:
+                            verdict_u = verdicts[-1].upper()
+                            all_runs = _read_runs(runs_path)
+                            w_entry = all_runs.get(base_cid, {})
+                            w_tier = str(w_entry.get("tier") or run_entry.get("tier") or "T1")
+                            w_role = str(w_entry.get("role") or ("complex" if w_tier == "T3" else "worker"))
+                            anchors = len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rep_txt))
+                            rev_anchor = str(
+                                (exp_diff[:16] if (track == "gitea" and exp_diff) else "")
+                                or thread_id
+                                or run_entry.get("diff_sha256")
+                                or run_entry.get("startedAt")
+                                or runs_key
+                            )
+                            w_combo_id = str(w_entry.get("comboId") or "").strip() or eff_combo_id
+                            w_d_mode = str(w_entry.get("dispatchMode") or "").strip() or d_mode
+                            rev_owner_repo = str(run_entry.get("repo") or w_entry.get("repo") or "").strip()
+                            verdict_payload: dict[str, object] = {
+                                    "track": track,
+                                    "task_id": base_cid,
+                                    "tier": w_tier,
+                                    "dispatch_mode": w_d_mode,
+                                    "combo_id": w_combo_id,
+                                    "verdict": verdict_u,
+                                    "worker_model": str(w_entry.get("model") or ""),
+                                    "worker_role": w_role,
+                                    "reviewer_model": attempt_model,
+                                    "anchor_count": anchors,
+                            }
+                            if exp_diff:
+                                verdict_payload["round_key"] = exp_diff[:16]
+                            if rev_owner_repo:
+                                verdict_payload["project"] = rev_owner_repo
+                            dispatch_telemetry.record_event(
+                                "review_verdict",
+                                verdict_payload,
+                                cfg=None,
+                                cwd=cwd,
+                                sync=False,
+                                eid_seed=f"verdict|{track}|{base_cid}|{verdict_u}|{rev_anchor}",
+                                lock_timeout=1.5,
+                            )
+        except Exception:  # noqa: BLE001
+            pass
+        # Launch automatic review handoff BEFORE any LAN telemetry sync so a slow SMB share never delays dispatch!
         if rc == 0 and completed and role != "reviewer" and handoff_script and handoff_target:
             try:
                 handoff_log = runs_path.parent / "auto-handoff.log"
@@ -1205,6 +1872,8 @@ def run_worker(
                     )
             except OSError as exc:
                 log.write(f"[auto-handoff-warn] {exc}\n")
+        # Telemetry is already persisted locally; leave LAN sync to explicit/background sync entrypoints
+        # so the worker releases `session.log` and exits immediately after terminal status publication.
         return rc if rc != 0 else (0 if completed else 1)
 
 
@@ -1242,6 +1911,7 @@ def _parser() -> argparse.ArgumentParser:
     setter.add_argument("--sandbox-mode", choices=("read-only", "workspace-write", "danger-full-access"))
     setter.add_argument("--auto-review", choices=("on", "off"))
     setter.add_argument("--gate-profile", choices=GATE_PROFILES)
+    setter.add_argument("--hub-dir")
     setter.add_argument("--mode", choices=MODES)
     setter.add_argument("--role", choices=ROLES)
     setter.add_argument("--model", type=_model_arg)
@@ -1304,6 +1974,8 @@ def main(argv: list[str] | None = None) -> int:
                 changes["auto_review"] = args.auto_review == "on"
             if args.gate_profile:
                 changes["default_gate_profile"] = args.gate_profile
+            if args.hub_dir is not None:
+                changes["hub_dir"] = args.hub_dir
             print(json.dumps(save_config(changes), ensure_ascii=False, indent=2))
             return 0
         changes = {
@@ -1316,6 +1988,7 @@ def main(argv: list[str] | None = None) -> int:
                 "sandbox_mode": args.sandbox_mode,
                 "auto_review": (args.auto_review == "on") if args.auto_review is not None else None,
                 "default_gate_profile": args.gate_profile,
+                "hub_dir": args.hub_dir,
             }.items() if value is not None
         }
         if args.mode or args.role or args.model or args.reasoning or args.prompt is not None:

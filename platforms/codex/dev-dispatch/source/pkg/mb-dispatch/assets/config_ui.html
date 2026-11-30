@@ -55,6 +55,19 @@ summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left
 .pipe-step strong{display:block;font-size:13px;color:#173776;word-break:break-word;margin:2px 0}
 .scheme-guide{border-top:1px solid var(--line);margin:20px 0 0;padding-top:16px;display:grid;grid-template-columns:84px minmax(0,1fr);gap:8px 12px;font-size:13px}.scheme-guide dt{font-weight:600}.scheme-guide dd{margin:0;color:var(--muted)}.guide-note{font-size:12px;color:var(--muted);margin:12px 0 0}
 .single-note{grid-column:1/-1;margin:-6px 0 0;font-size:12px;color:var(--muted)}
+.skill-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.tele-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.tele-head h2{margin:0}.tele-tabs{display:flex;gap:8px;flex-wrap:wrap}
+.qpill.sm{padding:5px 11px;font-size:12px}
+.tele-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+.tkpi{background:#f7faff;border:1px solid #dbe5f6;border-radius:10px;padding:10px 12px}
+.tkpi span{display:block;font-size:11px;color:var(--muted)}
+.tkpi strong{display:block;font-size:17px;color:#16356d;margin-top:2px}
+.tkpi small{display:block;font-size:11px;margin-top:2px}
+.pain-list{margin:12px 0 0;padding:12px 14px;border-radius:10px;background:#fffbf2;border:1px solid #f5deb3;font-size:12px}
+.pain-list.ok{background:#f1fbf6;border-color:#bce6d0;color:#155b3c}
+.pain-item{padding:4px 0;border-bottom:1px dashed #edd7aa}.pain-item:last-child{border-bottom:0}
+@media(max-width:760px){.tele-kpis{grid-template-columns:1fr 1fr}}
 </style></head><body><main>
 <header><div class="brand"><img class="brand-logo" src="/logo.svg" alt="TS-dev-dispatch Logo" width="48" height="48"><div><p class="eyebrow">CODEX · MAGPIE DEV DISPATCH</p><h1>选择适合这次工作的方案</h1></div></div><span class="version" id="version"></span></header>
 <div class="active">
@@ -69,7 +82,7 @@ summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left
   </div>
   <div class="active-roles" id="active-roles"></div>
 </div>
-<div class="skill-bar" id="skill-bar" hidden><div><strong id="skill-title">技能安装状态</strong><div class="muted" id="skill-detail"></div></div><button class="subtle" id="install-skill" type="button">一键安装 / 更新技能到本机</button></div>
+<div class="skill-bar" id="skill-bar" hidden><div><strong id="skill-title">技能与桌面程序状态</strong><div class="muted" id="skill-detail"></div></div><div class="skill-actions"><button class="subtle" id="sync-desktop" type="button" hidden>同步/升级至桌面最新版</button><button class="subtle" id="install-skill" type="button">一键安装 / 更新技能到本机</button></div></div>
 <fieldset id="controls">
 <div class="quick-box"><div class="quick-head"><strong>🚀 不想研究细节？点一下直接配齐「阵型 + 最佳模型组合」</strong><small>阵型 = 谁写谁审的打法，组合 = 上场哪几个模型</small></div><div class="quick-pills" id="quick-pills"></div></div>
 <h2>① 先选协同阵型（决定谁写码、谁协调、谁审查的分工规则）</h2><div class="cards" id="cards"></div>
@@ -79,10 +92,24 @@ summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left
 <section class="panel"><div class="selection"><div><h2><span id="selected-name"></span><span class="draft-tag" id="sync-tag"></span></h2><p id="selected-description"></p></div><div class="selection-actions"><button class="subtle" id="probe" type="button">⚡ 实测当前模型连通性</button><button class="primary" id="apply" type="button">应用此方案</button></div></div><div class="probe-box" id="probe-box" hidden></div><div class="pipeline" id="pipeline"></div><div class="routes" id="routes"></div>
 <dl class="scheme-guide" id="scheme-guide" aria-label="方案说明"><dt>适合任务</dt><dd id="guide-fit"></dd><dt>默认分工</dt><dd id="guide-team"></dd><dt>使用取舍</dt><dd id="guide-tradeoff"></dd></dl><p class="guide-note" id="guide-note"></p></section>
 <p class="status" id="status" role="status" aria-live="polite">选择方案后点击应用；展开下方可切换 Magpie / OpenAI 模型与角色细节。</p>
+<section class="panel" id="telemetry-panel">
+  <div class="tele-head">
+    <div><h2>📊 使用统计与 AI 集中复盘看板</h2><small class="muted" id="tele-hub-meta">自动汇总局域网各机器无感埋点（零 Token 开销 · 不含源码与密钥）</small></div>
+    <div class="tele-tabs">
+      <button class="qpill sm qactive" id="tele-lan" type="button">🌐 全局域网汇总</button>
+      <button class="qpill sm" id="tele-local" type="button">💻 仅看本机</button>
+      <button class="subtle" id="tele-refresh" type="button">🔄 刷新统计</button>
+    </div>
+  </div>
+  <div class="tele-kpis" id="tele-kpis"></div>
+  <div class="pain-list ok" id="tele-pains"></div>
+  <div class="table-wrap"><table><thead><tr><th>模型</th><th>岗位</th><th>运行次数</th><th>执行成功率</th><th>平均耗时</th><th>盲审 ACCEPT / REWORK</th><th>限流 / 沙箱阻断</th></tr></thead><tbody id="tele-models"></tbody></table></div>
+</section>
 <details class="panel" id="editor"><summary>编辑方案 <small>通道、编排自动化、模型与角色提示词</small></summary>
 <div class="editor-grid"><label class="field">方案名称<input type="text" id="name" maxlength="60" autocomplete="off"></label><label class="field">调度方式<select id="mode"></select></label></div>
 <div class="editor-grid"><label class="field">模型通道 (Provider)<select id="provider"><option value="auto">自动跟随本机 Codex 配置（推荐）</option><option value="magpie">强制使用 Magpie 本地网关 (magpie)</option><option value="openai">强制使用 OpenAI 官方直连 (openai)</option></select></label><label class="field">执行沙箱权限<select id="sandbox-mode"><option value="workspace-write">工作区可写（默认推荐）</option><option value="danger-full-access">完整系统权限（实机编译/外部环境按需开启）</option><option value="read-only">只读模式</option></select></label></div>
 <div class="editor-grid"><label class="field">编排流水线（完工交接）<select id="auto-review"><option value="on">工人交卷后自动跑预检并拉起独立审查（推荐）</option><option value="off">仅执行，由协调员手动触发审查</option></select></label><label class="field">默认收口门禁严格度<select id="gate-profile"><option value="auto">智能分级（普通仓轻量门禁 / 知识库仓全量门禁）</option><option value="standard">通用基础门禁（语法·密扫·合流·指纹，免重型特规）</option><option value="strict">重型全量门禁（强制知识锚与截图取证）</option></select></label></div>
+<div class="editor-grid"><label class="field" style="grid-column:1/-1">局域网集中复盘与发布目录（留空自动识别 Z:\10_Projects\mb-dispatch-maintenance）<input type="text" id="hub-dir" maxlength="260" placeholder="自动识别局域网共享中心（可自定义 UNC 或盘符路径）" autocomplete="off"></label></div>
 <div class="preset-bar"><span>快速填入推荐模型槽位：</span><button class="subtle" id="preset-magpie" type="button">填入 Magpie 推荐三档 (coding-fast/main/deep)</button><button class="subtle" id="preset-openai" type="button">填入 OpenAI 默认三档 (Luna/Sol/Astra)</button></div>
 <div class="model-grid" id="tiers"></div><div class="editor-grid" id="single-controls" hidden><label class="field">D 模式单模型<select id="single-model"></select></label><label class="field">D 模式统一思考强度<select id="single-reasoning"></select></label><p class="single-note">协调、执行、复杂任务与独立审查默认均使用所选单模型；审查模型仍可单独覆盖。当前主会话的模型和思考强度由 Codex 任务设置决定。</p></div>
 <div id="role-editors"></div><div class="actions"><button id="save" type="button">保存为我的方案</button><small>保存只更新方案库；点击上方“应用此方案”才用于派单。</small></div>
@@ -234,26 +261,138 @@ function personal(id=selected) { return state.profiles.some(p=>p.id===id && !p.b
 function message(text, error=false) { $('status').textContent=text; $('status').classList.toggle('error',error); }
 function profile(id) { return id === 'current' ? {...state.active,id:'current',name:'我的当前配置'} : state.profiles.find(p=>p.id===id); }
 function renderSkillBar() {
-  const info = state.skill_install;
-  if (!info || (!info.can_install && !info.installed_version)) { $('skill-bar').hidden = true; return; }
+  const info = state.skill_install || {};
+  const ds = state.desktop_sync || {};
+  if (!info.can_install && !info.installed_version && !ds.can_sync_or_upgrade) { $('skill-bar').hidden = true; return; }
   $('skill-bar').hidden = false;
-  if (info.up_to_date) {
-    $('skill-title').textContent = '本机技能已就绪（' + info.installed_version + '）';
-    $('skill-detail').textContent = '安装位置：' + info.target_dir;
+  const deskText = ds.desktop_app ? (' ｜ 桌面程序：' + ds.desktop_app.name + (ds.desktop_synced ? '（最新）' : '')) : (ds.desktop_dir ? ' ｜ 桌面尚未放置快捷程序' : '');
+  if (ds.skill_update_available && ds.hub_latest_version) {
+    const sameVerRepair = info.installed_version && ds.hub_latest_version === info.installed_version;
+    $('skill-title').textContent = sameVerRepair
+      ? ('🛠️ 检测到本机技能 v' + ds.hub_latest_version + ' 文件不完整，可从发布中心一键修复')
+      : ('🚀 发现局域网新版本 v' + ds.hub_latest_version + '（本机当前 ' + (info.installed_version || '未装') + '）');
+    $('skill-detail').textContent = '点击右侧按钮可一键将本机技能与桌面配置程序同步' + (sameVerRepair ? '修复至完整 ' : '升至 ') + 'v' + ds.hub_latest_version + deskText;
+  } else if (info.installed_newer) {
+    $('skill-title').textContent = '本机技能已升级至更高版本（v' + info.installed_version + '）';
+    $('skill-detail').textContent = '当前打开的配置窗口为旧版（内置 v' + (info.bundled_version || '-') + '），可关闭后双击桌面最新版程序' + deskText;
+  } else if (info.up_to_date) {
+    $('skill-title').textContent = '本机技能已就绪（v' + info.installed_version + '）';
+    $('skill-detail').textContent = '安装位置：' + info.target_dir + deskText;
     $('install-skill').textContent = '重新校验并覆盖安装';
   } else if (info.installed_version) {
-    $('skill-title').textContent = '本机已安装技能 ' + info.installed_version + (info.bundled_version ? ' → 可更新至 ' + info.bundled_version : '');
-    $('skill-detail').textContent = '安装位置：' + info.target_dir + '（升级自动备份旧版，不影响在途任务）';
-    $('install-skill').textContent = '一键升级技能到 ' + (info.bundled_version || '最新版');
+    $('skill-title').textContent = '本机已安装技能 v' + info.installed_version + (info.bundled_version ? ' → 可更新至 v' + info.bundled_version : '');
+    $('skill-detail').textContent = '安装位置：' + info.target_dir + deskText;
+    $('install-skill').textContent = '一键升级技能到 v' + (info.bundled_version || '最新版');
   } else {
     $('skill-title').textContent = '本机尚未安装 ts-dev-dispatch 技能';
-    $('skill-detail').textContent = '目标位置：' + info.target_dir;
+    $('skill-detail').textContent = '目标位置：' + (info.target_dir || '') + deskText;
     $('install-skill').textContent = '一键安装技能到本机';
   }
-  $('install-skill').hidden = !info.can_install;
+  $('install-skill').hidden = !info.can_install || !!info.installed_newer;
+  const syncBtn = $('sync-desktop');
+  if (syncBtn) {
+    syncBtn.hidden = !ds.can_sync_or_upgrade;
+    if (ds.skill_update_available && ds.hub_latest_version) syncBtn.textContent = (info.installed_version === ds.hub_latest_version ? '🛠️ 修复技能 v' : '🚀 升级至最新版 v') + ds.hub_latest_version;
+    else if (!ds.desktop_synced) syncBtn.textContent = '🖥️ 放置/更新桌面配置程序';
+    else syncBtn.textContent = '🖥️ 校验桌面程序';
+  }
+}
+let teleScope = 'lan';
+function renderTelemetry(tele) {
+  if (!tele || !tele.totals) return;
+  const t = tele.totals;
+  const reqScope = tele.scope_requested || teleScope;
+  const isLan = tele.scope_effective === 'lan';
+  const teleLoading = !!tele.loading;
+  const teleErr = (!teleLoading && (tele.ok === false || tele.error)) ? String(tele.error || '统计账本读取失败') : '';
+  $('tele-lan').classList.toggle('qactive', reqScope === 'lan');
+  $('tele-local').classList.toggle('qactive', reqScope === 'local');
+  const partNote = tele.partial_coverage ? '（⚠ 账本超大已按安全窗口扫描，当前为近期部分样本）' : '';
+  $('tele-hub-meta').textContent = teleLoading
+    ? '⏳ 正在后台加载使用统计与复盘数据…'
+    : (teleErr
+        ? ('⚠ 统计账本读取失败：' + teleErr)
+        : ((isLan
+            ? ('当前展示：全局域网集中汇总（目录：' + (tele.hub_dir || '-') + ' · 近 ' + (tele.days || 30) + ' 天）')
+            : ('当前展示：仅本机使用账本' + (reqScope === 'lan' && !tele.hub_connected ? '（局域网汇总目录暂未连接，已自动回退本机）' : '') + ' · 近 ' + (tele.days || 30) + ' 天')) + partNote));
+  const kpis = $('tele-kpis');
+  kpis.replaceChildren();
+  [
+    ['覆盖范围', teleLoading ? '加载中…' : (teleErr ? '读取失败' : (t.machines_count + ' 台电脑 · ' + t.projects_count + ' 个项目')), teleLoading ? '正在连接账本' : (teleErr ? '未能加载账本数据' : ('累计采集 ' + t.events + ' 条脱敏事件'))],
+    ['累计执行与成功率', (teleLoading || teleErr) ? '-' : (t.runs + ' 次运行'), teleLoading ? '加载中' : (teleErr ? '状态未知' : (t.ok_rate !== null ? ('执行成功率 ' + t.ok_rate + '%') : '暂无运行记录'))],
+    ['独立盲审一次通过率', (teleLoading || teleErr) ? '-' : (t.review_accept_rate !== null ? (t.review_accept_rate + '%') : '待统计'), teleLoading ? '加载中' : (teleErr ? '状态未知' : ('ACCEPT ' + t.accept_reviews + ' 单 / REWORK ' + t.rework_reviews + ' 单'))],
+    ['平均耗时与合入单数', (teleLoading || teleErr) ? '-' : (t.avg_duration_sec !== null ? (t.avg_duration_sec + 's') : '-'), teleLoading ? '加载中' : (teleErr ? '状态未知' : ('已安全合入 ' + t.merged_tasks + ' 单'))]
+  ].forEach(([lbl, val, sub]) => {
+    const c = document.createElement('div'); c.className = 'tkpi';
+    const s = document.createElement('span'); s.textContent = lbl;
+    const st = document.createElement('strong'); st.textContent = val;
+    const sm = document.createElement('small'); sm.textContent = sub;
+    c.append(s, st, sm); kpis.append(c);
+  });
+  const pains = $('tele-pains');
+  pains.textContent = '';
+  pains.replaceChildren();
+  const plist = tele.pain_points || [];
+  if (teleLoading) {
+    pains.className = 'pain-list';
+    pains.textContent = '⏳ 正在连接并读取使用统计账本，请稍候…';
+  } else if (teleErr) {
+    pains.className = 'pain-list';
+    const d = document.createElement('div'); d.className = 'pain-item';
+    const b = document.createElement('strong'); b.textContent = '⚠ [统计读取异常] 暂无法评估模型通道与门禁健康状态（' + teleErr + '） ';
+    const sp = document.createElement('span'); sp.textContent = '→ 建议：检查本机账本或中央共享目录连接与权限后点击“刷新统计”。';
+    d.append(b, sp); pains.append(d);
+  } else {
+    pains.className = 'pain-list' + (plist.length ? '' : ' ok');
+    if (!plist.length) {
+      pains.textContent = '✅ AI 复盘诊断：当前暂无异常痛点，各模型通道与门禁运行健康。';
+    } else {
+      plist.forEach(p => {
+        const d = document.createElement('div'); d.className = 'pain-item';
+        const b = document.createElement('strong'); b.textContent = '⚠ [' + p.target + '] ' + p.summary + ' ';
+        const sp = document.createElement('span'); sp.textContent = '→ 建议：' + p.recommendation;
+        d.append(b, sp); pains.append(d);
+      });
+    }
+  }
+  const tbody = $('tele-models');
+  tbody.replaceChildren();
+  const rows = tele.by_model || [];
+  if (!rows.length) {
+    const tr = document.createElement('tr'), td = document.createElement('td');
+    td.colSpan = 7; td.className = 'muted'; td.textContent = '暂无历史派单或探针运行记录，开始派单或点击上方“⚡ 实测当前模型连通性”后将自动记录。';
+    tr.append(td); tbody.append(tr);
+  } else {
+    const roleMap = {worker:'日常干活',complex:'复杂攻坚',reviewer:'独立盲审',coordinator:'组织协调',probe:'连通探针'};
+    rows.forEach(r => {
+      const tr = document.createElement('tr');
+      [
+        shortModel(r.model),
+        roleMap[r.role] || r.role,
+        String(r.runs),
+        r.ok_rate + '%',
+        r.avg_sec + 's',
+        r.accept_count + ' / ' + r.rework_count,
+        (r.error_429_402 || r.sandbox_blocks) ? ('限流 ' + r.error_429_402 + ' · 沙箱 ' + r.sandbox_blocks) : '0'
+      ].forEach(v => { const td = document.createElement('td'); td.textContent = v; tr.append(td); });
+      tbody.append(tr);
+    });
+  }
+}
+let teleReqSeq = 0;
+async function fetchTelemetry(scope) {
+  const seq = ++teleReqSeq;
+  teleScope = scope;
+  const resp = await fetch('/api/telemetry?scope=' + encodeURIComponent(scope) + '&days=30&token=' + encodeURIComponent(token));
+  const data = await resp.json();
+  if (!resp.ok) throw new Error(data.error || '加载统计失败');
+  if (seq !== teleReqSeq) return;
+  state.telemetry = data;
+  renderTelemetry(data);
 }
 function renderState() {
-  $('version').textContent='全局方案 · '+state.version;
+  document.title = 'TS-dev-dispatch 调度配置中心 v' + state.version;
+  $('version').textContent='配置中心 · v'+state.version;
   $('active-name').textContent=(state.active.mode_label || state.active.name) + '  ｜  模型组合：' + (state.active.combo_name || '自定义');
   $('active-pair').textContent='方案档位：' + state.active.name + (state.active.since ? ' · 启用自 ' + state.active.since : '');
   const aroles = $('active-roles');
@@ -277,6 +416,7 @@ function renderState() {
   $('personal').replaceChildren(); option($('personal'),'','选择已保存的方案…');
   state.profiles.filter(p=>!p.builtin).forEach(p=>option($('personal'),p.id,p.name));
   renderSkillBar();
+  renderTelemetry(state.telemetry);
 }
 function activeQuickScene(mode, cfg) {
   return (state.quick_scenes || []).find(s => {
@@ -320,7 +460,8 @@ function updateSyncTag() {
     && (ac.provider || 'auto') === (dc.provider || 'auto')
     && (ac.auto_review !== false) === (dc.auto_review !== false)
     && (ac.default_gate_profile || 'auto') === (dc.default_gate_profile || 'auto')
-    && (ac.sandbox_mode || 'workspace-write') === (dc.sandbox_mode || 'workspace-write');
+    && (ac.sandbox_mode || 'workspace-write') === (dc.sandbox_mode || 'workspace-write')
+    && (ac.hub_dir || '') === (hubDirEdited ? pendingHubDir : (ac.hub_dir || ''));
   const synced = sameMode && sameCfg;
   tag.className = 'draft-tag ' + (synced ? 'synced' : 'pending');
   tag.textContent = synced ? '✓ 已与本机当前生效配置同步' : '● 预览中（点右侧“应用此方案”才生效）';
@@ -374,9 +515,12 @@ function createControls() {
     message('已填入 OpenAI GPT-6 默认三档模型，点击“应用此方案”即可生效。');
   });
   $('editor').querySelectorAll('select:not(#single-reasoning),input,textarea').forEach(el=>el.addEventListener(el.tagName==='SELECT'?'change':'input',()=>{
+    if(el.id==='hub-dir'){ hubDirEdited=true; pendingHubDir=el.value.trim(); }
     collect(); draft.dirty=true; syncSingleReasoning();renderCombos();renderQuickScenes();updateSyncTag();message('修改已保留在页面草稿中；可以保存为方案，也可以直接应用。');schedulePreview();
   }));
 }
+let hubDirEdited = false;
+let pendingHubDir = '';
 function switchFormation(mode) {
   selected = 'builtin:' + mode;
   if (!draft) { choose(selected); return; }
@@ -390,7 +534,11 @@ function switchFormation(mode) {
 }
 function choose(id) {
   const p=profile(id); if(!p)return; selected=id;
-  if(!drafts.has(id)) drafts.set(id,{...clone(p),editName:p.name+(p.builtin?'（自定义）':''),dirty:false});
+  if(!drafts.has(id)){
+    const copy=clone(p);
+    delete copy.config.hub_dir;
+    drafts.set(id,{...copy,editName:p.name+(p.builtin?'（自定义）':''),dirty:false});
+  }
   draft=drafts.get(id); fill();
   message(draft.dirty?'已恢复这个方案尚未保存的草稿。':'已选中方案，点击应用才改变后续派单。'); schedulePreview();
 }
@@ -410,6 +558,7 @@ function fill() {
   $('sandbox-mode').value=draft.config.sandbox_mode||'workspace-write';
   $('auto-review').value=draft.config.auto_review===false?'off':'on';
   $('gate-profile').value=draft.config.default_gate_profile||'auto';
+  if($('hub-dir'))$('hub-dir').value=hubDirEdited?pendingHubDir:((state.active&&state.active.config&&state.active.config.hub_dir)||'');
   for(const key of ['fast_model','standard_model','strong_model'])$(key).value=draft.config[key];
   $('single-model').value=draft.config.single_model;
   const rules=draft.config.modes[draft.mode]||{};
@@ -434,6 +583,7 @@ function collect() {
   if($('auto-review').value==='off') draft.config.auto_review=false; else delete draft.config.auto_review;
   const gp=$('gate-profile').value;
   if(gp && gp!=='auto') draft.config.default_gate_profile=gp; else delete draft.config.default_gate_profile;
+  delete draft.config.hub_dir;
   for(const key of ['fast_model','standard_model','strong_model'])draft.config[key]=$(key).value;
   draft.config.single_model=$('single-model').value;
   const rules={};
@@ -447,7 +597,8 @@ function collect() {
   if(mode!==oldMode){draft.mode=mode;fill();}else syncSingleReasoning();
 }
 async function api(path,data){
-  const response=await fetch(path+'?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data||{})});
+  const payload=data?{...data,tele_scope:teleScope}:{tele_scope:teleScope};
+  const response=await fetch(path+'?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   const result=await response.json(); if(!response.ok)throw new Error(result.error||'操作未完成');return result;
 }
 function schedulePreview(){
@@ -489,10 +640,9 @@ function renderPreview(rows){
 }
 async function perform(action){
   if(busy)return;busy=true;$('controls').disabled=$('current').disabled=$('refresh-models').disabled=true;
-  if($('install-skill'))$('install-skill').disabled=true;
-  if($('probe'))$('probe').disabled=true;
+  ['install-skill','sync-desktop','probe','tele-lan','tele-local','tele-refresh'].forEach(k=>{if($(k))$(k).disabled=true;});
   try{await action();}catch(error){message('操作失败：'+error.message+'。编辑草稿已保留，可重试。',true);}
-  finally{busy=false;$('controls').disabled=$('current').disabled=$('refresh-models').disabled=false;if($('install-skill'))$('install-skill').disabled=false;if($('probe'))$('probe').disabled=false;updateModeControls();}
+  finally{busy=false;$('controls').disabled=$('current').disabled=$('refresh-models').disabled=false;['install-skill','sync-desktop','probe','tele-lan','tele-local','tele-refresh'].forEach(k=>{if($(k))$(k).disabled=false;});updateModeControls();}
 }
 $('probe').addEventListener('click',()=>perform(async()=>{
   collect();
@@ -507,38 +657,109 @@ $('probe').addEventListener('click',()=>perform(async()=>{
   });
   message(res.ok?'当前配置全部角色模型实测连通正常，可以放心派单！':'部分角色模型实测失败，请更换上方组合后重试。', !res.ok);
 }));
+let extReqSeq = 0;
+function refreshExternalAsync(){
+  if(!token)return;
+  const extSeq = ++extReqSeq;
+  const tSeq = ++teleReqSeq;
+  const markInitFail=(msg)=>{if(tSeq!==teleReqSeq)return;state.deferred_external=false;state.telemetry={...(state.telemetry||{}),loading:false,ok:false,error:msg||'统计状态加载失败'};renderTelemetry(state.telemetry);};
+  fetch('/api/state?tele_scope='+encodeURIComponent(teleScope)+'&token='+encodeURIComponent(token))
+    .then(async r=>{const s=await r.json().catch(()=>null);if(!r.ok||!s)throw new Error((s&&s.error)||('HTTP '+r.status));if(extSeq===extReqSeq){state.desktop_sync=s.desktop_sync;state.deferred_external=false;renderSkillBar();}if(tSeq===teleReqSeq){state.telemetry=s.telemetry;renderTelemetry(state.telemetry);}})
+    .catch(e=>markInitFail(e&&e.message?e.message:'统计状态加载失败'));
+}
 $('refresh-models').addEventListener('click',()=>perform(async()=>{
   collect();const result=await api('/api/refresh-models',{});state=result.state;renderState();fill();schedulePreview();
+  if(state.deferred_external)refreshExternalAsync();
   message('已刷新本机 Codex / Magpie 可用模型目录（共 '+(state.models||[]).length+' 个可选型号）。');
 }));
 $('install-skill').addEventListener('click',()=>perform(async()=>{
   const result=await api('/api/install-skill',{});state=result.state;renderState();
-  message('技能 '+(result.installed.version||'')+' 已成功安装到 '+result.installed.directory+'（旧版本已安全备份）。');
+  const dinfo=(result.installed&&result.installed.desktop)||{};
+  message('技能 v'+(result.installed.version||'')+' 已成功安装到 '+result.installed.directory+(dinfo.path?('，桌面程序已同步为 '+dinfo.name):'')+'。');
 }));
+if($('sync-desktop'))$('sync-desktop').addEventListener('click',()=>{
+  const ds=state.desktop_sync||{};
+  let payload={action:'verify'};
+  if(ds.skill_update_available&&ds.hub_latest_version){
+    const exeShort=String(ds.hub_latest_exe_sha256||'').slice(0,12);
+    const zipShort=String(ds.hub_latest_zip_sha256||'').slice(0,12);
+    if(!exeShort||!zipShort){message('未获取到完整的新版本摘要，请刷新页面后重试。',true);return;}
+    if(!confirm('确认从受控局域网发布中心（08_正式发布）升级本机技能与桌面程序至 v'+ds.hub_latest_version+'？\nEXE 摘要前缀：'+exeShort+'\n技能包摘要前缀：'+zipShort))return;
+    payload={action:'upgrade',expected_version:ds.hub_latest_version,expected_exe_sha256:ds.hub_latest_exe_sha256,expected_zip_sha256:ds.hub_latest_zip_sha256};
+  }else if(!ds.desktop_synced){
+    if(ds.pinned_exe_sha256){
+      if(!ds.installed_version){message('请先安装本机技能后再放置桌面配置程序。',true);return;}
+      payload={action:'place',expected_version:ds.installed_version,expected_exe_sha256:ds.pinned_exe_sha256,require_pinned:true};
+    }else{
+      const candSha=String(ds.candidate_exe_sha256||'');
+      if(!ds.installed_version||!candSha){message('当前版本尚未固定本机摘要且未发现匹配发布清单，请连接发布中心或使用绿色单文件程序安装。',true);return;}
+      if(!confirm('本机尚未固定当前版本桌面摘要，确认投放并固定 v'+ds.installed_version+' 桌面配置程序？\nEXE 摘要前缀：'+candSha.slice(0,12)))return;
+      payload={action:'place',expected_version:ds.installed_version,expected_exe_sha256:candSha};
+    }
+  }
+  perform(async()=>{
+    const result=await api('/api/sync-desktop',payload);state=result.state;renderState();
+    const s=result.sync||{}, d=s.desktop||{}, st=d.status||'';
+    if(st==='updated') message('已更新至 v'+(s.version||state.version)+'：桌面程序已投放为 '+d.name+'。');
+    else if(st==='up_to_date'&&s.skill_upgraded) message('本机技能已修复/更新至完整 v'+(s.version||state.version)+'，桌面程序 '+d.name+' 校验一致。');
+    else if(st==='up_to_date') message('只读校验通过：桌面程序 '+d.name+' 与本机固定摘要（v'+(s.version||state.version)+'）完全一致。');
+    else if(st==='update_available') message('本机当前桌面程序摘要校验通过；发布中心已出现新版本 v'+d.hub_latest_version+'，界面已更新，请确认后点击升级按钮。');
+    else if(st==='mismatch'||st==='unpinned') message('桌面程序只读校验未通过（摘要不一致或尚未固定摘要），可点击“放置/更新桌面配置程序”重新同步。', true);
+    else if(st==='unavailable') message('未能投放桌面程序：当前未连接局域网发布中心或未找到对应版本的校验清单。', true);
+    else message('桌面同步已跳过（当前环境隔离或未启用桌面目录）。');
+  });
+});
+$('tele-lan').addEventListener('click',()=>perform(()=>fetchTelemetry('lan')));
+$('tele-local').addEventListener('click',()=>perform(()=>fetchTelemetry('local')));
+$('tele-refresh').addEventListener('click',()=>perform(async()=>{await fetchTelemetry(teleScope);message('已刷新使用统计与 AI 复盘诊断数据。');}));
 $('apply').addEventListener('click',()=>perform(async()=>{
-  collect();const result=await api('/api/apply',{id:selected,mode:draft.mode,config:draft.config});state=result.state;
-  if(selected!=='current')drafts.delete('current');draft.dirty=false;renderState();updateSyncTag();$('personal').value=personal()?selected:'';
+  collect();
+  const applyCfg=clone(draft.config);
+  delete applyCfg.hub_dir;
+  if(hubDirEdited){
+    const hd=pendingHubDir.trim();
+    if(hd && hd!=='auto') applyCfg.hub_dir=hd;
+  }
+  const result=await api('/api/apply',{id:selected,mode:draft.mode,config:applyCfg,hub_dir_edited:hubDirEdited});state=result.state;
+  hubDirEdited=false;pendingHubDir='';
+  if(selected!=='current')drafts.delete('current');draft.dirty=false;
+  renderState();fill();$('personal').value=personal()?selected:'';
+  if(state.deferred_external)refreshExternalAsync();
   message('已正式生效：'+state.active.mode_label+' ｜ '+state.active.combo_name+'。'+(draft.dirty?'':'当前已启动的旧任务保持原配置。'));
 }));
 $('save').addEventListener('click',()=>perform(async()=>{
-  collect();const result=await api('/api/profiles',{id:personal()?selected:undefined,name:draft.editName.trim(),mode:draft.mode,config:draft.config});
-  const old=selected;state=result.state;drafts.delete(old);drafts.set(result.profile.id,{...clone(result.profile),editName:result.profile.name,dirty:false});renderState();choose(result.profile.id);
+  collect();
+  const result=await api('/api/profiles',{id:personal()?selected:undefined,name:draft.editName.trim(),mode:draft.mode,config:draft.config});
+  const old=selected;state=result.state;drafts.delete(old);
+  drafts.set(result.profile.id,{...clone(result.profile),editName:result.profile.name,dirty:false});renderState();choose(result.profile.id);
+  if(state.deferred_external)refreshExternalAsync();
   message('方案已保存。当前派单配置未改变，点击“应用此方案”即可启用。');
 }));
 $('delete').addEventListener('click',()=>{
   if(!personal()||!confirm('删除这个个人方案？已经应用的派单配置会保留。'))return;
-  perform(async()=>{const result=await api('/api/delete',{id:selected});drafts.delete(selected);state=result.state;renderState();choose('current');message('个人方案已删除，当前配置保留。');});
+  perform(async()=>{const result=await api('/api/delete',{id:selected});drafts.delete(selected);state=result.state;renderState();choose('current');if(state.deferred_external)refreshExternalAsync();message('个人方案已删除，当前配置保留。');});
 });
 $('copy').addEventListener('click',()=>perform(async()=>{
   collect();let name=draft.editName.trim().slice(0,48)+' 副本',index=2;
   while(state.profiles.some(p=>p.name.toLowerCase()===name.toLowerCase()))name=draft.editName.trim().slice(0,48)+' 副本 '+index++;
   const result=await api('/api/profiles',{name,mode:draft.mode,config:draft.config});state=result.state;renderState();choose(result.profile.id);
+  if(state.deferred_external)refreshExternalAsync();
   message('副本已保存，可以继续修改；当前派单配置未改变。');
 }));
-$('recommended').addEventListener('click',()=>{draft.config=clone(state.profiles.find(p=>p.id==='builtin:'+draft.mode).config);draft.dirty=true;fill();schedulePreview();message('已还原此方案的完整推荐模型、思考强度和提示词，点击应用才生效。');});
+$('recommended').addEventListener('click',()=>{
+  collect();
+  const rec=clone(state.profiles.find(p=>p.id==='builtin:'+draft.mode).config);
+  for(const k of ['hub_dir','sandbox_mode','auto_review','default_gate_profile']){
+    if(Object.prototype.hasOwnProperty.call(draft.config,k)) rec[k]=draft.config[k];
+    else delete rec[k];
+  }
+  draft.config=rec;draft.dirty=true;fill();schedulePreview();
+  message('已还原此方案的完整推荐模型、思考强度和提示词，点击应用才生效。');
+});
 $('factory').addEventListener('click',()=>{drafts.delete('builtin:tier');choose('builtin:tier');message('已载入 A 出厂默认方案，点击应用才生效；个人方案库保留。');});
 $('current').addEventListener('click',()=>choose('current'));
 $('personal').addEventListener('change',()=>{if($('personal').value)choose($('personal').value);});
 window.addEventListener('beforeunload',event=>{if([...drafts.values()].some(d=>d.dirty)){event.preventDefault();event.returnValue='';}});
 renderState();createControls();choose(state.active.id);
+if(state.deferred_external&&token){refreshExternalAsync();}
 </script></body></html>

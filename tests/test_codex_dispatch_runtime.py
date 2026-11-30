@@ -663,7 +663,7 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 "sys.exit(1 if model=='gpt-6-astra' else 0)"
             )
 
-            def local_command(model, reasoning, resume=None):
+            def local_command(model, reasoning, resume=None, **_kwargs):
                 del reasoning, resume
                 return [sys.executable, "-c", child, model, str(root)]
 
@@ -687,6 +687,132 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             self.assertEqual(record["model"], "gpt-6.1-sol")
             self.assertEqual(record["model_cfg"], "gpt-6.1-sol")
             self.assertEqual(record["fallback_from"], "gpt-6-astra")
+
+    def test_run_worker_records_sanitized_telemetry_and_aggregates_lan_hub(self):
+        sys.path.insert(0, str(RUNTIME_PATH.parent))
+        try:
+            import dispatch_telemetry
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            hub = root / "lan_hub"
+            prompt, log, runs = root / "prompt.txt", root / "log", root / "runs.json"
+            prompt.write_text("implement feature", encoding="utf-8")
+            runs.write_text(json.dumps({"L7": {"pid": 9, "tier": "T1", "dispatchMode": "flash-all"}}), encoding="utf-8")
+
+            def fake_popen(_command, **_kwargs):
+                return FakeProcess([
+                    '{"type":"thread.started","thread_id":"t-telemetry"}\n',
+                    '{"type":"item.completed","item":{"type":"command_execution","exit_code":1,"aggregated_output":"Permission denied index.lock"}}\n',
+                    '{"type":"error","message":"Authorization: Bearer secret_token_1234567890"}\n',
+                ], returncode=1)
+
+            with mock.patch.dict(
+                os.environ,
+                {"TS_DISPATCH_HUB_DIR": str(hub), "TS_DISPATCH_MACHINE_ID": "devbox-01"},
+            ):
+                rc = self.runtime.run_worker(
+                    prompt_file=prompt, log_path=log, runs_path=runs,
+                    runs_key="L7", cwd=root, model="gpt-6-luna",
+                    reasoning="medium", popen=fake_popen,
+                )
+                self.assertEqual(rc, 1)
+                sync_out = dispatch_telemetry.sync_to_hub(hub_dir=hub)
+                self.assertTrue(sync_out["ok"])
+                summary = dispatch_telemetry.summarize_telemetry(scope="lan", days=7, hub_dir=hub)
+                self.assertEqual(summary["totals"]["runs"], 1)
+                self.assertEqual(summary["by_model"][0]["sandbox_blocks"], 1)
+                self.assertTrue(any(p["kind"] == "sandbox_blocked" for p in summary["pain_points"]))
+                hub_raw = (hub / "09_使用统计/machines/devbox-01.jsonl").read_text(encoding="utf-8")
+                self.assertNotIn("secret_token_1234567890", hub_raw)
+
+                # Non-numeric & infinite usage counts must not mark a completed run failed (#24)
+                def non_numeric_usage_popen(_command, **_kwargs):
+                    return FakeProcess([
+                        '{"type":"thread.started","thread_id":"t-ok"}\n',
+                        '{"type":"turn.completed","usage":{"input_tokens":"n/a","output_tokens":null,"reasoning_output_tokens":1e400}}\n',
+                    ], returncode=0)
+
+                rc_ok = self.runtime.run_worker(
+                    prompt_file=prompt, log_path=log, runs_path=runs,
+                    runs_key="L7", cwd=root, model="gpt-6-luna",
+                    reasoning="medium", popen=non_numeric_usage_popen,
+                )
+                self.assertEqual(rc_ok, 0)
+                self.assertEqual(json.loads(runs.read_text(encoding="utf-8"))["L7"]["status"], "completed")
+
+                # Assistant prose mentioning "blocked by policy" on a successful 0-command run MUST NOT trigger sandbox_blocked!
+                def prose_mentions_policy_popen(_command, **_kwargs):
+                    return FakeProcess([
+                        '{"type":"thread.started","thread_id":"t-prose"}\n',
+                        '{"type":"item.completed","item":{"type":"agent_message","text":"Note: writes outside workspace are blocked by policy or rejected by user approval."}}\n',
+                        '{"type":"turn.completed","usage":{"input_tokens":12,"output_tokens":8}}\n',
+                    ], returncode=0)
+
+                rc_prose = self.runtime.run_worker(
+                    prompt_file=prompt, log_path=log, runs_path=runs,
+                    runs_key="L7", cwd=root, model="gpt-6-luna",
+                    reasoning="medium", popen=prose_mentions_policy_popen,
+                )
+                self.assertEqual(rc_prose, 0)
+                last_ev = json.loads(
+                    (self.runtime.codex_home() / "dispatch-telemetry.jsonl")
+                    .read_text(encoding="utf-8")
+                    .splitlines()[-1]
+                )
+                self.assertEqual(last_ev["policy_rejections"], 0)
+                self.assertEqual(last_ev["error_kind"], "none")
+
+                # Relative hub_dir must be rejected (#23)
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.validate_config({"hub_dir": "relative/path"})
+
+            # In-flight worker: turning hub_dir -> off while worker runs must NOT transmit to old Share A (P1 #4)
+            share_a = root / "share_a"
+            share_a.mkdir()
+            with mock.patch.dict(os.environ, {"TS_DISPATCH_MACHINE_ID": "devbox-inflight"}, clear=False):
+                os.environ.pop("TS_DISPATCH_HUB_DIR", None)
+                self.runtime.save_config({"hub_dir": str(share_a)})
+
+                def inflight_turn_off_popen(_command, **_kwargs):
+                    # User applies hub_dir="off" while worker is mid-flight!
+                    self.runtime.save_config({"hub_dir": "off"})
+                    return FakeProcess([
+                        '{"type":"thread.started","thread_id":"t-inflight"}\n',
+                        '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}\n',
+                    ], returncode=0)
+
+                rc_inf = self.runtime.run_worker(
+                    prompt_file=prompt, log_path=log, runs_path=runs,
+                    runs_key="L7", cwd=root, model="gpt-6-luna",
+                    reasoning="medium", popen=inflight_turn_off_popen,
+                )
+                self.assertEqual(rc_inf, 0)
+                self.assertFalse((share_a / "09_使用统计").exists())
+
+    def test_desktop_sync_rejects_tampered_exe_and_orders_versions(self):
+        sys.path.insert(0, str(RUNTIME_PATH.parent))
+        try:
+            if Path(getattr(sys.modules.get("desktop_sync"), "__file__", "")).resolve() != (
+                RUNTIME_PATH.parent / "desktop_sync.py"
+            ).resolve():
+                for _m in ("dispatch_lock", "dispatch_telemetry", "desktop_sync"):
+                    sys.modules.pop(_m, None)
+            import desktop_sync
+        finally:
+            sys.path.pop(0)
+        ok, _msg = desktop_sync._self_test()
+        self.assertTrue(ok)
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            desk = root / "Desktop"
+            desk.mkdir()
+            bad_exe = root / "TS-Dispatch-Config.exe"
+            bad_exe.write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                desktop_sync.place_versioned_desktop_exe(bad_exe, "0" * 64, "0.1.0-dev.33", desk)
+            self.assertEqual(list(desk.iterdir()), [])
 
 
 if __name__ == "__main__":

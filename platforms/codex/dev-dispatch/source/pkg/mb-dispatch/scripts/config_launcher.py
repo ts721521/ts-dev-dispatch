@@ -144,6 +144,14 @@ def _open_standalone_window_fallback(url: str) -> None:
     webbrowser.open(url)
 
 
+def _pending_mutations(srv) -> int:
+    a_lk = getattr(srv, "activity_lock", None)
+    if a_lk is not None:
+        with a_lk:
+            return int(getattr(srv, "active_mutations", 0) or 0)
+    return int(getattr(srv, "active_mutations", 0) or 0)
+
+
 def run_desktop(
     make_server: Callable,
     *,
@@ -188,15 +196,54 @@ def run_desktop(
                     serve_thread.join(timeout=1.0)
                     if not serve_thread.is_alive():
                         break
-                    now_ts = time.monotonic()
-                    if server.client_connected and now_ts - server.last_ping > 15.0:
-                        server.shutdown()
-                        break
-                    if not server.client_connected and now_ts - start_ts > 45.0:
-                        server.shutdown()
-                        break
+                    # Re-evaluate close/idle predicates and close mutation admission atomically under
+                    # activity_lock so a concurrent page reload/heartbeat or staging thread cannot race.
+                    act_lock = getattr(server, "activity_lock", None)
+                    should_shutdown = False
+                    if act_lock is not None:
+                        with act_lock:
+                            now_ts = time.monotonic()
+                            req_close_ts = float(getattr(server, "shutdown_requested_at", 0.0) or 0.0)
+                            last_ping_ts = float(getattr(server, "last_ping", 0.0) or 0.0)
+                            close_active = req_close_ts > 0.0 and last_ping_ts <= req_close_ts
+                            idle_expired = getattr(server, "active_requests", 0) == 0 and (
+                                (server.client_connected and now_ts - last_ping_ts > 15.0)
+                                or (not server.client_connected and now_ts - start_ts > 45.0)
+                            )
+                            if (
+                                (close_active or idle_expired)
+                                and not (close_active and now_ts - req_close_ts < 1.5)
+                                and getattr(server, "active_mutations", 0) == 0
+                            ):
+                                server.closing = True
+                                should_shutdown = True
+                    else:
+                        now_ts = time.monotonic()
+                        req_close_ts = float(getattr(server, "shutdown_requested_at", 0.0) or 0.0)
+                        last_ping_ts = float(getattr(server, "last_ping", 0.0) or 0.0)
+                        close_active = req_close_ts > 0.0 and last_ping_ts <= req_close_ts
+                        idle_expired = (
+                            server.client_connected and now_ts - last_ping_ts > 15.0
+                        ) or (not server.client_connected and now_ts - start_ts > 45.0)
+                        if (
+                            (close_active or idle_expired)
+                            and not (close_active and now_ts - req_close_ts < 1.5)
+                            and _pending_mutations(server) == 0
+                        ):
+                            server.closing = True
+                            should_shutdown = True
+                    if not should_shutdown:
+                        continue
+                    server.shutdown()
+                    break
             finally:
                 if server is not None:
+                    act_lock = getattr(server, "activity_lock", None)
+                    if act_lock is not None:
+                        with act_lock:
+                            server.closing = True
+                    while _pending_mutations(server) > 0:
+                        time.sleep(0.05)
                     server.server_close()
                     server = None
                 if token:

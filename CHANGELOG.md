@@ -1,5 +1,10 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.33 — 2026-11-29
+
+- Add zero-token mechanical telemetry ledger and lock-free LAN central hub (`dispatch_telemetry.py` -> `<CODEX_HOME>/dispatch-telemetry.jsonl` + `<hub_dir>/09_使用统计/machines/<machine>.jsonl`) for AI meta-review: captures sanitized `run_finished` (tokens, latency, sandbox/policy blocks, 429/402/capacity errors, fallbacks), `review_verdict` (`ACCEPT`/`REWORK`, anchor count), `gate_result` (`red_gates`), `task_closed`, and `probe_finished`, with `digest --scope lan|local` pain-point diagnosis and a live telemetry dashboard (`GET /api/telemetry`) in `TS-Dispatch-Config`.
+- Add automatic versioned Desktop configurator placement and LAN release auto-sync (`desktop_sync.py`): `codex_generic_deploy.py install`, `TS-Dispatch-Config.exe --install-skill`, `anyinit.py ready`/`ensure`, and UI `POST /api/sync-desktop` verify SHA-256 digests, atomically place `TS-Dispatch-Config-v<version>.exe` onto the Windows Desktop, remove superseded Desktop copies, and auto-upgrade from `<hub_dir>/08_正式发布/v<version>/`.
+
 ## Codex ts-dev-dispatch 0.1.0-dev.32 — 2026-11-29
 
 - Upgrade `TS-Dispatch-Config.exe` (`config_ui.py` / `config_ui.html`) UX: display current live active Formation (`A/B/C/D`), active Model Combo name, and all 4 roles' active models/efforts in the top dashboard; preserve selected Model Combos when switching Formations (`switchFormation`); add 5 one-click Quick Scene pills (`quick_scenes`) pairing Formation + Combo in one click and an explicit draft sync indicator.

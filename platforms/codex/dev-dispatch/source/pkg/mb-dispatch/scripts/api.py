@@ -241,6 +241,71 @@ def cmd_comment(num: str, text: str, body_file: str | None = None) -> None:
               file=sys.stderr)
     st, _ = api("POST", f"/repos/{REPO}/issues/{num}/comments", {"body": text})
     print(f"comment -> #{num} ({st})")
+    if st in (200, 201) and "### T3 预审报告" in text:
+        try:
+            # Strip Markdown blockquotes and parse only the newest unquoted report section so
+            # quoted or earlier reports can never mix digests and verdicts across sections.
+            unquoted = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith(">"))
+            sec_matches = list(re.finditer(r"(?m)^\s*###\s+T3\s+预审报告\b", unquoted))
+            if sec_matches:
+                import codex_runtime as _crt_c  # noqa: PLC0415
+
+                report_body = unquoted[sec_matches[-1].start():]
+                verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", report_body, re.IGNORECASE)
+                diff_shas = _crt_c._extract_labeled_diff_shas(report_body)
+                if (
+                    verdicts
+                    and diff_shas
+                    and all(re.fullmatch(r"[0-9a-f]{64}", s) for s in diff_shas)
+                    and len(set(diff_shas)) == 1
+                ):
+                    import dispatch_mode as _dm_c  # noqa: PLC0415
+                    import dispatch_telemetry as _dt_c  # noqa: PLC0415
+
+                    verdict_u = verdicts[-1].upper()
+                    dsha = diff_shas[-1]
+                    _runs_c = _crt_c._read_runs(RUNS_JSON) if RUNS_JSON.is_file() else {}
+                    _w_c = _runs_c.get(str(num), {})
+                    _w_diff_c = str(_w_c.get("diff_sha256") or "").strip().lower()
+                    _r_c = {}
+                    if _w_diff_c and dsha == _w_diff_c:
+                        for _rk_c in (
+                            _w_c.get("review_keys")
+                            if isinstance(_w_c.get("review_keys"), list) and _w_c.get("review_keys")
+                            else [f"{num}-review", f"{num}-review-a", f"{num}-review-b"]
+                        ):
+                            _cand_c = _runs_c.get(str(_rk_c))
+                            if isinstance(_cand_c, dict) and str(_cand_c.get("diff_sha256") or "").strip().lower() == dsha:
+                                _r_c = _cand_c
+                                break
+                    # Only record when the report's diff_sha256 is bound to an active/current review seat!
+                    if _r_c:
+                        _mode_c = str(_w_c.get("dispatchMode") or _dm_c.load_mode().get("mode") or "flash-all")
+                        _tier_c = str(_w_c.get("tier") or "T3")
+                        _role_c = str(_w_c.get("role") or ("complex" if _tier_c == "T3" else "worker"))
+                        _cid_c = str(_w_c.get("comboId") or "").strip() or "custom"
+                        _dt_c.record_event(
+                            "review_verdict",
+                            {
+                                "project": REPO,
+                                "track": "gitea",
+                                "task_id": str(num),
+                                "tier": _tier_c,
+                                "dispatch_mode": _mode_c,
+                                "combo_id": _cid_c,
+                                "verdict": verdict_u,
+                                "worker_model": str(_w_c.get("model") or ""),
+                                "worker_role": _role_c,
+                                "reviewer_model": str(_r_c.get("model") or ""),
+                                "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", report_body)),
+                                "round_key": dsha[:16],
+                            },
+                            cfg=None,
+                            sync=False,
+                            eid_seed=f"verdict|gitea|{num}|{verdict_u}|{dsha[:16]}",
+                        )
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def cmd_close(num: str, label: str = "") -> None:
@@ -819,11 +884,50 @@ def cmd_accept(num: str, head: str, title: str, body: str,
         except Exception:  # noqa: BLE001 — tier 解析失败按空串（链级仅内容信号升级）
             tier = ""
         meta: dict = {}
+
+        def _emit_accept_gate_telemetry(
+            ok_gate: bool, red_list: list[str], waived_cnt: int, *, do_sync: bool
+        ) -> None:
+            try:
+                import dispatch_telemetry as _dt_gate  # noqa: PLC0415
+
+                _dt_gate.record_event(
+                    "gate_result",
+                    {
+                        "project": REPO,
+                        "track": "gitea",
+                        "task_id": str(num),
+                        "ok": ok_gate,
+                        "gate_profile": str(
+                            meta.get("gate_profile")
+                            or ("strict" if meta.get("chain") == "全链" else "standard")
+                        ),
+                        "red_gates": list(red_list),
+                        "waived_count": waived_cnt,
+                    },
+                    cfg=None,
+                    sync=False,
+                )
+                if do_sync and not _dt_gate.is_telemetry_disabled():
+                    tele_script = Path(__file__).with_name("dispatch_telemetry.py")
+                    if tele_script.is_file():
+                        subprocess.Popen(
+                            [sys.executable, str(tele_script), "sync"],
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            close_fds=True,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+            except Exception:  # noqa: BLE001
+                pass
+
         pre_body, red = precheck.run_precheck(int(num), head, tier=tier, out=meta,
                                               enforce_t3=True)
     except SystemExit:
         raise
     except Exception as exc:  # noqa: BLE001 — 预检不可用按红处理，不放行
+        _emit_accept_gate_telemetry(False, ["precheck-error"], 0, do_sync=True)
         raise SystemExit(f"[FAIL] 收口预检无法执行（fail-closed）→ 拒绝收口：{exc!r}")
     # #489：⑧ inline 裁定——唯一红项为 ⑧ 且携带 --adjudicate 8=理由 才放行；
     # 混任何其他红（或预检异常行）照拒，裁定旗标永不吞掉机械红
@@ -832,6 +936,9 @@ def cmd_accept(num: str, head: str, title: str, body: str,
     adj_applied = bool(red) and bool(adj8) and bool(red_items) and all(
         t.startswith("⑧") for t in red_items)
     if red and not adj_applied:
+        _emit_accept_gate_telemetry(
+            False, list(red_items) or ["precheck-red"], len(meta.get("waived") or []), do_sync=True
+        )
         print(pre_body)
         raise SystemExit(f"[FAIL] 收口预检有红项（分支 {head}）→ 拒绝收口，"
                          f"请调度席打返工（勿人工合并；修绿后重跑 accept；"
@@ -842,17 +949,20 @@ def cmd_accept(num: str, head: str, title: str, body: str,
     # F 卡 F2（#195 T3 发现①）：全链单实质校验——必须有 T3 报告且报告 diff-sha256
     # 与当前补丁（双口径区间）一致；仅 `> ` 引用不够（E3 引用校验在其后叠加）
     if meta.get("chain") == "全链" and meta.get("t3_bound") != "match":
+        _emit_accept_gate_telemetry(False, ["F2-t3-bound"], len(meta.get("waived") or []), do_sync=True)
         raise SystemExit(
             f"[FAIL] F2 实质校验（#195）：本单为全链审（E1），T3 证据包缺失或 diff-sha256 "
             f"不符（t3_bound={meta.get('t3_bound')}）——证据包审查未过，禁止收口；"
             f"先 `spawn.py review {num}` 出证据包再 accept")
     if meta.get("chain") == "全链" and not any(
             ln.lstrip().startswith(">") for ln in (body or "").splitlines()):
+        _emit_accept_gate_telemetry(False, ["E3-quote"], len(meta.get("waived") or []), do_sync=True)
         raise SystemExit(
             "[FAIL] E3 反橡皮图章（#195）：本单为全链审（E1），ACCEPT 正文必须引用 T3 "
             "证据包内具体一行（Markdown '> ' 引用块）——不看证据的放行一律拒绝；补引用后重跑 accept")
     _blind_sample_tick()
     waived = meta.get("waived") or []  # #338：precheck 消化后的豁免清单（放行单才有）
+    _emit_accept_gate_telemetry(True, [], len(waived), do_sync=False)
     print("[PASS] 收口预检机械项全绿"
           + (f"（含 {len(waived)} 项预检豁免——收口评论将自曝）" if waived else ""))
     _, open_prs = api("GET", f"/repos/{REPO}/pulls?state=open&limit=50")
@@ -917,7 +1027,103 @@ def cmd_accept(num: str, head: str, title: str, body: str,
         raise SystemExit(f"[FAIL] 关单失败({st_s})，issue #{num} 需人工处理")
     print(f"issue #{num} closed")
     _runs_terminal(num)
+    try:
+        import codex_runtime as _crt
+        import dispatch_mode as _dm
+        import dispatch_telemetry as _dt
+
+        _mode = str(_dm.load_mode().get("mode") or "flash-all")
+        _cfg = _crt.load_config()
+        _runs = _crt._read_runs(RUNS_JSON) if RUNS_JSON.is_file() else {}
+        _w = _runs.get(str(num), {})
+        _cur_rkeys = (
+            _w.get("review_keys")
+            if isinstance(_w.get("review_keys"), list) and _w.get("review_keys")
+            else [f"{num}-review", f"{num}-review-a", f"{num}-review-b"]
+        )
+        _cur_diff = str(meta.get("diff_sha") or _w.get("diff_sha256") or "").strip().lower()
+        _r = {}
+        if _cur_diff:
+            for _rk in _cur_rkeys:
+                _cand = _runs.get(str(_rk))
+                if not (isinstance(_cand, dict) and _cand.get("status") == "completed" and bool(_cand.get("model"))):
+                    continue
+                _c_diff = str(_cand.get("diff_sha256") or "").strip().lower()
+                if _c_diff != _cur_diff:
+                    continue
+                _r = _cand
+                break
+        _w_tier = str(_w.get("tier") or tier or "T1")
+        _w_role = str(_w.get("role") or ("complex" if _w_tier == "T3" else "worker"))
+        _d_mode = str(_w.get("dispatchMode") or _mode)
+        _saved_c_id = str(_w.get("comboId") or "").strip()
+        if _saved_c_id:
+            _c_id = _saved_c_id
+        else:
+            _combo = _crt.match_active_combo(_cfg, _d_mode)
+            _c_id = _combo["id"] if _combo else "custom"
+        has_review_evidence = bool(_r) or (meta.get("t3_bound") == "match" and bool(_cur_diff))
+        if has_review_evidence:
+            _rev_anchor = str(
+                (_cur_diff[:16] if _cur_diff else "")
+                or _r.get("sessionId")
+                or _r.get("diff_sha256")
+                or _r.get("startedAt")
+                or f"accept-{num}"
+            )
+            _dt.record_event(
+                "review_verdict",
+                {
+                    "project": REPO,
+                    "track": "gitea",
+                    "task_id": str(num),
+                    "tier": _w_tier,
+                    "dispatch_mode": _d_mode,
+                    "combo_id": _c_id,
+                    "verdict": "ACCEPT",
+                    "worker_model": str(_w.get("model") or ""),
+                    "worker_role": _w_role,
+                    "reviewer_model": str(_r.get("model") or ""),
+                    "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", body or "")),
+                    **({"round_key": _cur_diff[:16]} if _cur_diff else {}),
+                },
+                cfg=None,
+                sync=False,
+                eid_seed=f"verdict|gitea|{num}|ACCEPT|{_rev_anchor}",
+            )
+        _dt.record_event(
+            "task_closed",
+            {
+                "project": REPO,
+                "track": "gitea",
+                "task_id": str(num),
+                "outcome": "merged",
+                "tier": _w_tier,
+                "dispatch_mode": _d_mode,
+                "combo_id": _c_id,
+                "worker_model": str(_w.get("model") or ""),
+                "reviewer_model": str(_r.get("model") or ""),
+                "rework_count": int(_w.get("reworkCount") or 0),
+            },
+            cfg=None,
+            sync=False,
+        )
+    except Exception:  # noqa: BLE001
+        pass
     _auto_deploy()  # #438 W-4：合并成功即部署快进（API 直合与本地兜底两路径同达此处）
+    try:
+        tele_script = Path(__file__).with_name("dispatch_telemetry.py")
+        if tele_script.is_file():
+            subprocess.Popen(
+                [sys.executable, str(tele_script), "sync"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def self_test() -> tuple[bool, str]:
@@ -965,6 +1171,12 @@ def self_test() -> tuple[bool, str]:
     orig_runs_json = globals()["RUNS_JSON"]
     orig_auto_deploy = globals()["_auto_deploy"]
     orig_main_repo = globals()["MAIN_REPO"]
+    orig_repo_slug = globals()["REPO"]
+    orig_tele_env = os.environ.get("TS_DISPATCH_TELEMETRY")
+    orig_hub_env = os.environ.get("TS_DISPATCH_HUB_DIR")
+    orig_codex_home_env = os.environ.get("CODEX_HOME")
+    os.environ["TS_DISPATCH_TELEMETRY"] = "off"
+    os.environ["TS_DISPATCH_HUB_DIR"] = "off"
     import contextlib
     import io
     import tempfile
@@ -1906,6 +2118,96 @@ def self_test() -> tuple[bool, str]:
         ck("E3 盲抽计数落盘（tmp 隔离；恰 7 次 accept 收口路径，含 #338 豁免+#489 裁定）",
            tmp_ctr.exists() and int(json.loads(
                tmp_ctr.read_text(encoding="utf-8")).get("count", 0)) == 7)
+
+        # Gitea 收口遥测门禁 & 跨仓同单号 EID 隔离自检（独立临时 CODEX_HOME，绝不写本机或局域网账本）
+        with tempfile.TemporaryDirectory(prefix="mb-api-selftest-tele-") as tdir:
+            thome = Path(tdir) / "codex_home"
+            thome.mkdir()
+            globals()["_auto_deploy"] = lambda: None
+            globals()["_runs_terminal"] = lambda _n: None
+            globals()["RUNS_JSON"] = Path(tdir) / "runs_empty.json"
+            os.environ["CODEX_HOME"] = str(thome)
+            os.environ["TS_DISPATCH_TELEMETRY"] = "1"
+            os.environ["TS_DISPATCH_HUB_DIR"] = "off"
+            try:
+                def _red_gate_pre(n, b, **k):
+                    m = k.get("out")
+                    if m is not None:
+                        m.update({"chain": "", "red": True, "red_items": ["③ 密扫"], "waived": []})
+                    return "### 巡检预检\n| ③ 密扫 | ❌ |", True
+
+                precheck.run_precheck = _red_gate_pre
+                with contextlib.redirect_stdout(io.StringIO()):
+                    try:
+                        cmd_accept("9901", "t9901-red", "t", "b")
+                    except SystemExit:
+                        pass
+
+                def _tele_green_api(method: str, path: str, payload: dict | None = None):
+                    if method == "GET" and path.endswith("/pulls?state=open&limit=50"):
+                        return 200, []
+                    if method == "POST" and path.endswith("/pulls"):
+                        return 201, {"number": 9902}
+                    if method == "GET" and path.endswith("/labels?limit=100"):
+                        return 200, [{"id": 7, "name": "S-已合"}]
+                    if method == "GET":
+                        return 200, {"labels": [], "state": "open", "merged": True}
+                    return 200, {}
+
+                globals()["api"] = _tele_green_api
+                precheck.run_precheck = lambda n, b, **k: ("### 巡检预检 ✅", False)
+                r_runs_multi = Path(tdir) / "runs_reviewed.json"
+                r_runs_multi.write_text(
+                    json.dumps(
+                        {
+                            "9902": {"diff_sha256": "a" * 64},
+                            "9902-review": {
+                                "status": "completed",
+                                "sessionId": "sess-9902",
+                                "model": "gpt-6-astra",
+                                "diff_sha256": "a" * 64,
+                            },
+                            "9903": {"diff_sha256": "b" * 64},
+                            "9903-review": {
+                                "status": "completed",
+                                "sessionId": "sess-9903",
+                                "model": "gpt-6-astra",
+                                "diff_sha256": "b" * 64,
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                globals()["RUNS_JSON"] = r_runs_multi
+                for r_slug in ("org/alpha", "org/beta"):
+                    globals()["REPO"] = r_slug
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        cmd_accept("9902", "t9902-ok", "t", "b")
+
+                import dispatch_telemetry as _dt_chk
+                # 同项目同单号先由 reviewer 记一次 ACCEPT（sessionId=sess-9903），accept 收口必须复用同 EID 去重为 1！
+                globals()["REPO"] = "org/alpha"
+                _dt_chk.record_event(
+                    "review_verdict",
+                    {"project": "org/alpha", "track": "gitea", "task_id": "9903", "verdict": "ACCEPT"},
+                    home=thome,
+                    sync=False,
+                    eid_seed=f"verdict|gitea|9903|ACCEPT|{'b' * 16}",
+                )
+                with contextlib.redirect_stdout(io.StringIO()):
+                    cmd_accept("9903", "t9903-ok", "t", "b")
+                # 无独立审查记录的轻量收口(#9904)只记 task_closed，不虚构 review_verdict！
+                with contextlib.redirect_stdout(io.StringIO()):
+                    cmd_accept("9904", "t9904-ok", "t", "b")
+
+                tsum = _dt_chk.summarize_telemetry(scope="local", days=7, home=thome)
+                ck("Gitea accept 红预检写入 gate_result 门禁热点（③ 密扫=1）",
+                   any(g["gate"] == "③ 密扫" and g["fail_count"] == 1 for g in tsum["gate_hotspots"]))
+                ck("Gitea accept 跨项目同单号(#9902)独立 EID + 同会话(#9903)去重 + 无审(#9904)不虚构（accept=3, merged=4）",
+                   tsum["totals"]["accept_reviews"] == 3 and tsum["totals"]["merged_tasks"] == 4)
+            finally:
+                globals()["REPO"] = orig_repo_slug
+                os.environ["TS_DISPATCH_TELEMETRY"] = "off"
     finally:
         globals()["api"], time.sleep = orig_api, orig_sleep  # type: ignore[assignment]
         globals()["_runs_terminal"] = orig_runs_terminal
@@ -1914,7 +2216,17 @@ def self_test() -> tuple[bool, str]:
         globals()["RUNS_JSON"] = orig_runs_json
         globals()["_auto_deploy"] = orig_auto_deploy
         globals()["MAIN_REPO"] = orig_main_repo
+        globals()["REPO"] = orig_repo_slug
         precheck.run_precheck = orig_run_precheck
+        for ek_name, orig_ev in (
+            ("TS_DISPATCH_TELEMETRY", orig_tele_env),
+            ("TS_DISPATCH_HUB_DIR", orig_hub_env),
+            ("CODEX_HOME", orig_codex_home_env),
+        ):
+            if orig_ev is None:
+                os.environ.pop(ek_name, None)
+            else:
+                os.environ[ek_name] = orig_ev
         if tmp_ctr.exists():
             tmp_ctr.unlink()
     report = "\n".join(f"  [{'PASS' if ok else 'FAIL'}] {name}" for name, ok in checks)

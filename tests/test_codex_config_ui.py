@@ -17,7 +17,14 @@ SCRIPTS = ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
 
 
 def load_ui():
-    names = ("codex_runtime", "config_profiles", "dispatch_mode")
+    names = (
+        "codex_runtime",
+        "config_profiles",
+        "dispatch_mode",
+        "dispatch_lock",
+        "dispatch_telemetry",
+        "desktop_sync",
+    )
     missing = object()
     previous = {name: sys.modules.get(name, missing) for name in names}
     sys.path.insert(0, str(SCRIPTS))
@@ -59,8 +66,9 @@ class CodexConfigUiTests(unittest.TestCase):
         self.temp.cleanup()
 
     def get_json(self, path):
+        sep = "&" if "?" in path else "?"
         with urllib.request.urlopen(
-            f"{self.base}{path}?token=test-token", timeout=3
+            f"{self.base}{path}{sep}token=test-token", timeout=3
         ) as response:
             return json.load(response)
 
@@ -83,7 +91,14 @@ class CodexConfigUiTests(unittest.TestCase):
         return home / "dispatch.json", home / "dispatch-mode.json"
 
     def test_load_ui_restores_shared_module_identity(self):
-        names = ("codex_runtime", "config_profiles", "dispatch_mode")
+        names = (
+            "codex_runtime",
+            "config_profiles",
+            "dispatch_mode",
+            "dispatch_lock",
+            "dispatch_telemetry",
+            "desktop_sync",
+        )
         before = {name: sys.modules.get(name) for name in names}
         loaded = load_ui()
         self.assertTrue(hasattr(loaded.codex_runtime, "ConfigError"))
@@ -333,10 +348,10 @@ class CodexConfigUiTests(unittest.TestCase):
 
         with mock.patch.object(
             self.ui, "install_bundled_skill",
-            return_value={"version": "0.1.0-dev.32", "directory": str(home / "agents/skills/ts-dev-dispatch")},
+            return_value={"version": "0.1.0-dev.33", "directory": str(home / "agents/skills/ts-dev-dispatch")},
         ):
             installed = self.post_json("/api/install-skill", {})
-        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.32")
+        self.assertEqual(installed["installed"]["version"], "0.1.0-dev.33")
 
     def test_state_exposes_model_combos_and_golden_triangle_preview(self):
         state = self.get_json("/api/state")
@@ -374,6 +389,442 @@ class CodexConfigUiTests(unittest.TestCase):
             probed = self.post_json("/api/probe", {"mode": "flash-all", "config": self.factory()})
         self.assertTrue(probed["ok"])
         self.assertEqual(probed["results"][0]["reply"], "PONG")
+
+    def test_telemetry_api_and_desktop_sync_endpoint(self):
+        with tempfile.TemporaryDirectory() as hub_raw:
+            hub = Path(hub_raw)
+            with mock.patch.dict(
+                os.environ,
+                {"TS_DISPATCH_HUB_DIR": str(hub), "TS_DISPATCH_MACHINE_ID": "test-node"},
+            ):
+                self.ui.dispatch_telemetry.record_event(
+                    "run_finished",
+                    {
+                        "project": "org/demo",
+                        "task_id": "L9",
+                        "role": "worker",
+                        "dispatch_mode": "flash-all",
+                        "combo_id": "magpie-triangle",
+                        "model_actual": "mac/group/coding-fast",
+                        "status": "completed",
+                        "exit_code": 0,
+                        "duration_sec": 18.2,
+                        "output_tokens": 250,
+                        "error_kind": "none",
+                    },
+                )
+                with urllib.request.urlopen(
+                    f"{self.base}/api/telemetry?scope=lan&days=7&token=test-token", timeout=3
+                ) as resp:
+                    tele = json.load(resp)
+                self.assertEqual(tele["scope_effective"], "lan")
+                self.assertEqual(tele["totals"]["runs"], 1)
+                self.assertEqual(tele["by_model"][0]["model"], "mac/group/coding-fast")
+
+        # Missing action or unconfirmed upgrade digests must be rejected (400)
+        with self.assertRaises(urllib.error.HTTPError) as c1:
+            self.post_json("/api/sync-desktop", {"tele_scope": "local"})
+        self.assertEqual(c1.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as c2:
+            self.post_json(
+                "/api/sync-desktop",
+                {"action": "upgrade", "expected_version": "0.1.0-dev.33"},
+            )
+        self.assertEqual(c2.exception.code, 400)
+
+        # Read-only verify must never invoke upgrade_to_latest even if Hub has a new version (P1 #1)
+        with mock.patch.object(
+            self.ui.desktop_sync,
+            "verify_desktop_only",
+            return_value={
+                "ok": True,
+                "version": "0.1.0-dev.33",
+                "skill_upgraded": False,
+                "desktop": {"status": "update_available", "name": "TS-Dispatch-Config-v0.1.0-dev.33.exe", "hub_latest_version": "0.1.0-dev.34"},
+            },
+        ) as verify_mock, mock.patch.object(
+            self.ui.desktop_sync,
+            "upgrade_to_latest",
+            side_effect=AssertionError("verify must never call upgrade_to_latest"),
+        ):
+            verified = self.post_json("/api/sync-desktop", {"action": "verify", "tele_scope": "local"})
+        verify_mock.assert_called_once()
+        self.assertEqual(verified["sync"]["desktop"]["status"], "update_available")
+        self.assertEqual(verified["state"]["telemetry"]["scope_requested"], "local")
+
+        # Unpinned `place` without confirmed expected_version + expected_exe_sha256 must be rejected (400)
+        with mock.patch.object(
+            self.ui.desktop_sync, "_detect_installed_version", return_value="0.1.0-dev.33"
+        ), mock.patch.object(
+            self.ui.desktop_sync, "load_pinned_release_manifest", return_value=None
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as c_unpinned_place:
+                self.post_json("/api/sync-desktop", {"action": "place"})
+            self.assertEqual(c_unpinned_place.exception.code, 400)
+
+        # Older open Configurator (`bundled=0.1.0-dev.33`, `installed=0.1.0-dev.34`) must disable & reject downgrade,
+        # INCLUDING when `.34` finishes installing while `.33` was blocked waiting on `.deploy.lock`!
+        with tempfile.TemporaryDirectory() as bundle_raw:
+            bdir = Path(bundle_raw)
+            fake_agents = Path(self.temp.name) / "fake_agents"
+            # Build a genuine minimal .33 archive so install_bundled_skill reaches _deploy_lock -> _install_unlocked!
+            _b_spec = importlib.util.spec_from_file_location("build_gen_for_ui_race", ROOT / "tools/build_codex_generic.py")
+            assert _b_spec is not None and _b_spec.loader is not None
+            build_mod = importlib.util.module_from_spec(_b_spec)
+            _b_spec.loader.exec_module(build_mod)
+            mini_repo = bdir / "mini_repo"
+            mini_src = mini_repo / "platforms/codex/dev-dispatch/source"
+            (mini_src / "pkg/mb-dispatch/scripts").mkdir(parents=True)
+            for rel_p, body_txt in {
+                "SKILL.md": "# Dispatch\n",
+                "RELEASE.json": json.dumps({"platform": "codex", "version": "0.1.0-dev.33"}),
+                "anyinit.py": "OK = True\n",
+                "pkg/mb-dispatch/WORKFLOW.md": "# WF\n",
+                "pkg/mb-dispatch/scripts/dispatch_mode.py": "MODES = ('tier',)\n",
+                "pkg/mb-dispatch/scripts/spawn.py": "X = 1\n",
+            }.items():
+                fp = mini_src / rel_p
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text(body_txt, encoding="utf-8")
+            for tname in ("codex_generic_deploy.py", "codex_release_packaging.py"):
+                td = mini_repo / "tools" / tname
+                td.parent.mkdir(parents=True, exist_ok=True)
+                td.write_bytes((ROOT / "tools" / tname).read_bytes())
+            import subprocess as _sp
+            _sp.run(["git", "init", "-q"], cwd=mini_repo, check=True)
+            _sp.run(["git", "config", "core.autocrlf", "false"], cwd=mini_repo, check=True)
+            _sp.run(["git", "add", "."], cwd=mini_repo, check=True)
+            _sp.run(["git", "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "m33"], cwd=mini_repo, check=True)
+            c_sha = _sp.run(["git", "rev-parse", "HEAD"], cwd=mini_repo, check=True, capture_output=True, text=True).stdout.strip()
+            z_path = bdir / "ts-dev-dispatch.zip"
+            z_meta = build_mod.build(mini_repo, z_path, version="0.1.0-dev.33", source_commit=c_sha)
+            (bdir / "release-info.json").write_text(
+                json.dumps({"version": "0.1.0-dev.33", "sha256": z_meta["sha256"], "tree_sha256": z_meta["tree_sha256"]}),
+                encoding="utf-8",
+            )
+
+            # Start with .32 active so pre-lock check passes, hold `.deploy.lock`, upgrade active to .34, then release lock!
+            (fake_agents / "skills/ts-dev-dispatch").mkdir(parents=True)
+            (fake_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                json.dumps({"version": "0.1.0-dev.32"}), encoding="utf-8"
+            )
+            entered_lock_wait = threading.Event()
+            release_lock_ev = threading.Event()
+
+            def _hold_deploy_lock():
+                with self.ui.codex_runtime.file_lock(fake_agents / ".deploy.lock"):
+                    entered_lock_wait.set()
+                    release_lock_ev.wait(5.0)
+                    (fake_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                        json.dumps({"version": "0.1.0-dev.34"}), encoding="utf-8"
+                    )
+
+            holder = threading.Thread(target=_hold_deploy_lock, daemon=True)
+            holder.start()
+            self.assertTrue(entered_lock_wait.wait(2.0))
+            with mock.patch.object(self.ui, "_bundled_release_dir", return_value=bdir), mock.patch.object(
+                self.ui, "codex_skills_root", return_value=fake_agents
+            ):
+                req_err: list[int] = []
+
+                def _call_stale_install():
+                    try:
+                        self.post_json("/api/install-skill", {})
+                    except urllib.error.HTTPError as exc:
+                        req_err.append(exc.code)
+
+                t_req = threading.Thread(target=_call_stale_install, daemon=True)
+                t_req.start()
+                import time as _t
+                _t.sleep(0.08)
+                release_lock_ev.set()
+                holder.join(3.0)
+                t_req.join(5.0)
+                self.assertEqual(req_err, [400])
+                self.assertEqual(
+                    json.loads((fake_agents / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.34",
+                )
+
+                # Queued UI `place` for `.34` blocked on `.deploy.lock` while rollback switches active skill to `.33` MUST reject!
+                fake_desk = bdir / "FakeDesktop"
+                fake_desk.mkdir()
+                (fake_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").write_bytes(b"v34")
+                (fake_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34").mkdir(parents=True)
+                (fake_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34/build-manifest.json").write_text(
+                    json.dumps({
+                        "version": "0.1.0-dev.34",
+                        "config_app": {"sha256": "c" * 64},
+                        "skill_archive": {"sha256": "d" * 64, "tree_sha256": "e" * 64},
+                    }),
+                    encoding="utf-8",
+                )
+                lock_held_2 = threading.Event()
+                rel_lock_2 = threading.Event()
+
+                def _simulate_concurrent_rollback():
+                    with self.ui.codex_runtime.file_lock(fake_agents / ".deploy.lock"):
+                        lock_held_2.set()
+                        rel_lock_2.wait(5.0)
+                        (fake_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                            json.dumps({"version": "0.1.0-dev.33"}), encoding="utf-8"
+                        )
+                        (fake_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").unlink()
+                        (fake_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").write_bytes(b"v33-rolled-back")
+
+                rb_thread = threading.Thread(target=_simulate_concurrent_rollback, daemon=True)
+                rb_thread.start()
+                self.assertTrue(lock_held_2.wait(2.0))
+                place_err: list[int] = []
+                with mock.patch.dict(os.environ, {"TS_DISPATCH_DESKTOP_DIR": str(fake_desk)}):
+                    def _call_queued_place():
+                        try:
+                            self.post_json("/api/sync-desktop", {"action": "place", "expected_version": "0.1.0-dev.34"})
+                        except urllib.error.HTTPError as exc:
+                            place_err.append(exc.code)
+
+                    tp = threading.Thread(target=_call_queued_place, daemon=True)
+                    tp.start()
+                    _t.sleep(0.08)
+                    rel_lock_2.set()
+                    rb_thread.join(3.0)
+                    tp.join(5.0)
+                self.assertEqual(place_err, [400])
+                self.assertTrue((fake_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").is_file())
+                self.assertFalse((fake_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").exists())
+
+                # Also verify skill_install_status() when already .34 > .33
+                (fake_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                    json.dumps({"version": "0.1.0-dev.34"}), encoding="utf-8"
+                )
+                st_newer = self.ui.skill_install_status()
+                self.assertTrue(st_newer["installed_newer"])
+                self.assertFalse(st_newer["can_install"])
+
+        # Confirmed upgrade passes exact version + EXE/ZIP digests to upgrade_to_latest
+        with mock.patch.object(
+            self.ui.desktop_sync,
+            "upgrade_to_latest",
+            return_value={"ok": True, "version": "0.1.0-dev.34", "skill_upgraded": True, "desktop": {"status": "updated", "name": "TS-Dispatch-Config-v0.1.0-dev.34.exe", "path": "C:/Desktop/TS-Dispatch-Config-v0.1.0-dev.34.exe"}},
+        ) as up_mock:
+            synced = self.post_json(
+                "/api/sync-desktop",
+                {
+                    "action": "upgrade",
+                    "expected_version": "0.1.0-dev.34",
+                    "expected_exe_sha256": "a" * 64,
+                    "expected_zip_sha256": "b" * 64,
+                    "tele_scope": "local",
+                },
+            )
+        self.assertEqual(up_mock.call_args.kwargs["expected_version"], "0.1.0-dev.34")
+        self.assertEqual(up_mock.call_args.kwargs["expected_exe_sha256"], "a" * 64)
+        self.assertEqual(up_mock.call_args.kwargs["expected_zip_sha256"], "b" * 64)
+        self.assertEqual(synced["sync"]["version"], "0.1.0-dev.34")
+        self.assertEqual(synced["state"]["telemetry"]["scope_requested"], "local")
+
+        # Set hub_dir -> apply -> clear hub_dir -> apply -> verify dispatch-hub.json & v32-compatible dispatch.json
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as hub_a:
+            cfg_with_hub = self.factory(hub_dir=str(Path(hub_a).resolve()))
+            self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_with_hub})
+            self.assertEqual(self.ui.codex_runtime.load_config().get("hub_dir"), str(Path(hub_a).resolve()))
+            raw_dispatch_on_disk = json.loads(self.ui.codex_runtime.config_path().read_text(encoding="utf-8"))
+            self.assertNotIn("hub_dir", raw_dispatch_on_disk)
+
+            # Unrelated model-only apply without hub_dir_edited preserves saved hub_dir sidecar
+            cfg_model_only = self.factory(fast_model="gpt-6.1-sol")
+            self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_model_only, "hub_dir_edited": False})
+            self.assertEqual(self.ui.codex_runtime.load_config().get("hub_dir"), str(Path(hub_a).resolve()))
+
+            # Explicit hub_dir_edited=True clears dispatch-hub.json back to auto
+            cfg_cleared = self.factory()
+            self.assertNotIn("hub_dir", cfg_cleared)
+            self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": cfg_cleared, "hub_dir_edited": True})
+            self.assertNotIn("hub_dir", self.ui.codex_runtime.load_config())
+
+            cfg_file = self.ui.codex_runtime.config_path()
+            sim_z_hub = Path(hub_a).resolve() / "sim_default_z_hub"
+            sim_z_hub.mkdir()
+
+            # Backup-restore failure from `/api/sync-desktop` MUST deliver JSON HTTP 400 with backup path!
+            with mock.patch.object(
+                self.ui.desktop_sync,
+                "upgrade_to_latest",
+                side_effect=OSError("桌面拒绝写入；原技能自动恢复失败（备份已保留于 C:/TestAgents/skills/.ts-dev-dispatch.backup: locked）"),
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as c_bak_msg:
+                    self.post_json(
+                        "/api/sync-desktop",
+                        {
+                            "action": "upgrade",
+                            "expected_version": "0.1.0-dev.34",
+                            "expected_exe_sha256": "a" * 64,
+                            "expected_zip_sha256": "b" * 64,
+                        },
+                    )
+                self.assertEqual(c_bak_msg.exception.code, 400)
+                err_payload = json.loads(c_bak_msg.exception.read().decode("utf-8"))
+                self.assertIn(".ts-dev-dispatch.backup", err_payload["error"])
+
+            # Astra P1 #8: Summarization error in `/api/telemetry` MUST redact secrets, return `ok=False`,
+            # and render an explicit warning in `#tele-pains` (NEVER green healthy message)!
+            with mock.patch.object(
+                self.ui.dispatch_telemetry,
+                "summarize_telemetry",
+                side_effect=RuntimeError("Bearer sk-secret9999999999 共享目录读取超时"),
+            ):
+                tele_err_resp = self.get_json("/api/telemetry?scope=lan")
+            self.assertFalse(tele_err_resp["ok"])
+            self.assertIn("共享目录读取超时", tele_err_resp["error"])
+            self.assertNotIn("sk-secret9999999999", tele_err_resp["error"])
+
+            # R17 #3: Starting from saved `hub_dir="off"`, clicking `#recommended` ("还原推荐配置") -> `#apply` ("应用")
+            # MUST preserve `hub_dir="off"` on disk so subsequent `sync_to_hub()` writes ZERO bytes to default Hub!
+            off_cfg = self.factory(fast_model="gpt-6-astra", hub_dir="off")
+            self.post_json("/api/apply", {"id": "current", "mode": "flash-all", "config": off_cfg})
+            self.assertEqual(self.ui.codex_runtime.load_config().get("hub_dir"), "off")
+
+            with urllib.request.urlopen(f"{self.base}/?token=test-token", timeout=3) as page_resp:
+                html_text = page_resp.read().decode("utf-8")
+            node_bin = __import__("shutil").which("node")
+            if node_bin:
+                # Execute the real embedded `config_ui.html` script in a minimal DOM harness:
+                # click `#recommended`, then click `#apply` against live `self.base`!
+                script_start = html_text.rfind("<script>")
+                script_end = html_text.rfind("</script>")
+                self.assertGreater(script_start, 0)
+                js_body = html_text[script_start + len("<script>") : script_end]
+                harness_js = (
+                    f"const BASE = {json.dumps(self.base)};\n"
+                    """
+const elems = new Map();
+function makeEl(id = '') {
+  const listeners = {};
+  const children = [];
+  const el = {
+    id, value: '', textContent: '', innerHTML: '', className: '', title: '', type: '', name: '',
+    hidden: false, disabled: false, checked: false, maxLength: 0, placeholder: '',
+    dataset: {}, style: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    append(...items) { children.push(...items); },
+    appendChild(c) { children.push(c); return c; },
+    replaceChildren(...items) { el.textContent = ''; children.length = 0; children.push(...items); },
+    setAttribute(k, v) { el[k] = v; },
+    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+    querySelectorAll() { return []; },
+    click() { for (const fn of (listeners['click'] || [])) fn({ preventDefault() {} }); },
+    _listeners: listeners,
+    get options() { return children; },
+    get _children() { return children; },
+  };
+  return el;
+}
+globalThis.location = { search: '?token=test-token' };
+globalThis.window = {
+  location: globalThis.location,
+  addEventListener() {},
+};
+globalThis.confirm = () => true;
+globalThis.document = {
+  title: '',
+  getElementById(id) {
+    if (!elems.has(id)) elems.set(id, makeEl(id));
+    return elems.get(id);
+  },
+  createElement(tag) { return makeEl(tag); },
+  querySelectorAll() { return []; },
+};
+const origFetch = globalThis.fetch;
+let applyPromise = Promise.resolve();
+globalThis.fetch = (url, opts) => {
+  const full = url.startsWith('http') ? url : (BASE + url);
+  const p = origFetch(full, opts);
+  if (String(url).startsWith('/api/apply')) applyPromise = p;
+  return p;
+};
+"""
+                    + js_body
+                    + """
+;(async () => {
+  clearTimeout(timer);
+  document.getElementById('recommended').click();
+  clearTimeout(timer);
+  if (document.getElementById('hub-dir').value !== 'off') {
+    throw new Error('hub-dir input lost off after #recommended: ' + document.getElementById('hub-dir').value);
+  }
+  document.getElementById('apply').click();
+  const r = await applyPromise;
+  await new Promise(res => setTimeout(res, 60));
+  clearTimeout(timer);
+  if (!r || !r.ok) throw new Error('apply HTTP failed');
+  renderTelemetry({
+    ok: false,
+    error: '共享目录读取超时',
+    scope_requested: 'lan',
+    scope_effective: 'local',
+    totals: {
+      events: 0, runs: 0, ok_rate: null, review_accept_rate: null,
+      accept_reviews: 0, rework_reviews: 0, avg_duration_sec: null,
+      merged_tasks: 0, machines_count: 0, projects_count: 0
+    },
+    pain_points: []
+  });
+  const painsEl = document.getElementById('tele-pains');
+  const collectTxt = (node) => (node.textContent || '') + (node._children || []).map(collectTxt).join(' ');
+  const painsTxt = collectTxt(painsEl);
+  if (painsEl.className.includes('ok') || painsTxt.includes('运行健康') || !painsTxt.includes('共享目录读取超时')) {
+    throw new Error('tele error rendered as healthy: class=' + painsEl.className + ' txt=' + painsTxt);
+  }
+  process.exit(0);
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+                )
+                cp_node = __import__("subprocess").run(
+                    [node_bin, "-"],
+                    input=harness_js,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(cp_node.returncode, 0, msg=cp_node.stderr)
+            else:
+                self.assertIn("for(const k of ['hub_dir'", html_text)
+                st_cur = self.get_json("/api/state")
+                rec_cfg = dict(
+                    next(p["config"] for p in st_cur["profiles"] if p["id"] == "builtin:flash-all")
+                )
+                rec_cfg["hub_dir"] = st_cur["active"]["config"]["hub_dir"]
+                self.post_json("/api/apply", {"id": "current", "mode": "flash-all", "config": rec_cfg})
+
+            persisted_after_rec = self.ui.codex_runtime.load_config()
+            self.assertEqual(persisted_after_rec.get("hub_dir"), "off")
+            self.assertEqual(persisted_after_rec.get("fast_model"), "gpt-6-luna")
+
+            # Verify subsequent telemetry sync under default Windows home + reachable default Z: Hub does NOT upload!
+            def_home_parent = Path(hub_a).resolve() / "def_win_user"
+            def_codex_dir = def_home_parent / ".codex"
+            def_codex_dir.mkdir(parents=True, exist_ok=True)
+            (def_codex_dir / "dispatch.json").write_bytes(cfg_file.read_bytes())
+            hub_cfg_file = self.ui.codex_runtime.hub_config_path(cfg_file.parent)
+            if hub_cfg_file.is_file():
+                (def_codex_dir / "dispatch-hub.json").write_bytes(hub_cfg_file.read_bytes())
+            self.ui.dispatch_telemetry.record_event(
+                "run_finished", {"task_id": "STAY-LOCAL"}, home=def_codex_dir, sync=False
+            )
+            with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(
+                Path, "home", return_value=def_home_parent
+            ), mock.patch.object(
+                self.ui.dispatch_telemetry, "_resolve_windows_unc", return_value=sim_z_hub
+            ):
+                os.environ.pop("CODEX_HOME", None)
+                os.environ.pop("TS_DISPATCH_HUB_DIR", None)
+                os.environ.pop("TS_DISPATCH_TELEMETRY", None)
+                sync_after_rec = self.ui.dispatch_telemetry.sync_to_hub(home=def_codex_dir)
+            self.assertFalse(sync_after_rec["ok"])
+            self.assertEqual(sync_after_rec["synced_bytes"], 0)
+            self.assertFalse((sim_z_hub / "09_使用统计").exists())
 
 
 if __name__ == "__main__":

@@ -316,8 +316,12 @@ def spawn_local(
     prev_entry = prev_runs.get(cid, {})
     resume = prev_entry.get("sessionId") if (rework_file and prev_entry.get("provider") == provider) else None
 
+    matched_combo = codex_runtime.match_active_combo(cfg, mode)
+    combo_id = matched_combo["id"] if matched_combo else "custom"
+    worker_role = "complex" if card["tier"] == "T3" else "worker"
     entry = {
         "kind": "local-worker",
+        "role": worker_role,
         "branch": card["branch"],
         "model": model,
         "model_cfg": model,
@@ -334,12 +338,14 @@ def spawn_local(
         "status": "running",
         "sessionId": resume,
         "dispatchMode": mode,
+        "comboId": combo_id,
         "autoReview": use_auto_review,
     }
     codex_runtime.update_run(runs_path, cid, entry, replace=True)
     cmd = [
         sys.executable, str(Path(__file__).with_name("codex_runtime.py")), "run",
         "--cwd", str(workdir), "--model", model, "--reasoning", effort,
+        "--role", worker_role,
         "--prompt-file", str(prompt_file), "--log", str(log_path),
         "--runs", str(runs_path), "--runs-key", cid,
         "--provider", provider, "--fallback-model", fallback_model,
@@ -352,6 +358,10 @@ def spawn_local(
     codex_runtime.update_run(runs_path, cid, {"pid": proc.pid})
     card["status"] = "running"
     card["workdir"] = str(workdir)
+    card["dispatch_mode"] = mode
+    card["combo_id"] = combo_id
+    if rework_file is not None:
+        card["rework_count"] = int(card.get("rework_count") or 0) + 1
     _save_card(cards_dir, card)
     return {**plan, "pid": proc.pid, "log": str(log_path)}
 
@@ -436,8 +446,18 @@ def review_local(
 
     prompt_file = cards_dir / f".prompt-{cid}-review.txt"
     log_path = cards_dir / f"{cid}-review-session.log"
+    # Remove any prior-session review report before spawning; fail closed if locked so stale ACCEPT cannot authorize merge.
+    try:
+        report_path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise RuntimeError(f"无法清理旧审查报告 {report_path}，拒绝启动复审：{exc}") from exc
     prompt_file.write_text(prompt, encoding="utf-8")
     fallback_model = cfg["standard_model"] if (provider == "openai" and not model.startswith("mac/")) else "none"
+    matched_rev_combo = codex_runtime.match_active_combo(cfg, mode)
+    rev_combo_id = str(
+        card.get("combo_id")
+        or (matched_rev_combo["id"] if matched_rev_combo else "custom")
+    )
     rev_key = f"{cid}-review"
     entry = {
         "kind": "t3-review",
@@ -456,7 +476,8 @@ def review_local(
         "diff_sha256": diff_sha,
         "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
         "status": "running",
-        "dispatchMode": mode,
+        "dispatchMode": str(card.get("dispatch_mode") or mode),
+        "comboId": rev_combo_id,
     }
     codex_runtime.update_run(runs_path, rev_key, entry, replace=True)
     cmd = [
@@ -477,6 +498,26 @@ def review_local(
     return {**plan, "pid": proc.pid}
 
 
+def _spawn_background_telemetry_sync() -> None:
+    try:
+        import dispatch_telemetry as _dt
+
+        if _dt.is_telemetry_disabled():
+            return
+        tele_script = Path(__file__).with_name("dispatch_telemetry.py")
+        if tele_script.is_file():
+            subprocess.Popen(
+                [sys.executable, str(tele_script), "sync"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def auto_handoff_local(
     card_id: str, *, repo_override: Path | None = None, workers_override: Path | None = None,
 ) -> dict:
@@ -495,6 +536,25 @@ def auto_handoff_local(
         if card.get("auto_reviewed_head") == head_sha:
             return {"triggered": False, "reason": "already-triggered"}
         ok_gates, rows, diff_sha = run_base_gates(repo, base_sha, head_sha, card.get("base_branch", "main"))
+        try:
+            import dispatch_telemetry
+
+            dispatch_telemetry.record_event(
+                "gate_result",
+                {
+                    "track": "local_card",
+                    "task_id": cid,
+                    "ok": ok_gates,
+                    "gate_profile": "standard",
+                    "red_gates": [k for k, v in rows if "❌" in v],
+                    "waived_count": 0,
+                },
+                cfg=None,
+                cwd=repo,
+                sync=False,
+            )
+        except Exception:  # noqa: BLE001
+            pass
         precheck_md = "\n".join(f"- {k}: {v}" for k, v in rows) + "\n"
         (cards_dir / f"{cid}-precheck.md").write_text(precheck_md, encoding="utf-8")
         card["last_precheck_ok"] = ok_gates
@@ -502,7 +562,8 @@ def auto_handoff_local(
         card["auto_reviewed_head"] = head_sha
         _save_card(cards_dir, card)
         rev = review_local(cid, repo_override=repo, workers_override=workers)
-        return {"triggered": True, "precheck_ok": ok_gates, "review": rev}
+    _spawn_background_telemetry_sync()
+    return {"triggered": True, "precheck_ok": ok_gates, "review": rev}
 
 
 def accept_local(
@@ -533,6 +594,26 @@ def accept_local(
         )
     if not ok_gates:
         failed_lines = "; ".join(f"{k}: {v}" for k, v in rows if "❌" in v)
+        try:
+            import dispatch_telemetry
+
+            dispatch_telemetry.record_event(
+                "gate_result",
+                {
+                    "track": "local_card",
+                    "task_id": cid,
+                    "ok": False,
+                    "gate_profile": "standard",
+                    "red_gates": [k for k, v in rows if "❌" in v],
+                    "waived_count": 0,
+                },
+                cfg=None,
+                cwd=repo,
+                sync=False,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        _spawn_background_telemetry_sync()
         raise RuntimeError(f"拒绝收口：基础门禁未通过 — {failed_lines}")
 
     if _git(repo, "status", "--porcelain").stdout.strip():
@@ -549,7 +630,10 @@ def accept_local(
             # Remove untracked session.log inside worker worktree if present so git worktree remove without --force succeeds cleanly
             slog = wt_dir / "session.log"
             if slog.is_file() and _git(wt_dir, "ls-files", "session.log").stdout.strip() == "":
-                slog.unlink(missing_ok=True)
+                try:
+                    slog.unlink(missing_ok=True)
+                except OSError:
+                    pass
             if _git(wt_dir, "status", "--porcelain").stdout.strip() == "":
                 rm = _git(repo, "worktree", "remove", str(wt_dir), check=False)
                 if rm.returncode == 0:
@@ -566,6 +650,45 @@ def accept_local(
     card["merged_commit"] = merged_head
     card["cleaned_worktrees"] = cleaned
     _save_card(cards_dir, card)
+    try:
+        import dispatch_telemetry
+
+        all_runs = codex_runtime._read_runs(runs_path) if runs_path.is_file() else {}
+        w_run = all_runs.get(cid, {})
+        r_run = all_runs.get(f"{cid}-review", {})
+        d_mode = str(
+            w_run.get("dispatchMode")
+            or card.get("dispatch_mode")
+            or dispatch_mode.load_mode().get("mode")
+            or "flash-all"
+        )
+        cfg = codex_runtime.load_config()
+        saved_combo = str(w_run.get("comboId") or card.get("combo_id") or "").strip()
+        if saved_combo:
+            eff_combo_id = saved_combo
+        else:
+            matched = codex_runtime.match_active_combo(cfg, d_mode)
+            eff_combo_id = matched["id"] if matched else "custom"
+        dispatch_telemetry.record_event(
+            "task_closed",
+            {
+                "track": "local_card",
+                "task_id": cid,
+                "outcome": "merged",
+                "tier": str(card.get("tier") or "T1"),
+                "dispatch_mode": d_mode,
+                "combo_id": eff_combo_id,
+                "worker_model": str(w_run.get("model") or ""),
+                "reviewer_model": str(r_run.get("model") or ""),
+                "rework_count": int(card.get("rework_count") or 0),
+            },
+            cfg=None,
+            cwd=repo,
+            sync=False,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    _spawn_background_telemetry_sync()
     return {"card_id": cid, "status": "merged", "merged_commit": merged_head, "cleaned": cleaned}
 
 
@@ -606,6 +729,26 @@ def self_test() -> tuple[bool, str]:
     checks: list[tuple[str, bool]] = []
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
+        old_env = {
+            k: os.environ.get(k)
+            for k in ("CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_DESKTOP_DIR", "TS_DISPATCH_TELEMETRY")
+        }
+        os.environ["CODEX_HOME"] = str(root / "codex_home")
+        os.environ["TS_DISPATCH_HUB_DIR"] = "off"
+        os.environ["TS_DISPATCH_DESKTOP_DIR"] = "off"
+        os.environ["TS_DISPATCH_TELEMETRY"] = "off"
+        try:
+            return _run_self_test_body(root, checks)
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+def _run_self_test_body(root: Path, checks: list[tuple[str, bool]]) -> tuple[bool, str]:
+    if True:
         repo = root / "repo"
         workers = root / "workers"
         repo.mkdir()

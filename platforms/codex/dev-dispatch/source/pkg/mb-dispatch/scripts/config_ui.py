@@ -15,7 +15,9 @@ from pathlib import Path
 
 import codex_runtime
 import config_profiles
+import desktop_sync
 import dispatch_mode
+import dispatch_telemetry
 
 MODE_LABELS = {
     "tier": "A · 阶梯精研（推荐）",
@@ -122,16 +124,16 @@ def skill_install_status() -> dict:
     root = codex_skills_root()
     target = root / "skills" / "ts-dev-dispatch"
     installed_version = None
+    try:
+        installed_version = desktop_sync._detect_installed_version(root)
+    except OSError:
+        installed_version = None
     installed_tree = None
     try:
-        rel_data = json.loads((target / "RELEASE.json").read_text(encoding="utf-8"))
-        installed_version = str(rel_data.get("version") or "") or None
-    except (OSError, ValueError, TypeError):
-        pass
-    try:
         man_data = json.loads((target / "MANIFEST.json").read_text(encoding="utf-8"))
-        installed_tree = str(man_data.get("tree_sha256") or "") or None
-    except (OSError, ValueError, TypeError):
+        if isinstance(man_data, dict) and isinstance(man_data.get("tree_sha256"), str):
+            installed_tree = man_data["tree_sha256"].strip() or None
+    except (OSError, UnicodeDecodeError, ValueError, TypeError):
         pass
 
     bundled_dir = _bundled_release_dir()
@@ -141,14 +143,37 @@ def skill_install_status() -> dict:
     if bundled_dir is not None:
         try:
             info = json.loads((bundled_dir / "release-info.json").read_text(encoding="utf-8"))
-            bundled_version = str(info.get("version") or "") or None
-            bundled_tree = str(info.get("tree_sha256") or "") or None
-            can_install = bool(info.get("sha256"))
-        except (OSError, ValueError, TypeError):
+            if isinstance(info, dict):
+                if isinstance(info.get("version"), str):
+                    bundled_version = info["version"].strip() or None
+                if isinstance(info.get("tree_sha256"), str):
+                    bundled_tree = info["tree_sha256"].strip() or None
+                can_install = bool(info.get("sha256"))
+        except (OSError, UnicodeDecodeError, ValueError, TypeError):
             can_install = False
 
+    installed_newer = False
+    if installed_version and bundled_version:
+        try:
+            installed_newer = desktop_sync.version_sort_key(installed_version) > desktop_sync.version_sort_key(
+                bundled_version
+            )
+        except ValueError:
+            installed_newer = False
+
+    try:
+        active_healthy = (
+            desktop_sync._active_skill_is_healthy(root, installed_version)
+            if (installed_version and (target / "MANIFEST.json").exists())
+            else True
+        )
+    except OSError:
+        active_healthy = False
     up_to_date = bool(
-        installed_version and bundled_version and installed_version == bundled_version
+        installed_version
+        and bundled_version
+        and installed_version == bundled_version
+        and active_healthy
         and (not bundled_tree or installed_tree == bundled_tree)
     )
     return {
@@ -156,7 +181,8 @@ def skill_install_status() -> dict:
         "target_dir": str(target),
         "installed_version": installed_version,
         "bundled_version": bundled_version,
-        "can_install": can_install,
+        "installed_newer": installed_newer,
+        "can_install": bool(can_install and not installed_newer),
         "up_to_date": up_to_date,
     }
 
@@ -166,12 +192,43 @@ def install_bundled_skill() -> dict:
     if bundled_dir is None:
         raise ValueError("当前运行形态未内置技能离线安装包；请使用发布的绿色配置程序执行一键安装")
     info = json.loads((bundled_dir / "release-info.json").read_text(encoding="utf-8"))
+    if not isinstance(info, dict):
+        raise ValueError("内置技能发布信息格式无效")
+    bundled_ver = str(info.get("version") or "")
+    root = codex_skills_root()
+    cur_ver = desktop_sync._detect_installed_version(root, strict_io=True)
+    if cur_ver and bundled_ver:
+        if desktop_sync._version_compare_key(cur_ver) > desktop_sync._version_compare_key(bundled_ver):
+            raise ValueError(
+                f"本机已安装更高版本技能 v{cur_ver}（当前打开窗口内置 v{bundled_ver}）；"
+                "请从桌面打开最新版配置程序，或使用 codex_generic_deploy.py rollback 执行受控回滚"
+            )
     archive = bundled_dir / "ts-dev-dispatch.zip"
     sha256 = str(info.get("sha256") or "")
     if not sha256:
         raise ValueError("内置技能包缺少完整性校验摘要")
-    import codex_generic_deploy
-    return codex_generic_deploy.install(archive, sha256, codex_skills_root())
+    codex_generic_deploy, _ = desktop_sync._load_trusted_deploy_modules()
+    is_frozen = bool(getattr(sys, "frozen", False))
+    desk = desktop_sync.resolve_desktop_dir(codex_root=root)
+    exe_sha = None
+    if is_frozen and desk is not None:
+        self_exe = Path(sys.executable)
+        if self_exe.is_file() and not desktop_sync._is_link(self_exe):
+            exe_sha = desktop_sync._sha256_file(self_exe)
+    try:
+        return codex_generic_deploy.install(
+            archive,
+            sha256,
+            root,
+            expected_version=bundled_ver or None,
+            exe_sha256=exe_sha,
+            sync_desktop=desk is not None,
+            require_desktop=is_frozen and desk is not None,
+            desktop_dir=desk,
+            forbid_downgrade=True,
+        )
+    except codex_generic_deploy.DeploymentError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def builtin_profiles() -> list[dict]:
@@ -189,6 +246,7 @@ def builtin_profiles() -> list[dict]:
 
 def _normalized(config: dict) -> dict:
     result = codex_runtime.validate_config(config)
+    result.pop("hub_dir", None)
     result["modes"] = {
         mode: {
             role: {
@@ -220,19 +278,23 @@ def _version_string() -> str:
     candidates.append(Path(__file__).resolve().parents[3] / "RELEASE.json")
     for rel in candidates:
         try:
-            return str(json.loads(rel.read_text(encoding="utf-8"))["version"])
-        except (OSError, ValueError, KeyError, IndexError):
+            rel_obj = json.loads(rel.read_text(encoding="utf-8"))
+            if isinstance(rel_obj, dict) and isinstance(rel_obj.get("version"), str) and rel_obj["version"].strip():
+                return rel_obj["version"].strip()
+        except (OSError, UnicodeDecodeError, ValueError, KeyError, IndexError, TypeError):
             continue
     bundled = _bundled_release_dir()
     if bundled is not None:
         try:
-            return str(json.loads((bundled / "release-info.json").read_text(encoding="utf-8"))["version"])
-        except (OSError, ValueError, KeyError):
+            b_obj = json.loads((bundled / "release-info.json").read_text(encoding="utf-8"))
+            if isinstance(b_obj, dict) and isinstance(b_obj.get("version"), str) and b_obj["version"].strip():
+                return b_obj["version"].strip()
+        except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
             pass
     return "开发版"
 
 
-def state(*, include_magpie_cli: bool = False) -> dict:
+def _local_state(*, include_magpie_cli: bool = False) -> dict:
     config = codex_runtime.load_config()
     saved = dispatch_mode.load_mode()
     profiles = builtin_profiles() + config_profiles.load_profiles()
@@ -315,6 +377,136 @@ def state(*, include_magpie_cli: bool = False) -> dict:
     }
 
 
+def _attach_deferred_external_state(base: dict, *, tele_scope: str = "lan") -> dict:
+    """Fast local-only placeholder for `GET /?desktop=1` so initial window open never blocks on SMB."""
+    inst_ver = base["skill_install"].get("installed_version")
+    base["deferred_external"] = True
+    base["desktop_sync"] = {
+        "installed_version": inst_ver,
+        "desktop_dir": None,
+        "desktop_app": None,
+        "desktop_synced": False,
+        "desktop_verified": False,
+        "hub_latest_version": None,
+        "skill_update_available": False,
+        "can_sync_or_upgrade": False,
+    }
+    base["telemetry"] = {
+        "ok": True,
+        "loading": True,
+        "scope_requested": tele_scope,
+        "scope_effective": "local",
+        "hub_dir": None,
+        "hub_connected": False,
+        "days": 30,
+        "totals": {
+            "events": 0,
+            "runs": 0,
+            "completed_runs": 0,
+            "failed_runs": 0,
+            "ok_rate": None,
+            "merged_tasks": 0,
+            "first_pass_merges": 0,
+            "accept_reviews": 0,
+            "rework_reviews": 0,
+            "review_accept_rate": None,
+            "review_round_accept_rate": None,
+            "avg_duration_sec": None,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "machines_count": 0,
+            "projects_count": 0,
+            "machines": [],
+            "projects": [],
+        },
+        "by_model": [],
+        "by_combo": [],
+        "gate_hotspots": [],
+        "pain_points": [],
+        "recent_failures": [],
+    }
+    return base
+
+
+def _attach_external_state(base: dict, *, tele_scope: str = "lan") -> dict:
+    """Populate LAN/Desktop status outside `config_lock` so SMB latency never blocks UI mutations."""
+    cfg = base["active"]["config"]
+    inst_ver = base["skill_install"].get("installed_version")
+    base["desktop_sync"] = _safe_desktop_status(inst_ver, cfg)
+    base["telemetry"] = _safe_telemetry_summary(tele_scope, cfg)
+    return base
+
+
+def state(*, include_magpie_cli: bool = False, tele_scope: str = "lan") -> dict:
+    return _attach_external_state(_local_state(include_magpie_cli=include_magpie_cli), tele_scope=tele_scope)
+
+
+def _safe_desktop_status(installed_version: str | None, config: dict) -> dict:
+    try:
+        return desktop_sync.check_status(
+            installed_version,
+            codex_root=codex_skills_root(),
+            cfg=config,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "installed_version": installed_version,
+            "desktop_dir": None,
+            "desktop_app": None,
+            "desktop_synced": False,
+            "desktop_verified": False,
+            "hub_latest_version": None,
+            "skill_update_available": False,
+            "can_sync_or_upgrade": False,
+            "error": dispatch_telemetry.redact_text(exc, max_len=120) or "桌面状态检查失败",
+        }
+
+
+def _safe_telemetry_summary(scope: str, config: dict, *, days: int = 30) -> dict:
+    eff_scope = scope if scope in ("lan", "local") else "lan"
+    try:
+        eff_home, _, _ = desktop_sync._resolve_sync_roots(None, codex_skills_root())
+        return dispatch_telemetry.summarize_telemetry(
+            scope=eff_scope, days=days, home=eff_home, cfg=config
+        )
+    except Exception as exc:  # noqa: BLE001
+        err_msg = dispatch_telemetry.redact_text(exc, max_len=120) or "统计账本读取失败"
+        return {
+            "ok": False,
+            "scope_requested": eff_scope,
+            "scope_effective": "local",
+            "hub_dir": None,
+            "hub_connected": False,
+            "days": days,
+            "totals": {
+                "events": 0,
+                "runs": 0,
+                "completed_runs": 0,
+                "failed_runs": 0,
+                "ok_rate": None,
+                "merged_tasks": 0,
+                "first_pass_merges": 0,
+                "accept_reviews": 0,
+                "rework_reviews": 0,
+                "review_accept_rate": None,
+                "review_round_accept_rate": None,
+                "avg_duration_sec": None,
+                "total_input_tokens": 0,
+                "total_output_tokens": 0,
+                "machines_count": 0,
+                "projects_count": 0,
+                "machines": [],
+                "projects": [],
+            },
+            "by_model": [],
+            "by_combo": [],
+            "gate_hotspots": [],
+            "pain_points": [],
+            "recent_failures": [],
+            "error": err_msg,
+        }
+
+
 def preview(config: dict, mode: str) -> dict:
     rows = []
     for role, tiers in (
@@ -335,10 +527,10 @@ def preview(config: dict, mode: str) -> dict:
     return {"rows": rows}
 
 
-def render_page() -> bytes:
+def _render_page_from_state(st: dict) -> bytes:
     # Saved user text cannot terminate the data script element.
     payload = (
-        json.dumps(state(), ensure_ascii=False)
+        json.dumps(st, ensure_ascii=False)
         .replace("<", "\\u003c")
         .replace(">", "\\u003e")
         .replace("&", "\\u0026")
@@ -346,40 +538,128 @@ def render_page() -> bytes:
     return TEMPLATE.read_text(encoding="utf-8").replace("__INITIAL_STATE__", payload).encode("utf-8")
 
 
-def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -> None:
-    """Restore both preference files after an ordinary save failure."""
-    previous = {}
-    for path in (codex_runtime.config_path(), dispatch_mode.MODE_FILE):
-        try:
-            previous[path] = path.read_bytes()
-        except FileNotFoundError:
-            previous[path] = None
-    try:
-        codex_runtime.save_config(changes)
-        dispatch_mode.set_mode(mode, note="profile:" + profile_id)
-    except (OSError, ValueError) as exc:
-        failures = []
-        for path, data in previous.items():
-            temporary = None
+def render_page() -> bytes:
+    return _render_page_from_state(state())
+
+
+def _handle_desktop_sync_action(data: dict, cfg: dict, *, on_local_mutation=None) -> dict:
+    """Execute explicit `verify` | `place` | `upgrade` desktop operation with confirmed digests."""
+    action = str(data.get("action") or "").strip().lower()
+    root = codex_skills_root()
+    if action == "verify":
+        return desktop_sync.verify_desktop_only(
+            installed_version=None,
+            codex_root=root,
+            cfg=cfg,
+        )
+    if action == "place":
+        exp_ver = str(data.get("expected_version") or "").strip()
+        exp_exe = str(data.get("expected_exe_sha256") or "").strip().lower()
+        require_pinned = (not exp_exe) or bool(data.get("require_pinned"))
+        if not exp_ver:
+            raise ValueError("桌面投放请求缺少确认的目标版本，请先刷新界面确认后重试")
+        return desktop_sync.place_for_active_skill(
+            expected_version=exp_ver,
+            expected_exe_sha256=exp_exe or None,
+            only_if_pinned=require_pinned,
+            codex_root=root,
+            cfg=cfg,
+            on_local_mutation=on_local_mutation,
+        )
+    if action == "upgrade":
+        exp_ver = str(data.get("expected_version") or "").strip()
+        exp_exe = str(data.get("expected_exe_sha256") or "").strip()
+        exp_zip = str(data.get("expected_zip_sha256") or "").strip()
+        if not (exp_ver and exp_exe and exp_zip):
+            raise ValueError("升级请求缺少用户确认的目标版本或校验摘要，请先刷新界面确认")
+        return desktop_sync.upgrade_to_latest(
+            installed_version=None,
+            expected_version=exp_ver,
+            expected_exe_sha256=exp_exe,
+            expected_zip_sha256=exp_zip,
+            codex_root=root,
+            cfg=cfg,
+            on_local_mutation=on_local_mutation,
+        )
+    raise ValueError("桌面操作请求必须明确指定 action（verify / place / upgrade）")
+
+
+def _save_configuration(
+    changes: dict,
+    mode: str,
+    profile_id: str = "current",
+    *,
+    preserve_hub_dir: bool = False,
+) -> None:
+    """Atomically save config and mode; lock `dispatch-hub-setting.lock` OUTSIDE `dispatch-config.lock`."""
+    cfg_path = codex_runtime.config_path()
+    home = cfg_path.parent
+    hub_path = codex_runtime.hub_config_path(home)
+    home.mkdir(parents=True, exist_ok=True)
+    _, legacy_has_hub = codex_runtime._read_effective_hub_dir(home, cfg_path)
+    needs_hub_lock = (not preserve_hub_dir) or legacy_has_hub
+
+    def _run_under_config_lock() -> None:
+        with codex_runtime.file_lock(home / "dispatch-config.lock"):
+            eff_changes = dict(changes)
+            cur_hub, legacy_now = codex_runtime._read_effective_hub_dir(home, cfg_path)
+            if preserve_hub_dir:
+                if cur_hub is not None:
+                    eff_changes["hub_dir"] = cur_hub
+                else:
+                    eff_changes.pop("hub_dir", None)
+            write_hub = (not preserve_hub_dir) or legacy_now
+            tracked = (cfg_path, hub_path, dispatch_mode.MODE_FILE) if write_hub else (cfg_path, dispatch_mode.MODE_FILE)
+            previous: dict[Path, bytes | None] = {}
+            for path in tracked:
+                try:
+                    previous[path] = path.read_bytes()
+                except FileNotFoundError:
+                    previous[path] = None
             try:
-                if data is None:
-                    path.unlink(missing_ok=True)
-                elif not path.exists() or path.read_bytes() != data:
-                    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-                        temporary = stream.name
-                        stream.write(data)
-                    os.replace(temporary, path)
-            except OSError:
-                failures.append(path.name)
-            finally:
-                if temporary and os.path.exists(temporary):
+                codex_runtime.replace_config(
+                    eff_changes,
+                    path=cfg_path,
+                    _already_locked=True,
+                    _hub_lock_held=needs_hub_lock,
+                    write_hub_sidecar=write_hub,
+                )
+                dispatch_mode.set_mode(mode, note="profile:" + profile_id)
+            except (OSError, ValueError) as exc:
+                failures = []
+                for path, data in previous.items():
+                    temporary = None
                     try:
-                        os.unlink(temporary)
+                        if data is None:
+                            path.unlink(missing_ok=True)
+                        else:
+                            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+                                temporary = stream.name
+                                stream.write(data)
+                            os.replace(temporary, path)
+                            temporary = None
                     except OSError:
-                        failures.append(path.name + "（临时文件）")
-        if failures:
-            raise OSError(f"{exc}；原配置恢复未完成：{', '.join(failures)}，请检查文件权限") from exc
-        raise
+                        failures.append(path.name)
+                    finally:
+                        if temporary and os.path.exists(temporary):
+                            try:
+                                os.unlink(temporary)
+                            except OSError:
+                                failures.append(path.name + "（临时文件）")
+                if failures:
+                    raise OSError(f"{exc}；原配置恢复未完成：{', '.join(failures)}，请检查文件权限") from exc
+                raise
+
+    if needs_hub_lock:
+        try:
+            with codex_runtime.file_lock(home / "dispatch-hub-setting.lock", timeout=3.0):
+                _run_under_config_lock()
+        except TimeoutError as exc:
+            raise RuntimeError(
+                "后台统计上传正在写入旧共享目录（超过 3 秒未完成）；为避免切流后仍误写旧目录，本次修改未生效，请稍后重试"
+            ) from exc
+    else:
+        _run_under_config_lock()
 
 
 class ConfigHandler(BaseHTTPRequestHandler):
@@ -423,95 +703,256 @@ class ConfigHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._json({"error": "请从配置程序或桌面入口重新打开界面"}, HTTPStatus.FORBIDDEN)
             return
+        act_lock = getattr(self.server, "activity_lock", None)
+        if act_lock is not None:
+            with act_lock:
+                self.server.active_requests = getattr(self.server, "active_requests", 0) + 1
+                if getattr(self.server, "desktop_mode", False):
+                    self.server.last_ping = __import__("time").monotonic()
+                    self.server.shutdown_requested_at = 0.0
+        elif getattr(self.server, "desktop_mode", False):
+            self.server.last_ping = __import__("time").monotonic()
+            self.server.shutdown_requested_at = 0.0
+        mark_connected = False
         try:
-            if getattr(self.server, "desktop_mode", False):
-                self.server.last_ping = __import__("time").monotonic()
-                if path in ("/", "/api/state"):
-                    self.server.client_connected = True
             if path == "/health":
                 self._json({"app": "codex-dev-dispatch"})
             elif path in ("/", "/api/state"):
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                t_scope = q.get("tele_scope", ["lan"])[0]
+                if t_scope not in ("lan", "local"):
+                    t_scope = "lan"
                 with self.server.config_lock:
-                    if path == "/":
-                        self._send(HTTPStatus.OK, render_page(), "text/html; charset=utf-8")
-                    else:
-                        self._json(state())
+                    base_st = _local_state()
+                full_st = (
+                    _attach_deferred_external_state(base_st, tele_scope=t_scope)
+                    if path == "/"
+                    else _attach_external_state(base_st, tele_scope=t_scope)
+                )
+                if path == "/":
+                    self._send(HTTPStatus.OK, _render_page_from_state(full_st), "text/html; charset=utf-8")
+                else:
+                    self._json(full_st)
+                mark_connected = True
+            elif path == "/api/telemetry":
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                scope = q.get("scope", ["lan"])[0]
+                if scope not in ("lan", "local"):
+                    scope = "lan"
+                try:
+                    days = max(1, min(365, int(q.get("days", ["30"])[0])))
+                except ValueError:
+                    days = 30
+                with self.server.config_lock:
+                    cfg = codex_runtime.load_config()
+                self._json(_safe_telemetry_summary(scope, cfg, days=days))
             else:
                 self._json({"error": "页面不存在"}, HTTPStatus.NOT_FOUND)
-        except (OSError, ValueError) as exc:
-            self._json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._json(
+                {"error": dispatch_telemetry.redact_text(exc, max_len=200) or "请求处理失败"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+        finally:
+            if act_lock is not None:
+                with act_lock:
+                    self.server.active_requests = max(0, getattr(self.server, "active_requests", 1) - 1)
+                    if getattr(self.server, "desktop_mode", False):
+                        self.server.last_ping = __import__("time").monotonic()
+                        if mark_connected:
+                            self.server.client_connected = True
+            elif getattr(self.server, "desktop_mode", False):
+                self.server.last_ping = __import__("time").monotonic()
+                if mark_connected:
+                    self.server.client_connected = True
 
     def do_POST(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
         if not self._authorized():
             self._json({"error": "请从配置程序或桌面入口重新打开界面"}, HTTPStatus.FORBIDDEN)
             return
+        act_lock = getattr(self.server, "activity_lock", None)
+
+        def _touch_activity(*, request_close: bool = False, cancel_close: bool = False) -> None:
+            if not getattr(self.server, "desktop_mode", False):
+                return
+            now_m = __import__("time").monotonic()
+            if act_lock is not None:
+                with act_lock:
+                    self.server.last_ping = now_m
+                    if request_close:
+                        self.server.shutdown_requested_at = now_m
+                    elif cancel_close:
+                        self.server.shutdown_requested_at = 0.0
+            else:
+                self.server.last_ping = now_m
+                if request_close:
+                    self.server.shutdown_requested_at = now_m
+                elif cancel_close:
+                    self.server.shutdown_requested_at = 0.0
+
+        req_tracked = False
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 2 * 1024 * 1024:
                 raise ValueError("请求大小无效")
-            data = json.loads(self.rfile.read(size))
+            old_timeout = self.connection.gettimeout() if getattr(self, "connection", None) is not None else None
+            if getattr(self, "connection", None) is not None:
+                self.connection.settimeout(10.0)
+            try:
+                raw_body = self.rfile.read(size)
+            finally:
+                if getattr(self, "connection", None) is not None:
+                    self.connection.settimeout(old_timeout)
+            if len(raw_body) != size:
+                raise ValueError("请求正文不完整")
+            data = json.loads(raw_body)
             if not isinstance(data, dict):
                 raise TypeError("配置请求必须是对象")
-            with self.server.config_lock:
-                if getattr(self.server, "desktop_mode", False):
-                    self.server.last_ping = __import__("time").monotonic()
-                if path == "/api/close":
+            # Start idle-shutdown protection only after the complete request body has arrived.
+            if act_lock is not None:
+                with act_lock:
+                    self.server.active_requests = getattr(self.server, "active_requests", 0) + 1
+                    req_tracked = True
                     if getattr(self.server, "desktop_mode", False):
-                        close_ts = __import__("time").monotonic()
+                        self.server.last_ping = __import__("time").monotonic()
+                        if path != "/api/close":
+                            self.server.shutdown_requested_at = 0.0
+            elif getattr(self.server, "desktop_mode", False):
+                self.server.last_ping = __import__("time").monotonic()
+                if path != "/api/close":
+                    self.server.shutdown_requested_at = 0.0
+            t_scope = data.get("tele_scope") if data.get("tele_scope") in ("lan", "local") else "lan"
+            if path == "/api/probe":
+                _touch_activity(cancel_close=True)
+                mode = data.get("mode")
+                if mode not in codex_runtime.MODES:
+                    raise ValueError("请选择 A/B/C/D 调度方式")
+                config = codex_runtime.validate_config(data.get("config"))
+                self._json(codex_runtime.probe_scheme_models(config, mode))
+                return
+            if path == "/api/sync-desktop":
+                _touch_activity(cancel_close=True)
+                import contextlib as _cl
 
-                        def _maybe_shutdown(srv=self.server, ts=close_ts) -> None:
-                            if getattr(srv, "last_ping", 0.0) <= ts:
-                                srv.shutdown()
+                @_cl.contextmanager
+                def _local_mutation_guard():
+                    if act_lock is not None:
+                        with act_lock:
+                            if getattr(self.server, "closing", False):
+                                raise RuntimeError("配置窗口正在关闭，已拒绝开始新的本机修改操作")
+                            self.server.active_mutations = getattr(self.server, "active_mutations", 0) + 1
+                    try:
+                        yield
+                    finally:
+                        if act_lock is not None:
+                            with act_lock:
+                                self.server.active_mutations = max(
+                                    0, getattr(self.server, "active_mutations", 1) - 1
+                                )
 
-                        t = threading.Timer(1.5, _maybe_shutdown)
-                        t.daemon = True
-                        t.start()
+                with self.server.config_lock:
+                    cfg = codex_runtime.load_config()
+                synced = _handle_desktop_sync_action(data, cfg, on_local_mutation=_local_mutation_guard)
+                with self.server.config_lock:
+                    base_st = _local_state()
+                self._json({"sync": synced, "state": _attach_external_state(base_st, tele_scope=t_scope)})
+                return
+            base_st_after: dict | None = None
+            is_cfg_mut = path in ("/api/delete", "/api/install-skill", "/api/apply", "/api/profiles")
+            if is_cfg_mut and act_lock is not None:
+                with act_lock:
+                    if getattr(self.server, "closing", False):
+                        raise RuntimeError("配置窗口正在关闭，已拒绝开始新的本机修改操作")
+                    self.server.active_mutations = getattr(self.server, "active_mutations", 0) + 1
+            try:
+                if path == "/api/close":
+                    _touch_activity(request_close=True)
                     result = {"closing": True}
-                elif path == "/api/delete":
-                    config_profiles.delete_profile(data.get("id"))
-                    result = {"state": state()}
-                elif path == "/api/refresh-models":
-                    result = {"state": state(include_magpie_cli=True)}
-                elif path == "/api/install-skill":
-                    installed = install_bundled_skill()
-                    result = {"installed": installed, "state": state()}
-                elif path in ("/api/apply", "/api/profiles", "/api/preview", "/api/probe"):
-                    mode = data.get("mode")
-                    if mode not in codex_runtime.MODES:
-                        raise ValueError("请选择 A/B/C/D 调度方式")
-                    config = codex_runtime.validate_config(data.get("config"))
-                    if path == "/api/probe":
-                        result = codex_runtime.probe_scheme_models(config, mode)
-                    elif path == "/api/preview":
-                        result = preview(config, mode)
-                    elif path == "/api/profiles":
-                        record = config_profiles.save_profile(
-                            data.get("name"), mode, config, data.get("id")
-                        )
-                        result = {"profile": record, "state": state()}
-                    else:
-                        profile_id = data.get("id", "current")
-                        allowed = (
-                            {p["id"] for p in builtin_profiles() + config_profiles.load_profiles()}
-                            | {"current"}
-                        )
-                        if not isinstance(profile_id, str) or profile_id not in allowed:
-                            raise ValueError("方案已变更，请重新选择")
-                        _save_configuration(config, mode, profile_id)
-                        result = {"state": state()}
                 else:
-                    self._json({"error": "操作不存在"}, HTTPStatus.NOT_FOUND)
-                    return
+                    _touch_activity(cancel_close=True)
+                    with self.server.config_lock:
+                        if path == "/api/delete":
+                            config_profiles.delete_profile(data.get("id"))
+                            base_st_after = _local_state()
+                            result = {}
+                        elif path == "/api/refresh-models":
+                            base_st_after = _local_state(include_magpie_cli=True)
+                            result = {}
+                        elif path == "/api/install-skill":
+                            installed = install_bundled_skill()
+                            base_st_after = _local_state()
+                            result = {}
+                            result["installed"] = installed
+                        elif path in ("/api/apply", "/api/profiles", "/api/preview"):
+                            mode = data.get("mode")
+                            if mode not in codex_runtime.MODES:
+                                raise ValueError("请选择 A/B/C/D 调度方式")
+                            config = codex_runtime.validate_config(data.get("config"))
+                            if path == "/api/preview":
+                                result = preview(config, mode)
+                            elif path == "/api/profiles":
+                                record = config_profiles.save_profile(
+                                    data.get("name"), mode, config, data.get("id")
+                                )
+                                base_st_after = _local_state()
+                                result = {"profile": record}
+                            else:
+                                profile_id = data.get("id", "current")
+                                allowed = (
+                                    {p["id"] for p in builtin_profiles() + config_profiles.load_profiles()}
+                                    | {"current"}
+                                )
+                                if not isinstance(profile_id, str) or profile_id not in allowed:
+                                    raise ValueError("方案已变更，请重新选择")
+                                raw_cfg_payload = data.get("config")
+                                hub_explicit = (
+                                    data.get("hub_dir_edited") is True
+                                    or (
+                                        "hub_dir_edited" not in data
+                                        and isinstance(raw_cfg_payload, dict)
+                                        and "hub_dir" in raw_cfg_payload
+                                    )
+                                )
+                                _save_configuration(
+                                    config,
+                                    mode,
+                                    profile_id,
+                                    preserve_hub_dir=not hub_explicit,
+                                )
+                                base_st_after = _local_state()
+                                result = {}
+                        else:
+                            self._json({"error": "操作不存在"}, HTTPStatus.NOT_FOUND)
+                            return
+            finally:
+                if is_cfg_mut and act_lock is not None:
+                    with act_lock:
+                        self.server.active_mutations = max(
+                            0, getattr(self.server, "active_mutations", 1) - 1
+                        )
+            if base_st_after is not None:
+                if path in ("/api/apply", "/api/profiles", "/api/delete", "/api/refresh-models"):
+                    result["state"] = _attach_deferred_external_state(base_st_after, tele_scope=t_scope)
+                else:
+                    result["state"] = _attach_external_state(base_st_after, tele_scope=t_scope)
             self._json(result)
-        except (OSError, ValueError, TypeError) as exc:
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
             self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+        finally:
+            if req_tracked and act_lock is not None:
+                with act_lock:
+                    self.server.active_requests = max(0, getattr(self.server, "active_requests", 1) - 1)
 
 
 def make_server(port: int = 0, token: str | None = None) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", port), ConfigHandler)
+    server.daemon_threads = True
     server.token = token or secrets.token_urlsafe(24)
     server.config_lock = threading.Lock()
+    server.activity_lock = threading.Lock()
+    server.active_requests = 0
+    server.active_mutations = 0
     return server
 
 
@@ -554,10 +995,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--browser", action="store_true")
     parser.add_argument("--desktop", action="store_true")
     parser.add_argument("--self-check", action="store_true")
+    parser.add_argument("--install-skill", action="store_true")
+    parser.add_argument("--sync-telemetry", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, default=0)
     args = parser.parse_args(argv)
+    if args.sync_telemetry:
+        return dispatch_telemetry.main(["sync"])
     if args.self_check:
         print(json.dumps(self_check(), ensure_ascii=False))
+        return 0
+    if args.install_skill:
+        print(json.dumps(install_bundled_skill(), ensure_ascii=False))
         return 0
     is_frozen = bool(getattr(sys, "frozen", False))
     if (args.desktop or is_frozen) and not args.no_browser and not args.browser:

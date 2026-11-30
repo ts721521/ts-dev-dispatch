@@ -159,7 +159,8 @@ def derive_site(root: Path, *, allow_local: bool = True) -> dict:
         except Exception:  # noqa: BLE001
             print(f"[anyinit][warn] {tag} {path} 损坏——忽略该层覆盖")
             return {}
-    machine = _read_ov(MACHINE_OVERRIDES, "机器默认层")
+    eff_home_for_ov, _, _ = _resolve_anyinit_home()
+    machine = _read_ov(eff_home_for_ov / "dispatch" / "site.json", "机器默认层")
     ov = {**machine, **_read_ov(root / ".codex-dispatch.json", "仓库层")}
     labels_ov = _as_list(ov.get("product_labels"))
     if "product_labels" in ov and labels_ov is None:
@@ -216,8 +217,126 @@ class _EnsureLock:
             pass
 
 
+def _resolve_anyinit_home() -> tuple[Path, Path | None, bool]:
+    """Return `(eff_home, eff_codex_root, is_user_install)` using the same `CODEX_HOME` rule as runtime/UI."""
+    configured = os.environ.get("CODEX_HOME")
+    eff_home = Path(configured).expanduser() if configured else (Path.home() / ".codex")
+    is_user_install = False
+    try:
+        skills_base = Path(os.environ.get("CODEX_SKILLS_ROOT") or (Path.home() / ".agents")) / "skills"
+        is_user_install = os.path.normcase(str(SKILL_DIR.resolve().parent)) == os.path.normcase(
+            str(skills_base.resolve())
+        )
+    except OSError:
+        is_user_install = False
+    return eff_home, (SKILL_DIR.parents[1] if is_user_install else None), is_user_install
+
+
+def _run_desktop_and_hub_sync_impl() -> None:
+    """Sync telemetry & restore pinned Desktop `TS-Dispatch-Config-v<ver>.exe` for user installs."""
+    eff_home, eff_codex_root, is_user_install = _resolve_anyinit_home()
+    if not is_user_install:
+        return
+
+    scripts_src = PKG / "mb-dispatch" / "scripts"
+    added = False
+    if str(scripts_src) not in sys.path:
+        sys.path.insert(0, str(scripts_src))
+        added = True
+    try:
+        import codex_runtime as _crt
+        import desktop_sync as _ds
+        import dispatch_telemetry as _dt
+
+        cfg = _crt.load_config(eff_home / "dispatch.json")
+        if not _dt.is_telemetry_disabled():
+            _dt.sync_to_hub(home=eff_home, cfg=None, lock_timeout=1.5)
+        st = _ds.check_status(None, codex_root=eff_codex_root, cfg=cfg, home=eff_home)
+        if st.get("desktop_dir") and not st.get("desktop_synced"):
+            # Re-verify active version & local pin strictly inside `.deploy.lock` + desktop locks!
+            p_res = _ds.place_for_active_skill(
+                codex_root=eff_codex_root,
+                cfg=cfg,
+                home=eff_home,
+                only_if_pinned=True,
+            )
+            dres = p_res.get("desktop") if isinstance(p_res.get("desktop"), dict) else {}
+            if dres.get("status") == "updated":
+                print(f"  [desktop] 已自动投放/修复配置中心至桌面：{dres.get('path')}")
+        elif st.get("installed_version"):
+            # Opportunistically clean up any older Desktop EXE whose unlink was deferred while running.
+            _ds.retire_superseded_desktop_exes(
+                str(st["installed_version"]),
+                codex_root=eff_codex_root,
+                home=eff_home,
+            )
+        hint_file = eff_home / "dispatch-update-hint.json"
+        if st.get("skill_update_available") and st.get("hub_latest_version"):
+            hint_payload = json.dumps(
+                {
+                    "installed_version": str(st.get("installed_version") or ""),
+                    "hub_latest_version": str(st["hub_latest_version"]),
+                    "skill_update_available": True,
+                },
+                ensure_ascii=False,
+            )
+            try:
+                _dt.reject_reparse_chain(hint_file)
+                eff_home.mkdir(parents=True, exist_ok=True)
+                tmp_hint = eff_home / f".dispatch-update-hint.{os.getpid()}.tmp"
+                tmp_hint.write_text(hint_payload, encoding="utf-8")
+                os.replace(tmp_hint, hint_file)
+            except (OSError, ValueError):
+                pass
+        else:
+            try:
+                hint_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [desktop][warn] 桌面配置中心同步跳过：{exc}")
+    finally:
+        if added and str(scripts_src) in sys.path:
+            sys.path.remove(str(scripts_src))
+
+
+def _sync_desktop_and_hub() -> None:
+    """Display any locally cached update hint and spawn detached background sync (never blocks on SMB)."""
+    eff_home, eff_codex_root, is_user_install = _resolve_anyinit_home()
+    if not is_user_install:
+        return
+    try:
+        hint_file = eff_home / "dispatch-update-hint.json"
+        if hint_file.is_file() and not hint_file.is_symlink() and hint_file.stat().st_size <= 16 * 1024:
+            hint = json.loads(hint_file.read_text(encoding="utf-8"))
+            if isinstance(hint, dict) and hint.get("skill_update_available") and hint.get("hub_latest_version"):
+                cur_mf = eff_codex_root / "skills" / "ts-dev-dispatch" / "MANIFEST.json"
+                cur_ver = ""
+                if cur_mf.is_file() and not cur_mf.is_symlink():
+                    cur_ver = str(json.loads(cur_mf.read_text(encoding="utf-8")).get("version") or "").strip()
+                if not cur_ver or cur_ver == str(hint.get("installed_version") or "").strip():
+                    print(
+                        f"  [update-hint] 局域网发布中心已发布新版本 v{hint['hub_latest_version']}"
+                        "（可打开桌面配置中心点击“🚀 升级至最新版”一键同步）"
+                    )
+    except (OSError, ValueError):
+        pass
+    try:
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--bg-sync-hub"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 # ---------- 现场落位（幂等；硬错即拒） ----------
 def ensure(site: dict) -> int:
+    _sync_desktop_and_hub()
     root = Path(site["repo_local_path"])
     workers = Path(site["workers_root"])
     disp = workers / "_dispatch"
@@ -255,6 +374,8 @@ def ensure(site: dict) -> int:
             shutil.rmtree(stage_mops)
         shutil.copytree(PKG / "mb-dispatch", stage_skill,
                         ignore=shutil.ignore_patterns("__pycache__"))
+        if (SKILL_DIR / "RELEASE.json").is_file():
+            shutil.copy2(SKILL_DIR / "RELEASE.json", stage_skill / "RELEASE.json")
         shutil.copytree(PKG / "machine-ops", stage_mops)
         disp.mkdir(parents=True, exist_ok=True)
 
@@ -311,7 +432,8 @@ def ensure(site: dict) -> int:
             print(f"  [anyinit] 已清理 staging 内 {n_orig} 个 .orig 备份")
 
         # 6) 孤儿现场提示：同一仓库换过 remote/改名后，旧现场静默残留
-        scan_roots = (WORKERS_HOME, MB_HOME / "workers")
+        eff_home_scan, _, _ = _resolve_anyinit_home()
+        scan_roots = (WORKERS_HOME, eff_home_scan / "dispatch" / "workers")
         for scan_root in dict.fromkeys(scan_roots):
             for other in scan_root.iterdir() if scan_root.is_dir() else []:
                 om = other / "_dispatch" / "site-manifest.json"
@@ -373,13 +495,13 @@ def ensure(site: dict) -> int:
 
 def cmd_ready(site: dict) -> int:
     """Four-in-one quickstart: catalog check + ensure + mode/config summary + coordinator role prompt."""
+    eff_home, _, _ = _resolve_anyinit_home()
     scripts_src = PKG / "mb-dispatch" / "scripts"
     sys.path.insert(0, str(scripts_src))
     try:
-        import codex_runtime
         import model_check
 
-        audit = model_check.inspect_models(codex_runtime.codex_home())
+        audit = model_check.inspect_models(eff_home)
         if audit.get("status") != "local-catalog-checked":
             print("== 模型目录核验未通过 ==")
             for w in audit.get("warnings", []):
@@ -405,9 +527,9 @@ def cmd_ready(site: dict) -> int:
         import codex_runtime as rt
         import dispatch_mode as dm
 
-        mode_info = dm.load_mode()
+        mode_info = dm.load_mode(eff_home / "dispatch-mode.json")
         mode = mode_info["mode"]
-        cfg = rt.load_config()
+        cfg = rt.load_config(eff_home / "dispatch.json")
         auto_rev = rt.auto_review_enabled(cfg)
         repo_path = Path(site["repo_local_path"])
         repo_cfg_file = repo_path / ".codex-dispatch.json"
@@ -426,11 +548,11 @@ def cmd_ready(site: dict) -> int:
             )
         else:
             eff_gate = raw_profile
-        coord_route = rt.role_route("coordinator", mode, "T1", config=cfg)
-        worker_route = rt.role_route("worker", mode, "T1", config=cfg)
-        complex_route = rt.role_route("complex", mode, "T3", config=cfg)
-        review_route = rt.role_route("reviewer", mode, "T1", config=cfg)
-        coord_prompt = rt.role_prompt("coordinator", mode, cfg)
+        coord_route = rt.role_route("coordinator", mode, "T1", config=cfg, home=eff_home)
+        worker_route = rt.role_route("worker", mode, "T1", config=cfg, home=eff_home)
+        complex_route = rt.role_route("complex", mode, "T3", config=cfg, home=eff_home)
+        review_route = rt.role_route("reviewer", mode, "T1", config=cfg, home=eff_home)
+        coord_prompt = rt.role_prompt("coordinator", mode, cfg, home=eff_home)
     finally:
         sys.path.remove(str(staged_scripts))
 
@@ -465,13 +587,28 @@ def self_test() -> tuple[bool, str]:
     assert root == worker_root(rem)
     assert parse_remote("file:///C:/repo.git") == {}
     with tempfile.TemporaryDirectory() as td:
-        local_repo = Path(td) / "my_local_app"
-        local_repo.mkdir()
-        subprocess.run(["git", "init", "-q", str(local_repo)], check=True)
-        local_site = derive_site(local_repo)
-        assert local_site.get("local_only") is True
-        assert local_site["agent_cli"] == "codex"
-        assert local_site["repo_name"] == "my_local_app"
+        old_env = {
+            k: os.environ.get(k)
+            for k in ("CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_DESKTOP_DIR", "TS_DISPATCH_TELEMETRY")
+        }
+        os.environ["CODEX_HOME"] = str(Path(td) / "codex_home")
+        os.environ["TS_DISPATCH_HUB_DIR"] = "off"
+        os.environ["TS_DISPATCH_DESKTOP_DIR"] = "off"
+        os.environ["TS_DISPATCH_TELEMETRY"] = "off"
+        try:
+            local_repo = Path(td) / "my_local_app"
+            local_repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(local_repo)], check=True)
+            local_site = derive_site(local_repo)
+            assert local_site.get("local_only") is True
+            assert local_site["agent_cli"] == "codex"
+            assert local_site["repo_name"] == "my_local_app"
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
     return True, "Codex project isolation, remote parsing and local-repo fallback passed"
 
 def _runtime_procs(site: dict) -> list[dict]:
@@ -568,7 +705,11 @@ def main() -> int:
     ap.add_argument("--kill-workers", action="store_true",
                     help="stop 时连在跑工人会话一起杀（默认不杀——丢进度，确认才用）")
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--bg-sync-hub", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.bg_sync_hub:
+        _run_desktop_and_hub_sync_impl()
+        return 0
     if args.self_test:
         print("== anyinit.py 离线自检 ==")
         good, score = self_test()

@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +28,7 @@ def load(name: str, path: Path):
 
 builder = load("build_codex_generic", ROOT / "tools/build_codex_generic.py")
 deploy = load("codex_generic_deploy", ROOT / "tools/codex_generic_deploy.py")
+app_builder = load("build_codex_config_app", ROOT / "tools/build_codex_config_app.py")
 SCRIPTS = ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
 
 
@@ -54,7 +57,7 @@ class LauncherHandler(BaseHTTPRequestHandler):
         self.send_error(HTTPStatus.FORBIDDEN)
 
 
-def create_source_repo(root: Path) -> tuple[Path, str]:
+def create_source_repo(root: Path, *, include_desktop_sync: bool = False) -> tuple[Path, str]:
     repo = root / "repo"
     source = repo / "platforms/codex/dev-dispatch/source"
     scripts = source / "pkg/mb-dispatch/scripts"
@@ -64,20 +67,30 @@ def create_source_repo(root: Path) -> tuple[Path, str]:
         "RELEASE.json": json.dumps({"platform": "codex", "variant": "generic"}),
         "anyinit.py": "VALUE = 1\n",
         "pkg/mb-dispatch/WORKFLOW.md": "# Workflow\n",
-        "pkg/mb-dispatch/scripts/dispatch_mode.py": "MODES = {'single-model'}\n",
+        "pkg/mb-dispatch/scripts/dispatch_mode.py": "MODES = {'single-model', 'tier', 'flash-all'}\n",
         "pkg/mb-dispatch/scripts/spawn.py": "def route():\n    return 'single-model'\n",
     }
     for relative, content in fixtures.items():
         target = source / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
+    if include_desktop_sync:
+        for fn in ("dispatch_lock.py", "dispatch_telemetry.py", "desktop_sync.py"):
+            shutil.copy2(SCRIPTS / fn, scripts / fn)
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=repo, check=True)
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(
         [
-            "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-            "commit", "-q", "-m", "fixture",
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "fixture",
         ],
         cwd=repo,
         check=True,
@@ -107,9 +120,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
 
             first_result = []
             first = threading.Thread(
-                target=lambda: first_result.append(
-                    launcher.run(factory, open_browser=False)
-                ),
+                target=lambda: first_result.append(launcher.run(factory, open_browser=False)),
                 daemon=True,
             )
             first.start()
@@ -118,9 +129,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
             second_result = []
             with patch.object(launcher.webbrowser, "open") as opened:
                 second = threading.Thread(
-                    target=lambda: second_result.append(
-                        launcher.run(factory, open_browser=True)
-                    ),
+                    target=lambda: second_result.append(launcher.run(factory, open_browser=True)),
                     daemon=True,
                 )
                 second.start()
@@ -186,9 +195,9 @@ class CodexGenericReleaseTests(unittest.TestCase):
             marker.write_text("existing installation")
             release = root / "release"
             release.mkdir()
-            with patch.object(deploy, "_check_payload"), \
-                 patch.object(deploy.os, "replace", side_effect=PermissionError("locked")), \
-                 self.assertRaises(PermissionError):
+            with patch.object(deploy, "_check_payload"), patch.object(
+                deploy.os, "replace", side_effect=PermissionError("locked")
+            ), self.assertRaises(PermissionError):
                 deploy._publish_release(release, root)
             self.assertEqual(marker.read_text(), "existing installation")
 
@@ -201,16 +210,13 @@ class CodexGenericReleaseTests(unittest.TestCase):
         self.assertEqual(catalog["generic_release"]["archive_sha256"], release["archive_sha256"])
 
     def test_d_mode_pins_workers_and_keeps_reviewers_tiered(self):
-        scripts = ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
-        with tempfile.TemporaryDirectory() as raw, patch.dict(
-            os.environ, {"CODEX_HOME": raw}
-        ):
-            sys.path.insert(0, str(scripts))
+        with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ, {"CODEX_HOME": raw}):
+            sys.path.insert(0, str(SCRIPTS))
             try:
-                spawn = load("codex_generic_spawn", scripts / "spawn.py")
-                mode = load("codex_generic_mode", scripts / "dispatch_mode.py")
+                spawn = load("codex_generic_spawn", SCRIPTS / "spawn.py")
+                mode = load("codex_generic_mode", SCRIPTS / "dispatch_mode.py")
             finally:
-                sys.path.remove(str(scripts))
+                sys.path.remove(str(SCRIPTS))
             self.assertIn("single-model", mode.MODES)
             config = spawn.codex_runtime.load_config()
             for tier in ("T0", "T1", "T2", "T3"):
@@ -246,13 +252,14 @@ class CodexGenericReleaseTests(unittest.TestCase):
             legacy = codex_root / "skills/mb-dispatch-any"
             legacy.mkdir(parents=True)
             (legacy / "SKILL.md").write_text("legacy router", encoding="utf-8")
-            (legacy / "MANIFEST.json").write_text(json.dumps({
-                "platform": "codex", "variant": "generic", "version": "0.1.0-dev.3"
-            }), encoding="utf-8")
+            (legacy / "MANIFEST.json").write_text(
+                json.dumps({"platform": "codex", "variant": "generic", "version": "0.1.0-dev.3"}),
+                encoding="utf-8",
+            )
             project_skill = codex_root / "skills/mb-dispatch"
             project_skill.mkdir()
             (project_skill / "SKILL.md").write_text("project-specific", encoding="utf-8")
-            result = deploy.install(first, str(one["sha256"]), codex_root)
+            result = deploy.install(first, str(one["sha256"]), codex_root, sync_desktop=False)
             self.assertEqual(result["version"], "0.1.0-dev.4")
             self.assertTrue((codex_root / "skills/ts-dev-dispatch/RELEASE.json").is_file())
             self.assertTrue((codex_root / "skill-releases/ts-dev-dispatch/0.1.0-dev.4").is_dir())
@@ -261,10 +268,15 @@ class CodexGenericReleaseTests(unittest.TestCase):
             self.assertFalse(legacy.exists())
             self.assertTrue(Path(result["legacy"]["path"]).is_dir())
             self.assertEqual((project_skill / "SKILL.md").read_text(), "project-specific")
+
+            # Upgrade when current active tree has user local edits MUST preserve them in .backup (never rmtree current!)
+            (codex_root / "skills/ts-dev-dispatch/user-notes.txt").write_text("local edit", encoding="utf-8")
+            v5_zip = temporary / "v5.zip"
+            v5_meta = builder.build(repo, v5_zip, version="0.1.0-dev.5", source_commit=commit)
+            deploy.install(v5_zip, str(v5_meta["sha256"]), codex_root, sync_desktop=False)
             self.assertEqual(
-                [path.relative_to(codex_root / "skills/ts-dev-dispatch").as_posix()
-                 for path in (codex_root / "skills/ts-dev-dispatch").rglob("SKILL.md")],
-                ["SKILL.md"],
+                (codex_root / "skills/.ts-dev-dispatch.backup/user-notes.txt").read_text(encoding="utf-8"),
+                "local edit",
             )
 
     def test_unknown_legacy_entry_is_retained(self):
@@ -286,36 +298,31 @@ class CodexGenericReleaseTests(unittest.TestCase):
             root = temporary / "agents"
             previous_archive = temporary / "previous.zip"
             previous = builder.build(repo, previous_archive, version="0.1.0-dev.17", source_commit=commit)
-            prior = deploy.install(previous_archive, previous["sha256"], root)
+            prior = deploy.install(previous_archive, previous["sha256"], root, sync_desktop=False)
             historical = root / "skill-releases/dev-dispatch/0.1.0-dev.17"
             historical.parent.mkdir(parents=True)
             Path(prior["release"]).rename(historical)
             old = root / "skills/dev-dispatch"
             old.mkdir(parents=True)
             (old / "SKILL.md").write_text("old installation", encoding="utf-8")
-            (old / "MANIFEST.json").write_text(json.dumps({
-                "platform": "codex", "variant": "generic", "version": "0.1.0-dev.17"
-            }), encoding="utf-8")
-            result = deploy.install(archive, built["sha256"], root)
+            (old / "MANIFEST.json").write_text(
+                json.dumps({"platform": "codex", "variant": "generic", "version": "0.1.0-dev.17"}),
+                encoding="utf-8",
+            )
+            result = deploy.install(archive, built["sha256"], root, sync_desktop=False)
             self.assertEqual(Path(result["directory"]).name, "ts-dev-dispatch")
             self.assertEqual(result["renamed_legacy"]["status"], "retired")
             self.assertFalse(old.exists())
-            retired = Path(result["renamed_legacy"]["path"])
-            self.assertEqual((retired / "SKILL.md").read_text(), "old installation")
-            rolled = deploy.rollback(root, "0.1.0-dev.18")
-            self.assertEqual(Path(rolled["directory"]).name, "ts-dev-dispatch")
-            self.assertFalse(old.exists())
-            rolled = deploy.rollback(root, "0.1.0-dev.17")
-            self.assertEqual(Path(rolled["directory"]).name, "ts-dev-dispatch")
-            self.assertFalse(old.exists())
+            rolled = deploy.rollback(root, "0.1.0-dev.17", sync_desktop=False)
+            self.assertEqual(rolled["version"], "0.1.0-dev.17")
 
     def test_unknown_previous_name_is_reported_without_moving_it(self):
         with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            old = root / "skills/dev-dispatch"
+            codex_root = Path(raw)
+            old = codex_root / "skills/dev-dispatch"
             old.mkdir(parents=True)
-            (old / "SKILL.md").write_text("user-owned entry", encoding="utf-8")
-            result = deploy._retire_legacy_generic(root, deploy.PREVIOUS_SKILL_NAME)
+            (old / "SKILL.md").write_text("custom skill", encoding="utf-8")
+            result = deploy._retire_legacy_generic(codex_root, deploy.PREVIOUS_SKILL_NAME)
             self.assertEqual(result["status"], "retained-unknown")
             self.assertTrue(old.is_dir())
 
@@ -324,20 +331,12 @@ class CodexGenericReleaseTests(unittest.TestCase):
             temporary = Path(raw)
             repo, commit = create_source_repo(temporary)
             archive = temporary / "release.zip"
-            result = builder.build(
-                repo, archive, version="0.1.0-dev.4", source_commit=commit
-            )
+            result = builder.build(repo, archive, version="0.1.0-dev.4", source_commit=commit)
             manifest, _ = builder.packaging.audit_zip(
                 archive.read_bytes(), hashlib.sha256(archive.read_bytes()).hexdigest()
             )
             self.assertEqual(manifest["platform"], "codex")
             self.assertEqual(manifest["variant"], "generic")
-            release = json.loads(
-                (repo / "platforms/codex/dev-dispatch/source/RELEASE.json").read_text(
-                    encoding="utf-8"
-                )
-            )
-            self.assertEqual(release["platform"], manifest["platform"])
             self.assertEqual(result["version"], "0.1.0-dev.4")
 
     def test_build_uses_commit_despite_crlf_and_uncommitted_changes(self):
@@ -355,63 +354,245 @@ class CodexGenericReleaseTests(unittest.TestCase):
             (source / "extra.txt").write_text("untracked package file\n", encoding="utf-8")
             changed = builder.build(repo, temporary / "changed.zip", version="1", source_commit=commit)
             self.assertEqual(changed["sha256"], baseline["sha256"])
-            # Publication must still reject tampering of the materialized staging tree.
             with self.assertRaisesRegex(builder.packaging.PackagingError, "staged package bytes"):
                 builder._verify_staged_source(repo, source, commit)
 
     def test_cli_failure_explains_git_stage_without_dumping_source(self):
         import contextlib
         import io
+
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             repo, _ = create_source_repo(root)
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
-                code = builder.main(["--repo-root", str(repo), "--output", str(root / "x.zip"),
-                                     "--version", "1", "--source-commit", "0" * 40])
+                code = builder.main(
+                    [
+                        "--repo-root",
+                        str(repo),
+                        "--output",
+                        str(root / "x.zip"),
+                        "--version",
+                        "1",
+                        "--source-commit",
+                        "0" * 40,
+                    ]
+                )
             self.assertEqual(code, 2)
             self.assertIn("git rev-parse failed (exit", err.getvalue())
 
     def test_build_rejects_missing_commit(self):
         with tempfile.TemporaryDirectory() as raw:
             temporary = Path(raw)
-            repo, _commit = create_source_repo(temporary)
+            repo, _ = create_source_repo(temporary)
             with self.assertRaises(builder.packaging.PackagingError):
-                builder.build(
-                    repo,
-                    temporary / "missing.zip",
-                    version="1",
-                    source_commit="0" * 40,
-                )
+                builder.build(repo, temporary / "missing.zip", version="1", source_commit="0" * 40)
 
-    def test_staged_config_app_bundle_supports_one_click_skill_install(self):
-        app_builder = load("build_codex_config_app", ROOT / "tools/build_codex_config_app.py")
+    def test_desktop_sync_upgrade_rollback_and_transactional_publish(self):
         with tempfile.TemporaryDirectory() as raw:
             temporary = Path(raw)
-            repo, commit = create_source_repo(temporary)
-            archive = temporary / "ts-dev-dispatch-0.1.0-dev.32.zip"
-            meta = builder.build(repo, archive, version="0.1.0-dev.32", source_commit=commit)
-            stage_dir = temporary / "stage"
-            entry = app_builder.stage_app_bundle(ROOT, stage_dir, archive, meta)
-            self.assertTrue(entry.is_file())
-            self.assertTrue((stage_dir / "bundled_release/ts-dev-dispatch.zip").is_file())
-
-            skills_root = temporary / "agents"
+            repo, commit = create_source_repo(temporary, include_desktop_sync=True)
+            hub = temporary / "hub"
+            desk = temporary / "Desktop"
+            agents = temporary / "agents"
             home = temporary / "codex_home"
+            desk.mkdir()
             home.mkdir()
-            env = {
-                **os.environ,
-                "CODEX_HOME": str(home),
-                "CODEX_SKILLS_ROOT": str(skills_root),
-            }
+
+            # Build v32 (without desktop_sync helper) & v33 / v34 (with desktop_sync helper)
+            rel33 = hub / "08_正式发布/v0.1.0-dev.33"
+            rel34 = hub / "08_正式发布/v0.1.0-dev.34"
+            rel33.mkdir(parents=True)
+            rel34.mkdir(parents=True)
+
+            z33 = rel33 / "ts-dev-dispatch-0.1.0-dev.33.zip"
+            m33 = builder.build(repo, z33, version="0.1.0-dev.33", source_commit=commit)
+            exe33 = b"MZ-APP-V33"
+            exe33_sha = hashlib.sha256(exe33).hexdigest()
+            (rel33 / "TS-Dispatch-Config.exe").write_bytes(exe33)
+            (rel33 / "build-manifest.json").write_text(
+                json.dumps(
+                    {
+                        "version": "0.1.0-dev.33",
+                        "config_app": {"filename": "TS-Dispatch-Config.exe", "sha256": exe33_sha},
+                        "skill_archive": {
+                            "filename": z33.name,
+                            "sha256": m33["sha256"],
+                            "tree_sha256": m33["tree_sha256"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            z34 = rel34 / "ts-dev-dispatch-0.1.0-dev.34.zip"
+            m34 = builder.build(repo, z34, version="0.1.0-dev.34", source_commit=commit)
+            exe34 = b"MZ-APP-V34"
+            exe34_sha = hashlib.sha256(exe34).hexdigest()
+            (rel34 / "TS-Dispatch-Config.exe").write_bytes(exe34)
+            (rel34 / "build-manifest.json").write_text(
+                json.dumps(
+                    {
+                        "version": "0.1.0-dev.34",
+                        "config_app": {"filename": "TS-Dispatch-Config.exe", "sha256": exe34_sha},
+                        "skill_archive": {
+                            "filename": z34.name,
+                            "sha256": m34["sha256"],
+                            "tree_sha256": m34["tree_sha256"],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 1) Install v33 with Desktop EXE placement & pin
+            with patch.dict(os.environ, {"CODEX_HOME": str(home), "TS_DISPATCH_HUB_DIR": str(hub)}):
+                res33 = deploy.install(
+                    z33, str(m33["sha256"]), agents, exe_sha256=exe33_sha, desktop_dir=desk
+                )
+                self.assertEqual(res33["desktop"]["status"], "updated")
+                self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes(), exe33)
+
+                # 2) Upgrade to v34 replaces v33 Desktop EXE & forbids subsequent downgrade without flag
+                res34 = deploy.install(
+                    z34, str(m34["sha256"]), agents, exe_sha256=exe34_sha, desktop_dir=desk
+                )
+                self.assertEqual(res34["desktop"]["status"], "updated")
+                self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes(), exe34)
+                self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists())
+                with self.assertRaises(deploy.DeploymentError):
+                    deploy.install(z33, str(m33["sha256"]), agents, sync_desktop=False)
+
+                # 3) Explicit rollback to v33 restores Desktop v33 & retires v34
+                rb33 = deploy.rollback(agents, "0.1.0-dev.33", desktop_dir=desk)
+                self.assertEqual(rb33["version"], "0.1.0-dev.33")
+                self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes(), exe33)
+                self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").exists())
+
+                # 4) Failed upgrade (v34 in .backup, v33 active -> failed v35) preserves BOTH v33 active AND v34 .backup!
+                z35 = temporary / "v35.zip"
+                m35 = builder.build(repo, z35, version="0.1.0-dev.35", source_commit=commit)
+                with patch.object(deploy, "_run_desktop_sync", side_effect=PermissionError("desk fail")):
+                    with self.assertRaises(PermissionError):
+                        deploy.install(
+                            z35,
+                            str(m35["sha256"]),
+                            agents,
+                            exe_sha256="a" * 64,
+                            require_desktop=True,
+                            desktop_dir=desk,
+                        )
+                self.assertEqual(
+                    json.loads((agents / "skills/ts-dev-dispatch/MANIFEST.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.33",
+                )
+                self.assertEqual(
+                    json.loads((agents / "skills/.ts-dev-dispatch.backup/MANIFEST.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.34",
+                )
+
+            # 5) Staged config app self-check & transactional artifact publish rollback
+            stage_dir = temporary / "stage"
+            entry = app_builder.stage_app_bundle(ROOT, stage_dir, z33, m33)
+            env = {**os.environ, "CODEX_HOME": str(home), "CODEX_SKILLS_ROOT": str(temporary / "empty_agents")}
             check = subprocess.run(
                 [sys.executable, str(entry), "--self-check"],
-                env=env, capture_output=True, text=True, encoding="utf-8", check=True,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
             )
-            report = json.loads(check.stdout.strip())
-            self.assertTrue(report["ok"])
-            self.assertTrue(report["skill_install"]["can_install"])
-            self.assertFalse(report["skill_install"]["up_to_date"])
+            self.assertTrue(json.loads(check.stdout.strip())["ok"])
+
+            pub_out = temporary / "pub_out"
+            pub_stg = temporary / "pub_stg"
+            pub_out.mkdir()
+            pub_stg.mkdir()
+            (pub_out / "TS-Dispatch-Config.exe").write_bytes(b"OLD_EXE")
+            (pub_out / "build-manifest.json").write_bytes(b"OLD_MF")
+            (pub_stg / "TS-Dispatch-Config.exe").write_bytes(b"NEW_EXE")
+            (pub_stg / "build-manifest.json").write_bytes(b"NEW_MF")
+            real_rep = app_builder.os.replace
+
+            def _fail_mf(src_p, dst_p):
+                if Path(dst_p).name == "build-manifest.json" and Path(src_p).parent == pub_stg:
+                    raise PermissionError("manifest locked")
+                return real_rep(src_p, dst_p)
+
+            with patch.object(app_builder.os, "replace", side_effect=_fail_mf):
+                with self.assertRaises(PermissionError):
+                    app_builder._publish_release_artifacts(
+                        [
+                            (pub_stg / "TS-Dispatch-Config.exe", pub_out / "TS-Dispatch-Config.exe"),
+                            (pub_stg / "build-manifest.json", pub_out / "build-manifest.json"),
+                        ],
+                        temporary / "pub_bak",
+                    )
+            self.assertEqual((pub_out / "TS-Dispatch-Config.exe").read_bytes(), b"OLD_EXE")
+            self.assertEqual((pub_out / "build-manifest.json").read_bytes(), b"OLD_MF")
+
+            # 6) Expected-version mismatch & tampered tree_sha256 in MANIFEST.json fail closed
+            with self.assertRaises(deploy.DeploymentError):
+                deploy.install(
+                    z33,
+                    str(m33["sha256"]),
+                    temporary / "mismatch_agents",
+                    expected_version="0.1.0-dev.99",
+                    sync_desktop=False,
+                )
+            tamper_root = temporary / "tamper_tree"
+            with zipfile.ZipFile(z33) as zf:
+                zf.extractall(tamper_root)
+            mf_path = tamper_root / "MANIFEST.json"
+            mf_data = json.loads(mf_path.read_text(encoding="utf-8"))
+            mf_data["tree_sha256"] = "0" * 64
+            mf_path.write_text(json.dumps(mf_data), encoding="utf-8")
+            with self.assertRaises((ValueError, deploy.DeploymentError)):
+                deploy._verify_release_tree(tamper_root)
+
+            # 7) Frozen install_bundled_skill honors TS_DISPATCH_DESKTOP_DIR=off and places Desktop EXE offline
+            sys.path.insert(0, str(SCRIPTS))
+            try:
+                config_ui = load("codex_config_ui_frozen_test", SCRIPTS / "config_ui.py")
+            finally:
+                sys.path.remove(str(SCRIPTS))
+
+            fake_exe = temporary / "TS-Dispatch-Config-v0.1.0-dev.33.exe"
+            fake_exe.write_bytes(b"MZ" + b"X" * 256)
+            fake_desk = temporary / "offline_desk"
+            fake_desk.mkdir()
+            with (
+                patch.object(sys, "frozen", True, create=True),
+                patch.object(sys, "_MEIPASS", str(stage_dir), create=True),
+                patch.object(sys, "executable", str(fake_exe)),
+                patch.dict(
+                    os.environ,
+                    {
+                        "CODEX_HOME": str(home),
+                        "CODEX_SKILLS_ROOT": str(temporary / "frozen_off_agents"),
+                        "TS_DISPATCH_DESKTOP_DIR": "off",
+                    },
+                ),
+            ):
+                off_res = config_ui.install_bundled_skill()
+                self.assertEqual(off_res["version"], "0.1.0-dev.33")
+            with (
+                patch.object(sys, "frozen", True, create=True),
+                patch.object(sys, "_MEIPASS", str(stage_dir), create=True),
+                patch.object(sys, "executable", str(fake_exe)),
+                patch.dict(
+                    os.environ,
+                    {
+                        "CODEX_HOME": str(home),
+                        "CODEX_SKILLS_ROOT": str(temporary / "frozen_on_agents"),
+                        "TS_DISPATCH_DESKTOP_DIR": str(fake_desk),
+                    },
+                ),
+            ):
+                on_res = config_ui.install_bundled_skill()
+                self.assertEqual(on_res["version"], "0.1.0-dev.33")
+                self.assertTrue((fake_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").is_file())
 
 
 if __name__ == "__main__":

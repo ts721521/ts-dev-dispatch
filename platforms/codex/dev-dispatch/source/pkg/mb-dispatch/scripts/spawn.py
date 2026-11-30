@@ -1199,6 +1199,8 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
         baseline = max((int(c["id"]) for c in comments), default=0)
         prompt_file.write_text(framing, encoding="utf-8")
         codex_cfg_run = codex_runtime.load_config()
+        matched_spawn_combo = codex_runtime.match_active_combo(codex_cfg_run, mode_cfg["mode"])
+        spawn_combo_id = matched_spawn_combo["id"] if matched_spawn_combo else "custom"
         fallback_model = codex_cfg_run["standard_model"] if provider == "openai" else "none"
         use_auto_review = (
             prev_entry.get("autoReview", bool(codex_cfg_run.get("auto_review", True)))
@@ -1206,14 +1208,16 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
             else (bool(codex_cfg_run.get("auto_review", True)) if auto_review is None else bool(auto_review))
         )
         entry = {"branch": branch, "model": run_model, "model_cfg": model_cfg,
-                 "tier": tier, "maxTurns": turns, "channel": "codex-exec",
+                 "tier": tier, "role": "complex" if tier == "T3" else "worker",
+                 "maxTurns": turns, "channel": "codex-exec",
                  "thought": thought or routed_thought, "provider": provider,
                  "reasoning": thought or routed_thought, "pid": None,
                  "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
                  "status": "running", "sessionId": resume if ((rework or recovery) and resume) else None,
-                 "dispatchMode": mode_cfg["mode"], "fallback_model": fallback_model,
+                 "dispatchMode": mode_cfg["mode"], "comboId": spawn_combo_id, "fallback_model": fallback_model,
                  "recoveryPrompt": str(prompt_file), "receiptBaselineId": baseline,
                  "autoReview": use_auto_review}
+        prev_rework_count = int(prev_entry.get("reworkCount") or 0)
         if escalate:
             entry["escalated"] = True
         entry = _clear_spawn_liveness({**prev_entry, **entry})
@@ -1223,6 +1227,7 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
         cmd = [sys.executable, str(Path(__file__).with_name("codex_runtime.py")), "run",
                "--cwd", str(workdir), "--model", run_model,
                "--reasoning", thought or routed_thought,
+               "--role", entry["role"],
                "--prompt-file", str(prompt_file), "--log", str(log),
                "--runs", str(RUNS), "--runs-key", str(num),
                "--provider", provider,
@@ -1242,7 +1247,63 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
             codex_runtime.update_run(RUNS, str(num), {"status": "spawn-failed"})
             raise
         entry["pid"] = proc.pid
-        codex_runtime.update_run(RUNS, str(num), {"pid": proc.pid})
+        post_updates: dict[str, object] = {"pid": proc.pid}
+        if rework:
+            new_rc = prev_rework_count + 1
+            entry["reworkCount"] = new_rc
+            post_updates["reworkCount"] = new_rc
+        codex_runtime.update_run(RUNS, str(num), post_updates)
+        if rework:
+            try:
+                import dispatch_telemetry as _dt
+
+                _prev_mode = str(prev_entry.get("dispatchMode") or mode_cfg["mode"])
+                _prev_combo_id = str(prev_entry.get("comboId") or "").strip()
+                if not _prev_combo_id:
+                    _matched_c = codex_runtime.match_active_combo(codex_cfg_run, _prev_mode)
+                    _prev_combo_id = _matched_c["id"] if _matched_c else "custom"
+                _all_r = codex_runtime._read_runs(RUNS) if RUNS.is_file() else {}
+                _cur_rkeys = (
+                    prev_entry.get("review_keys")
+                    if isinstance(prev_entry.get("review_keys"), list) and prev_entry.get("review_keys")
+                    else [f"{num}-review", f"{num}-review-a", f"{num}-review-b"]
+                )
+                _prev_diff = str(prev_entry.get("diff_sha256") or "").strip()
+                _prev_rev = {}
+                if _prev_diff:
+                    for _rk in _cur_rkeys:
+                        _cand = _all_r.get(str(_rk))
+                        if not (isinstance(_cand, dict) and _cand.get("status") == "completed" and bool(_cand.get("model"))):
+                            continue
+                        _c_diff = str(_cand.get("diff_sha256") or "").strip()
+                        if _c_diff != _prev_diff:
+                            continue
+                        _prev_rev = _cand
+                        break
+                if _prev_rev:
+                    _rev_anchor = _prev_diff.lower()[:16]
+                    _dt.record_event(
+                        "review_verdict",
+                        {
+                            "track": "gitea",
+                            "task_id": str(num),
+                            "tier": tier,
+                            "dispatch_mode": _prev_mode,
+                            "combo_id": _prev_combo_id,
+                            "verdict": "REWORK",
+                            "worker_model": str(prev_entry.get("model") or run_model),
+                            "worker_role": str(prev_entry.get("role") or ("complex" if tier == "T3" else "worker")),
+                            "reviewer_model": str(_prev_rev.get("model") or ""),
+                            "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rework or "")),
+                            "round_key": _rev_anchor,
+                        },
+                        cfg=None,
+                        cwd=workdir,
+                        sync=False,
+                        eid_seed=f"verdict|gitea|{num}|REWORK|{_rev_anchor}",
+                    )
+            except Exception:  # noqa: BLE001
+                pass
     elif thought:
         # ── app-server 通道（#50）：思考档经协议下推，实际生效值由 worker 回写 ──
         prompt_file = WORKERS_ROOT / "_dispatch" / f".mb-prompt-{num}.txt"  # S5：移出工作树防入 PR
@@ -1618,13 +1679,23 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
         prompt_file = WORKERS_ROOT / "_dispatch" / (f".mb-review-{num}" + (f"-{seat}" if seat else "") + ".txt")
         prompt_file.parent.mkdir(parents=True, exist_ok=True)
         prompt_file.write_text(prompt, encoding="utf-8")
+        prev_w_entry = runs.get(str(num), {})
+        rev_cfg_now = codex_runtime.load_config()
+        rev_matched_c = codex_runtime.match_active_combo(rev_cfg_now, mode) if mode in codex_runtime.MODES else None
+        rev_combo_id = str(
+            prev_w_entry.get("comboId")
+            or (rev_matched_c["id"] if rev_matched_c else "custom")
+        )
         sess = {"branch": branch, "model": run_model, "model_cfg": model_cfg,
                 "tier": tier, "kind": "t3-review", "maxTurns": turns,
                 "channel": "codex-exec", "thought": thought,
                 "provider": provider, "reasoning": thought, "pid": None,
                 "degraded": degraded, "diff_sha256": diff_sha,
+                "repo": REPO,
                 "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "status": "running", "sessionId": None}
+                "status": "running", "sessionId": None,
+                "dispatchMode": str(prev_w_entry.get("dispatchMode") or mode),
+                "comboId": rev_combo_id}
         sess["fallback_model"] = fallback_model
         sess.update({"diff_rng": diff_rng, "review_target": target})
         if seat:
