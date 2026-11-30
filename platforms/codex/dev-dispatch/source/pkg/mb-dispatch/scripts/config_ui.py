@@ -649,8 +649,13 @@ def _save_configuration(
                 raise
 
     if needs_hub_lock:
-        with codex_runtime.file_lock(home / "dispatch-hub-setting.lock", timeout=3.0):
-            _run_under_config_lock()
+        try:
+            with codex_runtime.file_lock(home / "dispatch-hub-setting.lock", timeout=3.0):
+                _run_under_config_lock()
+        except TimeoutError as exc:
+            raise RuntimeError(
+                "后台统计上传正在写入旧共享目录（超过 3 秒未完成）；为避免切流后仍误写旧目录，本次修改未生效，请稍后重试"
+            ) from exc
     else:
         _run_under_config_lock()
 
@@ -715,10 +720,9 @@ class ConfigHandler(BaseHTTPRequestHandler):
                     t_scope = "lan"
                 with self.server.config_lock:
                     base_st = _local_state()
-                is_desktop_boot = path == "/" and q.get("desktop", ["0"])[0] == "1"
                 full_st = (
                     _attach_deferred_external_state(base_st, tele_scope=t_scope)
-                    if is_desktop_boot
+                    if path == "/"
                     else _attach_external_state(base_st, tele_scope=t_scope)
                 )
                 if path == "/":

@@ -1065,6 +1065,16 @@ def check_status(
     latest = find_latest_hub_release(hub_dir=hub_dir, cfg=cfg, home=eff_home)
     hub_ver = str(latest["version"]) if latest else None
     skill_healthy, skill_tree_sha = _active_skill_tree_sha(eff_root, inst_ver) if (inst_ver and inst_is_semver) else (False, None)
+    if skill_healthy and skill_tree_sha:
+        pin_sa = pinned.get("skill_archive") if isinstance(pinned, dict) else None
+        pin_tree = str(pin_sa.get("tree_sha256") or "").strip().lower() if isinstance(pin_sa, dict) else ""
+        hub_same_tree = (
+            str(latest.get("tree_sha256") or "").strip().lower()
+            if (latest and hub_ver == inst_ver)
+            else ""
+        )
+        if (pin_tree and skill_tree_sha != pin_tree) or (hub_same_tree and skill_tree_sha != hub_same_tree):
+            skill_healthy = False
     update_avail = False
     if latest and hub_ver:
         if not inst_ver:

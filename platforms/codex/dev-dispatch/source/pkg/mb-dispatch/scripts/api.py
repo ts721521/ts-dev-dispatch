@@ -983,7 +983,7 @@ def cmd_accept(num: str, head: str, title: str, body: str,
             if not (isinstance(_cand, dict) and _cand.get("status") == "completed" and bool(_cand.get("model"))):
                 continue
             _c_diff = str(_cand.get("diff_sha256") or "").strip()
-            if _w_diff and _c_diff and _c_diff != _w_diff:
+            if _w_diff and _c_diff != _w_diff:
                 continue
             _r = _cand
             break

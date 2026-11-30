@@ -1449,33 +1449,35 @@ def sync_to_hub(
                         batch.extend(norm_b)
 
             if batch:
+                # Hold hub-setting lock across final intent re-check and remote append so an opt-out or
+                # destination cutover never reports success while a pending batch can still write to the old hub.
                 prev_hub_sz = hub_sz
                 prev_hub_tail = hub_tail
-                pre_sz, pre_tail = _hub_file_fingerprint(hub_file)
-                if (pre_sz, pre_tail) != (hub_sz, hub_tail):
-                    return {
-                        "ok": False,
-                        "synced_bytes": 0,
-                        "hub_file": str(hub_file),
-                        "reason": "hub_rotated_before_append",
-                    }
-                prefix_nl = _ensure_newline_prefix(hub_file)
-                if hub_dir is None:
-                    # Fast local-only re-check right before append; never hold hub-setting lock across SMB I/O.
-                    re_i2, re_e2, re_err2 = _locked_intent()
-                    if re_err2 or re_i2 != init_intent or (re_i2 == "explicit" and re_e2 != target_hub):
+                with file_lock(eff_home / "dispatch-hub-setting.lock", timeout=lock_timeout, poll=0.1):
+                    if hub_dir is None:
+                        re_i2, re_e2, re_err2 = _read_local_hub_intent(eff_home, cfg=cfg, hub_dir=hub_dir)
+                        if re_err2 or re_i2 != init_intent or (re_i2 == "explicit" and re_e2 != target_hub):
+                            return {
+                                "ok": False,
+                                "synced_bytes": 0,
+                                "hub_file": str(hub_file),
+                                "reason": re_err2 or "hub_changed_or_disabled",
+                            }
+                    pre_sz, pre_tail = _hub_file_fingerprint(hub_file)
+                    if (pre_sz, pre_tail) != (hub_sz, hub_tail):
                         return {
                             "ok": False,
                             "synced_bytes": 0,
                             "hub_file": str(hub_file),
-                            "reason": re_err2 or "hub_changed_or_disabled",
+                            "reason": "hub_rotated_before_append",
                         }
-                hfd = open_verified_local_fd(hub_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-                try:
-                    _write_all_fd(hfd, prefix_nl + bytes(batch))
-                    os.fsync(hfd)
-                finally:
-                    os.close(hfd)
+                    prefix_nl = _ensure_newline_prefix(hub_file)
+                    hfd = open_verified_local_fd(hub_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+                    try:
+                        _write_all_fd(hfd, prefix_nl + bytes(batch))
+                        os.fsync(hfd)
+                    finally:
+                        os.close(hfd)
                 total_synced = len(batch)
                 hub_sz, hub_tail = _hub_file_fingerprint(hub_file)
                 # Confirm BOTH the previously checkpointed prefix [0, prev_hub_sz] AND the newly appended
@@ -1805,6 +1807,7 @@ def summarize_telemetry(
             by_combo[key] = b
         return b
 
+    prior_review_by_task: dict[str, tuple[float, str]] = {}
     remaining_budget = MAX_DIGEST_TOTAL_BYTES
     for fpath in files:
         file_budget = min(remaining_budget, MAX_DIGEST_FILE_BYTES)
@@ -1816,11 +1819,30 @@ def summarize_telemetry(
         )
         for ev in _iter_jsonl(
             fpath,
-            cutoff_epoch=cutoff,
+            cutoff_epoch=0.0,
             max_scan_bytes=file_budget,
             scan_stats=scan_stats,
             min_start_off=start_off_arg,
         ):
+            ev_ep = safe_float(ev.get("epoch"), -1.0)
+            if cutoff > 0.0 and ev_ep < cutoff:
+                if ev.get("event") == "review_verdict":
+                    p_verd = str(ev.get("verdict") or "").upper()
+                    if p_verd in ("ACCEPT", "REWORK"):
+                        ptkey = (
+                            f"{ev.get('machine')}|{ev.get('project')}|{ev.get('track')}|{ev.get('task_id')}"
+                            if ev.get("track") == "local_card"
+                            else f"{ev.get('project')}|{ev.get('track')}|{ev.get('task_id')}"
+                        )
+                        if ptkey in prior_review_by_task:
+                            pe, pv = prior_review_by_task[ptkey]
+                            if ev_ep < pe or (ev_ep == pe and p_verd == "REWORK" and pv != "REWORK"):
+                                prior_review_by_task[ptkey] = (ev_ep, p_verd)
+                        elif len(prior_review_by_task) < MAX_FIRST_REVIEW_TASKS:
+                            prior_review_by_task[ptkey] = (ev_ep, p_verd)
+                        else:
+                            task_capped = True
+                continue
             eid = str(ev["eid"]).lower()
             if eid in seen_eids:
                 continue
@@ -2023,7 +2045,15 @@ def summarize_telemetry(
             )
 
     fp_total = len(first_review_by_task)
-    fp_accept = sum(1 for _, v in first_review_by_task.values() if v == "ACCEPT")
+    fp_accept = 0
+    for tk, (in_ep, in_v) in first_review_by_task.items():
+        eff_v = in_v
+        if tk in prior_review_by_task:
+            p_ep, p_v = prior_review_by_task[tk]
+            if p_ep < in_ep or (p_ep == in_ep and p_v == "REWORK"):
+                eff_v = p_v
+        if eff_v == "ACCEPT":
+            fp_accept += 1
     review_accept_rate = (
         None
         if (task_capped or fp_total == 0)

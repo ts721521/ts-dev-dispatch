@@ -1275,7 +1275,7 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                     if not (isinstance(_cand, dict) and _cand.get("status") == "completed" and bool(_cand.get("model"))):
                         continue
                     _c_diff = str(_cand.get("diff_sha256") or "").strip()
-                    if _prev_diff and _c_diff and _c_diff != _prev_diff:
+                    if _prev_diff and _c_diff != _prev_diff:
                         continue
                     _prev_rev = _cand
                     break

@@ -860,7 +860,11 @@ def rollback(
             raise DeploymentError("rollback release has the wrong platform")
         pinned_exe_sha = _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
         target_has_desktop_sync = (release / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
-        if sync_desktop and target_has_desktop_sync and not pinned_exe_sha:
+        env_desk = os.environ.get("TS_DISPATCH_DESKTOP_DIR", "").strip().lower()
+        desktop_enabled = bool(
+            sync_desktop and (desktop_dir is not None or env_desk not in ("off", "none", "false", "0"))
+        )
+        if desktop_enabled and target_has_desktop_sync and not pinned_exe_sha:
             raise DeploymentError(
                 f"cannot roll back Desktop EXE for v{version}: pinned build-manifest.json lacks a valid EXE digest"
             )
@@ -872,7 +876,7 @@ def rollback(
         previous = _publish_release(release, codex_root, _prior_backup_out=rb_prior_baks)
         try:
             desktop_info: dict[str, object] = {"status": "skipped"}
-            if sync_desktop:
+            if desktop_enabled:
                 retire_only = not target_has_desktop_sync
                 helper = _find_verified_desktop_helper(codex_root, active_skill, previous)
                 if helper is not None:
@@ -888,8 +892,8 @@ def rollback(
                         require_pinned=True,
                         retire_newer_only=retire_only,
                     )
-                elif desktop_dir is not None:
-                    raise DeploymentError("no verified desktop_sync helper available for explicit desktop rollback")
+                elif desktop_dir is not None or target_has_desktop_sync:
+                    raise DeploymentError("no verified desktop_sync helper available for Desktop rollback")
                 allowed_statuses = (
                     ("retired_for_legacy", "skipped")
                     if retire_only
@@ -897,8 +901,11 @@ def rollback(
                 )
                 if desktop_info.get("status") not in allowed_statuses:
                     raise DeploymentError(f"desktop rollback failed: {desktop_info}")
-                if desktop_dir is not None and desktop_info.get("status") == "skipped":
-                    raise DeploymentError(f"explicit desktop rollback failed: {desktop_info}")
+                if desktop_info.get("status") == "skipped":
+                    if desktop_dir is not None or (
+                        target_has_desktop_sync and desktop_info.get("reason") != "desktop_unavailable"
+                    ):
+                        raise DeploymentError(f"desktop rollback failed: {desktop_info}")
         except BaseException:
             if _lstat_if_exists(active_skill) is not None:
                 _remove_directory(active_skill, skills_dir)
