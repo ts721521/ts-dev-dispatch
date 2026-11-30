@@ -4,7 +4,7 @@ One universal development-dispatch skill for Git projects, including ModelBridge
 Project-specific build, knowledge-base and verification rules come from each project's AGENTS.md and documentation.
 
 - Source: `source/`
-- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.33`.
+- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.34`.
 - Internal `pkg/mb-dispatch/WORKFLOW.md` is supporting documentation, not a second discoverable skill.
 - Canonical install target: `%USERPROFILE%\.agents\skills\ts-dev-dispatch`
 - Releases: `%USERPROFILE%\.agents\skill-releases\ts-dev-dispatch\<version>`

@@ -330,6 +330,7 @@ def _local_state(*, include_magpie_cli: bool = False) -> dict:
     ):
         rmodel, _, reffort = codex_runtime.role_route(role, saved["mode"], tier, config=config)
         active_routes.append({"role": role, "label": rlabel, "model": rmodel, "reasoning": reffort})
+    active_preview_rows = preview(config, saved["mode"])["rows"]
     return {
         "active": {
             "id": active["id"] if active else "current",
@@ -340,6 +341,7 @@ def _local_state(*, include_magpie_cli: bool = False) -> dict:
             "combo_name": matched_combo["name"] if matched_combo else "自定义模型搭配",
             "since": saved.get("since", ""),
             "active_routes": active_routes,
+            "preview_rows": active_preview_rows,
             "config": config,
         },
         "profiles": profiles,
