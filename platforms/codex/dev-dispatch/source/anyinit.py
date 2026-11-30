@@ -263,6 +263,13 @@ def _sync_desktop_and_hub() -> None:
             dres = p_res.get("desktop") if isinstance(p_res.get("desktop"), dict) else {}
             if dres.get("status") == "updated":
                 print(f"  [desktop] 已自动投放/修复配置中心至桌面：{dres.get('path')}")
+        elif st.get("installed_version"):
+            # Opportunistically clean up any older Desktop EXE whose unlink was deferred while running.
+            _ds.retire_superseded_desktop_exes(
+                str(st["installed_version"]),
+                codex_root=eff_codex_root,
+                home=eff_home,
+            )
         if st.get("skill_update_available") and st.get("hub_latest_version"):
             print(
                 f"  [update-hint] 局域网发布中心已发布新版本 v{st['hub_latest_version']}"

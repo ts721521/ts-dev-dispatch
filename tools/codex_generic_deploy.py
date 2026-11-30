@@ -383,6 +383,7 @@ def _run_desktop_sync(
     expected_tree_sha256: str | None = None,
     allow_downgrade: bool = False,
     require_pinned: bool = False,
+    retire_newer_only: bool = False,
 ) -> dict[str, object]:
     script = helper_tree / "pkg/mb-dispatch/scripts/desktop_sync.py"
     if not script.is_file():
@@ -395,6 +396,12 @@ def _run_desktop_sync(
     saved_mods = {m: sys.modules.pop(m, None) for m in ("dispatch_lock", "dispatch_telemetry", "desktop_sync")}
     try:
         mod = importlib.import_module("desktop_sync")
+        if retire_newer_only:
+            return mod.retire_newer_desktop_exes(
+                version,
+                codex_root=codex_root,
+                desktop_dir=desktop_dir,
+            )
         return mod.sync_desktop_for_version(
             version,
             require_pinned=require_pinned,
@@ -670,6 +677,7 @@ def rollback(
         try:
             desktop_info: dict[str, object] = {"status": "skipped"}
             if sync_desktop:
+                target_has_desktop_sync = (active_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
                 helper = _find_verified_desktop_helper(codex_root, active_skill, previous)
                 if helper is not None:
                     desktop_info = _run_desktop_sync(
@@ -680,10 +688,11 @@ def rollback(
                         desktop_dir=desktop_dir,
                         allow_downgrade=True,
                         require_pinned=True,
+                        retire_newer_only=not target_has_desktop_sync,
                     )
                 elif desktop_dir is not None:
                     raise DeploymentError("no verified desktop_sync helper available for explicit desktop rollback")
-                if desktop_info.get("status") not in ("updated", "up_to_date", "skipped"):
+                if desktop_info.get("status") not in ("updated", "up_to_date", "skipped", "retired_for_legacy"):
                     raise DeploymentError(f"desktop rollback failed: {desktop_info}")
                 if desktop_dir is not None and desktop_info.get("status") == "skipped":
                     raise DeploymentError(f"explicit desktop rollback failed: {desktop_info}")

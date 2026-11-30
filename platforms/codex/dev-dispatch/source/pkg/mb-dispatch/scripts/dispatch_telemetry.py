@@ -1148,6 +1148,7 @@ def sync_to_hub(
             st_data = _read_bounded_checkpoint(sync_state_file) if (not full_resync and sync_state_file.is_file()) else None
             offset = 0
             checkpoint_valid = False
+            reconcile_until = 0
             total_synced = 0
             catchup_pending = False
             candidates: list[tuple[str, bytes]] = []
@@ -1168,6 +1169,10 @@ def sync_to_hub(
                         if got_off == cp_off and got_sha == cp_loc_sha:
                             offset = cp_off
                             checkpoint_valid = True
+                            reconcile_until = max(0, safe_int(st_data.get("reconcile_until"), 0))
+                if not checkpoint_valid:
+                    reconcile_until = total_len
+                batch_start_offset = offset
                 lf.seek(offset)
                 read_bytes = 0
                 while offset < total_len:
@@ -1202,13 +1207,13 @@ def sync_to_hub(
                 _, local_prefix_sha = _file_prefix_fingerprint_fh(lf, offset)
 
             batch = bytearray()
+            needs_remote_dedup = (not checkpoint_valid) or (batch_start_offset < reconcile_until)
             if candidates:
-                # When checkpoint matches BOTH local prefix and hub file fingerprints, newly appended
-                # local bytes have never been uploaded — avoid scanning the entire remote ledger (O(1) I/O).
-                # Only scan remote EIDs on recovery / full_resync / unverified checkpoint.
+                # When checkpoint matches BOTH local prefix and hub file fingerprints (and no recovery
+                # reconciliation window remains), newly appended local bytes are guaranteed fresh (O(1) I/O).
                 already_on_hub = (
                     _find_hub_existing_eids(hub_file, batch_seen)
-                    if (hub_sz > 0 and not checkpoint_valid)
+                    if (hub_sz > 0 and needs_remote_dedup)
                     else set()
                 )
                 for eid_k, norm_b in candidates:
@@ -1228,15 +1233,30 @@ def sync_to_hub(
                                 "hub_file": str(hub_file),
                                 "reason": re_err2 or "hub_changed_or_disabled",
                             }
+                    # If a prior interrupted SMB write left hub_file without a trailing newline,
+                    # prepend '\n' so the newly appended record begins on a clean line boundary.
+                    prefix_nl = b""
+                    try:
+                        rfd = open_verified_local_fd(hub_file, os.O_RDONLY)
+                    except FileNotFoundError:
+                        rfd = -1
+                    if rfd >= 0:
+                        with os.fdopen(rfd, "rb") as rfh:
+                            rsz = os.fstat(rfh.fileno()).st_size
+                            if rsz > 0:
+                                rfh.seek(rsz - 1)
+                                if rfh.read(1) != b"\n":
+                                    prefix_nl = b"\n"
                     hfd = open_verified_local_fd(hub_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
                     try:
-                        _write_all_fd(hfd, bytes(batch))
+                        _write_all_fd(hfd, prefix_nl + bytes(batch))
                         os.fsync(hfd)
                     finally:
                         os.close(hfd)
                 total_synced = len(batch)
                 hub_sz, hub_tail = _hub_file_fingerprint(hub_file)
 
+            next_reconcile = reconcile_until if offset < reconcile_until else 0
             cp_payload = (
                 json.dumps(
                     {
@@ -1245,6 +1265,7 @@ def sync_to_hub(
                         "hub_size": hub_sz,
                         "hub_tail_sha": hub_tail,
                         "local_prefix_sha": local_prefix_sha,
+                        "reconcile_until": next_reconcile,
                     },
                     ensure_ascii=False,
                 )
@@ -1602,7 +1623,11 @@ def summarize_telemetry(
                         accept_reviews += 1
                     else:
                         rework_reviews += 1
-                    tkey = f"{ev.get('project')}|{ev.get('track')}|{ev.get('task_id')}"
+                    tkey = (
+                        f"{ev.get('machine')}|{ev.get('project')}|{ev.get('track')}|{ev.get('task_id')}"
+                        if ev.get("track") == "local_card"
+                        else f"{ev.get('project')}|{ev.get('track')}|{ev.get('task_id')}"
+                    )
                     ev_ep = safe_float(ev.get("epoch"), 0.0)
                     if tkey in first_review_by_task:
                         prev_ep, prev_v = first_review_by_task[tkey]
@@ -1858,55 +1883,64 @@ def _self_test() -> tuple[bool, str]:
             resync_full = sync_to_hub(home=home, hub_dir=hub, full_resync=True)
             assert resync_full["ok"] is True and resync_full["synced_bytes"] == 0
 
-            # Order-independent first-pass acceptance: later ACCEPT on pc-alpha + earlier REWORK on pc-beta -> 0%
+            # Order-independent first-pass acceptance on shared gitea task (#42 -> 0%) AND
+            # machine-isolated local_card tasks (pc-alpha L1 ACCEPT vs pc-beta L1 REWORK -> 1/3 = 33.3%).
             now_ep = datetime.now(timezone.utc).timestamp()
             peer_file = hub_ledger.parent / "pc-beta.jsonl"
             with hub_ledger.open("ab") as hf:
-                hf.write(
-                    (
-                        json.dumps(
-                            {
-                                "v": 1,
-                                "eid": "aaaa1111bbbb2222cccc3333dddd4444",
-                                "ts": "2026-11-30T10:05:00Z",
-                                "epoch": now_ep - 10.0,
-                                "event": "review_verdict",
-                                "machine": "pc-alpha",
-                                "skill_version": "0.1.0-dev.33",
-                                "project": "demo",
-                                "track": "local_card",
-                                "task_id": "L1",
-                                "tier": "T1",
-                                "dispatch_mode": "tier",
-                                "combo_id": "custom",
-                                "verdict": "ACCEPT",
-                                "worker_model": "gpt-5",
-                                "worker_role": "worker",
-                                "reviewer_model": "gpt-6",
-                                "anchor_count": 1,
-                            }
-                        )
-                        + "\n"
-                    ).encode("utf-8")
-                )
-            peer_file.write_bytes(
-                (
+                for eid_v, trk_v, tid_v, ep_v, verd_v in (
+                    ("aaaa1111bbbb2222cccc3333dddd4444", "gitea", "42", now_ep - 10.0, "ACCEPT"),
+                    ("aaaa1111bbbb2222cccc3333dddd5555", "local_card", "L1", now_ep - 10.0, "ACCEPT"),
+                ):
+                    hf.write(
+                        (
+                            json.dumps(
+                                {
+                                    "v": 1,
+                                    "eid": eid_v,
+                                    "ts": "2026-11-30T10:05:00Z",
+                                    "epoch": ep_v,
+                                    "event": "review_verdict",
+                                    "machine": "pc-alpha",
+                                    "skill_version": "0.1.0-dev.33",
+                                    "project": "demo",
+                                    "track": trk_v,
+                                    "task_id": tid_v,
+                                    "tier": "T1",
+                                    "dispatch_mode": "tier",
+                                    "combo_id": "custom",
+                                    "verdict": verd_v,
+                                    "worker_model": "gpt-5",
+                                    "worker_role": "worker",
+                                    "reviewer_model": "gpt-6",
+                                    "anchor_count": 1,
+                                }
+                            )
+                            + "\n"
+                        ).encode("utf-8")
+                    )
+            peer_lines = []
+            for eid_v, trk_v, tid_v, ep_v, verd_v in (
+                ("bbbb1111cccc2222dddd3333eeee4444", "gitea", "42", now_ep - 300.0, "REWORK"),
+                ("bbbb1111cccc2222dddd3333eeee5555", "local_card", "L1", now_ep - 300.0, "REWORK"),
+            ):
+                peer_lines.append(
                     json.dumps(
                         {
                             "v": 1,
-                            "eid": "bbbb1111cccc2222dddd3333eeee4444",
+                            "eid": eid_v,
                             "ts": "2026-11-30T10:00:00Z",
-                            "epoch": now_ep - 300.0,
+                            "epoch": ep_v,
                             "event": "review_verdict",
                             "machine": "pc-beta",
                             "skill_version": "0.1.0-dev.33",
                             "project": "demo",
-                            "track": "local_card",
-                            "task_id": "L1",
+                            "track": trk_v,
+                            "task_id": tid_v,
                             "tier": "T1",
                             "dispatch_mode": "tier",
                             "combo_id": "custom",
-                            "verdict": "REWORK",
+                            "verdict": verd_v,
                             "worker_model": "gpt-5",
                             "worker_role": "worker",
                             "reviewer_model": "gpt-6",
@@ -1914,11 +1948,25 @@ def _self_test() -> tuple[bool, str]:
                         }
                     )
                     + "\n"
-                ).encode("utf-8")
-            )
+                )
+            peer_file.write_bytes("".join(peer_lines).encode("utf-8"))
             order_sum = summarize_telemetry(scope="lan", days=30, home=home, hub_dir=hub)
-            assert order_sum["totals"]["review_accept_rate"] == 0.0
+            assert order_sum["totals"]["review_accept_rate"] == 33.3
             peer_file.unlink(missing_ok=True)
+
+            # Interrupted partial line on hub (no trailing '\n') does not corrupt newly synced event
+            with hub_ledger.open("ab") as hf:
+                hf.write(b'{"v":1,"truncated_partial')
+            record_event(
+                "run_finished",
+                {"task_id": "T2", "status": "completed", "exit_code": 0},
+                home=home,
+                sync=False,
+            )
+            sync_after_frag = sync_to_hub(home=home, hub_dir=hub)
+            assert sync_after_frag["ok"] is True and sync_after_frag["synced_bytes"] > 0
+            frag_sum = summarize_telemetry(scope="lan", days=30, home=home, hub_dir=hub)
+            assert frag_sum["totals"]["runs"] == 3
 
             # Append poisoned line (huge int + list error_kind) to hub ledger and verify digest skips it without crashing
             poison = json.dumps(
@@ -1938,13 +1986,13 @@ def _self_test() -> tuple[bool, str]:
             with hub_ledger.open("ab") as hf:
                 hf.write((poison + "\n").encode("utf-8"))
             lan_sum = summarize_telemetry(scope="lan", days=30, home=home, hub_dir=hub)
-            assert lan_sum["totals"]["runs"] == 2 and lan_sum["partial_coverage"] is False
+            assert lan_sum["totals"]["runs"] == 3 and lan_sum["partial_coverage"] is False
 
             real_res_hub = globals()["resolve_hub_dir"]
             globals()["resolve_hub_dir"] = lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("local scope must not probe hub"))
             try:
                 loc_sum = summarize_telemetry(scope="local", days=30, home=home)
-                assert loc_sum["totals"]["runs"] == 2 and loc_sum["partial_coverage"] is False
+                assert loc_sum["totals"]["runs"] == 3 and loc_sum["partial_coverage"] is False
             finally:
                 globals()["resolve_hub_dir"] = real_res_hub
 

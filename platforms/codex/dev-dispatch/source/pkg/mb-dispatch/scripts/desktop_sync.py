@@ -38,8 +38,14 @@ MAX_ZIP_BYTES = 64 * 1024 * 1024
 
 def validate_version(version: str) -> str:
     ver = str(version or "").strip()
-    if not ver or len(ver) > 64 or not SEMVER_RE.fullmatch(ver):
+    m = SEMVER_RE.fullmatch(ver) if (ver and len(ver) <= 64) else None
+    if m is None:
         raise ValueError(f"非法 SemVer 2.0 版本号: {version!r}")
+    pre = m.group(4)
+    if pre:
+        for tok in pre.split("."):
+            if tok.isdigit() and len(tok) > 1 and tok.startswith("0"):
+                raise ValueError(f"SemVer 预发布数字段不能含前导零: {version!r}")
     return ver
 
 
@@ -236,32 +242,20 @@ def _detect_installed_version(codex_root: Path, *, strict_io: bool = False) -> s
 
 def _active_skill_tree_sha(codex_root: Path, expected_version: str | None = None) -> tuple[bool, str | None]:
     skill_dir = codex_root / "skills" / "ts-dev-dispatch"
-    mf_path = skill_dir / "MANIFEST.json"
-    if not mf_path.is_file() or _is_link(skill_dir) or _is_link(mf_path):
+    if not (skill_dir / "MANIFEST.json").is_file() or _is_link(skill_dir):
         return False, None
     try:
-        mf = _read_json_bounded(mf_path)
-        ver = validate_version(str(mf.get("version") or ""))
-        if expected_version and ver != validate_version(expected_version):
-            return False, None
-        files = mf.get("files")
-        if not isinstance(files, dict) or not files:
-            return False, None
-        for rel, meta in files.items():
-            expected_h = meta.get("sha256") if isinstance(meta, dict) else meta
-            exp_size = meta.get("size") if isinstance(meta, dict) else None
-            if not isinstance(rel, str) or not isinstance(expected_h, str):
-                return False, None
-            fp = skill_dir / rel
-            if not fp.is_file() or _is_link(fp):
-                return False, None
-            if isinstance(exp_size, int) and fp.lstat().st_size != exp_size:
-                return False, None
-            if _sha256_file(fp, max_bytes=16 * 1024 * 1024) != expected_h:
-                return False, None
+        exp_ver = validate_version(expected_version) if expected_version else None
+        codex_generic_deploy, _ = _load_trusted_deploy_modules()
+        mf = codex_generic_deploy._verify_release_tree(
+            skill_dir,
+            expected_version=exp_ver,
+            allow_pin=True,
+            ignore_pycache=True,
+        )
         tsha = str(mf.get("tree_sha256") or "").strip().lower()
         return (bool(SHA256_HEX_RE.fullmatch(tsha)), tsha or None)
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001
         return False, None
 
 
@@ -280,20 +274,34 @@ def _release_dir_for_pin(codex_root: Path, version: str) -> Path:
     return codex_root / "skill-releases" / "ts-dev-dispatch" / ver
 
 
-def load_pinned_release_manifest(codex_root: Path, version: str) -> dict | None:
+def load_pinned_release_manifest(
+    codex_root: Path, version: str, *, strict_io: bool = False
+) -> dict | None:
     ver = validate_version(version)
     for store_name in ("ts-dev-dispatch", "dev-dispatch"):
         p = codex_root / "skill-releases" / store_name / ver / "build-manifest.json"
-        if _lstat_if_exists(p) is None:
+        try:
+            st = _lstat_if_exists(p)
+        except OSError as exc:
+            if strict_io:
+                raise ValueError(f"无法检查本机固定摘要文件 {p}: {exc}") from exc
+            continue
+        if st is None:
             continue
         try:
             mf = _read_json_bounded(p)
             if str(mf.get("version") or "").strip() != ver:
+                if strict_io:
+                    raise ValueError(f"本机固定摘要文件版本不匹配: {p}")
                 continue
             cfg_app = mf.get("config_app")
             if isinstance(cfg_app, dict) and SHA256_HEX_RE.fullmatch(str(cfg_app.get("sha256") or "").strip().lower()):
                 return mf
-        except (OSError, ValueError):
+            if strict_io:
+                raise ValueError(f"本机固定摘要文件缺少有效 config_app.sha256: {p}")
+        except (OSError, ValueError) as exc:
+            if strict_io:
+                raise ValueError(f"本机固定摘要文件不可读或已损坏 {p}: {exc}") from exc
             continue
     return None
 
@@ -313,7 +321,7 @@ def save_pinned_release_manifest(
     rel_dir = _release_dir_for_pin(codex_root, ver)
     rel_dir.mkdir(parents=True, exist_ok=True)
     pin_path = rel_dir / "build-manifest.json"
-    existing = load_pinned_release_manifest(codex_root, ver)
+    existing = load_pinned_release_manifest(codex_root, ver, strict_io=True)
     old_zip = ""
     old_tree = ""
     if existing is not None:
@@ -435,8 +443,10 @@ def find_latest_hub_release(
                 ver = validate_version(str(mf.get("version") or ""))
                 if entry.name != f"v{ver}":
                     continue
-                cfg_app = mf.get("config_app") or {}
-                sk_arc = mf.get("skill_archive") or {}
+                cfg_app = mf.get("config_app")
+                sk_arc = mf.get("skill_archive")
+                if not isinstance(cfg_app, dict) or not isinstance(sk_arc, dict):
+                    continue
                 exe_sha = str(cfg_app.get("sha256") or "").strip().lower()
                 zip_sha = str(sk_arc.get("sha256") or "").strip().lower()
                 tree_sha = str(sk_arc.get("tree_sha256") or "").strip().lower()
@@ -460,7 +470,7 @@ def find_latest_hub_release(
                 key = version_order_key(ver)
                 if best is None or key > best[0]:
                     best = (key, rec)
-            except (OSError, ValueError):
+            except (OSError, ValueError, TypeError, AttributeError):
                 continue
         return best[1] if best else None
     except (OSError, ValueError):
@@ -664,10 +674,10 @@ def place_versioned_desktop_exe(
                         continue
                 except ValueError:
                     continue
-            st_item = _lstat_if_exists(item)
-            if st_item is None or stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & REPARSE_POINT) or not stat.S_ISREG(st_item.st_mode):
-                continue
             try:
+                st_item = _lstat_if_exists(item)
+                if st_item is None or stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & REPARSE_POINT) or not stat.S_ISREG(st_item.st_mode):
+                    continue
                 item.unlink()
                 removed.append(item.name)
             except OSError:
@@ -820,7 +830,7 @@ def sync_desktop_for_version(
     if desk is None:
         return {"status": "skipped", "version": ver, "reason": "desktop_unavailable"}
 
-    pinned = load_pinned_release_manifest(eff_root, ver)
+    pinned = load_pinned_release_manifest(eff_root, ver, strict_io=True)
     pin_sha = (
         str((pinned.get("config_app") or {}).get("sha256") or "").strip().lower()
         if isinstance(pinned, dict)
@@ -863,6 +873,94 @@ def sync_desktop_for_version(
             allow_downgrade=allow_downgrade,
             post_place_hook=_pin_hook,
         )
+
+
+def retire_superseded_desktop_exes(
+    version: str,
+    *,
+    codex_root: Path | None = None,
+    desktop_dir: Path | None = None,
+    home: Path | None = None,
+) -> list[str]:
+    """Best-effort retry removing older/unversioned Desktop EXEs once `version` is verified synced."""
+    ver = validate_version(version)
+    eff_home, eff_root, _ = _resolve_sync_roots(home, codex_root)
+    desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
+    if desk is None or not desk.is_dir():
+        return []
+    target_name = desktop_exe_name(ver)
+    target_key = version_order_key(ver)
+    removed: list[str] = []
+    try:
+        dispatch_telemetry.reject_reparse_chain(desk)
+        with file_lock(desk / ".ts-dispatch-desktop.lock"):
+            if not (desk / target_name).is_file():
+                return []
+            for item in sorted(desk.iterdir(), key=lambda p: p.name.casefold()):
+                if item.name.casefold() == target_name.casefold():
+                    continue
+                m = DESKTOP_APP_RE.match(item.name)
+                if not m:
+                    continue
+                other_raw = m.group(1)
+                if other_raw is not None:
+                    try:
+                        if version_order_key(other_raw) > target_key:
+                            continue
+                    except ValueError:
+                        continue
+                try:
+                    st_item = _lstat_if_exists(item)
+                    if st_item is None or stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & REPARSE_POINT) or not stat.S_ISREG(st_item.st_mode):
+                        continue
+                    item.unlink()
+                    removed.append(item.name)
+                except OSError:
+                    continue
+    except (OSError, ValueError):
+        pass
+    return removed
+
+
+def retire_newer_desktop_exes(
+    version: str,
+    *,
+    codex_root: Path | None = None,
+    desktop_dir: Path | None = None,
+    home: Path | None = None,
+) -> dict[str, object]:
+    """Retire Desktop EXEs strictly newer than legacy pre-desktop `version` during rollback."""
+    ver = validate_version(version)
+    eff_home, eff_root, _ = _resolve_sync_roots(home, codex_root)
+    desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
+    if desk is None:
+        return {"status": "skipped", "version": ver, "reason": "desktop_unavailable"}
+    dispatch_telemetry.reject_reparse_chain(desk)
+    if not desk.is_dir():
+        raise ValueError(f"桌面目录不可用: {desk}")
+    target_key = version_order_key(ver)
+    removed: list[str] = []
+    with file_lock(desk / ".ts-dispatch-desktop.lock"):
+        for item in sorted(desk.iterdir(), key=lambda p: p.name.casefold()):
+            m = DESKTOP_APP_RE.match(item.name)
+            if not m or m.group(1) is None:
+                continue
+            try:
+                if version_order_key(m.group(1)) <= target_key:
+                    continue
+            except ValueError:
+                continue
+            st_item = _lstat_if_exists(item)
+            if st_item is None or stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & REPARSE_POINT) or not stat.S_ISREG(st_item.st_mode):
+                continue
+            try:
+                item.unlink()
+                removed.append(item.name)
+            except PermissionError as exc:
+                raise PermissionError(
+                    f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚至 v{ver}"
+                ) from exc
+    return {"status": "retired_for_legacy", "version": ver, "removed_newer": removed}
 
 
 def place_for_active_skill(

@@ -379,11 +379,14 @@ function renderTelemetry(tele) {
     });
   }
 }
+let teleReqSeq = 0;
 async function fetchTelemetry(scope) {
+  const seq = ++teleReqSeq;
   teleScope = scope;
   const resp = await fetch('/api/telemetry?scope=' + encodeURIComponent(scope) + '&days=30&token=' + encodeURIComponent(token));
   const data = await resp.json();
   if (!resp.ok) throw new Error(data.error || '加载统计失败');
+  if (seq !== teleReqSeq) return;
   state.telemetry = data;
   renderTelemetry(data);
 }
@@ -655,9 +658,10 @@ $('probe').addEventListener('click',()=>perform(async()=>{
 }));
 function refreshExternalAsync(){
   if(!token)return;
-  const markInitFail=(msg)=>{state.deferred_external=false;state.telemetry={...(state.telemetry||{}),loading:false,ok:false,error:msg||'统计状态加载失败'};renderTelemetry(state.telemetry);};
+  const seq = teleReqSeq;
+  const markInitFail=(msg)=>{if(seq!==teleReqSeq)return;state.deferred_external=false;state.telemetry={...(state.telemetry||{}),loading:false,ok:false,error:msg||'统计状态加载失败'};renderTelemetry(state.telemetry);};
   fetch('/api/state?tele_scope='+encodeURIComponent(teleScope)+'&token='+encodeURIComponent(token))
-    .then(async r=>{const s=await r.json().catch(()=>null);if(!r.ok||!s)throw new Error((s&&s.error)||('HTTP '+r.status));state.desktop_sync=s.desktop_sync;state.telemetry=s.telemetry;state.deferred_external=false;renderSkillBar();renderTelemetry(state.telemetry);})
+    .then(async r=>{const s=await r.json().catch(()=>null);if(!r.ok||!s)throw new Error((s&&s.error)||('HTTP '+r.status));state.desktop_sync=s.desktop_sync;state.deferred_external=false;renderSkillBar();if(seq===teleReqSeq){state.telemetry=s.telemetry;renderTelemetry(state.telemetry);}})
     .catch(e=>markInitFail(e&&e.message?e.message:'统计状态加载失败'));
 }
 $('refresh-models').addEventListener('click',()=>perform(async()=>{
