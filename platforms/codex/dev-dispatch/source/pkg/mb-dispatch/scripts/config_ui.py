@@ -519,13 +519,13 @@ def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -
             except FileNotFoundError:
                 previous[path] = None
         written_cfg_bytes: bytes | None = None
-        mode_attempted = False
+        written_mode_bytes: bytes | None = None
         try:
             _, written_cfg_bytes = codex_runtime._replace_config_with_bytes(
                 changes, path=cfg_path, _already_locked=True, _clean_pre_rollback=False
             )
-            mode_attempted = True
-            dispatch_mode.set_mode(mode, note="profile:" + profile_id)
+            saved_mode_cfg = dispatch_mode.set_mode(mode, note="profile:" + profile_id)
+            written_mode_bytes = json.dumps(saved_mode_cfg, ensure_ascii=False, indent=1).encode("utf-8")
             pre_rb = cfg_path.parent / "dispatch.pre-rollback.json"
             try:
                 os.lstat(pre_rb)
@@ -538,8 +538,8 @@ def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -
             for path, data in previous.items():
                 temporary = None
                 try:
-                    # Only revert `dispatch.json` when THIS call actually committed `written_cfg_bytes`
-                    # AND no external writer superseded it afterwards!
+                    # Only revert `dispatch.json` or `dispatch-mode.json` when THIS call actually committed
+                    # its exact bytes AND no external writer superseded it afterwards!
                     if path == cfg_path:
                         if (
                             written_cfg_bytes is None
@@ -547,7 +547,11 @@ def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -
                             or cfg_path.read_bytes() != written_cfg_bytes
                         ):
                             continue
-                    elif not mode_attempted:
+                    elif (
+                        written_mode_bytes is None
+                        or not dispatch_mode.MODE_FILE.exists()
+                        or dispatch_mode.MODE_FILE.read_bytes().replace(b"\r\n", b"\n") != written_mode_bytes
+                    ):
                         continue
                     if data is None:
                         path.unlink(missing_ok=True)

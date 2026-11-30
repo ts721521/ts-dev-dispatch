@@ -49,7 +49,8 @@ MAX_REMOTE_DEDUP_SCAN_BYTES = 8 * 1024 * 1024
 MAX_DEDUP_EIDS = 32768
 MAX_FILE_SCAN_BYTES = 16 * 1024 * 1024
 MAX_LOADED_EVENTS = 10000
-MAX_SEEN_EIDS = 65536
+MAX_SEEN_EIDS = 2_000_000
+MAX_FIRST_REVIEW_TASKS = 65536
 REPARSE_POINT = 0x400
 
 ALLOWED_EVENTS = frozenset(
@@ -785,12 +786,14 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
             if peff is not None and peff != "" and not _is_valid_simple_id(peff, max_len=16):
                 return None
             pek = pr_item.get("error_kind")
-            if pek is not None and pek != "" and pek not in ALLOWED_ERROR_KINDS:
+            if pek is not None and pek != "" and (
+                not isinstance(pek, str) or pek not in ALLOWED_ERROR_KINDS
+            ):
                 return None
 
     try:
         norm = _normalize_event_payload(ev_name, item)
-    except ValueError:
+    except (TypeError, ValueError):
         return None
     clean_eid = str(raw_eid).lower() if isinstance(raw_eid, str) and raw_eid else ""
     clean_ver = (
@@ -826,7 +829,10 @@ def _validate_record_for_sync(raw_line: bytes) -> tuple[str, bytes] | None:
     eid = obj.get("eid")
     if not isinstance(eid, str) or not re.fullmatch(r"[0-9a-f]{12}", eid):
         return None
-    validated = _validate_loaded_event_record(obj)
+    try:
+        validated = _validate_loaded_event_record(obj)
+    except (TypeError, ValueError):
+        return None
     if validated is None:
         return None
     rebuilt = {
@@ -909,11 +915,12 @@ def _read_fd_boundary(fh, length: int) -> _BoundaryTracker | None:
 
 def _stream_fd_tail_eids(
     fh, start_pos: int, end_pos: int, *, max_eids: int = MAX_DEDUP_EIDS
-) -> OrderedDict[str, None]:
+) -> tuple[OrderedDict[str, None], bool]:
     """Stream `[start_pos, end_pos)` in `64 KiB` chunks without buffering oversized lines."""
     eids: OrderedDict[str, None] = OrderedDict()
+    evicted = False
     if end_pos <= start_pos:
-        return eids
+        return eids, False
     fh.seek(start_pos)
     align_first = start_pos > 0
     rem = end_pos - start_pos
@@ -921,6 +928,7 @@ def _stream_fd_tail_eids(
     discarding = False
 
     def _record_eid_from_line(raw_ln: bytes) -> None:
+        nonlocal evicted
         if not raw_ln or len(raw_ln) > MAX_EVENT_LINE_BYTES:
             return
         try:
@@ -937,6 +945,7 @@ def _stream_fd_tail_eids(
                     eids[k] = None
                     if len(eids) > max_eids:
                         eids.popitem(last=False)
+                        evicted = True
 
     while rem > 0:
         chunk = fh.read(min(65536, rem))
@@ -976,7 +985,66 @@ def _stream_fd_tail_eids(
 
     if buf and not discarding and len(buf) <= MAX_EVENT_LINE_BYTES:
         _record_eid_from_line(bytes(buf).strip())
-    return eids
+    return eids, evicted
+
+
+def _filter_existing_hub_eids_in_prefix(
+    hub_file: Path, prefix_end: int, candidates: OrderedDict[str, bytes]
+) -> None:
+    """Stream `hub_file[0..prefix_end]` in `64 KiB` chunks, dropping any candidate EID already on Hub."""
+    if prefix_end <= 0 or not candidates:
+        return
+    fd = open_verified_local_fd(hub_file, os.O_RDONLY)
+    with os.fdopen(fd, "rb") as hf:
+        # Include `MAX_EVENT_LINE_BYTES + 1` overlap past `prefix_end` so a record straddling `prefix_end`
+        # (skipped by `align_first` in `_stream_fd_tail_eids`) is never missed!
+        rem = min(prefix_end + MAX_EVENT_LINE_BYTES + 1, os.fstat(hf.fileno()).st_size)
+        buf = bytearray()
+        discarding = False
+
+        def _check_line(raw_ln: bytes) -> None:
+            if not raw_ln or len(raw_ln) > MAX_EVENT_LINE_BYTES or not candidates:
+                return
+            try:
+                d = json.loads(raw_ln.decode("utf-8", errors="ignore"))
+            except ValueError:
+                return
+            if isinstance(d, dict):
+                ev_eid = d.get("eid")
+                if isinstance(ev_eid, str):
+                    candidates.pop(ev_eid.lower(), None)
+
+        while rem > 0 and candidates:
+            chunk = hf.read(min(65536, rem))
+            if not chunk:
+                break
+            rem -= len(chunk)
+            pos = 0
+            while pos < len(chunk):
+                nl = chunk.find(b"\n", pos)
+                if nl < 0:
+                    if not discarding:
+                        piece = chunk[pos:]
+                        if len(buf) + len(piece) > MAX_EVENT_LINE_BYTES:
+                            buf.clear()
+                            discarding = True
+                        else:
+                            buf.extend(piece)
+                    break
+                if discarding:
+                    discarding = False
+                    buf.clear()
+                else:
+                    piece = chunk[pos:nl]
+                    if len(buf) + len(piece) <= MAX_EVENT_LINE_BYTES:
+                        line_b = (bytes(buf) + piece) if buf else piece
+                        buf.clear()
+                        _check_line(line_b.strip())
+                    else:
+                        buf.clear()
+                pos = nl + 1
+        if buf and not discarding and len(buf) <= MAX_EVENT_LINE_BYTES and candidates:
+            _check_line(bytes(buf).strip())
 
 
 def _read_verified_hub_state(
@@ -985,8 +1053,8 @@ def _read_verified_hub_state(
     prev_hub_head_sha: str,
     prev_hub_tail_sha: str,
     prev_full: bool,
-) -> tuple[bool, _BoundaryTracker, OrderedDict[str, None]]:
-    """Verify remote boundary in `<= 68 KiB` and stream bounded tail EIDs."""
+) -> tuple[bool, _BoundaryTracker, OrderedDict[str, None], int, bool]:
+    """Verify remote boundary in `<= 68 KiB` and stream bounded tail EIDs + `(dedup_start, tail_evicted)`."""
     empty_sha = hashlib.sha256(b"").hexdigest()
     if not hub_file.exists() and not hub_file.is_symlink():
         remote_ok = (
@@ -994,7 +1062,7 @@ def _read_verified_hub_state(
             and prev_hub_head_sha == empty_sha
             and prev_hub_tail_sha == empty_sha
         )
-        return remote_ok, _BoundaryTracker(0, b"", b""), OrderedDict()
+        return remote_ok, _BoundaryTracker(0, b"", b""), OrderedDict(), 0, False
 
     fd = open_verified_local_fd(hub_file, os.O_RDONLY)
     with os.fdopen(fd, "rb") as hf:
@@ -1021,8 +1089,8 @@ def _read_verified_hub_state(
 
         scan_window = TAIL_DEDUP_BYTES if (remote_ok and not prev_full) else MAX_REMOTE_DEDUP_SCAN_BYTES
         dedup_start = max(0, init_size - scan_window)
-        eids = _stream_fd_tail_eids(hf, dedup_start, init_size, max_eids=MAX_DEDUP_EIDS)
-        return remote_ok, hub_tr, eids
+        eids, tail_evicted = _stream_fd_tail_eids(hf, dedup_start, init_size, max_eids=MAX_DEDUP_EIDS)
+        return remote_ok, hub_tr, eids, dedup_start, tail_evicted
 
 
 def _append_verified_hub_file_tracked(
@@ -1220,6 +1288,7 @@ def sync_to_hub(
                         prev_hub_head = ""
                         prev_hub_tail = ""
                         prev_full = True
+                        prev_skipping = False
                         local_tr = _BoundaryTracker(0, b"", b"")
 
                         if _attempt == 0 and not full_resync and sync_state_file.exists():
@@ -1235,6 +1304,7 @@ def sync_to_hub(
                                     p_hhead = str(st.get("hub_head_sha256") or "")
                                     p_htail = str(st.get("hub_tail_sha256") or "")
                                     p_full = bool(st.get("full_scan", False))
+                                    p_skip = bool(st.get("skipping_oversized", False))
                                     if (
                                         0 < prev_off <= total_len
                                         and c_hsize >= 0
@@ -1253,19 +1323,23 @@ def sync_to_hub(
                                             prev_hub_head = p_hhead
                                             prev_hub_tail = p_htail
                                             prev_full = p_full
+                                            prev_skipping = p_skip
                             except (OSError, ValueError, TypeError):
                                 offset = 0
 
-                        remote_ok, hub_tr, tail_eids = _read_verified_hub_state(
+                        remote_ok, hub_tr, tail_eids, hub_dedup_start, tail_evicted = _read_verified_hub_state(
                             hub_file, cand_hsize, prev_hub_head, prev_hub_tail, prev_full
                         )
+                        init_hub_size = hub_tr.size
                         if offset > 0 and remote_ok:
-                            full_scan_mode = prev_full and offset < total_len
+                            full_scan_mode = (prev_full or prev_skipping) and offset < total_len
+                            skipping_oversized = prev_skipping
                             checkpoint_valid = True
                         else:
                             offset = 0
                             local_tr = _BoundaryTracker(0, b"", b"")
                             full_scan_mode = True
+                            skipping_oversized = False
                             checkpoint_valid = False
 
                         initial_offset = offset
@@ -1273,43 +1347,80 @@ def sync_to_hub(
                         aborted_mid_sync = False
                         abort_reason = "hub_changed_or_disabled"
                         unterminated_tail = False
+                        oversized_budget_hit = False
+                        bytes_budget = MAX_SYNC_BATCHES * SYNC_BATCH_BYTES
                         try:
-                            for _ in range(MAX_SYNC_BATCHES):
-                                if offset >= total_len:
-                                    break
+                            while offset < total_len and bytes_budget > 0:
+                                if skipping_oversized:
+                                    step_sz = min(65536, total_len - offset, bytes_budget)
+                                    lf.seek(offset)
+                                    skip_blk = lf.read(step_sz)
+                                    if not skip_blk:
+                                        break
+                                    bytes_budget -= len(skip_blk)
+                                    nl_pos = skip_blk.find(b"\n")
+                                    if nl_pos >= 0:
+                                        local_tr.feed(skip_blk[: nl_pos + 1])
+                                        offset += nl_pos + 1
+                                        skipping_oversized = False
+                                        continue
+                                    if offset + len(skip_blk) >= total_len:
+                                        unterminated_tail = True
+                                        break
+                                    local_tr.feed(skip_blk)
+                                    offset += len(skip_blk)
+                                    if bytes_budget <= 0:
+                                        oversized_budget_hit = True
+                                        break
+                                    continue
+
+                                read_sz = min(SYNC_BATCH_BYTES, total_len - offset, bytes_budget)
                                 lf.seek(offset)
-                                chunk = lf.read(min(SYNC_BATCH_BYTES, total_len - offset))
+                                chunk = lf.read(read_sz)
                                 if not chunk:
                                     break
                                 last_nl = chunk.rfind(b"\n")
                                 if last_nl < 0:
+                                    if read_sz < SYNC_BATCH_BYTES and offset + len(chunk) < total_len:
+                                        # Hit per-call 4 MiB budget mid-line; finish cleanly on next call
+                                        break
                                     # Oversized (>128 KiB) corrupt line OR unterminated tail:
-                                    # scan forward for the next '\n' so one oversized line never stalls sync!
+                                    # stream forward in `64 KiB` chunks with O(1) memory (`cand_tr`) & strict 4 MiB cap!
+                                    bytes_budget -= len(chunk)
+                                    cand_tr = _BoundaryTracker(local_tr.size, local_tr.head, local_tr.tail)
+                                    cand_tr.feed(chunk)
                                     scan_pos = offset + len(chunk)
                                     found_nl_end = -1
-                                    extra_pieces: list[bytes] = []
-                                    while scan_pos < total_len:
+                                    while scan_pos < total_len and bytes_budget > 0:
                                         lf.seek(scan_pos)
-                                        more = lf.read(min(65536, total_len - scan_pos))
+                                        more = lf.read(min(65536, total_len - scan_pos, bytes_budget))
                                         if not more:
                                             break
+                                        bytes_budget -= len(more)
                                         nl_idx = more.find(b"\n")
                                         if nl_idx >= 0:
-                                            extra_pieces.append(more[: nl_idx + 1])
+                                            cand_tr.feed(more[: nl_idx + 1])
                                             found_nl_end = scan_pos + nl_idx + 1
                                             break
-                                        extra_pieces.append(more)
+                                        cand_tr.feed(more)
                                         scan_pos += len(more)
                                     if found_nl_end >= 0:
-                                        local_tr.feed(chunk)
-                                        for ep in extra_pieces:
-                                            local_tr.feed(ep)
+                                        local_tr = cand_tr
                                         offset = found_nl_end
                                         continue
+                                    if scan_pos < total_len:
+                                        # Exceeded 4 MiB budget before newline or EOF: checkpoint progress safely!
+                                        local_tr = cand_tr
+                                        offset = scan_pos
+                                        skipping_oversized = True
+                                        oversized_budget_hit = True
+                                        break
                                     unterminated_tail = True
                                     break
+
                                 consumed = last_nl + 1
-                                out_buf = bytearray()
+                                bytes_budget -= consumed
+                                batch_candidates: OrderedDict[str, bytes] = OrderedDict()
                                 for raw_ln in chunk[:consumed].splitlines():
                                     if not raw_ln.strip():
                                         continue
@@ -1320,9 +1431,22 @@ def sync_to_hub(
                                     if eid in tail_eids:
                                         tail_eids.move_to_end(eid)
                                         continue
+                                    if eid not in batch_candidates:
+                                        batch_candidates[eid] = clean_bytes
+
+                                if batch_candidates and full_scan_mode:
+                                    check_limit = init_hub_size if tail_evicted else hub_dedup_start
+                                    if check_limit > 0:
+                                        _filter_existing_hub_eids_in_prefix(
+                                            hub_file, check_limit, batch_candidates
+                                        )
+
+                                out_buf = bytearray()
+                                for eid, clean_bytes in batch_candidates.items():
                                     tail_eids[eid] = None
                                     if len(tail_eids) > MAX_DEDUP_EIDS:
                                         tail_eids.popitem(last=False)
+                                        tail_evicted = True
                                     out_buf.extend(clean_bytes)
 
                                 if out_buf:
@@ -1348,21 +1472,21 @@ def sync_to_hub(
                             and (not aborted_mid_sync or total_synced > 0)
                             and (offset != initial_offset or not checkpoint_valid)
                         ):
-                            still_catching_up = bool(full_scan_mode and offset < total_len)
-                            _write_sync_checkpoint(
-                                sync_state_file,
-                                {
-                                    "hub_file": str(hub_file),
-                                    "offset": offset,
-                                    "local_head_sha256": local_tr.head_sha256(),
-                                    "local_tail_sha256": local_tr.tail_sha256(),
-                                    "hub_size": hub_tr.size,
-                                    "hub_head_sha256": hub_tr.head_sha256(),
-                                    "hub_tail_sha256": hub_tr.tail_sha256(),
-                                    "full_scan": still_catching_up,
-                                    "updated_at": round(time.time(), 3),
-                                },
-                            )
+                            still_catching_up = bool((full_scan_mode or skipping_oversized) and offset < total_len)
+                            ckpt_payload: dict[str, object] = {
+                                "hub_file": str(hub_file),
+                                "offset": offset,
+                                "local_head_sha256": local_tr.head_sha256(),
+                                "local_tail_sha256": local_tr.tail_sha256(),
+                                "hub_size": hub_tr.size,
+                                "hub_head_sha256": hub_tr.head_sha256(),
+                                "hub_tail_sha256": hub_tr.tail_sha256(),
+                                "full_scan": still_catching_up,
+                                "updated_at": round(time.time(), 3),
+                            }
+                            if skipping_oversized:
+                                ckpt_payload["skipping_oversized"] = True
+                            _write_sync_checkpoint(sync_state_file, ckpt_payload)
                         if aborted_mid_sync:
                             return {
                                 "ok": False,
@@ -1376,6 +1500,13 @@ def sync_to_hub(
                                 "synced_bytes": total_synced,
                                 "hub_file": str(hub_file) if total_synced > 0 else None,
                                 "reason": "unterminated_tail",
+                            }
+                        if oversized_budget_hit:
+                            return {
+                                "ok": False,
+                                "synced_bytes": total_synced,
+                                "hub_file": str(hub_file) if total_synced > 0 else None,
+                                "reason": "oversized_line_in_progress",
                             }
                         return {"ok": True, "synced_bytes": total_synced, "hub_file": str(hub_file)}
                     return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "concurrent_hub_reset"}
@@ -1469,7 +1600,10 @@ def _iter_jsonl(
                     ep = safe_float(item.get("epoch"), -1.0)
                     if ep >= 0.0 and ep < cutoff_epoch:
                         return None
-                validated = _validate_loaded_event_record(item)
+                try:
+                    validated = _validate_loaded_event_record(item)
+                except (TypeError, ValueError):
+                    return None
                 if validated is None:
                     return None
                 if cutoff_epoch > 0.0:
@@ -1535,6 +1669,8 @@ def _discover_ledger_files(
     target_hub = hub_dir if hub_dir is not None else resolve_hub_dir(cfg, eff_home)
     hub_connected = False
     files: list[Path] = []
+    other_hub_files: list[Path] = []
+    own_mid_name = f"{machine_id(eff_home)}.jsonl".lower()
 
     if scope == "lan" and target_hub is not None:
         machines_dir = target_hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR
@@ -1542,17 +1678,24 @@ def _discover_ledger_files(
             if not _is_link_or_reparse(target_hub):
                 if machines_dir.is_dir() and not _is_link_or_reparse(machines_dir):
                     hub_connected = True
-                    files.extend(
-                        p for p in sorted(machines_dir.glob("*.jsonl")) if not _is_link_or_reparse(p)
-                    )
+                    for p in sorted(machines_dir.glob("*.jsonl")):
+                        if _is_link_or_reparse(p):
+                            continue
+                        if p.name.lower() == own_mid_name:
+                            files.append(p)
+                        else:
+                            other_hub_files.append(p)
                 elif target_hub.is_dir():
                     hub_connected = True
         except OSError:
             hub_connected = False
 
+    # Place `local_file` immediately adjacent to `own_mid_name` BEFORE other machines' files
+    # so intervening fleet events on a busy hub never separate local vs remote copies!
     local_file = eff_home / LOCAL_LEDGER_NAME
     if local_file.is_file() and not _is_link_or_reparse(local_file):
         files.append(local_file)
+    files.extend(other_hub_files)
 
     cutoff = (time.time() - days * 86400.0) if days > 0 else 0.0
     eff_scope = "lan" if (scope == "lan" and hub_connected) else "local"
@@ -1567,7 +1710,7 @@ def _discover_ledger_files(
 
 
 def _stream_deduped_events(files: list[Path], cutoff: float):
-    seen_eids: OrderedDict[str, None] = OrderedDict()
+    seen_keys: set[int] = set()
     for fpath in files:
         for ev in _iter_jsonl(fpath, cutoff_epoch=cutoff, max_scan_bytes=MAX_FILE_SCAN_BYTES):
             eid = str(ev.get("eid") or "")
@@ -1575,12 +1718,15 @@ def _stream_deduped_events(files: list[Path], cutoff: float):
                 eid = hashlib.sha256(
                     json.dumps(ev, sort_keys=True, ensure_ascii=False).encode("utf-8")
                 ).hexdigest()[:12]
-            if eid in seen_eids:
-                seen_eids.move_to_end(eid)
+            ekey = int.from_bytes(
+                hashlib.blake2b(eid.encode("utf-8"), digest_size=8).digest(),
+                "big",
+                signed=False,
+            )
+            if ekey in seen_keys:
                 continue
-            seen_eids[eid] = None
-            if len(seen_eids) > MAX_SEEN_EIDS:
-                seen_eids.popitem(last=False)
+            if len(seen_keys) < MAX_SEEN_EIDS:
+                seen_keys.add(ekey)
             yield ev
 
 
@@ -1632,6 +1778,8 @@ def summarize_telemetry(
     accept_reviews = 0
     rework_reviews = 0
     first_pass_merges = 0
+    archived_reviewed_tasks = 0
+    archived_first_pass_tasks = 0
     first_review_by_task: OrderedDict[tuple[str, str, str], tuple[float, int, str]] = OrderedDict()
 
     model_buckets: dict[tuple[str, str], dict] = {}
@@ -1757,8 +1905,11 @@ def summarize_telemetry(
                 prev_rv = first_review_by_task.get(tkey)
                 if prev_rv is None:
                     first_review_by_task[tkey] = (ev_ep, seq, verdict)
-                    if len(first_review_by_task) > 16384:
-                        first_review_by_task.popitem(last=False)
+                    if len(first_review_by_task) > MAX_FIRST_REVIEW_TASKS:
+                        _, (_, _, evicted_v) = first_review_by_task.popitem(last=False)
+                        archived_reviewed_tasks += 1
+                        if evicted_v == "ACCEPT":
+                            archived_first_pass_tasks += 1
                 elif (ev_ep, seq) < (prev_rv[0], prev_rv[1]):
                     first_review_by_task[tkey] = (ev_ep, seq, verdict)
             if verdict == "ACCEPT":
@@ -1951,8 +2102,10 @@ def summarize_telemetry(
                 }
             )
 
-    reviewed_tasks = len(first_review_by_task)
-    first_pass_tasks = sum(1 for _, _, v in first_review_by_task.values() if v == "ACCEPT")
+    reviewed_tasks = archived_reviewed_tasks + len(first_review_by_task)
+    first_pass_tasks = archived_first_pass_tasks + sum(
+        1 for _, _, v in first_review_by_task.values() if v == "ACCEPT"
+    )
     rev_sum = accept_reviews + rework_reviews
     if reviewed_tasks > 0:
         pass_rate = round(first_pass_tasks * 100.0 / reviewed_tasks, 1)
@@ -2725,6 +2878,101 @@ def _self_test() -> tuple[bool, str]:
             assert rv_a is not None and rv_b is not None and rv_a["eid"] != rv_b["eid"]
             sum_p14 = summarize_telemetry(scope="local", days=30, home=home_p14)
             assert sum_p14["totals"]["accept_reviews"] == 2
+
+            # Astra Pass #2 regressions:
+            # 1) Malformed nested `probes[*].error_kind` array rejected cleanly without TypeError
+            bad_probe_line = (
+                b'{"v":1,"eid":"abcdef012345","ts":"2026-11-30T10:00:00Z","epoch":1796032800.0,'
+                b'"event":"probe_finished","machine":"pc-p2","skill_version":"0.1.0-dev.33","project":"probe",'
+                b'"probes":[{"model":"gpt-6-luna","effort":"low","ok":false,"error_kind":["bad_array"]}]}\n'
+            )
+            home_p2 = root / "home_p2"
+            hub_p2 = root / "hub_p2"
+            home_p2.mkdir()
+            valid_p2 = record_event("run_finished", {"task_id": "L-P2-OK"}, home=home_p2, sync=False)
+            assert valid_p2 is not None
+            (home_p2 / LOCAL_LEDGER_NAME).write_bytes(bad_probe_line + (home_p2 / LOCAL_LEDGER_NAME).read_bytes())
+            os.environ["TS_DISPATCH_MACHINE_ID"] = "pc-p2"
+            sp2 = sync_to_hub(home=home_p2, hub_dir=hub_p2)
+            assert sp2["ok"] is True and sp2["synced_bytes"] > 0
+            assert b"bad_array" not in Path(str(sp2["hub_file"])).read_bytes()
+            sum_p2 = summarize_telemetry(scope="local", days=0, home=home_p2)
+            assert sum_p2["ok"] is True and sum_p2["totals"]["runs"] == 1
+
+            # 2) Bounded memory on 2 MiB single oversized corrupt line + >4 MiB checkpoint resume
+            import tracemalloc
+            home_bigln = root / "home_bigln"
+            hub_bigln = root / "hub_bigln"
+            home_bigln.mkdir()
+            os.environ["TS_DISPATCH_MACHINE_ID"] = "pc-bigln"
+            valid_tail = (home_p2 / LOCAL_LEDGER_NAME).read_bytes().splitlines(keepends=True)[-1]
+            (home_bigln / LOCAL_LEDGER_NAME).write_bytes((b"Q" * (2 * 1024 * 1024)) + b"\n" + valid_tail)
+            tracemalloc.start()
+            s_2mb = sync_to_hub(home=home_bigln, hub_dir=hub_bigln)
+            _, peak_2mb = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            assert s_2mb["ok"] is True and s_2mb["synced_bytes"] == len(valid_tail)
+            assert peak_2mb < 600_000, f"expected bounded streaming peak <600KB, got {peak_2mb}"
+
+            # 3) Full resync (`full_resync=True`) on >8 MiB hub AND when MAX_DEDUP_EIDS overflows appends 0 duplicates
+            home_fs = root / "home_fs"
+            hub_fs = root / "hub_fs"
+            home_fs.mkdir()
+            os.environ["TS_DISPATCH_MACHINE_ID"] = "pc-fs"
+            pad_tag = "T" * 36
+            fs_lines = [
+                (
+                    f'{{"v":1,"eid":"{i:012x}","ts":"2026-11-30T10:00:00Z","epoch":1796032800.0,'
+                    f'"event":"run_finished","machine":"pc-fs","skill_version":"0.1.0-dev.33",'
+                    f'"project":"org/fs","task_id":"{pad_tag}{i}","status":"completed","exit_code":0}}\n'
+                ).encode("utf-8")
+                for i in range(1, 220)
+            ]
+            fs_blob = b"".join(fs_lines)
+            (home_fs / LOCAL_LEDGER_NAME).write_bytes(fs_blob)
+            rem_fs_dir = hub_fs / TELEMETRY_SUBDIR / MACHINES_SUBDIR
+            rem_fs_dir.mkdir(parents=True, exist_ok=True)
+            rem_fs_file = rem_fs_dir / "pc-fs.jsonl"
+            rem_fs_file.write_bytes(fs_blob)
+            old_rem_scan = globals()["MAX_REMOTE_DEDUP_SCAN_BYTES"]
+            old_max_dedup = globals()["MAX_DEDUP_EIDS"]
+            try:
+                globals()["MAX_REMOTE_DEDUP_SCAN_BYTES"] = 4096
+                globals()["MAX_DEDUP_EIDS"] = 32
+                s_fs = sync_to_hub(home=home_fs, hub_dir=hub_fs, full_resync=True)
+                assert s_fs["ok"] is True and s_fs["synced_bytes"] == 0
+                assert rem_fs_file.stat().st_size == len(fs_blob)
+                # Also verify when hub_dedup_start == 0 but MAX_DEDUP_EIDS overflows
+                globals()["MAX_REMOTE_DEDUP_SCAN_BYTES"] = len(fs_blob) + 65536
+                globals()["MAX_DEDUP_EIDS"] = 32
+                s_fs2 = sync_to_hub(home=home_fs, hub_dir=hub_fs, full_resync=True)
+                assert s_fs2["ok"] is True and s_fs2["synced_bytes"] == 0
+                assert rem_fs_file.stat().st_size == len(fs_blob)
+            finally:
+                globals()["MAX_REMOTE_DEDUP_SCAN_BYTES"] = old_rem_scan
+                globals()["MAX_DEDUP_EIDS"] = old_max_dedup
+
+            # 4) Adjacent own hub + local ordering & first-pass rate preservation across task eviction
+            other_fs_file = rem_fs_dir / "pc-zzz-other.jsonl"
+            other_fs_file.write_bytes(
+                b"".join(
+                    (
+                        f'{{"v":1,"eid":"f{j:011x}","ts":"2026-11-30T10:00:00Z","epoch":1796032800.0,'
+                        f'"event":"review_verdict","machine":"pc-zzz-other","skill_version":"0.1.0-dev.33",'
+                        f'"project":"org/fs","track":"gitea","task_id":"T{j}",'
+                        f'"verdict":"{"REWORK" if j < 50 else "ACCEPT"}"}}\n'
+                    ).encode("utf-8")
+                    for j in range(100)
+                )
+            )
+            old_max_fr = globals()["MAX_FIRST_REVIEW_TASKS"]
+            try:
+                globals()["MAX_FIRST_REVIEW_TASKS"] = 20
+                sum_lan_ev = summarize_telemetry(scope="lan", days=0, home=home_fs, hub_dir=hub_fs)
+                assert sum_lan_ev["totals"]["runs"] == len(fs_lines)
+                assert sum_lan_ev["totals"]["review_accept_rate"] == 50.0
+            finally:
+                globals()["MAX_FIRST_REVIEW_TASKS"] = old_max_fr
         finally:
             for k, v in old_env.items():
                 if v is None:

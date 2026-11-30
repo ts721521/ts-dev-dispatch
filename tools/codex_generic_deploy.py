@@ -677,21 +677,6 @@ def _codex_home_dir(codex_root: Path) -> Path | None:
     return None
 
 
-def _read_pre_rollback_cfg(codex_root: Path) -> dict | None:
-    home = _codex_home_dir(codex_root)
-    if home is None:
-        return None
-    cfg_file = home / "dispatch.json"
-    if not cfg_file.exists() and not cfg_file.is_symlink():
-        return None
-    raw = _read_verified_single_file(cfg_file)
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except ValueError as exc:
-        raise DeploymentError("dispatch.json is corrupted") from exc
-    return data if isinstance(data, dict) else None
-
-
 def _backup_path_for_target(target_f: Path) -> Path:
     if target_f.name == "dispatch.json":
         return target_f.parent / "dispatch.pre-rollback.json"
@@ -717,6 +702,67 @@ def _allocate_unique_prior_backup(bak_f: Path, prev_bak_bytes: bytes) -> Path:
             return cand
 
 
+def _reinstate_stripped_hub_dir_into_concurrent_write(
+    target_f: Path, orig_bytes: bytes, cur_bytes: bytes
+) -> bool:
+    """If an older concurrent writer saved `target_f` without `hub_dir`, merge original `hub_dir` back in."""
+    try:
+        orig_obj = json.loads(orig_bytes.decode("utf-8"))
+        cur_obj = json.loads(cur_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+
+    if target_f.name == "dispatch.json":
+        if not isinstance(orig_obj, dict) or not isinstance(cur_obj, dict):
+            return False
+        if "hub_dir" not in orig_obj or "hub_dir" in cur_obj:
+            return True
+        merged = dict(cur_obj)
+        merged["hub_dir"] = orig_obj["hub_dir"]
+        merged_bytes = (json.dumps(merged, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        _atomic_write_verified(target_f, merged_bytes)
+        return _read_verified_single_file(target_f) == merged_bytes
+
+    if target_f.name == "dispatch-presets.json":
+        if not isinstance(orig_obj, list) or not isinstance(cur_obj, list):
+            return False
+        orig_hub_by_id = {
+            item["id"]: item["config"]["hub_dir"]
+            for item in orig_obj
+            if isinstance(item, dict)
+            and isinstance(item.get("id"), str)
+            and isinstance(item.get("config"), dict)
+            and "hub_dir" in item["config"]
+        }
+        if not orig_hub_by_id:
+            return True
+        changed = False
+        new_list = []
+        for item in cur_obj:
+            if (
+                isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and item["id"] in orig_hub_by_id
+                and isinstance(item.get("config"), dict)
+                and "hub_dir" not in item["config"]
+            ):
+                new_cfg = dict(item["config"])
+                new_cfg["hub_dir"] = orig_hub_by_id[item["id"]]
+                new_item = dict(item)
+                new_item["config"] = new_cfg
+                new_list.append(new_item)
+                changed = True
+            else:
+                new_list.append(item)
+        if not changed:
+            return True
+        merged_bytes = (json.dumps(new_list, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        _atomic_write_verified(target_f, merged_bytes)
+        return _read_verified_single_file(target_f) == merged_bytes
+
+    return True
+
+
 def _restore_migrated_configs_unlocked(
     restores: list[tuple], created_backups: list
 ) -> list[tuple[Path, Path]]:
@@ -726,10 +772,14 @@ def _restore_migrated_configs_unlocked(
         orig_bytes: bytes = entry[1]
         written_new_bytes: bytes | None = entry[2] if len(entry) >= 3 else None
         try:
-            # If another writer updated target_f after our migration (e.g. saved `"off"`), preserve their write!
+            # If another writer updated target_f after our migration:
+            # - keep explicit `hub_dir` updates untouched;
+            # - if an older UI saved without `hub_dir`, reinstate original `hub_dir` (or keep `.pre-rollback.json` on failure)!
             if written_new_bytes is not None and (target_f.exists() or target_f.is_symlink()):
                 cur_bytes = _read_verified_single_file(target_f)
                 if cur_bytes != written_new_bytes:
+                    if not _reinstate_stripped_hub_dir_into_concurrent_write(target_f, orig_bytes, cur_bytes):
+                        failed_targets.add(target_f)
                     continue
             _atomic_write_verified(target_f, orig_bytes)
             if _read_verified_single_file(target_f) != orig_bytes:
@@ -1133,7 +1183,6 @@ def rollback(
             release, expected_version=ver, allow_pin=True, ignore_pycache=True
         )
 
-        pre_rollback_cfg = _read_pre_rollback_cfg(codex_root)
         previous = _publish_release(release, codex_root)
         active_skill = codex_root / "skills" / SKILL_NAME
         skills_dir = codex_root / "skills"
@@ -1200,7 +1249,7 @@ def rollback(
                         desktop_dir=desktop_dir,
                         allow_downgrade=True,
                         require_pinned=False,
-                        cfg=pre_rollback_cfg,
+                        cfg=None,
                         _already_deploy_locked=True,
                     )
                 else:

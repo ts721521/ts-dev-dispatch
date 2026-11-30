@@ -944,6 +944,61 @@ globalThis.fetch = (url, opts) => {
             self.assertEqual(sync_after_rec["synced_bytes"], 0)
             self.assertFalse((sim_z_hub / "09_使用统计").exists())
 
+            # Astra Pass #2 regressions:
+            # 1) `_save_configuration` preserves a concurrent `dispatch-mode.json` write if `pre_rb.unlink()` fails,
+            #    while reverting its own `dispatch-mode.json` write when NOT superseded (even with Windows CRLF)!
+            cfg_p = self.ui.codex_runtime.config_path()
+            pre_rb_p = cfg_p.parent / "dispatch.pre-rollback.json"
+            self.ui.dispatch_mode.set_mode("tier", note="before-tx")
+            pre_rb_p.write_text('{"hub_dir":"off"}\n', encoding="utf-8")
+            real_unlink = Path.unlink
+
+            def _fail_pre_rb_unlink(self_p: Path, *ua, **ukw):
+                if os.path.normcase(str(self_p)) == os.path.normcase(str(pre_rb_p)):
+                    raise PermissionError("locked pre-rollback")
+                return real_unlink(self_p, *ua, **ukw)
+
+            with mock.patch.object(Path, "unlink", _fail_pre_rb_unlink):
+                with self.assertRaises(PermissionError):
+                    self.ui._save_configuration(
+                        {"fast_model": "gpt-6-luna"}, "flash-all", "test-revert"
+                    )
+            self.assertEqual(self.ui.dispatch_mode.load_mode()["mode"], "tier")
+
+            def _concurrent_mode_then_fail_unlink(self_p: Path, *ua, **ukw):
+                if os.path.normcase(str(self_p)) == os.path.normcase(str(pre_rb_p)):
+                    self.ui.dispatch_mode.set_mode("single-model", note="external-cli")
+                    raise PermissionError("locked pre-rollback after concurrent mode switch")
+                return real_unlink(self_p, *ua, **ukw)
+
+            with mock.patch.object(Path, "unlink", _concurrent_mode_then_fail_unlink):
+                with self.assertRaises(PermissionError):
+                    self.ui._save_configuration(
+                        {"fast_model": "gpt-6-luna"}, "flash-all", "test-concurrent"
+                    )
+            self.assertEqual(self.ui.dispatch_mode.load_mode()["mode"], "single-model")
+            pre_rb_p.unlink(missing_ok=True)
+
+            # 2) Dual `pre_rb.unlink()` + target restore `os.replace` failure surfaces restoration error in `OSError`
+            pre_rb_p.write_text('{"hub_dir":"off"}\n', encoding="utf-8")
+            real_replace = os.replace
+            hit_cfg_once = {"n": 0}
+
+            def _fail_second_replace(src, dst):
+                if os.path.normcase(str(dst)) == os.path.normcase(str(cfg_p)):
+                    hit_cfg_once["n"] += 1
+                    if hit_cfg_once["n"] >= 2:
+                        raise PermissionError("target restore replace denied")
+                return real_replace(src, dst)
+
+            with mock.patch.object(Path, "unlink", _fail_pre_rb_unlink), mock.patch.object(
+                os, "replace", _fail_second_replace
+            ):
+                with self.assertRaises(OSError) as dual_ctx:
+                    self.ui.codex_runtime.save_config({"fast_model": "gpt-6-luna"})
+            self.assertIn("恢复原配置文件", str(dual_ctx.exception))
+            pre_rb_p.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

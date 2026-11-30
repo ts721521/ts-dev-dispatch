@@ -24,6 +24,7 @@ import re
 import shutil
 import stat
 import sys
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 import tempfile
 from pathlib import Path
@@ -462,9 +463,10 @@ def resolve_desktop_state(
         try:
             dispatch_telemetry.reject_reparse_chain(raw_p)
             resolved = raw_p.resolve()
+            is_ok = resolved.is_dir()
         except (OSError, ValueError):
             return None, "unreachable"
-        return (resolved, "active") if resolved.is_dir() else (None, "unreachable")
+        return (resolved, "active") if is_ok else (None, "unreachable")
 
     env_val = os.environ.get("TS_DISPATCH_DESKTOP_DIR")
     if env_val is not None:
@@ -475,9 +477,10 @@ def resolve_desktop_state(
         try:
             dispatch_telemetry.reject_reparse_chain(raw_p)
             resolved = raw_p.resolve()
+            is_ok = resolved.is_dir()
         except (OSError, ValueError):
             return None, "unreachable"
-        return (resolved, "active") if resolved.is_dir() else (None, "unreachable")
+        return (resolved, "active") if is_ok else (None, "unreachable")
 
     if os.name != "nt":
         return None, "disabled"
@@ -499,9 +502,10 @@ def resolve_desktop_state(
         return None, "unreachable"
     try:
         dispatch_telemetry.reject_reparse_chain(desk)
-    except ValueError:
+        is_desk_dir = desk.is_dir()
+    except (OSError, ValueError):
         return None, "unreachable"
-    return (desk, "active") if desk.is_dir() else (None, "unreachable")
+    return (desk, "active") if is_desk_dir else (None, "unreachable")
 
 
 def resolve_desktop_dir(
@@ -724,52 +728,6 @@ def _load_trusted_deploy_modules(script_file: Path | None = None):
     return dep_mod, pkg_mod
 
 
-def _snapshot_desktop_app_files(desktop_dir: Path | None) -> dict[Path, bytes]:
-    """Snapshot existing `TS-Dispatch-Config*.exe` files before placement so post-EXE pin failure can revert."""
-    snap: dict[Path, bytes] = {}
-    if desktop_dir is None or not desktop_dir.is_dir() or _is_link(desktop_dir):
-        return snap
-    for item in sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold()):
-        if not DESKTOP_APP_RE.match(item.name):
-            continue
-        try:
-            st_i = item.lstat()
-        except OSError:
-            continue
-        if (
-            stat.S_ISLNK(st_i.st_mode)
-            or bool(getattr(st_i, "st_file_attributes", 0) & REPARSE_POINT)
-            or not stat.S_ISREG(st_i.st_mode)
-        ):
-            continue
-        try:
-            fd = open_verified_local_fd(item, os.O_RDONLY)
-            with os.fdopen(fd, "rb") as fh:
-                snap[item] = fh.read()
-        except (OSError, ValueError):
-            continue
-    return snap
-
-
-def _revert_desktop_snapshot(
-    desktop_dir: Path, target_ver: str, snapshot: dict[Path, bytes]
-) -> list[str]:
-    """Restore Desktop `TS-Dispatch-Config*.exe` state after a post-placement pin write failure."""
-    failures: list[str] = []
-    target_path = desktop_dir / desktop_exe_name(target_ver)
-    snap_by_case = {p.name.casefold(): (p, b) for p, b in snapshot.items()}
-    if target_path.name.casefold() not in snap_by_case and target_path.exists():
-        err_rm = _restore_or_unlink_target(target_path, None)
-        if err_rm is not None:
-            failures.append(f"回退清理新桌面程序 {target_path} 失败（{err_rm}）")
-    for orig_p, orig_b in snapshot.items():
-        err_rest = _restore_or_unlink_target(orig_p, orig_b)
-        if err_rest is not None:
-            src_hint = _stage_desktop_salvage_copy(orig_p.name, orig_b, desktop_dir)
-            failures.append(f"恢复原桌面程序 {orig_p} 失败（{err_rest}；可用恢复来源：{src_hint}）")
-    return failures
-
-
 def find_verified_exe_source(
     version: str,
     *,
@@ -859,17 +817,44 @@ def find_verified_exe_source(
     return None
 
 
-def _restore_or_unlink_target(target: Path, prev_bytes: bytes | None) -> str | None:
+def _stream_verified_backup_file(src_path: Path, backup_dir: Path) -> tuple[Path, str]:
+    """Stream `src_path` via verified single-link fd in `1 MiB` chunks to a disk backup, returning `(bak_path, sha256)`."""
+    fd = open_verified_local_fd(src_path, os.O_RDONLY)
+    hasher = hashlib.sha256()
+    bname = ""
+    try:
+        with os.fdopen(fd, "rb") as sfh, tempfile.NamedTemporaryFile(
+            mode="wb", dir=backup_dir, prefix=f".bak-{src_path.name}.", suffix=".tmp", delete=False
+        ) as bfh:
+            bname = bfh.name
+            for chunk in iter(lambda: sfh.read(1024 * 1024), b""):
+                bfh.write(chunk)
+                hasher.update(chunk)
+            bfh.flush()
+            os.fsync(bfh.fileno())
+        return Path(bname), hasher.hexdigest()
+    except BaseException:
+        if bname:
+            try:
+                Path(bname).unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
+def _restore_or_unlink_target_from_file(target: Path, backup_file: Path | None) -> str | None:
+    """Restore `target` from disk `backup_file` in `1 MiB` chunks (zero full-EXE RAM buffering) or unlink."""
     rname = ""
     try:
-        if prev_bytes is None:
+        if backup_file is None:
             target.unlink(missing_ok=True)
         else:
-            with tempfile.NamedTemporaryFile(
+            with backup_file.open("rb") as bfh, tempfile.NamedTemporaryFile(
                 mode="wb", dir=target.parent, prefix=f".{target.name}.restore.", suffix=".tmp", delete=False
             ) as rf:
                 rname = rf.name
-                rf.write(prev_bytes)
+                for chunk in iter(lambda: bfh.read(1024 * 1024), b""):
+                    rf.write(chunk)
                 rf.flush()
                 os.fsync(rf.fileno())
             os.replace(rname, target)
@@ -884,8 +869,8 @@ def _restore_or_unlink_target(target: Path, prev_bytes: bytes | None) -> str | N
         return str(exc)
 
 
-def _stage_desktop_salvage_copy(
-    name: str, payload: bytes, desktop_dir: Path | None = None
+def _stage_desktop_salvage_from_file(
+    name: str, backup_file: Path, desktop_dir: Path | None = None
 ) -> str:
     m = DESKTOP_APP_RE.match(name)
     ver_hint = m.group(1) if (m and m.group(1)) else "latest"
@@ -897,16 +882,24 @@ def _stage_desktop_salvage_copy(
         cand_dirs.append(Path(os.environ["CODEX_HOME"]).expanduser() / "desktop-salvage")
     cand_dirs.append(Path(tempfile.gettempdir()))
     for s_dir in cand_dirs:
+        sname = ""
         try:
             s_dir.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
+            with backup_file.open("rb") as bfh, tempfile.NamedTemporaryFile(
                 mode="wb", dir=s_dir, prefix=f"salvage-{name}-", suffix=".exe", delete=False
             ) as sf:
-                sf.write(payload)
+                sname = sf.name
+                for chunk in iter(lambda: bfh.read(1024 * 1024), b""):
+                    sf.write(chunk)
                 sf.flush()
                 os.fsync(sf.fileno())
-                return f"{sf.name} 或 {cmd_hint}"
+            return f"{sname} 或 {cmd_hint}"
         except OSError:
+            if sname:
+                try:
+                    Path(sname).unlink(missing_ok=True)
+                except OSError:
+                    pass
             continue
     return cmd_hint
 
@@ -918,8 +911,9 @@ def place_versioned_desktop_exe(
     desktop_dir: Path,
     *,
     allow_downgrade: bool = False,
+    post_place_hook: Callable[[], None] | None = None,
 ) -> dict[str, object]:
-    """Copy `source_exe` via exclusive temp file, verify SHA-256 & file identity, and prune older versions."""
+    """Stream-copy `source_exe` via exclusive temp file, prune older versions with disk-backed backups, and run `post_place_hook`."""
     ver = validate_version(version)
     exp_sha = expected_sha256.strip().lower()
     if not SHA256_HEX_RE.fullmatch(exp_sha):
@@ -934,163 +928,178 @@ def place_versioned_desktop_exe(
     if _is_link(target):
         raise ValueError("桌面目标路径不能是符号链接")
 
-    prev_bytes: bytes | None = None
-    if target.is_file():
-        chk_fd = open_verified_local_fd(target, os.O_RDONLY)
-        with os.fdopen(chk_fd, "rb") as cf:
-            prev_bytes = cf.read()
+    with tempfile.TemporaryDirectory(prefix="ts-desk-rb-") as rb_raw:
+        rb_dir = Path(rb_raw)
+        target_bak_file: Path | None = None
+        st_tgt_init = _lstat_if_exists(target)
+        if st_tgt_init is not None:
+            if (
+                stat.S_ISLNK(st_tgt_init.st_mode)
+                or bool(getattr(st_tgt_init, "st_file_attributes", 0) & REPARSE_POINT)
+                or not stat.S_ISREG(st_tgt_init.st_mode)
+            ):
+                raise ValueError("桌面目标路径不能是符号链接或非常规文件")
+            target_bak_file, existing_sha = _stream_verified_backup_file(target, rb_dir)
+        else:
+            existing_sha = ""
 
-    copied = False
-    if prev_bytes is not None and hashlib.sha256(prev_bytes).hexdigest() == exp_sha:
         copied = False
-    else:
-        tmp_path: Path | None = None
-        try:
-            hasher = hashlib.sha256()
-            with source_exe.open("rb") as src_fh, tempfile.NamedTemporaryFile(
-                mode="wb",
-                dir=desktop_dir,
-                prefix=f".{target_name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp_fh:
-                tmp_path = Path(tmp_fh.name)
-                for chunk in iter(lambda: src_fh.read(1024 * 1024), b""):
-                    tmp_fh.write(chunk)
-                    hasher.update(chunk)
-                tmp_fh.flush()
-                os.fsync(tmp_fh.fileno())
-                tmp_st = os.fstat(tmp_fh.fileno())
-            if hasher.hexdigest() != exp_sha:
-                raise ValueError("源配置程序 SHA-256 校验失败，拒绝投放桌面")
-            if _is_link(target):
-                raise ValueError("桌面目标路径不能是符号链接")
-            os.replace(tmp_path, target)
-            tmp_path = None
+        if target_bak_file is not None and existing_sha == exp_sha:
+            copied = False
+        else:
+            tmp_path: Path | None = None
             try:
-                ver_fd = open_verified_local_fd(target, os.O_RDONLY)
+                hasher = hashlib.sha256()
+                with source_exe.open("rb") as src_fh, tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    dir=desktop_dir,
+                    prefix=f".{target_name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp_fh:
+                    tmp_path = Path(tmp_fh.name)
+                    for chunk in iter(lambda: src_fh.read(1024 * 1024), b""):
+                        tmp_fh.write(chunk)
+                        hasher.update(chunk)
+                    tmp_fh.flush()
+                    os.fsync(tmp_fh.fileno())
+                    tmp_st = os.fstat(tmp_fh.fileno())
+                if hasher.hexdigest() != exp_sha:
+                    raise ValueError("源配置程序 SHA-256 校验失败，拒绝投放桌面")
+                if _is_link(target):
+                    raise ValueError("桌面目标路径不能是符号链接")
+                os.replace(tmp_path, target)
+                tmp_path = None
                 try:
-                    tgt_st = os.fstat(ver_fd)
-                    if (
-                        tmp_st.st_ino
-                        and tgt_st.st_ino
-                        and (tmp_st.st_dev, tmp_st.st_ino) != (tgt_st.st_dev, tgt_st.st_ino)
-                    ):
-                        raise ValueError("桌面目标文件身份发生变化，拒绝继续")
-                finally:
-                    os.close(ver_fd)
-            except BaseException as id_exc:
-                err_id_rev = _restore_or_unlink_target(target, prev_bytes)
-                if err_id_rev is not None:
-                    if prev_bytes is not None:
-                        src_hint = _stage_desktop_salvage_copy(target.name, prev_bytes, desktop_dir)
+                    ver_fd = open_verified_local_fd(target, os.O_RDONLY)
+                    try:
+                        tgt_st = os.fstat(ver_fd)
+                        if (
+                            tmp_st.st_ino
+                            and tgt_st.st_ino
+                            and (tmp_st.st_dev, tmp_st.st_ino) != (tgt_st.st_dev, tgt_st.st_ino)
+                        ):
+                            raise ValueError("桌面目标文件身份发生变化，拒绝继续")
+                    finally:
+                        os.close(ver_fd)
+                except BaseException as id_exc:
+                    err_id_rev = _restore_or_unlink_target_from_file(target, target_bak_file)
+                    if err_id_rev is not None:
+                        if target_bak_file is not None:
+                            src_hint = _stage_desktop_salvage_from_file(target.name, target_bak_file, desktop_dir)
+                            raise OSError(
+                                f"{id_exc}；原桌面文件 {target} 恢复失败（{err_id_rev}；可用恢复来源：{src_hint}）"
+                            ) from id_exc
                         raise OSError(
-                            f"{id_exc}；原桌面文件 {target} 恢复失败（{err_id_rev}；可用恢复来源：{src_hint}）"
+                            f"{id_exc}；未通过身份校验的残留桌面程序 {target} 清理失败（{err_id_rev}）"
                         ) from id_exc
-                    raise OSError(
-                        f"{id_exc}；未通过身份校验的残留桌面程序 {target} 清理失败（{err_id_rev}）"
-                    ) from id_exc
-                raise
-            copied = True
-        finally:
-            if tmp_path is not None:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                    raise
+                copied = True
+            finally:
+                if tmp_path is not None:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
-    target_key = version_sort_key(ver)
-    removed: list[str] = []
-    removed_backups: list[tuple[Path, bytes]] = []
-    deferred: list[str] = []
+        target_key = version_sort_key(ver)
+        removed: list[str] = []
+        removed_backups: list[tuple[Path, Path]] = []
+        deferred: list[str] = []
 
-    def _revert_desktop_changes() -> list[str]:
-        failures: list[str] = []
-        if copied:
-            err_tgt = _restore_or_unlink_target(target, prev_bytes)
-            if err_tgt is not None:
-                if prev_bytes is not None:
-                    src_hint = _stage_desktop_salvage_copy(target.name, prev_bytes, desktop_dir)
-                    failures.append(f"原桌面文件 {target} 恢复失败（{err_tgt}；可用恢复来源：{src_hint}）")
-                else:
-                    failures.append(f"未完成投放的桌面文件 {target} 回退清理失败（{err_tgt}）")
-        for old_path, old_bytes in reversed(removed_backups):
-            err_old = _restore_or_unlink_target(old_path, old_bytes)
-            if err_old is not None:
-                src_hint = _stage_desktop_salvage_copy(old_path.name, old_bytes, desktop_dir)
-                failures.append(f"已删除桌面程序 {old_path} 补偿恢复失败（{err_old}；可用恢复来源：{src_hint}）")
-        return failures
+        def _revert_desktop_changes() -> list[str]:
+            failures: list[str] = []
+            if copied:
+                err_tgt = _restore_or_unlink_target_from_file(target, target_bak_file)
+                if err_tgt is not None:
+                    if target_bak_file is not None:
+                        src_hint = _stage_desktop_salvage_from_file(target.name, target_bak_file, desktop_dir)
+                        failures.append(f"原桌面文件 {target} 恢复失败（{err_tgt}；可用恢复来源：{src_hint}）")
+                    else:
+                        failures.append(f"未完成投放的桌面文件 {target} 回退清理失败（{err_tgt}）")
+            for old_path, old_bak_file in reversed(removed_backups):
+                err_old = _restore_or_unlink_target_from_file(old_path, old_bak_file)
+                if err_old is not None:
+                    src_hint = _stage_desktop_salvage_from_file(old_path.name, old_bak_file, desktop_dir)
+                    failures.append(f"已删除桌面程序 {old_path} 补偿恢复失败（{err_old}；可用恢复来源：{src_hint}）")
+            return failures
 
-    try:
-        for item in sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold()):
-            if item.name.casefold() == target_name.casefold():
-                continue
-            # Filter by filename regex FIRST so unrelated Desktop entries never get stat()ed!
-            m = DESKTOP_APP_RE.match(item.name)
-            if not m:
-                continue
-            other_raw = m.group(1)
-            is_newer = False
-            if other_raw is not None:
-                try:
-                    other_key = version_sort_key(other_raw)
-                except ValueError:
+        try:
+            for item in sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold()):
+                if item.name.casefold() == target_name.casefold():
                     continue
-                is_newer = other_key > target_key
-                # Never remove a newer version on ordinary concurrent sync; allow on explicit rollback
-                if not allow_downgrade and is_newer:
+                # Filter by filename regex FIRST so unrelated Desktop entries never get stat()ed!
+                m = DESKTOP_APP_RE.match(item.name)
+                if not m:
                     continue
-            try:
-                st_item = item.lstat()
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                if allow_downgrade and is_newer:
-                    raise OSError(f"无法读取高版本桌面程序状态 {item.name}: {exc}") from exc
-                deferred.append(item.name)
-                continue
-            if stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & 0x400) or not stat.S_ISREG(st_item.st_mode):
-                continue
-            item_bytes: bytes | None = None
-            try:
-                item_fd = open_verified_local_fd(item, os.O_RDONLY)
-                with os.fdopen(item_fd, "rb") as ifh:
-                    item_bytes = ifh.read()
-            except (OSError, ValueError) as exc:
-                if allow_downgrade and is_newer:
-                    raise type(exc)(f"无法核验或读取高版本桌面程序 {item.name}: {exc}") from exc
-                deferred.append(item.name)
-                continue
-            try:
-                item.unlink()
-                removed.append(item.name)
-                if item_bytes is not None:
-                    removed_backups.append((item, item_bytes))
-            except PermissionError as exc:
-                if allow_downgrade and is_newer:
-                    raise PermissionError(
-                        f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚"
-                    ) from exc
-                deferred.append(item.name)
-            except OSError as exc:
-                if allow_downgrade and is_newer:
-                    raise OSError(f"无法移除高版本桌面程序 {item.name}: {exc}") from exc
-                deferred.append(item.name)
-    except BaseException as cleanup_exc:
-        rev_failures = _revert_desktop_changes()
-        if rev_failures:
-            raise OSError(f"{cleanup_exc}；{'; '.join(rev_failures)}") from cleanup_exc
-        raise
+                other_raw = m.group(1)
+                is_newer = False
+                if other_raw is not None:
+                    try:
+                        other_key = version_sort_key(other_raw)
+                    except ValueError:
+                        continue
+                    is_newer = other_key > target_key
+                    # Never remove a newer version on ordinary concurrent sync; allow on explicit rollback
+                    if not allow_downgrade and is_newer:
+                        continue
+                try:
+                    st_item = item.lstat()
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    if allow_downgrade and is_newer:
+                        raise OSError(f"无法读取高版本桌面程序状态 {item.name}: {exc}") from exc
+                    deferred.append(item.name)
+                    continue
+                if (
+                    stat.S_ISLNK(st_item.st_mode)
+                    or (getattr(st_item, "st_file_attributes", 0) & 0x400)
+                    or not stat.S_ISREG(st_item.st_mode)
+                ):
+                    continue
+                # NEVER delete `item` without first persisting a verified disk backup in `rb_dir`!
+                try:
+                    item_bak_file, _ = _stream_verified_backup_file(item, rb_dir)
+                except (OSError, ValueError) as exc:
+                    if allow_downgrade and is_newer:
+                        raise type(exc)(f"无法核验或备份高版本桌面程序 {item.name}: {exc}") from exc
+                    deferred.append(item.name)
+                    continue
+                try:
+                    item.unlink()
+                    removed.append(item.name)
+                    removed_backups.append((item, item_bak_file))
+                except PermissionError as exc:
+                    item_bak_file.unlink(missing_ok=True)
+                    if allow_downgrade and is_newer:
+                        raise PermissionError(
+                            f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚"
+                        ) from exc
+                    deferred.append(item.name)
+                except OSError as exc:
+                    item_bak_file.unlink(missing_ok=True)
+                    if allow_downgrade and is_newer:
+                        raise OSError(f"无法移除高版本桌面程序 {item.name}: {exc}") from exc
+                    deferred.append(item.name)
 
-    return {
-        "status": "updated" if copied else "up_to_date",
-        "version": ver,
-        "path": str(target),
-        "name": target_name,
-        "sha256": exp_sha,
-        "removed_old": removed,
-        "deferred_old": deferred,
-    }
+            if post_place_hook is not None:
+                post_place_hook()
+        except BaseException as cleanup_exc:
+            rev_failures = _revert_desktop_changes()
+            if rev_failures:
+                raise OSError(f"{cleanup_exc}；{'; '.join(rev_failures)}") from cleanup_exc
+            raise
+
+        return {
+            "status": "updated" if copied else "up_to_date",
+            "version": ver,
+            "path": str(target),
+            "name": target_name,
+            "sha256": exp_sha,
+            "removed_old": removed,
+            "deferred_old": deferred,
+        }
 
 
 def _verified_active_skill_state(
@@ -1267,24 +1276,24 @@ def _sync_desktop_locked(
     if eff_codex_root is not None and not mf_bytes:
         raise ValueError("缺少可固定的版本构建清单摘要")
 
-    # Read-only preflight check BEFORE touching Desktop; write pin AFTER Desktop EXE succeeds
-    # so a failed Desktop placement can NEVER leave a newly trusted pin behind!
+    # Read-only preflight check BEFORE touching Desktop; write pin inside `post_place_hook` AFTER
+    # Desktop EXE placement & cleanup succeed, so pin failure stream-reverts Desktop from disk backups!
     if mf_bytes and eff_codex_root is not None:
         _preflight_pin_write(eff_codex_root, ver, mf_bytes)
-    prev_desk_snap = _snapshot_desktop_app_files(desk)
-    placed_res = place_versioned_desktop_exe(
-        exe_path, exe_sha, ver, desk, allow_downgrade=allow_downgrade
-    )
-    if mf_bytes and eff_codex_root is not None:
-        try:
+
+    def _pin_hook() -> None:
+        if mf_bytes and eff_codex_root is not None:
             if not _atomic_write_pin(eff_codex_root, ver, mf_bytes):
                 raise OSError(f"无法写入版本 {ver} 的本机固定摘要")
-        except BaseException as pin_exc:
-            rev_errs = _revert_desktop_snapshot(desk, ver, prev_desk_snap)
-            if rev_errs:
-                raise OSError(f"{pin_exc}；{'; '.join(rev_errs)}") from pin_exc
-            raise
-    return placed_res
+
+    return place_versioned_desktop_exe(
+        exe_path,
+        exe_sha,
+        ver,
+        desk,
+        allow_downgrade=allow_downgrade,
+        post_place_hook=_pin_hook if (mf_bytes and eff_codex_root is not None) else None,
+    )
 
 
 def sync_desktop_for_version(
@@ -1764,17 +1773,18 @@ def upgrade_to_latest(
                     raise ValueError("源配置程序 SHA-256 校验失败")
                 if src[2]:
                     _preflight_pin_write(eff_codex_root, inst_ver, src[2])
-                lead_prev_desk = _snapshot_desktop_app_files(desk)
-                desk_res = place_versioned_desktop_exe(src[0], src[1], inst_ver, desk)
-                if src[2]:
-                    try:
-                        if not _atomic_write_pin(eff_codex_root, inst_ver, src[2]):
-                            raise OSError(f"无法写入版本 {inst_ver} 的本机固定摘要")
-                    except BaseException as lead_pin_exc:
-                        lead_rev_errs = _revert_desktop_snapshot(desk, inst_ver, lead_prev_desk)
-                        if lead_rev_errs:
-                            raise OSError(f"{lead_pin_exc}；{'; '.join(lead_rev_errs)}") from lead_pin_exc
-                        raise
+
+                def _lead_pin_hook() -> None:
+                    if src[2] and not _atomic_write_pin(eff_codex_root, inst_ver, src[2]):
+                        raise OSError(f"无法写入版本 {inst_ver} 的本机固定摘要")
+
+                desk_res = place_versioned_desktop_exe(
+                    src[0],
+                    src[1],
+                    inst_ver,
+                    desk,
+                    post_place_hook=_lead_pin_hook if src[2] else None,
+                )
             return {
                 "ok": desk_res.get("status") in ("updated", "up_to_date", "skipped"),
                 "version": inst_ver,
@@ -1834,8 +1844,6 @@ def upgrade_to_latest(
             had_rel_ver_dir = rel_ver_dir.exists()
             pin_file = rel_ver_dir / "build-manifest.json"
             had_pin: bool | None = None
-            desk_placed = False
-            upg_prev_desk: dict[Path, bytes] = {}
             try:
                 if need_skill:
                     zip_src = latest.get("zip_path")
@@ -1878,20 +1886,23 @@ def upgrade_to_latest(
                     if not local_tree or local_tree != verified_act_tree:
                         raise ValueError("本机缓存清单与已验证活动技能 tree_sha256 冲突，拒绝覆盖桌面程序")
 
-                # Place Desktop EXE BEFORE writing the local pin so failed placement never leaves a trusted pin!
+                # Place Desktop EXE BEFORE writing the local pin (inside `post_place_hook` so pin failure
+                # stream-reverts Desktop EXE & any unlinked older EXEs from disk backups without RAM bloat)!
                 had_pin = pin_file.exists()
+
+                def _upg_pin_hook() -> None:
+                    if not _atomic_write_pin(eff_codex_root, latest_ver, staged_mf_bytes):
+                        raise OSError(f"无法写入版本 {latest_ver} 的本机固定摘要")
+
                 if desk is not None:
-                    upg_prev_desk = _snapshot_desktop_app_files(desk)
-                    desk_res = place_versioned_desktop_exe(staged_exe, exe_sha, latest_ver, desk)
-                    desk_placed = True
+                    desk_res = place_versioned_desktop_exe(
+                        staged_exe, exe_sha, latest_ver, desk, post_place_hook=_upg_pin_hook
+                    )
                 else:
                     desk_res = {"status": "skipped", "reason": "desktop_disabled_or_isolated"}
-                if not _atomic_write_pin(eff_codex_root, latest_ver, staged_mf_bytes):
-                    raise OSError(f"无法写入版本 {latest_ver} 的本机固定摘要")
+                    _upg_pin_hook()
             except BaseException as orig_exc:
                 restore_errors: list[str] = []
-                if desk_placed and desk is not None:
-                    restore_errors.extend(_revert_desktop_snapshot(desk, latest_ver, upg_prev_desk))
                 if had_pin is False:
                     try:
                         if _lstat_if_exists(pin_file) is not None:
@@ -2376,6 +2387,81 @@ def _self_test() -> tuple[bool, str]:
             globals()["_atomic_write_pin"] = real_write_pin
         assert not (p16_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists()
         assert not p16_pin.exists()
+
+        # Astra Pass #2 regressions:
+        # 1) Old Desktop EXE is restored from disk backup if `post_place_hook` fails, and preserved on read error!
+        p2_desk = root / "p2_desk"
+        p2_desk.mkdir()
+        old_31 = p2_desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe"
+        old_31.write_bytes(b"OLD-V31-BYTES")
+        try:
+            place_versioned_desktop_exe(
+                rel33 / "TS-Dispatch-Config.exe",
+                s33,
+                "0.1.0-dev.33",
+                p2_desk,
+                post_place_hook=lambda: (_ for _ in ()).throw(PermissionError("pin write denied")),
+            )
+            raise AssertionError("expected hook failure")
+        except PermissionError:
+            pass
+        assert old_31.is_file() and old_31.read_bytes() == b"OLD-V31-BYTES"
+        assert not (p2_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists()
+
+        real_open_fd = globals()["open_verified_local_fd"]
+        try:
+            def _fail_old_read(p: Path, flags: int):
+                if p.name == old_31.name:
+                    raise PermissionError("sharing violation reading old v31")
+                return real_open_fd(p, flags)
+
+            globals()["open_verified_local_fd"] = _fail_old_read
+            res_def = place_versioned_desktop_exe(
+                rel33 / "TS-Dispatch-Config.exe", s33, "0.1.0-dev.33", p2_desk
+            )
+            assert old_31.name in res_def["deferred_old"]
+            assert old_31.is_file() and old_31.read_bytes() == b"OLD-V31-BYTES"
+        finally:
+            globals()["open_verified_local_fd"] = real_open_fd
+
+        # 2) Redirected Windows Desktop raising PermissionError degrades to `unreachable` and preserves `hub_latest_version`
+        real_win_desk = globals()["_windows_known_desktop"]
+        real_rej = dispatch_telemetry.reject_reparse_chain
+        try:
+            unreach_desk = root / "RedirectedOfflineDesktop"
+            globals()["_windows_known_desktop"] = lambda: unreach_desk
+
+            def _deny_desk_probe(p: Path) -> None:
+                if os.path.normcase(str(p)) == os.path.normcase(str(unreach_desk)):
+                    raise PermissionError("offline redirected desktop")
+                real_rej(p)
+
+            dispatch_telemetry.reject_reparse_chain = _deny_desk_probe
+            old_dd = os.environ.pop("TS_DISPATCH_DESKTOP_DIR", None)
+            old_ch = os.environ.pop("CODEX_HOME", None)
+            real_is_def = dispatch_telemetry._is_default_codex_home
+            dispatch_telemetry._is_default_codex_home = lambda _h: True
+            try:
+                if os.name == "nt":
+                    d_res, d_mode = resolve_desktop_state(codex_root=Path.home() / ".agents", home=fake_home)
+                    assert d_res is None and d_mode == "unreachable"
+                    st_unreach = check_status(
+                        "0.1.0-dev.32",
+                        codex_root=Path.home() / ".agents",
+                        home=fake_home,
+                        hub_dir=hub,
+                    )
+                    assert st_unreach["hub_latest_version"] == "0.1.0-dev.33"
+                    assert st_unreach["skill_update_available"] is True
+            finally:
+                dispatch_telemetry._is_default_codex_home = real_is_def
+                if old_dd is not None:
+                    os.environ["TS_DISPATCH_DESKTOP_DIR"] = old_dd
+                if old_ch is not None:
+                    os.environ["CODEX_HOME"] = old_ch
+        finally:
+            globals()["_windows_known_desktop"] = real_win_desk
+            dispatch_telemetry.reject_reparse_chain = real_rej
 
     return True, "SemVer 2.0, offline pin verify, read-only verify, identity check, and no-downgrade passed"
 

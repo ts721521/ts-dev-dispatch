@@ -2869,6 +2869,112 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertFalse((backlog_hub / "09_使用统计").exists())
                 self.assertFalse((backlog_home / "dispatch-telemetry-sync.json").exists())
 
+                # Astra Pass #2 regressions:
+                # 1) Commit-pinned `stage_app_bundle` succeeds cleanly on preceding v32 commit (`v32_commit_pin`)
+                v32_stage = temporary / "v32_app_stage"
+                v32_entry = app_builder.stage_app_bundle(
+                    ROOT, v32_stage, v32_zip, meta32, source_commit=v32_commit_pin
+                )
+                self.assertTrue(v32_entry.is_file())
+                self.assertFalse((v32_stage / "dispatch_telemetry.py").exists())
+                self.assertFalse((v32_stage / "desktop_sync.py").exists())
+
+                # 2) Concurrent pre-v33 save omitting `hub_dir` before failed rollback preserves `hub_dir == "off"`!
+                p2_rb_agents = temporary / "p2_rb_agents"
+                p2_rb_home = temporary / "p2_rb_home"
+                p2_rb_desk = temporary / "p2_rb_desk"
+                p2_rb_home.mkdir()
+                p2_rb_desk.mkdir()
+                deploy.install(v32_zip, str(meta32["sha256"]), p2_rb_agents, sync_desktop=False)
+                deploy.install(
+                    u_zip, str(meta33["sha256"]), p2_rb_agents, exe_sha256=fake_sha, desktop_dir=p2_rb_desk
+                )
+                (p2_rb_home / "dispatch.json").write_text(
+                    json.dumps(
+                        {
+                            "fast_model": "m-old",
+                            "standard_model": "m-old",
+                            "strong_model": "m-old",
+                            "single_model": "m-old",
+                            "sandbox_mode": "workspace-write",
+                            "hub_dir": "off",
+                        },
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                real_sync_post = deploy._sync_desktop_post_install
+
+                def _concurrent_old_ui_write_then_fail_desk(*sa, **skw):
+                    # Simulate older v32 UI writing `dispatch.json` without `hub_dir` before Desktop rollback fails
+                    (p2_rb_home / "dispatch.json").write_text(
+                        json.dumps(
+                            {
+                                "fast_model": "m-concurrent",
+                                "standard_model": "m-old",
+                                "strong_model": "m-old",
+                                "single_model": "m-old",
+                                "sandbox_mode": "workspace-write",
+                            },
+                            indent=2,
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    raise deploy.DeploymentError("simulated desktop rollback failure")
+
+                with patch.dict(os.environ, {"CODEX_HOME": str(p2_rb_home)}, clear=False), patch.object(
+                    deploy, "_sync_desktop_post_install", _concurrent_old_ui_write_then_fail_desk
+                ):
+                    with self.assertRaises(deploy.DeploymentError):
+                        deploy.rollback(p2_rb_agents, "0.1.0-dev.32", desktop_dir=p2_rb_desk)
+                restored_p2_cfg = json.loads((p2_rb_home / "dispatch.json").read_text(encoding="utf-8"))
+                self.assertEqual(restored_p2_cfg.get("fast_model"), "m-concurrent")
+                self.assertEqual(restored_p2_cfg.get("hub_dir"), "off")
+
+                # 3) Switching `hub_dir` from `old_share_hub` to `"off"` during `_publish_release` (before migration)
+                #    MUST prevent Desktop rollback from contacting `old_share_hub`!
+                old_share_hub = temporary / "old_share_hub_never_touch"
+                old_rel32 = old_share_hub / "08_正式发布" / "v0.1.0-dev.32"
+                old_rel32.mkdir(parents=True)
+                shutil.copy2(v32_dir / "TS-Dispatch-Config.exe", old_rel32 / "TS-Dispatch-Config.exe")
+                shutil.copy2(v32_dir / "build-manifest.json", old_rel32 / "build-manifest.json")
+                shutil.copy2(v32_zip, old_rel32 / v32_zip.name)
+                (p2_rb_home / "dispatch.json").write_text(
+                    json.dumps({"fast_model": "m", "hub_dir": str(old_share_hub)}, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                real_pub = deploy._publish_release
+                observed_sync_cfg: list[object] = []
+
+                def _switch_hub_off_mid_publish(*pa, **pkw):
+                    res_p = real_pub(*pa, **pkw)
+                    (p2_rb_home / "dispatch.json").write_text(
+                        json.dumps({"fast_model": "m", "hub_dir": "off"}, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+                    return res_p
+
+                def _spy_sync_post(*sa, **skw):
+                    observed_sync_cfg.append(skw.get("cfg"))
+                    return real_sync_post(*sa, **skw)
+
+                with patch.dict(
+                    os.environ,
+                    {"CODEX_HOME": str(p2_rb_home), "TS_DISPATCH_HUB_DIR": "auto"},
+                    clear=False,
+                ), patch.object(deploy, "_publish_release", _switch_hub_off_mid_publish), patch.object(
+                    deploy, "_sync_desktop_post_install", _spy_sync_post
+                ):
+                    with self.assertRaisesRegex(deploy.DeploymentError, "rollback desktop configurator unavailable"):
+                        deploy.rollback(p2_rb_agents, "0.1.0-dev.32", desktop_dir=p2_rb_desk)
+                self.assertEqual(observed_sync_cfg, [None])
+                self.assertEqual(
+                    json.loads((p2_rb_home / "dispatch.json").read_text(encoding="utf-8")).get("hub_dir"),
+                    "off",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

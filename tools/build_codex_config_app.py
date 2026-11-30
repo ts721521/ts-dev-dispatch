@@ -14,16 +14,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-UI_SCRIPTS = (
+CORE_UI_SCRIPTS = (
     "config_ui.py",
     "config_launcher.py",
     "codex_runtime.py",
     "config_profiles.py",
     "dispatch_mode.py",
     "dispatch_lock.py",
+)
+FEATURE_UI_SCRIPTS = (
     "dispatch_telemetry.py",
     "desktop_sync.py",
 )
+UI_SCRIPTS = (*CORE_UI_SCRIPTS, *FEATURE_UI_SCRIPTS)
 DEPLOY_TOOLS = (
     "codex_generic_deploy.py",
     "codex_release_packaging.py",
@@ -76,10 +79,27 @@ def stage_app_bundle(
     staged_assets.mkdir(parents=True, exist_ok=True)
 
     if source_commit is not None:
-        for name in UI_SCRIPTS:
+        ui_entry_bytes = _git_blob(
+            repo, source_commit, f"{source_prefix}/pkg/mb-dispatch/scripts/config_ui.py"
+        )
+        assert ui_entry_bytes is not None
+        (stage_dir / "config_ui.py").write_bytes(ui_entry_bytes)
+        for name in CORE_UI_SCRIPTS:
+            if name == "config_ui.py":
+                continue
             data = _git_blob(repo, source_commit, f"{source_prefix}/pkg/mb-dispatch/scripts/{name}")
             assert data is not None
             (stage_dir / name).write_bytes(data)
+        for name in FEATURE_UI_SCRIPTS:
+            req_by_ui = name[:-3].encode("utf-8") in ui_entry_bytes
+            data = _git_blob(
+                repo,
+                source_commit,
+                f"{source_prefix}/pkg/mb-dispatch/scripts/{name}",
+                optional=not req_by_ui,
+            )
+            if data is not None:
+                (stage_dir / name).write_bytes(data)
         for name in DEPLOY_TOOLS:
             data = _git_blob(repo, source_commit, f"tools/{name}")
             assert data is not None
@@ -87,7 +107,7 @@ def stage_app_bundle(
         rel_bytes = _git_blob(repo, source_commit, f"{source_prefix}/RELEASE.json")
         assert rel_bytes is not None
         rel_info = json.loads(rel_bytes.decode("utf-8"))
-        if str(rel_info.get("version") or "") != str(archive_meta.get("version") or ""):
+        if "version" in rel_info and str(rel_info.get("version") or "") != str(archive_meta.get("version") or ""):
             raise RuntimeError(
                 f"RELEASE.json version {rel_info.get('version')!r} at {source_commit} "
                 f"does not match requested build version {archive_meta.get('version')!r}"
@@ -107,8 +127,13 @@ def stage_app_bundle(
         scripts_dir = source_root / "pkg" / "mb-dispatch" / "scripts"
         assets_dir = source_root / "pkg" / "mb-dispatch" / "assets"
         tools_dir = repo / "tools"
-        for name in UI_SCRIPTS:
+        ui_entry_bytes = (scripts_dir / "config_ui.py").read_bytes()
+        for name in CORE_UI_SCRIPTS:
             shutil.copy2(scripts_dir / name, stage_dir / name)
+        for name in FEATURE_UI_SCRIPTS:
+            src_feat = scripts_dir / name
+            if name[:-3].encode("utf-8") in ui_entry_bytes or src_feat.is_file():
+                shutil.copy2(src_feat, stage_dir / name)
         for name in DEPLOY_TOOLS:
             shutil.copy2(tools_dir / name, stage_dir / name)
         shutil.copy2(source_root / "RELEASE.json", stage_dir / "RELEASE.json")

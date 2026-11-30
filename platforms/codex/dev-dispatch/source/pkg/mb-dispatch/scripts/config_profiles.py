@@ -183,7 +183,7 @@ def _write_profiles(profiles: list[dict], path: Path | None = None) -> None:
         if need_clean_rb and pre_rb is not None:
             try:
                 pre_rb.unlink()
-            except OSError:
+            except OSError as unlk_exc:
                 rname = ""
                 try:
                     if prev_target_bytes is None:
@@ -202,9 +202,15 @@ def _write_profiles(profiles: list[dict], path: Path | None = None) -> None:
                             os.fsync(rf.fileno())
                         os.replace(rname, target)
                         rname = ""
-                except OSError:
+                except OSError as rev_exc:
                     if rname:
-                        Path(rname).unlink(missing_ok=True)
+                        try:
+                            Path(rname).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    raise OSError(
+                        f"清理回滚备份 {pre_rb} 失败（{unlk_exc}），且恢复原方案库 {target} 也失败（{rev_exc}；新方案变更可能已写入生效）"
+                    ) from unlk_exc
                 raise
     finally:
         if temp_name:

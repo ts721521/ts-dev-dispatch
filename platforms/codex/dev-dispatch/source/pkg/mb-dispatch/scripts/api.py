@@ -990,7 +990,7 @@ def cmd_accept(num: str, head: str, title: str, body: str,
             },
             cfg=None,
             sync=False,
-            eid_seed=f"verdict|gitea|{REPO}|{num}|pr{pr_no}|{_rev_anchor}",
+            eid_seed=f"verdict|gitea|{num}|{_rev_anchor}",
         )
         _dt.record_event(
             "task_closed",
@@ -2049,11 +2049,29 @@ def self_test() -> tuple[bool, str]:
                         cmd_accept("9902", "t9902-ok", "t", "b")
 
                 import dispatch_telemetry as _dt_chk
+                # 同项目同单号先由 reviewer 记一次 ACCEPT（sessionId=sess-9903），accept 收口必须复用同 EID 去重为 1！
+                r_runs = Path(tdir) / "runs_with_sess.json"
+                r_runs.write_text(
+                    json.dumps({"9903-review": {"sessionId": "sess-9903", "model": "gpt-6-astra"}}),
+                    encoding="utf-8",
+                )
+                globals()["RUNS_JSON"] = r_runs
+                globals()["REPO"] = "org/alpha"
+                _dt_chk.record_event(
+                    "review_verdict",
+                    {"project": "org/alpha", "track": "gitea", "task_id": "9903", "verdict": "ACCEPT"},
+                    home=thome,
+                    sync=False,
+                    eid_seed="verdict|gitea|9903|sess-9903",
+                )
+                with contextlib.redirect_stdout(io.StringIO()):
+                    cmd_accept("9903", "t9903-ok", "t", "b")
+
                 tsum = _dt_chk.summarize_telemetry(scope="local", days=7, home=thome)
                 ck("Gitea accept 红预检写入 gate_result 门禁热点（③ 密扫=1）",
                    any(g["gate"] == "③ 密扫" and g["fail_count"] == 1 for g in tsum["gate_hotspots"]))
-                ck("Gitea accept 跨项目同单号(#9902) 生成独立 EID 不折叠（accept_reviews=2）",
-                   tsum["totals"]["accept_reviews"] == 2 and tsum["totals"]["merged_tasks"] == 2)
+                ck("Gitea accept 跨项目同单号(#9902) 生成独立 EID + 同项目同会话(#9903) 去重为 1（accept_reviews=3）",
+                   tsum["totals"]["accept_reviews"] == 3 and tsum["totals"]["merged_tasks"] == 3)
             finally:
                 globals()["REPO"] = orig_repo_slug
                 os.environ["TS_DISPATCH_TELEMETRY"] = "off"
