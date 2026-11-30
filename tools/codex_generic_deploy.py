@@ -446,33 +446,74 @@ def _run_desktop_sync(
             sys.path.remove(scripts_dir)
 
 
-def _installed_version_if_any(codex_root: Path, *, strict: bool = False) -> str | None:
-    active = codex_root / "skills" / SKILL_NAME
-    if _lstat_if_exists(active) is None:
-        return None
-    saw_error = False
-    for fname in (packaging.MANIFEST_NAME, "RELEASE.json"):
-        fp = active / fname
-        if _lstat_if_exists(fp) is None:
+def _verify_release_pins(codex_root: Path, version: str, tree_sha256: str) -> None:
+    """Verify any locally pinned `build-manifest.json` for `version` before publishing or running helpers."""
+    expected_tree = tree_sha256.strip().lower()
+    for store_name in (SKILL_NAME, PREVIOUS_SKILL_NAME):
+        pin_path = codex_root / "skill-releases" / store_name / version / "build-manifest.json"
+        if _lstat_if_exists(pin_path) is None:
             continue
+        _reject_link(pin_path)
+        st = pin_path.lstat()
+        if not stat.S_ISREG(st.st_mode) or getattr(st, "st_nlink", 1) > 1 or st.st_size > 256 * 1024:
+            raise DeploymentError(f"unsafe pinned build-manifest.json: {pin_path}")
         try:
-            _reject_link(fp)
-            data = json.loads(fp.read_text(encoding="utf-8"))
-            ver = str(data.get("version") or "").strip() if isinstance(data, dict) else ""
-            if ver:
-                _version_order_key(ver)
-                return ver
-            saw_error = True
-        except (DeploymentError, OSError, ValueError):
-            saw_error = True
+            pin_obj = json.loads(pin_path.read_bytes().decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise DeploymentError(f"corrupt build-manifest.json in {pin_path.parent}: {exc}") from exc
+        if not isinstance(pin_obj, dict) or str(pin_obj.get("version") or "").strip() != version:
+            raise DeploymentError(f"pinned build-manifest.json version mismatch: {pin_path}")
+        sa = pin_obj.get("skill_archive")
+        if sa is not None:
+            if not isinstance(sa, dict):
+                raise DeploymentError(f"invalid skill_archive in pinned build-manifest.json: {pin_path}")
+            pin_tree = str(sa.get("tree_sha256") or "").strip().lower()
+            if pin_tree and pin_tree != expected_tree:
+                raise DeploymentError(
+                    f"release tree_sha256 conflicts with pinned build-manifest.json ({pin_path})"
+                )
+
+
+def _installed_version_if_any(codex_root: Path, *, strict: bool = False) -> str | None:
+    found_versions: list[str] = []
+    for name in (SKILL_NAME, PREVIOUS_SKILL_NAME):
+        active = codex_root / "skills" / name
+        if _lstat_if_exists(active) is None:
             continue
-    # Fail closed if an existing managed installation is missing both MANIFEST.json and RELEASE.json,
-    # while still permitting first-time adoption of a non-skill placeholder directory (backed up to .backup).
-    store_dir = codex_root / "skill-releases" / SKILL_NAME
-    has_cached_release = store_dir.is_dir() and any(store_dir.iterdir())
-    managed_present = (active / "SKILL.md").is_file() or (active / "pkg").is_dir() or has_cached_release
-    if strict and (saw_error or managed_present):
-        raise DeploymentError("active installation version metadata is missing or unreadable; pass --allow-downgrade to override")
+        saw_error = False
+        found_for_dir: str | None = None
+        for fname in (packaging.MANIFEST_NAME, "RELEASE.json"):
+            fp = active / fname
+            if _lstat_if_exists(fp) is None:
+                continue
+            try:
+                _reject_link(fp)
+                data = json.loads(fp.read_text(encoding="utf-8"))
+                ver = str(data.get("version") or "").strip() if isinstance(data, dict) else ""
+                if ver:
+                    _version_order_key(ver)
+                    found_for_dir = ver
+                    break
+                saw_error = True
+            except (DeploymentError, OSError, ValueError):
+                saw_error = True
+                continue
+        if found_for_dir is not None:
+            found_versions.append(found_for_dir)
+            continue
+        # Fail closed if an existing managed installation is missing both MANIFEST.json and RELEASE.json,
+        # while still permitting first-time adoption of a non-skill placeholder directory (backed up to .backup).
+        managed_present = (
+            (active / "SKILL.md").is_file()
+            or (active / "pkg").is_dir()
+            or (active / "anyinit.py").is_file()
+        )
+        if strict and (saw_error or managed_present):
+            raise DeploymentError(
+                "active installation version metadata is missing or unreadable; pass --allow-downgrade to override"
+            )
+    if found_versions:
+        return max(found_versions, key=_version_order_key)
     return None
 
 
@@ -544,7 +585,10 @@ def _install_unlocked(
                 raise DeploymentError("archive tree_sha256 conflicts with existing pin")
             pin_only_manifest = pin_raw
 
+    created_new_release = False
+    replaced_pin_only = False
     if not release.exists() or pin_only_manifest is not None:
+        was_absent = not release.exists()
         extracted = store / f".{version}.extract.{os.getpid()}"
         if extracted.exists():
             _remove_directory(extracted, store)
@@ -566,12 +610,16 @@ def _install_unlocked(
                         os.replace(old_pin_dir, release)
                     raise
                 _remove_directory(old_pin_dir, store)
+                replaced_pin_only = True
             else:
                 os.replace(extracted, release)
+                created_new_release = was_absent
         except BaseException:
             if extracted.exists():
                 _remove_directory(extracted, store)
             raise
+
+    _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
 
     prior_baks: list[Path] = []
     previous: Path | None = None
@@ -613,6 +661,22 @@ def _install_unlocked(
                 _strip_pycache(active_skill)
             if prior_baks and _lstat_if_exists(prior_baks[0]) is not None and _lstat_if_exists(backup_slot) is None:
                 os.replace(prior_baks[0], backup_slot)
+        if created_new_release and _lstat_if_exists(release) is not None:
+            try:
+                _remove_directory(release, store)
+            except (DeploymentError, OSError):
+                pass
+        elif replaced_pin_only and pin_only_manifest is not None and _lstat_if_exists(release) is not None:
+            try:
+                restored_pin = store / f".{version}.restorepin.{os.getpid()}"
+                if restored_pin.exists():
+                    _remove_directory(restored_pin, store)
+                restored_pin.mkdir(parents=True, exist_ok=True)
+                (restored_pin / "build-manifest.json").write_bytes(pin_only_manifest)
+                _remove_directory(release, store)
+                os.replace(restored_pin, release)
+            except (DeploymentError, OSError):
+                pass
         raise
 
     # Post-commit cleanup: legacy retirement and stale backup deletion never roll back a committed install.
@@ -697,6 +761,7 @@ def rollback(
         manifest = _verify_release_tree(release, expected_version=version, allow_pin=True, ignore_pycache=True)
         if manifest.get("platform") != "codex" or manifest.get("variant") != "generic":
             raise DeploymentError("rollback release has the wrong platform")
+        _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
 
         skills_dir = codex_root / "skills"
         active_skill = skills_dir / SKILL_NAME

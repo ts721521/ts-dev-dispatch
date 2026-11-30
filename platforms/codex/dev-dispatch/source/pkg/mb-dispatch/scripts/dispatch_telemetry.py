@@ -39,6 +39,7 @@ REPARSE_POINT = 0x400
 
 MAX_EVENT_LINE_BYTES = 16 * 1024
 MAX_SYNC_BATCH_BYTES = 4 * 1024 * 1024
+MAX_RECOVERY_EIDS = 200000
 MAX_DIGEST_FILE_BYTES = 64 * 1024 * 1024
 MAX_DIGEST_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_DEDUP_EIDS = 50000
@@ -521,20 +522,26 @@ def _sanitize_project_slug(raw_proj: str) -> str:
     raw = str(raw_proj or "").strip()
     if not raw or raw == "unknown":
         return "unknown"
+    digest = hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()[:8]
     # Check raw input for credentials/secrets BEFORE stripping punctuation (`=`, `:`, `@`)!
     if _has_ctrl_chars(raw) or _looks_like_secret_or_url(raw) or _SENSITIVE_WORD_RE.search(raw):
-        return f"proj-{hashlib.sha256(raw.encode('utf-8', errors='ignore')).hexdigest()[:8]}"
-    cleaned = _SAFE_PROJ_RE.sub("-", raw).strip("/-")[:64]
+        return f"proj-{digest}"
+    cleaned = _SAFE_PROJ_RE.sub("-", raw).strip("/-")
     parts = [p for p in cleaned.split("/") if p and p not in (".", "..")]
     if not parts:
         return "unknown"
-    slug = "/".join(parts[-2:])[:64]
+    joined = "/".join(parts[-2:])
+    if len(joined) > 64:
+        prefix = joined[:55].rstrip("/-")
+        slug = f"{prefix}-{digest}" if prefix else f"proj-{digest}"
+    else:
+        slug = joined
     if (
         not _VALID_PROJ_SLUG_RE.fullmatch(slug)
         or _looks_like_secret_or_url(slug)
         or _SENSITIVE_WORD_RE.search(slug)
     ):
-        return f"proj-{hashlib.sha256(raw.encode('utf-8', errors='ignore')).hexdigest()[:8]}"
+        return f"proj-{digest}"
     return slug
 
 
@@ -595,10 +602,7 @@ def _detect_project(cwd: Path | None) -> str:
                 return _sanitize_project_slug(repo_name)
     except Exception:  # noqa: BLE001
         pass
-    try:
-        return _sanitize_project_slug(cwd.resolve().name)
-    except OSError:
-        return "unknown"
+    return "unknown"
 
 
 def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dict[str, object]:
@@ -1175,6 +1179,54 @@ def _find_hub_existing_eids(
     return found
 
 
+def _collect_local_eids(
+    local_file: Path,
+    start_offset: int,
+    end_offset: int,
+    *,
+    max_eids: int = MAX_RECOVERY_EIDS,
+) -> tuple[set[str], int]:
+    """Stream local ledger bytes `[start_offset, end_offset)` and return `(eids, covered_until)`."""
+    eids: set[str] = set()
+    pos = max(0, start_offset)
+    if end_offset <= pos:
+        return eids, pos
+    with os.fdopen(open_verified_local_fd(local_file, os.O_RDONLY), "rb") as lf:
+        total_len = min(os.fstat(lf.fileno()).st_size, end_offset)
+        if total_len <= pos:
+            return eids, pos
+        lf.seek(pos)
+        while pos < total_len:
+            raw_ln = lf.readline(MAX_EVENT_LINE_BYTES + 1)
+            if not raw_ln:
+                break
+            if (
+                not raw_ln.endswith(b"\n")
+                and len(raw_ln) <= MAX_EVENT_LINE_BYTES
+                and pos + len(raw_ln) >= total_len
+            ):
+                break
+            next_pos = pos + len(raw_ln)
+            if not raw_ln.endswith(b"\n") and next_pos < total_len:
+                while next_pos < total_len:
+                    extra = lf.readline(MAX_EVENT_LINE_BYTES + 1)
+                    if not extra:
+                        break
+                    next_pos += len(extra)
+                    if extra.endswith(b"\n"):
+                        break
+                pos = next_pos
+                continue
+            validated = _validate_record_for_sync(raw_ln)
+            if validated is not None:
+                eid_k = validated[0]
+                if eid_k not in eids and len(eids) >= max_eids:
+                    break
+                eids.add(eid_k)
+            pos = next_pos
+    return eids, pos
+
+
 def sync_to_hub(
     *,
     home: Path | None = None,
@@ -1182,6 +1234,7 @@ def sync_to_hub(
     hub_dir: Path | None = None,
     full_resync: bool = False,
     lock_timeout: float = 3.0,
+    _recovery_cache: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Incrementally push validated local events to `<hub_dir>/09_使用统计/machines/<machine>.jsonl`."""
     if is_telemetry_disabled():
@@ -1305,11 +1358,45 @@ def sync_to_hub(
             if candidates:
                 # Only scan pre-existing Hub bytes `[0, reconcile_hub_limit]` during recovery;
                 # empty Hub backlogs and verified incremental syncs read 0 remote bytes.
-                already_on_hub = (
-                    _find_hub_existing_eids(hub_file, batch_seen, max_bytes=reconcile_hub_limit)
-                    if needs_remote_dedup
-                    else set()
-                )
+                if needs_remote_dedup:
+                    cache_hit = (
+                        isinstance(_recovery_cache, dict)
+                        and _recovery_cache.get("hub_file") == str(hub_file)
+                        and _recovery_cache.get("reconcile_hub_limit") == reconcile_hub_limit
+                        and _recovery_cache.get("hub_sz") == hub_sz
+                        and _recovery_cache.get("hub_tail") == hub_tail
+                        and offset <= safe_int(_recovery_cache.get("covered_until"), -1)
+                        and isinstance(_recovery_cache.get("found"), set)
+                    )
+                    if cache_hit:
+                        already_on_hub = batch_seen & _recovery_cache["found"]  # type: ignore[index,operator]
+                    elif isinstance(_recovery_cache, dict) and reconcile_until > offset:
+                        window_eids, covered_until = _collect_local_eids(
+                            local_file, batch_start_offset, reconcile_until
+                        )
+                        window_eids |= batch_seen
+                        covered_until = max(covered_until, offset)
+                        found_window = _find_hub_existing_eids(
+                            hub_file, window_eids, max_bytes=reconcile_hub_limit
+                        )
+                        _recovery_cache.clear()
+                        _recovery_cache.update(
+                            {
+                                "hub_file": str(hub_file),
+                                "reconcile_hub_limit": reconcile_hub_limit,
+                                "hub_sz": hub_sz,
+                                "hub_tail": hub_tail,
+                                "covered_until": covered_until,
+                                "found": found_window,
+                            }
+                        )
+                        already_on_hub = batch_seen & found_window
+                    else:
+                        already_on_hub = _find_hub_existing_eids(
+                            hub_file, batch_seen, max_bytes=reconcile_hub_limit
+                        )
+                else:
+                    already_on_hub = set()
                 for eid_k, norm_b in candidates:
                     if eid_k not in already_on_hub:
                         batch.extend(norm_b)
@@ -1374,6 +1461,13 @@ def sync_to_hub(
 
             next_reconcile = reconcile_until if offset < reconcile_until else 0
             next_hub_limit = reconcile_hub_limit if next_reconcile > 0 else 0
+            if (
+                isinstance(_recovery_cache, dict)
+                and _recovery_cache.get("hub_file") == str(hub_file)
+                and _recovery_cache.get("reconcile_hub_limit") == reconcile_hub_limit
+            ):
+                _recovery_cache["hub_sz"] = hub_sz
+                _recovery_cache["hub_tail"] = hub_tail
             cp_payload = (
                 json.dumps(
                     {
@@ -2194,9 +2288,18 @@ def main(argv: list[str] | None = None) -> int:
 
     cmd = args.cmd or "status"
     if cmd == "sync":
-        out = sync_to_hub(hub_dir=args.hub_dir, full_resync=bool(args.full_resync))
+        recovery_cache: dict[str, object] = {}
+        out = sync_to_hub(
+            hub_dir=args.hub_dir,
+            full_resync=bool(args.full_resync),
+            _recovery_cache=recovery_cache,
+        )
         while out.get("ok") and out.get("catchup_pending"):
-            nxt = sync_to_hub(hub_dir=args.hub_dir, full_resync=False)
+            nxt = sync_to_hub(
+                hub_dir=args.hub_dir,
+                full_resync=False,
+                _recovery_cache=recovery_cache,
+            )
             out["synced_bytes"] = safe_int(out.get("synced_bytes"), 0) + safe_int(nxt.get("synced_bytes"), 0)
             out["catchup_pending"] = bool(nxt.get("catchup_pending"))
             if not nxt.get("ok"):

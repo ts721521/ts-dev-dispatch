@@ -377,7 +377,7 @@ def _active_skill_tree_sha(codex_root: Path, expected_version: str | None = None
                     return False, None
                 if st_f.st_size != meta["size"]:
                     return False, None
-                if _sha256_file(fp, max_bytes=16 * 1024 * 1024) != meta["sha256"]:
+                if _sha256_file(fp, max_bytes=32 * 1024 * 1024) != meta["sha256"]:
                     return False, None
         if seen_rels != set(ordered_files.keys()):
             return False, None
@@ -1241,9 +1241,10 @@ def retire_newer_desktop_exes(
                     if not m or m.group(1) is None:
                         continue
                     try:
-                        if target_key is not None and version_order_key(m.group(1)) <= target_key:
-                            continue
+                        cand_key = version_order_key(m.group(1))
                     except ValueError:
+                        continue
+                    if target_key is not None and cand_key <= target_key:
                         continue
                     st_item = _lstat_if_exists(item)
                     if st_item is None or stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & REPARSE_POINT) or not stat.S_ISREG(st_item.st_mode):
