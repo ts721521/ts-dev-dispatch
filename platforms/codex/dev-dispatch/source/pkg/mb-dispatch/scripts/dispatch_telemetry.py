@@ -990,28 +990,53 @@ def _ensure_newline_prefix(path: Path) -> bytes:
     return b""
 
 
-def _local_ledger_contains_eid(ledger: Path, eid_lower: str) -> bool:
-    """Bounded scan of local ledger for an existing deterministic `eid` to prevent duplicate appends."""
-    needle = eid_lower.lower()
+RECENT_EIDS_NAME = "dispatch-recent-eids.json"
+MAX_RECENT_EIDS = 512
+
+
+def _read_recent_eids(path: Path) -> list[str]:
     try:
-        fd = open_verified_local_fd(ledger, os.O_RDONLY)
+        fd = open_verified_local_fd(path, os.O_RDONLY)
     except FileNotFoundError:
-        return False
-    with os.fdopen(fd, "rb") as fh:
-        while True:
-            raw_ln = fh.readline(MAX_EVENT_LINE_BYTES + 1)
-            if not raw_ln:
-                break
-            if len(raw_ln) > MAX_EVENT_LINE_BYTES and not raw_ln.endswith(b"\n"):
-                while True:
-                    extra = fh.readline(MAX_EVENT_LINE_BYTES + 1)
-                    if not extra or extra.endswith(b"\n"):
-                        break
-                continue
-            res = _validate_record_for_sync(raw_ln)
-            if res is not None and res[0] == needle:
-                return True
-    return False
+        return []
+    except (OSError, ValueError):
+        return []
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            if os.fstat(fh.fileno()).st_size > 32768:
+                return []
+            raw = fh.read(32769)
+        if len(raw) > 32768:
+            return []
+        data = json.loads(raw.decode("utf-8", errors="strict"))
+        if isinstance(data, list):
+            return [str(x).lower() for x in data[-MAX_RECENT_EIDS:] if isinstance(x, str)]
+    except (OSError, UnicodeDecodeError, ValueError):
+        pass
+    return []
+
+
+def _write_recent_eids(path: Path, eids: list[str]) -> None:
+    payload = json.dumps(eids[-MAX_RECENT_EIDS:], separators=(",", ":")).encode("utf-8")
+    tmp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=path.parent, prefix=".tele-eids.", suffix=".tmp", delete=False
+        ) as tf:
+            tmp_name = tf.name
+            tf.write(payload)
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp_name, path)
+        tmp_name = ""
+    except OSError:
+        pass
+    finally:
+        if tmp_name:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def record_event(
@@ -1058,9 +1083,13 @@ def record_event(
         reject_reparse_chain(eff_home)
         eff_home.mkdir(parents=True, exist_ok=True)
         ledger = eff_home / LOCAL_LEDGER_NAME
+        recent_file = eff_home / RECENT_EIDS_NAME
         with file_lock(eff_home / "dispatch-telemetry.lock"):
-            if eid_seed and _local_ledger_contains_eid(ledger, eid):
-                return record
+            recent_eids: list[str] | None = None
+            if eid_seed:
+                recent_eids = _read_recent_eids(recent_file)
+                if eid.lower() in recent_eids:
+                    return record
             prefix_nl = _ensure_newline_prefix(ledger)
             fd = open_verified_local_fd(ledger, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
             try:
@@ -1068,6 +1097,9 @@ def record_event(
                 os.fsync(fd)
             finally:
                 os.close(fd)
+            if recent_eids is not None:
+                recent_eids.append(eid.lower())
+                _write_recent_eids(recent_file, recent_eids)
     except (OSError, ValueError):
         return None
     if sync:
@@ -1312,7 +1344,21 @@ def sync_to_hub(
                         os.close(hfd)
                 total_synced = len(batch)
                 hub_sz, hub_tail = _hub_file_fingerprint(hub_file)
-                if not hub_tail or hub_sz < prev_hub_sz + len(batch):
+                # Confirm the current file at `hub_file` actually ends with our appended batch
+                # so a same-sized or larger rotated replacement can never be checkpointed as synced.
+                tail_check = bytes(batch[-min(len(batch), 4096):])
+                batch_present = False
+                if hub_tail and hub_sz >= prev_hub_sz + len(batch):
+                    try:
+                        vfd = open_verified_local_fd(hub_file, os.O_RDONLY)
+                        with os.fdopen(vfd, "rb") as vfh:
+                            vsz = os.fstat(vfh.fileno()).st_size
+                            if vsz == hub_sz and vsz >= len(tail_check):
+                                vfh.seek(vsz - len(tail_check))
+                                batch_present = vfh.read(len(tail_check)) == tail_check
+                    except (OSError, ValueError):
+                        batch_present = False
+                if not batch_present:
                     return {
                         "ok": False,
                         "synced_bytes": 0,
@@ -1862,13 +1908,16 @@ def atomic_write_export_json(output_path: Path, summary: dict[str, object]) -> N
     reject_reparse_chain(output_path)
     if _is_link_or_reparse(output_path):
         raise ValueError("导出目标路径不能是符号链接或重解析点")
-    if output_path.suffix.lower() == ".jsonl" or output_path.name in (
-        LOCAL_LEDGER_NAME,
-        SYNC_STATE_NAME,
-        HUB_CONFIG_NAME,
+    protected_names = {
+        LOCAL_LEDGER_NAME.lower(),
+        SYNC_STATE_NAME.lower(),
+        HUB_CONFIG_NAME.lower(),
+        RECENT_EIDS_NAME.lower(),
         "dispatch.json",
         "dispatch-presets.json",
-    ):
+        "dispatch-mode.json",
+    }
+    if output_path.suffix.lower() == ".jsonl" or output_path.name.lower() in protected_names:
         raise ValueError("拒绝覆盖使用统计账本或配置文件，请导出至独立的 .json 文件")
     resolved_out = output_path.resolve()
     eff_home = _codex_home()
@@ -1876,9 +1925,13 @@ def atomic_write_export_json(output_path: Path, summary: dict[str, object]) -> N
         eff_home / LOCAL_LEDGER_NAME,
         eff_home / SYNC_STATE_NAME,
         eff_home / HUB_CONFIG_NAME,
+        eff_home / RECENT_EIDS_NAME,
+        eff_home / "dispatch.json",
+        eff_home / "dispatch-presets.json",
+        eff_home / "dispatch-mode.json",
     ):
         if os.path.normcase(str(resolved_out)) == os.path.normcase(str(protected.resolve())):
-            raise ValueError("拒绝覆盖本机使用统计账本或状态文件")
+            raise ValueError("拒绝覆盖本机使用统计账本或配置文件")
     hub_str = summary.get("hub_dir")
     if isinstance(hub_str, str) and hub_str.strip():
         try:

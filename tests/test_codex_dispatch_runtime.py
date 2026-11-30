@@ -718,6 +718,8 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                     reasoning="medium", popen=fake_popen,
                 )
                 self.assertEqual(rc, 1)
+                sync_out = dispatch_telemetry.sync_to_hub(hub_dir=hub)
+                self.assertTrue(sync_out["ok"])
                 summary = dispatch_telemetry.summarize_telemetry(scope="lan", days=7, hub_dir=hub)
                 self.assertEqual(summary["totals"]["runs"], 1)
                 self.assertEqual(summary["by_model"][0]["sandbox_blocks"], 1)

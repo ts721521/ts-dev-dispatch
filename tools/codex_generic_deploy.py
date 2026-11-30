@@ -433,7 +433,7 @@ def _installed_version_if_any(codex_root: Path, *, strict: bool = False) -> str 
     if _lstat_if_exists(active) is None:
         return None
     saw_error = False
-    for fname in ("RELEASE.json", packaging.MANIFEST_NAME):
+    for fname in (packaging.MANIFEST_NAME, "RELEASE.json"):
         fp = active / fname
         if _lstat_if_exists(fp) is None:
             continue

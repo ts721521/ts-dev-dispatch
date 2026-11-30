@@ -192,7 +192,6 @@ def run_desktop(
                 serve_thread.start()
                 _open_standalone_window_fallback(desktop_url)
                 start_ts = time.monotonic()
-                mut_wait_since: float | None = None
                 while serve_thread.is_alive():
                     serve_thread.join(timeout=1.0)
                     if not serve_thread.is_alive():
@@ -203,24 +202,22 @@ def run_desktop(
                     ) or (not server.client_connected and now_ts - start_ts > 45.0)
                     if idle_expired:
                         if _pending_mutations(server) > 0:
-                            if mut_wait_since is None:
-                                mut_wait_since = now_ts
-                            if now_ts - mut_wait_since < 300.0:
-                                continue
+                            # Never terminate the HTTP server while an install/rollback/save mutation is active.
+                            continue
                         server.shutdown()
                         break
-                    mut_wait_since = None
             finally:
+                interrupted_mutation = False
                 if server is not None:
-                    drain_deadline = time.monotonic() + 300.0
-                    while _pending_mutations(server) > 0 and time.monotonic() < drain_deadline:
+                    while _pending_mutations(server) > 0:
                         time.sleep(0.05)
+                    interrupted_mutation = _pending_mutations(server) > 0
                     server.server_close()
                     server = None
                 if token:
                     _remove_owned_record(record_path, token)
                     token = ""
-        return 0
+        return 1 if interrupted_mutation else 0
     except (OSError, RuntimeError, ValueError) as exc:
         _report_error(exc)
         return 1

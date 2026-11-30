@@ -250,7 +250,7 @@ def _version_compare_key(version: str) -> tuple:
 
 def _detect_installed_version(codex_root: Path, *, strict_io: bool = False) -> str | None:
     skill_dir = codex_root / "skills" / "ts-dev-dispatch"
-    for fname in ("RELEASE.json", "MANIFEST.json"):
+    for fname in ("MANIFEST.json", "RELEASE.json"):
         p = skill_dir / fname
         if _lstat_if_exists(p) is None:
             continue
@@ -345,8 +345,10 @@ def save_pinned_release_manifest(
     if not SHA256_HEX_RE.fullmatch(exe_h):
         raise ValueError("无效的 EXE SHA-256")
     rel_dir = _release_dir_for_pin(codex_root, ver)
-    rel_dir.mkdir(parents=True, exist_ok=True)
     pin_path = rel_dir / "build-manifest.json"
+    dispatch_telemetry.reject_reparse_chain(pin_path)
+    rel_dir.mkdir(parents=True, exist_ok=True)
+    dispatch_telemetry.reject_reparse_chain(pin_path)
     existing = load_pinned_release_manifest(codex_root, ver, strict_io=True)
     old_zip = ""
     old_tree = ""
@@ -503,11 +505,58 @@ def find_latest_hub_release(
         return None
 
 
+def _exe_cache_dir(codex_root: Path) -> Path:
+    return codex_root / "skill-releases" / ".desktop-exe-cache"
+
+
+def _cache_verified_exe_for_rollback(codex_root: Path, source_exe: Path, sha256: str) -> None:
+    """Content-address verified Desktop EXE under `.desktop-exe-cache` (max 3 entries) for offline rollback."""
+    if not SHA256_HEX_RE.fullmatch(sha256):
+        return
+    try:
+        cdir = _exe_cache_dir(codex_root)
+        target = cdir / f"{sha256}.exe"
+        dispatch_telemetry.reject_reparse_chain(target)
+        cdir.mkdir(parents=True, exist_ok=True)
+        dispatch_telemetry.reject_reparse_chain(target)
+        if target.is_file() and not _is_link(target):
+            try:
+                if _sha256_file(target, max_bytes=MAX_EXE_BYTES) == sha256:
+                    os.utime(target, None)
+                    return
+            except (OSError, ValueError):
+                pass
+        tmp_p: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=cdir, prefix=".exe-cache.", suffix=".tmp", delete=False
+            ) as tf:
+                tmp_p = Path(tf.name)
+            if _copy_bounded_file(source_exe, tmp_p, max_bytes=MAX_EXE_BYTES) == sha256:
+                os.replace(tmp_p, target)
+                tmp_p = None
+        finally:
+            if tmp_p is not None:
+                tmp_p.unlink(missing_ok=True)
+        entries = [
+            p for p in cdir.iterdir()
+            if p.is_file() and not _is_link(p) and p.suffix.lower() == ".exe"
+        ]
+        entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for stale in entries[3:]:
+            stale.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
+
 def find_verified_exe_source(
     version: str,
     *,
     expected_exe_sha256: str | None = None,
+    expected_zip_sha256: str | None = None,
+    expected_tree_sha256: str | None = None,
     archive_path: Path | None = None,
+    codex_root: Path | None = None,
     hub_dir: Path | None = None,
     cfg: dict | None = None,
     home: Path | None = None,
@@ -516,12 +565,18 @@ def find_verified_exe_source(
     exp = expected_exe_sha256.strip().lower() if expected_exe_sha256 else None
     if exp and not SHA256_HEX_RE.fullmatch(exp):
         raise ValueError("无效的预期 EXE SHA-256")
+    exp_zip = expected_zip_sha256.strip().lower() if expected_zip_sha256 else None
+    exp_tree = expected_tree_sha256.strip().lower() if expected_tree_sha256 else None
 
     candidates: list[tuple[Path, str | None]] = []
     if getattr(sys, "frozen", False):
         self_exe = Path(sys.executable)
         if self_exe.is_file() and not _is_link(self_exe):
             candidates.append((self_exe, exp))
+    if codex_root is not None and exp is not None:
+        cached = _exe_cache_dir(codex_root) / f"{exp}.exe"
+        if cached.is_file() and not _is_link(cached):
+            candidates.append((cached, exp))
     if archive_path is not None and exp is not None:
         sib_exe = archive_path.parent / "TS-Dispatch-Config.exe"
         if sib_exe.is_file() and not _is_link(sib_exe):
@@ -536,9 +591,18 @@ def find_verified_exe_source(
             try:
                 mf = _read_json_bounded(hub_mf)
                 if str(mf.get("version") or "").strip() == ver:
-                    cand_h = str((mf.get("config_app") or {}).get("sha256") or "").strip().lower()
-                    if SHA256_HEX_RE.fullmatch(cand_h):
-                        hub_sha = cand_h
+                    sa = mf.get("skill_archive") if isinstance(mf.get("skill_archive"), dict) else {}
+                    sa_zip = str(sa.get("sha256") or "").strip().lower()
+                    sa_tree = str(sa.get("tree_sha256") or "").strip().lower()
+                    # Refuse mixing an EXE from a different same-version hub build than the local skill package.
+                    if exp_zip and sa_zip != exp_zip:
+                        mf = {}
+                    elif exp_tree and sa_tree != exp_tree:
+                        mf = {}
+                    if mf:
+                        cand_h = str((mf.get("config_app") or {}).get("sha256") or "").strip().lower()
+                        if SHA256_HEX_RE.fullmatch(cand_h):
+                            hub_sha = cand_h
             except (OSError, ValueError):
                 pass
         if hub_exe.is_file() and not _is_link(hub_exe):
@@ -829,12 +893,18 @@ def verify_desktop_only(
         d_status = "update_available" if st.get("skill_update_available") else "up_to_date"
     else:
         d_status = "mismatch"
+    exe_label: str | None = None
+    if inst_ver:
+        try:
+            exe_label = desktop_exe_name(str(inst_ver))
+        except ValueError:
+            exe_label = Path(str(st["desktop_app"])).name if st.get("desktop_app") else None
     return {
         "ok": d_status in ("up_to_date", "update_available", "skipped"),
         "version": inst_ver,
         "desktop": {
             "status": d_status,
-            "name": desktop_exe_name(str(inst_ver)) if inst_ver else None,
+            "name": exe_label,
             "path": st.get("desktop_app"),
             "hub_latest_version": st.get("hub_latest_version"),
         },
@@ -883,7 +953,10 @@ def sync_desktop_for_version(
     src = find_verified_exe_source(
         ver,
         expected_exe_sha256=eff_exp or None,
+        expected_zip_sha256=expected_zip_sha256,
+        expected_tree_sha256=expected_tree_sha256,
         archive_path=archive_path,
+        codex_root=eff_root,
         hub_dir=hub_dir,
         cfg=cfg,
         home=eff_home,
@@ -900,6 +973,7 @@ def sync_desktop_for_version(
             zip_sha256=expected_zip_sha256,
             tree_sha256=expected_tree_sha256,
         )
+        _cache_verified_exe_for_rollback(eff_root, src_path, actual_sha)
 
     lock_path = desk / ".ts-dispatch-desktop.lock"
     with file_lock(lock_path):
@@ -1037,6 +1111,7 @@ def place_for_active_skill(
     *,
     expected_version: str | None = None,
     expected_exe_sha256: str | None = None,
+    archive_path: Path | None = None,
     only_if_pinned: bool = False,
     codex_root: Path | None = None,
     desktop_dir: Path | None = None,
@@ -1059,6 +1134,7 @@ def place_for_active_skill(
             require_pinned=only_if_pinned,
             pinned_exe_sha256=expected_exe_sha256,
             expected_tree_sha256=tree_sha,
+            archive_path=archive_path,
             codex_root=eff_root,
             desktop_dir=desktop_dir,
             cfg=cfg,
@@ -1243,10 +1319,13 @@ def main(argv: list[str] | None = None) -> int:
     cmd = args.cmd or "status"
     try:
         if cmd == "sync":
-            out = sync_desktop_for_version(
-                args.version, archive_path=args.archive, codex_root=args.codex_root, desktop_dir=args.desktop_dir
+            out = place_for_active_skill(
+                expected_version=args.version,
+                archive_path=args.archive,
+                codex_root=args.codex_root,
+                desktop_dir=args.desktop_dir,
             )
-            ok_exit = out.get("status") in ("updated", "up_to_date", "skipped")
+            ok_exit = bool(out.get("ok"))
         elif cmd == "verify":
             out = verify_desktop_only(
                 installed_version=args.installed_version, codex_root=args.codex_root, desktop_dir=args.desktop_dir

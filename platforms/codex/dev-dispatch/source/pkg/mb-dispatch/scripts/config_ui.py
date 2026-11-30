@@ -582,24 +582,25 @@ def _save_configuration(
     *,
     preserve_hub_dir: bool = False,
 ) -> None:
-    """Atomically save config and mode; only lock `dispatch-hub-setting.lock` when `hub_dir` changes."""
+    """Atomically save config and mode; lock `dispatch-hub-setting.lock` OUTSIDE `dispatch-config.lock`."""
     cfg_path = codex_runtime.config_path()
     home = cfg_path.parent
     hub_path = codex_runtime.hub_config_path(home)
     home.mkdir(parents=True, exist_ok=True)
-    with codex_runtime.file_lock(home / "dispatch-config.lock"):
-        eff_changes = dict(changes)
-        cur_hub = codex_runtime._normalize_hub_val(codex_runtime._read_hub_dir_file(home))
-        if preserve_hub_dir:
-            if cur_hub is not None:
-                eff_changes["hub_dir"] = cur_hub
-            else:
-                eff_changes.pop("hub_dir", None)
-        desired_hub = codex_runtime._normalize_hub_val(eff_changes.get("hub_dir"))
-        hub_changed = desired_hub != cur_hub
+    _, legacy_has_hub = codex_runtime._read_effective_hub_dir(home, cfg_path)
+    needs_hub_lock = (not preserve_hub_dir) or legacy_has_hub
 
-        def _do_atomic_save() -> None:
-            tracked = (cfg_path, hub_path, dispatch_mode.MODE_FILE) if hub_changed else (cfg_path, dispatch_mode.MODE_FILE)
+    def _run_under_config_lock() -> None:
+        with codex_runtime.file_lock(home / "dispatch-config.lock"):
+            eff_changes = dict(changes)
+            cur_hub, legacy_now = codex_runtime._read_effective_hub_dir(home, cfg_path)
+            if preserve_hub_dir:
+                if cur_hub is not None:
+                    eff_changes["hub_dir"] = cur_hub
+                else:
+                    eff_changes.pop("hub_dir", None)
+            write_hub = (not preserve_hub_dir) or legacy_now
+            tracked = (cfg_path, hub_path, dispatch_mode.MODE_FILE) if write_hub else (cfg_path, dispatch_mode.MODE_FILE)
             previous: dict[Path, bytes | None] = {}
             for path in tracked:
                 try:
@@ -611,7 +612,8 @@ def _save_configuration(
                     eff_changes,
                     path=cfg_path,
                     _already_locked=True,
-                    _hub_lock_held=hub_changed,
+                    _hub_lock_held=needs_hub_lock,
+                    write_hub_sidecar=write_hub,
                 )
                 dispatch_mode.set_mode(mode, note="profile:" + profile_id)
             except (OSError, ValueError) as exc:
@@ -639,11 +641,11 @@ def _save_configuration(
                     raise OSError(f"{exc}；原配置恢复未完成：{', '.join(failures)}，请检查文件权限") from exc
                 raise
 
-        if hub_changed:
-            with codex_runtime.file_lock(home / "dispatch-hub-setting.lock"):
-                _do_atomic_save()
-        else:
-            _do_atomic_save()
+    if needs_hub_lock:
+        with codex_runtime.file_lock(home / "dispatch-hub-setting.lock"):
+            _run_under_config_lock()
+    else:
+        _run_under_config_lock()
 
 
 class ConfigHandler(BaseHTTPRequestHandler):

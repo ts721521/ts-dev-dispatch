@@ -608,7 +608,10 @@ def accept_local(
             # Remove untracked session.log inside worker worktree if present so git worktree remove without --force succeeds cleanly
             slog = wt_dir / "session.log"
             if slog.is_file() and _git(wt_dir, "ls-files", "session.log").stdout.strip() == "":
-                slog.unlink(missing_ok=True)
+                try:
+                    slog.unlink(missing_ok=True)
+                except OSError:
+                    pass
             if _git(wt_dir, "status", "--porcelain").stdout.strip() == "":
                 rm = _git(repo, "worktree", "remove", str(wt_dir), check=False)
                 if rm.returncode == 0:
