@@ -1404,20 +1404,31 @@ def _extract_labeled_diff_shas(text: str) -> list[str]:
             continue
         # Close remaining outer wrapper(s) that spanned both label and value; missing closer invalidates field.
         unclosed = False
-        while open_stack:
-            w = open_stack.pop(0)
-            if w == "`":
-                bt = text.find("`", lo, hi)
-                if bt != -1 and (bt + 1 == hi or not (text[bt + 1].isalnum() or text[bt + 1] == "_")):
-                    hi = bt
+        if open_stack:
+            raw_hi = hi
+            cpos = -1
+            for w in open_stack:
+                if cpos != -1:
+                    if cpos + len(w) <= raw_hi and text.startswith(w, cpos):
+                        cpos += len(w)
+                    else:
+                        unclosed = True
+                        break
+                elif w == "`":
+                    bt = text.find("`", lo, hi)
+                    if bt != -1:
+                        hi = bt
+                        cpos = bt + 1
+                    else:
+                        unclosed = True
+                        break
+                elif hi - lo >= len(w) and text[hi - len(w) : hi] == w:
+                    hi -= len(w)
                 else:
                     unclosed = True
                     break
-            elif hi - lo >= len(w) and text[hi - len(w) : hi] == w:
-                hi -= len(w)
-            else:
+            if not unclosed and cpos != -1 and cpos < raw_hi and (text[cpos].isalnum() or text[cpos] == "_"):
                 unclosed = True
-                break
         if unclosed:
             seen.add("")
             continue
