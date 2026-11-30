@@ -201,12 +201,23 @@ def install_bundled_skill() -> dict:
     if not sha256:
         raise ValueError("内置技能包缺少完整性校验摘要")
     codex_generic_deploy, _ = desktop_sync._load_trusted_deploy_modules()
+    is_frozen = bool(getattr(sys, "frozen", False))
+    desk = desktop_sync.resolve_desktop_dir(codex_root=root)
+    exe_sha = None
+    if is_frozen and desk is not None:
+        self_exe = Path(sys.executable)
+        if self_exe.is_file() and not desktop_sync._is_link(self_exe):
+            exe_sha = desktop_sync._sha256_file(self_exe)
     try:
         return codex_generic_deploy.install(
             archive,
             sha256,
             root,
-            require_desktop=bool(getattr(sys, "frozen", False)),
+            expected_version=bundled_ver or None,
+            exe_sha256=exe_sha,
+            sync_desktop=desk is not None,
+            require_desktop=is_frozen and desk is not None,
+            desktop_dir=desk,
             forbid_downgrade=True,
         )
     except codex_generic_deploy.DeploymentError as exc:

@@ -149,6 +149,10 @@ def _verify_release_tree(
     if not root.is_dir():
         raise DeploymentError(f"release tree missing: {root}")
     manifest = _manifest_from_release(root)
+    try:
+        manifest = packaging._validate_manifest(manifest)
+    except packaging.PackagingError as exc:
+        raise DeploymentError("release manifest canonical validation failed") from exc
     ver = str(manifest.get("version") or "").strip()
     if not ver or packaging.VERSION_RE.fullmatch(ver) is None:
         raise DeploymentError("invalid release version in manifest")
@@ -413,18 +417,28 @@ def _run_desktop_sync(
             sys.path.remove(scripts_dir)
 
 
-def _installed_version_if_any(codex_root: Path) -> str | None:
+def _installed_version_if_any(codex_root: Path, *, strict: bool = False) -> str | None:
     active = codex_root / "skills" / SKILL_NAME
+    if _lstat_if_exists(active) is None:
+        return None
+    saw_error = False
     for fname in ("RELEASE.json", packaging.MANIFEST_NAME):
         fp = active / fname
-        if fp.is_file() and not fp.is_symlink():
-            try:
-                data = json.loads(fp.read_text(encoding="utf-8"))
-                ver = str(data.get("version") or "").strip()
-                if ver:
-                    return ver
-            except (OSError, ValueError):
-                return None
+        if _lstat_if_exists(fp) is None:
+            continue
+        try:
+            _reject_link(fp)
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            ver = str(data.get("version") or "").strip() if isinstance(data, dict) else ""
+            if ver:
+                _version_order_key(ver)
+                return ver
+            saw_error = True
+        except (DeploymentError, OSError, ValueError):
+            saw_error = True
+            continue
+    if strict and saw_error:
+        raise DeploymentError("active installation version metadata is unreadable; pass --allow-downgrade to override")
     return None
 
 
@@ -433,6 +447,7 @@ def _install_unlocked(
     sha256: str,
     codex_root: Path,
     *,
+    expected_version: str | None = None,
     exe_sha256: str | None = None,
     sync_desktop: bool = True,
     require_desktop: bool = False,
@@ -457,9 +472,11 @@ def _install_unlocked(
     if manifest["platform"] != "codex" or manifest["variant"] != "generic":
         raise DeploymentError("archive is not a Codex generic release")
     version = str(manifest["version"])
+    if expected_version is not None and version != expected_version:
+        raise DeploymentError(f"archive version mismatch: expected {expected_version}, got {version}")
     archive_sha = hashlib.sha256(raw).hexdigest()
 
-    cur_ver = _installed_version_if_any(codex_root)
+    cur_ver = _installed_version_if_any(codex_root, strict=forbid_downgrade)
     is_downgrade = bool(cur_ver and _version_order_key(cur_ver) > _version_order_key(version))
     if forbid_downgrade and is_downgrade:
         raise DeploymentError(
@@ -553,6 +570,7 @@ def install(
     sha256: str,
     codex_root: Path,
     *,
+    expected_version: str | None = None,
     exe_sha256: str | None = None,
     sync_desktop: bool = True,
     require_desktop: bool = False,
@@ -566,6 +584,7 @@ def install(
             archive,
             sha256,
             codex_root,
+            expected_version=expected_version,
             exe_sha256=exe_sha256,
             sync_desktop=sync_desktop,
             require_desktop=require_desktop,
@@ -577,6 +596,7 @@ def install(
             archive,
             sha256,
             codex_root,
+            expected_version=expected_version,
             exe_sha256=exe_sha256,
             sync_desktop=sync_desktop,
             require_desktop=require_desktop,

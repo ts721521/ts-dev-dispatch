@@ -565,10 +565,51 @@ def place_versioned_desktop_exe(
             tmp_path = None
             copied = True
 
+        target_key = version_order_key(ver)
+        removed: list[str] = []
+        deferred: list[str] = []
+        retired_newer_baks: list[tuple[Path, Path]] = []
+
         try:
+            # On explicit downgrade, retire newer EXEs BEFORE pinning so any lock/error rolls back atomically!
+            if allow_downgrade:
+                for item in sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold()):
+                    if item.name.casefold() == target_name.casefold():
+                        continue
+                    m = DESKTOP_APP_RE.match(item.name)
+                    if not m or m.group(1) is None:
+                        continue
+                    try:
+                        if version_order_key(m.group(1)) <= target_key:
+                            continue
+                    except ValueError:
+                        continue
+                    st_item = _lstat_if_exists(item)
+                    if st_item is None or stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & REPARSE_POINT) or not stat.S_ISREG(st_item.st_mode):
+                        continue
+                    bak_new = rb_dir / f"newer-{len(retired_newer_baks)}.bak"
+                    _copy_bounded_file(item, bak_new, max_bytes=MAX_EXE_BYTES)
+                    try:
+                        item.unlink()
+                    except PermissionError as exc:
+                        raise PermissionError(
+                            f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚"
+                        ) from exc
+                    removed.append(item.name)
+                    retired_newer_baks.append((item, bak_new))
+
             if post_place_hook is not None:
                 post_place_hook()
         except BaseException:
+            for old_item, bak_item in reversed(retired_newer_baks):
+                rest_i = desktop_dir / f".{old_item.name}.restore.{os.getpid()}.tmp"
+                try:
+                    _copy_bounded_file(bak_item, rest_i, max_bytes=MAX_EXE_BYTES)
+                    os.replace(rest_i, old_item)
+                except OSError:
+                    pass
+                finally:
+                    rest_i.unlink(missing_ok=True)
             if copied:
                 if target_bak is not None and target_bak.is_file():
                     rest_tmp = desktop_dir / f".{target_name}.restore.{os.getpid()}.tmp"
@@ -581,10 +622,7 @@ def place_versioned_desktop_exe(
                     target.unlink(missing_ok=True)
             raise
 
-        # Post-commit retirement of older versions (or newer on explicit rollback)
-        target_key = version_order_key(ver)
-        removed: list[str] = []
-        deferred: list[str] = []
+        # Post-commit best-effort retirement of older/unversioned EXEs
         for item in sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold()):
             if item.name.casefold() == target_name.casefold():
                 continue
@@ -592,14 +630,11 @@ def place_versioned_desktop_exe(
             if not m:
                 continue
             other_raw = m.group(1)
-            is_newer = False
             if other_raw is not None:
                 try:
-                    other_key = version_order_key(other_raw)
+                    if version_order_key(other_raw) > target_key:
+                        continue
                 except ValueError:
-                    continue
-                is_newer = other_key > target_key
-                if not allow_downgrade and is_newer:
                     continue
             st_item = _lstat_if_exists(item)
             if st_item is None or stat.S_ISLNK(st_item.st_mode) or (getattr(st_item, "st_file_attributes", 0) & REPARSE_POINT) or not stat.S_ISREG(st_item.st_mode):
@@ -607,10 +642,6 @@ def place_versioned_desktop_exe(
             try:
                 item.unlink()
                 removed.append(item.name)
-            except PermissionError:
-                if allow_downgrade and is_newer:
-                    raise PermissionError(f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚")
-                deferred.append(item.name)
             except OSError:
                 deferred.append(item.name)
 
@@ -894,6 +925,7 @@ def upgrade_to_latest(
                     stg_zip,
                     latest_zip_sha,
                     eff_root,
+                    expected_version=latest_ver,
                     exe_sha256=latest_exe_sha,
                     sync_desktop=desk is not None,
                     require_desktop=desk is not None,

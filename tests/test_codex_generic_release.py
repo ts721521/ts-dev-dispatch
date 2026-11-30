@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -530,6 +531,68 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     )
             self.assertEqual((pub_out / "TS-Dispatch-Config.exe").read_bytes(), b"OLD_EXE")
             self.assertEqual((pub_out / "build-manifest.json").read_bytes(), b"OLD_MF")
+
+            # 6) Expected-version mismatch & tampered tree_sha256 in MANIFEST.json fail closed
+            with self.assertRaises(deploy.DeploymentError):
+                deploy.install(
+                    z33,
+                    str(m33["sha256"]),
+                    temporary / "mismatch_agents",
+                    expected_version="0.1.0-dev.99",
+                    sync_desktop=False,
+                )
+            tamper_root = temporary / "tamper_tree"
+            with zipfile.ZipFile(z33) as zf:
+                zf.extractall(tamper_root)
+            mf_path = tamper_root / "MANIFEST.json"
+            mf_data = json.loads(mf_path.read_text(encoding="utf-8"))
+            mf_data["tree_sha256"] = "0" * 64
+            mf_path.write_text(json.dumps(mf_data), encoding="utf-8")
+            with self.assertRaises((ValueError, deploy.DeploymentError)):
+                deploy._verify_release_tree(tamper_root)
+
+            # 7) Frozen install_bundled_skill honors TS_DISPATCH_DESKTOP_DIR=off and places Desktop EXE offline
+            sys.path.insert(0, str(SCRIPTS))
+            try:
+                config_ui = load("codex_config_ui_frozen_test", SCRIPTS / "config_ui.py")
+            finally:
+                sys.path.remove(str(SCRIPTS))
+
+            fake_exe = temporary / "TS-Dispatch-Config-v0.1.0-dev.33.exe"
+            fake_exe.write_bytes(b"MZ" + b"X" * 256)
+            fake_desk = temporary / "offline_desk"
+            fake_desk.mkdir()
+            with (
+                patch.object(sys, "frozen", True, create=True),
+                patch.object(sys, "_MEIPASS", str(stage_dir), create=True),
+                patch.object(sys, "executable", str(fake_exe)),
+                patch.dict(
+                    os.environ,
+                    {
+                        "CODEX_HOME": str(home),
+                        "CODEX_SKILLS_ROOT": str(temporary / "frozen_off_agents"),
+                        "TS_DISPATCH_DESKTOP_DIR": "off",
+                    },
+                ),
+            ):
+                off_res = config_ui.install_bundled_skill()
+                self.assertEqual(off_res["version"], "0.1.0-dev.33")
+            with (
+                patch.object(sys, "frozen", True, create=True),
+                patch.object(sys, "_MEIPASS", str(stage_dir), create=True),
+                patch.object(sys, "executable", str(fake_exe)),
+                patch.dict(
+                    os.environ,
+                    {
+                        "CODEX_HOME": str(home),
+                        "CODEX_SKILLS_ROOT": str(temporary / "frozen_on_agents"),
+                        "TS_DISPATCH_DESKTOP_DIR": str(fake_desk),
+                    },
+                ),
+            ):
+                on_res = config_ui.install_bundled_skill()
+                self.assertEqual(on_res["version"], "0.1.0-dev.33")
+                self.assertTrue((fake_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").is_file())
 
 
 if __name__ == "__main__":

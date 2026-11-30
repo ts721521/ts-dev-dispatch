@@ -530,7 +530,7 @@ function choose(id) {
   const p=profile(id); if(!p)return; selected=id;
   if(!drafts.has(id)){
     const copy=clone(p);
-    if(p.builtin && state.active && state.active.config && Object.prototype.hasOwnProperty.call(state.active.config,'hub_dir')){
+    if(id!=='current' && state.active && state.active.config && Object.prototype.hasOwnProperty.call(state.active.config,'hub_dir')){
       copy.config.hub_dir=state.active.config.hub_dir;
     }
     drafts.set(id,{...copy,editName:p.name+(p.builtin?'（自定义）':''),dirty:false});

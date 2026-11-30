@@ -434,7 +434,23 @@ def _read_local_hub_intent(
                 if is_explicit_hub_path_str(t_env)
                 else ("disabled", None, "hub_unconfigured")
             )
-    if cfg is not None and "hub_dir" in cfg:
+    # Always check live saved sidecar (`dispatch-hub.json` / `dispatch.json`) FIRST so turning off sync
+    # overrides any stale in-memory `cfg` snapshot passed by a caller.
+    c_state, c_val = _load_saved_hub_setting_state(eff_home)
+    if c_state == "error":
+        return "error", None, "config_unreadable"
+    if c_state == "ok" and c_val is not None:
+        if isinstance(c_val, str) and c_val.strip():
+            t_cfg = c_val.strip()
+            if t_cfg.lower() in ("off", "none"):
+                return "disabled", None, "hub_unconfigured"
+            if t_cfg.lower() != "auto":
+                return (
+                    ("explicit", Path(t_cfg), None)
+                    if is_explicit_hub_path_str(t_cfg)
+                    else ("disabled", None, "hub_unconfigured")
+                )
+    elif cfg is not None and "hub_dir" in cfg:
         mem_val = cfg.get("hub_dir")
         if not isinstance(mem_val, str):
             return "disabled", None, "hub_unconfigured"
@@ -446,20 +462,6 @@ def _read_local_hub_intent(
                 return (
                     ("explicit", Path(t_mem), None)
                     if is_explicit_hub_path_str(t_mem)
-                    else ("disabled", None, "hub_unconfigured")
-                )
-    else:
-        c_state, c_val = _load_saved_hub_setting_state(eff_home)
-        if c_state == "error":
-            return "error", None, "config_unreadable"
-        if c_state == "ok" and isinstance(c_val, str) and c_val.strip():
-            t_cfg = c_val.strip()
-            if t_cfg.lower() in ("off", "none"):
-                return "disabled", None, "hub_unconfigured"
-            if t_cfg.lower() != "auto":
-                return (
-                    ("explicit", Path(t_cfg), None)
-                    if is_explicit_hub_path_str(t_cfg)
                     else ("disabled", None, "hub_unconfigured")
                 )
     if not _is_default_codex_home(eff_home) or os.name != "nt":
@@ -520,7 +522,7 @@ def _is_valid_model_slug(value: object) -> bool:
     if not val or len(val) > 80 or ".." in val or _has_ctrl_chars(val):
         return False
     base_val = _MODEL_CTX_SUFFIX_RE.sub("", val)
-    if not base_val or _looks_like_secret_or_url(base_val):
+    if not base_val or _looks_like_secret_or_url(base_val) or _SENSITIVE_WORD_RE.search(base_val):
         return False
     return bool(_VALID_MODEL_SLUG_RE.fullmatch(val))
 
@@ -532,10 +534,10 @@ def _clean_model_slug(value: object, *, default: str = "unknown") -> str:
 
 def _clean_simple_id(value: object, *, default: str = "unknown", max_len: int = 48) -> str:
     val = str(value or "").strip()
-    if not val or _has_ctrl_chars(val) or _looks_like_secret_or_url(val):
+    if not val or _has_ctrl_chars(val) or _looks_like_secret_or_url(val) or _SENSITIVE_WORD_RE.search(val):
         return default
     cleaned = re.sub(r"[^A-Za-z0-9._+-]+", "-", val).strip("-")[:max_len]
-    if not cleaned or _looks_like_secret_or_url(cleaned):
+    if not cleaned or _looks_like_secret_or_url(cleaned) or _SENSITIVE_WORD_RE.search(cleaned):
         return default
     return cleaned
 
@@ -731,6 +733,43 @@ _EVENT_KEYS: dict[str, frozenset[str]] = {
 }
 
 
+def _write_all_fd(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("short write while appending telemetry record")
+        view = view[written:]
+
+
+def _read_bounded_checkpoint(path: Path) -> dict | None:
+    try:
+        fd = open_verified_local_fd(path, os.O_RDONLY)
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            if os.fstat(fh.fileno()).st_size > MAX_CHECKPOINT_BYTES:
+                return None
+            raw = fh.read(MAX_CHECKPOINT_BYTES + 1)
+        if len(raw) > MAX_CHECKPOINT_BYTES:
+            return None
+        data = json.loads(raw.decode("utf-8", errors="strict"))
+        return data if isinstance(data, dict) else None
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def _is_valid_simple_token(value: object, *, allow_empty: bool = False, max_len: int = 48) -> bool:
+    if not isinstance(value, str):
+        return False
+    if not value:
+        return allow_empty
+    if len(value) > max_len or _has_ctrl_chars(value) or _looks_like_secret_or_url(value) or _SENSITIVE_WORD_RE.search(value):
+        return False
+    return bool(_VALID_SIMPLE_ID_RE.fullmatch(value))
+
+
 def _validate_loaded_event_record(item: dict) -> dict | None:
     """Strict allowlist validator shared across local persistence, hub upload, and digest."""
     ev_name = item.get("event")
@@ -747,7 +786,13 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
     if not isinstance(ts_val, str) or not _VALID_ISO_TS_RE.fullmatch(ts_val):
         return None
     ep_val = item.get("epoch")
-    if isinstance(ep_val, bool) or not isinstance(ep_val, (int, float)) or not math.isfinite(float(ep_val)):
+    if isinstance(ep_val, bool) or not isinstance(ep_val, (int, float)):
+        return None
+    try:
+        ep_f = float(ep_val)
+    except OverflowError:
+        return None
+    if not math.isfinite(ep_f):
         return None
     mach = item.get("machine")
     if (
@@ -770,6 +815,26 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
         or _SENSITIVE_WORD_RE.search(proj)
     ):
         return None
+    for sk, allow_emp, mlen in (
+        ("track", False, 24),
+        ("task_id", True, 32),
+        ("role", False, 24),
+        ("tier", False, 12),
+        ("dispatch_mode", False, 24),
+        ("combo_id", False, 48),
+        ("provider", False, 24),
+        ("sandbox_mode", False, 32),
+        ("reasoning", False, 16),
+        ("status", False, 24),
+        ("worker_role", False, 24),
+        ("gate_profile", False, 24),
+        ("outcome", False, 24),
+    ):
+        if sk in item and not _is_valid_simple_token(item[sk], allow_empty=allow_emp, max_len=mlen):
+            return None
+    if "verdict" in item:
+        if not isinstance(item["verdict"], str) or item["verdict"] not in ("ACCEPT", "REWORK", "UNKNOWN"):
+            return None
     for mk in ("model_requested", "model_actual", "fallback_from", "worker_model", "reviewer_model"):
         if mk in item and item[mk] not in ("", None):
             if not _is_valid_model_slug(item[mk]):
@@ -777,8 +842,29 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
     for bk in ("ok", "is_resume", "auto_review"):
         if bk in item and not isinstance(item[bk], bool):
             return None
-    if "error_kind" in item and item["error_kind"] not in ALLOWED_ERROR_KINDS:
-        return None
+    for nk in (
+        "exit_code", "input_tokens", "cached_input_tokens", "output_tokens",
+        "reasoning_tokens", "commands_run", "commands_failed", "policy_rejections",
+        "anchor_count", "waived_count", "rework_count",
+    ):
+        if nk in item:
+            nv = item[nk]
+            if isinstance(nv, bool) or not isinstance(nv, int) or abs(nv) > MAX_SAFE_INT:
+                return None
+    if "duration_sec" in item:
+        dv = item["duration_sec"]
+        if isinstance(dv, bool) or not isinstance(dv, (int, float)):
+            return None
+        try:
+            df = float(dv)
+        except OverflowError:
+            return None
+        if not math.isfinite(df) or df < 0 or df > MAX_SAFE_FLOAT:
+            return None
+    if "error_kind" in item:
+        ek_val = item["error_kind"]
+        if not isinstance(ek_val, str) or ek_val not in ALLOWED_ERROR_KINDS:
+            return None
     if "red_gates" in item:
         rg = item["red_gates"]
         if not isinstance(rg, list) or len(rg) > 24 or any(
@@ -793,7 +879,19 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
                 return None
             if not _is_valid_model_slug(p.get("model")) or not isinstance(p.get("ok"), bool):
                 return None
-            if p.get("error_kind") not in ALLOWED_ERROR_KINDS:
+            if not _is_valid_simple_token(p.get("effort"), allow_empty=False, max_len=16):
+                return None
+            pek = p.get("error_kind")
+            if not isinstance(pek, str) or pek not in ALLOWED_ERROR_KINDS:
+                return None
+            psec = p.get("seconds", 0.0)
+            if isinstance(psec, bool) or not isinstance(psec, (int, float)):
+                return None
+            try:
+                psec_f = float(psec)
+            except OverflowError:
+                return None
+            if not math.isfinite(psec_f) or psec_f < 0 or psec_f > MAX_SAFE_FLOAT:
                 return None
     return item
 
@@ -808,7 +906,10 @@ def _validate_record_for_sync(raw_line: bytes) -> tuple[str, bytes] | None:
         return None
     if not isinstance(data, dict):
         return None
-    validated = _validate_loaded_event_record(data)
+    try:
+        validated = _validate_loaded_event_record(data)
+    except (TypeError, ValueError, OverflowError):
+        return None
     if validated is None:
         return None
     return str(validated["eid"]).lower(), (
@@ -863,7 +964,7 @@ def record_event(
         with file_lock(eff_home / "dispatch-telemetry.lock"):
             fd = open_verified_local_fd(ledger, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
             try:
-                os.write(fd, line)
+                _write_all_fd(fd, line)
                 os.fsync(fd)
             finally:
                 os.close(fd)
@@ -947,12 +1048,9 @@ def sync_to_hub(
 
             offset = 0
             if not full_resync and sync_state_file.is_file():
-                try:
-                    st_data = json.loads(sync_state_file.read_text(encoding="utf-8"))
-                    if isinstance(st_data, dict) and st_data.get("hub_file") == str(hub_file) and hub_file.is_file():
-                        offset = max(0, safe_int(st_data.get("offset"), 0))
-                except (OSError, ValueError):
-                    offset = 0
+                st_data = _read_bounded_checkpoint(sync_state_file)
+                if isinstance(st_data, dict) and st_data.get("hub_file") == str(hub_file) and hub_file.is_file():
+                    offset = max(0, safe_int(st_data.get("offset"), 0))
 
             existing_eids = _collect_existing_hub_eids(hub_file)
             total_synced = 0
@@ -968,17 +1066,22 @@ def sync_to_hub(
                     raw_ln = lf.readline(MAX_EVENT_LINE_BYTES + 1)
                     if not raw_ln:
                         break
-                    if not raw_ln.endswith(b"\n") and offset + len(raw_ln) < total_len:
-                        # Skip oversized line tail safely
-                        while True:
-                            extra = lf.readline(MAX_EVENT_LINE_BYTES + 1)
-                            offset += len(extra)
-                            if not extra or extra.endswith(b"\n"):
-                                break
-                        offset += len(raw_ln)
-                        continue
                     offset += len(raw_ln)
                     read_bytes += len(raw_ln)
+                    if not raw_ln.endswith(b"\n") and offset < total_len:
+                        # Skip oversized line tail while strictly charging batch byte budget!
+                        while offset < total_len and read_bytes < MAX_SYNC_BATCH_BYTES:
+                            extra = lf.readline(MAX_EVENT_LINE_BYTES + 1)
+                            if not extra:
+                                break
+                            offset += len(extra)
+                            read_bytes += len(extra)
+                            if extra.endswith(b"\n"):
+                                break
+                        if read_bytes >= MAX_SYNC_BATCH_BYTES:
+                            catchup_pending = offset < total_len
+                            break
+                        continue
                     validated = _validate_record_for_sync(raw_ln)
                     if validated is not None:
                         eid_k, norm_b = validated
@@ -1001,7 +1104,7 @@ def sync_to_hub(
                             }
                     hfd = open_verified_local_fd(hub_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
                     try:
-                        os.write(hfd, bytes(batch))
+                        _write_all_fd(hfd, bytes(batch))
                         os.fsync(hfd)
                     finally:
                         os.close(hfd)
@@ -1042,27 +1145,31 @@ def _iter_jsonl(
     cutoff_epoch: float = 0.0,
     max_scan_bytes: int | None = None,
     scan_stats: dict[str, int] | None = None,
+    min_start_off: int = 0,
 ):
     """Stream validated JSONL records bounded by `max_scan_bytes`, recording any read errors."""
     try:
         fd = open_verified_local_fd(path, os.O_RDONLY)
         with os.fdopen(fd, "rb") as fh:
             size = os.fstat(fh.fileno()).st_size
-            if size <= 0:
+            base_off = max(0, int(min_start_off))
+            if size <= base_off:
                 return
-            start_off = 0
+            avail = size - base_off
+            start_off = base_off
             align_first = False
             if max_scan_bytes is not None:
                 if max_scan_bytes <= 0:
                     if scan_stats is not None:
                         scan_stats["truncated_files"] = scan_stats.get("truncated_files", 0) + 1
                     return
-                if size > max_scan_bytes:
+                if avail > max_scan_bytes:
                     start_off = size - max_scan_bytes
-                    fh.seek(start_off)
-                    align_first = True
+                    align_first = start_off > base_off
                     if scan_stats is not None:
                         scan_stats["truncated_files"] = scan_stats.get("truncated_files", 0) + 1
+            if start_off > 0:
+                fh.seek(start_off)
 
             remaining = size - start_off
             if max_scan_bytes is not None:
@@ -1092,7 +1199,10 @@ def _iter_jsonl(
                     continue
                 if not isinstance(item, dict):
                     continue
-                validated = _validate_loaded_event_record(item)
+                try:
+                    validated = _validate_loaded_event_record(item)
+                except (TypeError, ValueError, OverflowError):
+                    continue
                 if validated is None:
                     continue
                 if cutoff_epoch > 0.0 and safe_float(validated.get("epoch"), -1.0) < cutoff_epoch:
@@ -1158,8 +1268,24 @@ def _discover_ledger_files(
             hub_connected = False
 
     local_file = eff_home / LOCAL_LEDGER_NAME
+    local_start_off = 0
+    skip_local_fully = False
     if local_file.is_file() and not _is_link_or_reparse(local_file):
-        files.append(local_file)
+        # When own hub file is already included in LAN scan and local sync checkpoint matches it,
+        # only read the unsynced tail of `local_file` so large synced ledgers are never double-counted!
+        if scope == "lan" and hub_connected and files and files[0].name.lower() == own_name:
+            cp = _read_bounded_checkpoint(eff_home / SYNC_STATE_NAME)
+            if isinstance(cp, dict) and cp.get("hub_file") == str(files[0]):
+                cp_off = max(0, safe_int(cp.get("offset"), 0))
+                try:
+                    loc_sz = local_file.lstat().st_size
+                    if 0 < cp_off <= loc_sz:
+                        local_start_off = cp_off
+                        skip_local_fully = cp_off == loc_sz
+                except OSError:
+                    pass
+        if not skip_local_fully:
+            files.append(local_file)
 
     scope_eff = "lan" if (scope == "lan" and hub_connected) else "local"
     cutoff = (datetime.now(timezone.utc).timestamp() - days * 86400.0) if days > 0 else 0.0
@@ -1170,6 +1296,8 @@ def _discover_ledger_files(
         "hub_connected": hub_connected,
         "days": days,
         "dir_capped": dir_capped,
+        "local_file": str(local_file),
+        "local_start_off": local_start_off,
     }
     return files, meta, cutoff
 
@@ -1204,6 +1332,7 @@ def summarize_telemetry(
     rework_reviews = 0
     first_review_by_task: dict[str, str] = {}
     task_capped = False
+    dedup_capped = False
 
     by_model_role: dict[tuple[str, str], dict[str, object]] = {}
     by_combo: dict[str, dict[str, object]] = {}
@@ -1250,13 +1379,25 @@ def summarize_telemetry(
     for fpath in files:
         file_budget = min(remaining_budget, MAX_DIGEST_FILE_BYTES)
         before_bytes = scan_stats["bytes_scanned"]
-        for ev in _iter_jsonl(fpath, cutoff_epoch=cutoff, max_scan_bytes=file_budget, scan_stats=scan_stats):
+        start_off_arg = (
+            int(meta.get("local_start_off") or 0)
+            if str(fpath) == str(meta.get("local_file") or "")
+            else 0
+        )
+        for ev in _iter_jsonl(
+            fpath,
+            cutoff_epoch=cutoff,
+            max_scan_bytes=file_budget,
+            scan_stats=scan_stats,
+            min_start_off=start_off_arg,
+        ):
             eid = str(ev["eid"]).lower()
             if eid in seen_eids:
                 continue
             seen_eids[eid] = None
             if len(seen_eids) > MAX_DEDUP_EIDS:
                 seen_eids.popitem(last=False)
+                dedup_capped = True
 
             total_events += 1
             if len(machines) < 4096:
@@ -1425,6 +1566,7 @@ def summarize_telemetry(
     partial_coverage = bool(
         meta["dir_capped"]
         or task_capped
+        or dedup_capped
         or scan_stats["truncated_files"] > 0
         or scan_stats["read_errors"] > 0
     )
@@ -1528,17 +1670,47 @@ def _self_test() -> tuple[bool, str]:
             )
             assert ev_gate is not None and ev_gate["red_gates"] == ["F2-t3-bound", "E3-quote", "⚠ 预检异常"]
 
+            # 3b) Free-form role / secret-like strings are clamped to allowlist; poisoned hub lines fail closed cleanly
+            ev_role = record_event(
+                "run_finished",
+                {"task_id": "R1", "role": "my_secret_prompt_text", "status": "completed", "exit_code": 0},
+                home=home,
+                sync=False,
+            )
+            assert ev_role is not None and ev_role["role"] == "worker"
+
             # 4) Sync to LAN hub + dedup + local-scope never probes hub
             sync_res = sync_to_hub(home=home, hub_dir=hub)
             assert sync_res["ok"] is True and sync_res["synced_bytes"] > 0
             sync_again = sync_to_hub(home=home, hub_dir=hub)
             assert sync_again["ok"] is True and sync_again["synced_bytes"] == 0
 
+            # Append poisoned line (huge int + list error_kind) to hub ledger and verify digest skips it without crashing
+            hub_ledger = Path(sync_res["hub_file"])
+            poison = json.dumps(
+                {
+                    "v": 1,
+                    "eid": "0123456789abcdef0123456789abcdef",
+                    "ts": "2026-11-30T00:00:00Z",
+                    "epoch": 10**400,
+                    "event": "run_finished",
+                    "machine_id": "pc-alpha",
+                    "skill_version": "0.1.0-dev.33",
+                    "role": "worker",
+                    "status": "failed",
+                    "error_kind": ["not-a-str"],
+                }
+            )
+            with hub_ledger.open("ab") as hf:
+                hf.write((poison + "\n").encode("utf-8"))
+            lan_sum = summarize_telemetry(scope="lan", days=30, home=home, hub_dir=hub)
+            assert lan_sum["totals"]["runs"] == 2 and lan_sum["partial_coverage"] is False
+
             real_res_hub = globals()["resolve_hub_dir"]
             globals()["resolve_hub_dir"] = lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("local scope must not probe hub"))
             try:
                 loc_sum = summarize_telemetry(scope="local", days=30, home=home)
-                assert loc_sum["totals"]["runs"] == 1 and loc_sum["partial_coverage"] is False
+                assert loc_sum["totals"]["runs"] == 2 and loc_sum["partial_coverage"] is False
             finally:
                 globals()["resolve_hub_dir"] = real_res_hub
 

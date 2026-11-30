@@ -587,7 +587,7 @@ def accept_local(
                     "red_gates": [k for k, v in rows if "❌" in v],
                     "waived_count": 0,
                 },
-                cfg=codex_runtime.load_config(),
+                cfg=None,
                 cwd=repo,
             )
         except Exception:  # noqa: BLE001
@@ -657,7 +657,7 @@ def accept_local(
                 "reviewer_model": str(r_run.get("model") or ""),
                 "rework_count": int(card.get("rework_count") or 0),
             },
-            cfg=cfg,
+            cfg=None,
             cwd=repo,
         )
     except Exception:  # noqa: BLE001
