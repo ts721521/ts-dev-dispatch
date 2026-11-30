@@ -204,14 +204,13 @@ def install_bundled_skill() -> dict:
     try:
         import codex_generic_deploy
 
-        inst_res = codex_generic_deploy.install(archive, sha256, root, forbid_downgrade=True)
-        d_res = inst_res.get("desktop") if isinstance(inst_res, dict) else None
-        if isinstance(d_res, dict) and d_res.get("status") == "error":
-            raise ValueError(
-                f"技能 v{inst_res.get('version')} 已安装至 {inst_res.get('directory')}，"
-                f"但桌面程序同步异常：{d_res.get('reason')}"
-            )
-        return inst_res
+        return codex_generic_deploy.install(
+            archive,
+            sha256,
+            root,
+            require_desktop=bool(getattr(sys, "frozen", False)),
+            forbid_downgrade=True,
+        )
     except codex_generic_deploy.DeploymentError as exc:
         raise ValueError(str(exc)) from exc
     finally:

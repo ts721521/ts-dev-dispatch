@@ -30,6 +30,7 @@ class DeploymentError(RuntimeError):
 SKILL_NAME = "ts-dev-dispatch"
 PREVIOUS_SKILL_NAME = "dev-dispatch"
 LEGACY_SKILL_NAME = "mb-dispatch-any"
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}\Z")
 _SEMVER_RE = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
@@ -166,6 +167,50 @@ def _validate_version_token(version: object) -> str:
     return ver
 
 
+def _parse_and_verify_pin_bytes(
+    raw: bytes,
+    *,
+    expected_version: str,
+    expected_tree_sha256: str,
+    expected_archive_sha256: str | None = None,
+    expected_exe_sha256: str | None = None,
+) -> dict[str, str]:
+    try:
+        pin_obj = json.loads(raw.decode("utf-8", errors="strict"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise DeploymentError("corrupted build-manifest pin") from exc
+    if not isinstance(pin_obj, dict):
+        raise DeploymentError("corrupted build-manifest pin")
+    pin_ver = _validate_version_token(pin_obj.get("version"))
+    if pin_ver != expected_version:
+        raise DeploymentError("pinned build-manifest version mismatch")
+    c_app = pin_obj.get("config_app")
+    s_arc = pin_obj.get("skill_archive")
+    if not isinstance(c_app, dict) or not isinstance(s_arc, dict):
+        raise DeploymentError("pinned build-manifest missing config_app or skill_archive")
+    pin_exe = str(c_app.get("sha256") or "").strip().lower()
+    pin_zip = str(s_arc.get("sha256") or "").strip().lower()
+    pin_tree = str(s_arc.get("tree_sha256") or "").strip().lower()
+    if not (
+        _SHA256_HEX_RE.fullmatch(pin_exe)
+        and _SHA256_HEX_RE.fullmatch(pin_zip)
+        and _SHA256_HEX_RE.fullmatch(pin_tree)
+    ):
+        raise DeploymentError("pinned build-manifest contains invalid sha256 digest")
+    if pin_tree != expected_tree_sha256.strip().lower():
+        raise DeploymentError("pinned build-manifest tree_sha256 conflicts with release")
+    if expected_archive_sha256 and pin_zip != expected_archive_sha256.strip().lower():
+        raise DeploymentError("pinned build-manifest archive sha256 conflicts with archive")
+    if expected_exe_sha256 and pin_exe != expected_exe_sha256.strip().lower():
+        raise DeploymentError("pinned build-manifest exe sha256 conflicts with requested exe_sha256")
+    return {
+        "version": pin_ver,
+        "exe_sha256": pin_exe,
+        "zip_sha256": pin_zip,
+        "tree_sha256": pin_tree,
+    }
+
+
 def _strip_pycache(tree_dir: Path) -> None:
     if not tree_dir.exists() and not tree_dir.is_symlink():
         return
@@ -235,18 +280,11 @@ def _verify_release_tree(
                     continue
                 if allow_pin and rel == "build-manifest.json":
                     raw_pin = _read_verified_single_file(ep)
-                    try:
-                        pin_obj = json.loads(raw_pin.decode("utf-8"))
-                    except (UnicodeDecodeError, ValueError) as exc:
-                        raise DeploymentError("corrupted build-manifest pin") from exc
-                    s_arc = pin_obj.get("skill_archive") if isinstance(pin_obj, dict) else None
-                    if (
-                        not isinstance(pin_obj, dict)
-                        or str(pin_obj.get("version") or "") != str(manifest["version"])
-                        or not isinstance(s_arc, dict)
-                        or str(s_arc.get("tree_sha256") or "").strip().lower() != str(manifest["tree_sha256"])
-                    ):
-                        raise DeploymentError("pinned build-manifest does not match release tree")
+                    _parse_and_verify_pin_bytes(
+                        raw_pin,
+                        expected_version=str(manifest["version"]),
+                        expected_tree_sha256=str(manifest["tree_sha256"]),
+                    )
                     continue
                 data = _read_verified_single_file(ep)
                 actual_files[rel] = (hashlib.sha256(data).hexdigest(), len(data))
@@ -546,10 +584,6 @@ def _sync_desktop_post_install(
             cfg=cfg,
             _already_deploy_locked=_already_deploy_locked,
         )
-    except (DeploymentError, packaging.PackagingError):
-        raise
-    except Exception as exc:  # noqa: BLE001
-        return {"status": "error", "reason": str(exc)[:2000]}
     finally:
         if added and scripts_dir in sys.path:
             sys.path.remove(scripts_dir)
@@ -863,6 +897,7 @@ def _install_unlocked(
     *,
     exe_sha256: str | None = None,
     sync_desktop: bool = True,
+    require_desktop: bool = False,
     desktop_dir: Path | None = None,
     forbid_downgrade: bool = False,
 ) -> dict[str, object]:
@@ -897,18 +932,13 @@ def _install_unlocked(
         pin_cand = release / "build-manifest.json"
         if _lstat_if_exists(pin_cand) is not None:
             existing_pin_bytes = _read_verified_single_file(pin_cand)
-            try:
-                pin_obj = json.loads(existing_pin_bytes.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError) as exc:
-                raise DeploymentError("existing build-manifest.json is corrupted") from exc
-            s_arc = pin_obj.get("skill_archive") if isinstance(pin_obj, dict) else None
-            if (
-                not isinstance(pin_obj, dict)
-                or pin_obj.get("version") != version
-                or not isinstance(s_arc, dict)
-                or str(s_arc.get("tree_sha256") or "").strip().lower() != str(manifest["tree_sha256"]).lower()
-            ):
-                raise DeploymentError("existing pinned build-manifest conflicts with archive")
+            _parse_and_verify_pin_bytes(
+                existing_pin_bytes,
+                expected_version=version,
+                expected_tree_sha256=str(manifest["tree_sha256"]),
+                expected_archive_sha256=archive_sha,
+                expected_exe_sha256=exe_sha256,
+            )
         if _lstat_if_exists(release / packaging.MANIFEST_NAME) is not None:
             existing = _manifest_from_release(release)
             if existing.get("tree_sha256") != manifest["tree_sha256"]:
@@ -965,6 +995,15 @@ def _install_unlocked(
             if sync_desktop
             else {"status": "disabled"}
         )
+        if sync_desktop and isinstance(desktop_info, dict):
+            allowed_d = ("updated", "up_to_date") if (desktop_dir is not None or exe_sha256) else ("updated", "up_to_date", "skipped")
+            if (
+                desktop_info.get("status") == "error"
+                or desktop_info.get("reason") == "desktop_unreachable"
+                or (require_desktop and desktop_info.get("status") not in allowed_d)
+            ):
+                d_reason = str(desktop_info.get("reason") or desktop_info.get("status") or "desktop sync failed")
+                raise DeploymentError(f"desktop sync failed: {d_reason}")
     except BaseException as post_exc:
         comp_errors: list[str] = []
         active_skill = skills / SKILL_NAME
@@ -999,6 +1038,17 @@ def _install_unlocked(
                     _remove_directory(release, store)
             except BaseException:  # noqa: BLE001
                 pass
+        else:
+            try:
+                rel_pin = release / "build-manifest.json"
+                if existing_pin_bytes is None:
+                    if _lstat_if_exists(rel_pin) is not None:
+                        _reject_link(rel_pin)
+                        rel_pin.unlink(missing_ok=True)
+                elif _lstat_if_exists(release) is not None:
+                    _atomic_write_verified(rel_pin, existing_pin_bytes)
+            except BaseException:  # noqa: BLE001
+                pass
         if comp_errors:
             raise DeploymentError(f"{post_exc}; {'; '.join(comp_errors)}") from post_exc
         raise
@@ -1023,6 +1073,7 @@ def install(
     *,
     exe_sha256: str | None = None,
     sync_desktop: bool = True,
+    require_desktop: bool = False,
     desktop_dir: Path | None = None,
     forbid_downgrade: bool = False,
     _already_locked: bool = False,
@@ -1035,6 +1086,7 @@ def install(
             codex_root,
             exe_sha256=exe_sha256,
             sync_desktop=sync_desktop,
+            require_desktop=require_desktop,
             desktop_dir=desktop_dir,
             forbid_downgrade=forbid_downgrade,
         )
@@ -1045,6 +1097,7 @@ def install(
             codex_root,
             exe_sha256=exe_sha256,
             sync_desktop=sync_desktop,
+            require_desktop=require_desktop,
             desktop_dir=desktop_dir,
             forbid_downgrade=forbid_downgrade,
         )
@@ -1207,36 +1260,18 @@ def main(argv: list[str] | None = None) -> int:
         if not args.execute:
             result = {"operation": args.operation, "would_execute": True}
         elif args.operation == "install":
+            explicit_desktop = not args.no_desktop and (
+                args.desktop_dir is not None or bool(args.exe_sha)
+            )
             result = install(
                 args.archive,
                 args.sha,
                 args.codex_root,
                 exe_sha256=args.exe_sha,
                 sync_desktop=not args.no_desktop,
+                require_desktop=explicit_desktop,
                 desktop_dir=args.desktop_dir,
             )
-            d_info = result.get("desktop") if isinstance(result, dict) else None
-            explicit_desktop = not args.no_desktop and (
-                args.desktop_dir is not None or bool(args.exe_sha)
-            )
-            if isinstance(d_info, dict):
-                d_status = d_info.get("status")
-                if d_status == "error" or (
-                    explicit_desktop and d_status not in ("updated", "up_to_date")
-                ):
-                    d_reason = str(d_info.get("reason") or d_status or "desktop sync failed").strip()
-                    print(
-                        json.dumps(
-                            {
-                                "ok": False,
-                                "error": f"Codex generic deployment desktop sync failed: {d_reason}",
-                                "result": result,
-                            },
-                            ensure_ascii=False,
-                            sort_keys=True,
-                        )
-                    )
-                    return 2
         else:
             result = rollback(
                 args.codex_root,

@@ -1971,6 +1971,246 @@ class CodexGenericReleaseTests(unittest.TestCase):
                         )
                         self.assertTrue(heal_nocache["ok"])
                         self.assertEqual(heal_nocache["desktop"]["status"], "updated")
+
+                        # R16 #1: One-click install (`config_ui.install_bundled_skill`) encountering a Desktop sync
+                        # `PermissionError` MUST abort and roll back active `.34` -> `.33`, restore retired legacy
+                        # skills, preserve `.33` pin & `.33` Desktop EXE, and leave no `.34` release/pin!
+                        r16_1_agents = temporary / "r16_1_agents"
+                        r16_1_desk = temporary / "r16_1_desk"
+                        r16_1_desk.mkdir()
+                        deploy.install(
+                            u_zip,
+                            str(meta33["sha256"]),
+                            r16_1_agents,
+                            exe_sha256=fake_sha,
+                            desktop_dir=r16_1_desk,
+                        )
+                        orig_r16_1_pin33 = (
+                            r16_1_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.33/build-manifest.json"
+                        ).read_bytes()
+                        for leg_d, leg_v in (("dev-dispatch", "0.1.0-dev.17"), ("mb-dispatch-any", "0.1.0-dev.3")):
+                            lp = r16_1_agents / "skills" / leg_d
+                            lp.mkdir(parents=True)
+                            (lp / "SKILL.md").write_text(f"legacy {leg_d}", encoding="utf-8")
+                            (lp / "MANIFEST.json").write_text(
+                                json.dumps({"platform": "codex", "variant": "generic", "version": leg_v}),
+                                encoding="utf-8",
+                            )
+                        r16_bundle_dir = temporary / "r16_bundled_34"
+                        r16_bundle_dir.mkdir()
+                        shutil.copy2(zip34, r16_bundle_dir / "ts-dev-dispatch.zip")
+                        (r16_bundle_dir / "release-info.json").write_text(
+                            json.dumps(
+                                {
+                                    "version": "0.1.0-dev.34",
+                                    "sha256": str(meta34["sha256"]),
+                                    "tree_sha256": str(meta34["tree_sha256"]),
+                                }
+                            )
+                            + "\n",
+                            encoding="utf-8",
+                        )
+                        r16_self_exe = temporary / "R16-Bundled-Config-34.exe"
+                        r16_self_exe.write_bytes(b"MZ-bundled-34")
+                        real_replace_r16 = os.replace
+                        r16_desk_hit = {"hit": False}
+
+                        def _fail_desk34_replace(src_p, dst_p, *ra, **rkw):
+                            if Path(dst_p).name == "TS-Dispatch-Config-v0.1.0-dev.34.exe":
+                                r16_desk_hit["hit"] = True
+                                raise PermissionError("desktop write blocked during one-click install")
+                            return real_replace_r16(src_p, dst_p, *ra, **rkw)
+
+                        with patch.object(ui_mod_dmg, "_bundled_release_dir", return_value=r16_bundle_dir), patch.object(
+                            ui_mod_dmg, "codex_skills_root", return_value=r16_1_agents
+                        ), patch.dict(
+                            os.environ, {"TS_DISPATCH_DESKTOP_DIR": str(r16_1_desk)}
+                        ), patch.object(sys, "frozen", True, create=True), patch.object(
+                            sys, "_MEIPASS", str(r16_bundle_dir.parent), create=True
+                        ), patch.object(sys, "executable", str(r16_self_exe)), patch.object(
+                            os, "replace", _fail_desk34_replace
+                        ):
+                            (r16_bundle_dir.parent / "bundled_release").mkdir(exist_ok=True)
+                            shutil.copy2(
+                                r16_bundle_dir / "release-info.json",
+                                r16_bundle_dir.parent / "bundled_release/release-info.json",
+                            )
+                            with self.assertRaises(PermissionError):
+                                ui_mod_dmg.install_bundled_skill()
+
+                        self.assertTrue(r16_desk_hit["hit"])
+                        self.assertEqual(
+                            deploy._verify_release_tree(
+                                r16_1_agents / "skills/ts-dev-dispatch",
+                                expected_version="0.1.0-dev.33",
+                                allow_pin=False,
+                                ignore_pycache=False,
+                            )["tree_sha256"],
+                            meta33["tree_sha256"],
+                        )
+                        self.assertTrue((r16_1_agents / "skills/dev-dispatch/SKILL.md").is_file())
+                        self.assertTrue((r16_1_agents / "skills/mb-dispatch-any/SKILL.md").is_file())
+                        self.assertEqual(
+                            (
+                                r16_1_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.33/build-manifest.json"
+                            ).read_bytes(),
+                            orig_r16_1_pin33,
+                        )
+                        self.assertFalse(
+                            (r16_1_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34").exists()
+                        )
+                        self.assertEqual(
+                            hashlib.sha256(
+                                (r16_1_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes()
+                            ).hexdigest(),
+                            fake_sha,
+                        )
+
+                        # R16 #2: Same version `"0.1.0-dev.34"` with two distinct trees (Active = Build A, Cache & Hub = Build B)
+                        # MUST be rejected by BOTH `upgrade` AND explicit `place`, preserving original pin & Desktop EXE!
+                        (v32_src / "SKILL.md").write_text("# Dispatch v34 Build A\n", encoding="utf-8")
+                        zip34_a = temporary / "ts-dev-dispatch-0.1.0-dev.34-buildA.zip"
+                        meta34_a = _build_fixture_ver("0.1.0-dev.34", zip34_a)
+                        self.assertNotEqual(meta34_a["tree_sha256"], meta34["tree_sha256"])
+
+                        r16_2_agents = temporary / "r16_2_agents"
+                        r16_2_desk = temporary / "r16_2_desk"
+                        r16_2_desk.mkdir()
+                        deploy.install(zip34_a, str(meta34_a["sha256"]), r16_2_agents, sync_desktop=False)
+                        exe34_a_bytes = b"MZ-exe-34-build-A"
+                        (r16_2_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").write_bytes(exe34_a_bytes)
+                        # Replace `skill-releases/ts-dev-dispatch/0.1.0-dev.34` with Build B (same version, no pin yet)
+                        rel34_cache_dir = r16_2_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34"
+                        shutil.rmtree(rel34_cache_dir)
+                        deploy.packaging.extract_verified_zip(
+                            zip34.read_bytes(),
+                            str(meta34["sha256"]),
+                            r16_2_agents / "skill-releases/ts-dev-dispatch",
+                            _name_factory=lambda: "0.1.0-dev.34",
+                        )
+                        with self.assertRaises(ValueError):
+                            ui_mod_dmg.desktop_sync.upgrade_to_latest(
+                                codex_root=r16_2_agents,
+                                desktop_dir=r16_2_desk,
+                                home=home,
+                                hub_dir=hub_sim,
+                            )
+                        self.assertFalse((rel34_cache_dir / "build-manifest.json").exists())
+                        self.assertEqual(
+                            (r16_2_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes(),
+                            exe34_a_bytes,
+                        )
+                        with self.assertRaises(ValueError):
+                            ui_mod_dmg.desktop_sync.place_for_active_skill(
+                                expected_version="0.1.0-dev.34",
+                                expected_exe_sha256=exe34_sha,
+                                codex_root=r16_2_agents,
+                                desktop_dir=r16_2_desk,
+                                home=home,
+                                hub_dir=hub_sim,
+                            )
+                        self.assertFalse((rel34_cache_dir / "build-manifest.json").exists())
+                        self.assertEqual(
+                            (r16_2_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes(),
+                            exe34_a_bytes,
+                        )
+
+                        # R16 #3: `deploy.install(..., sync_desktop=False)` preflight MUST reject pre-existing pins
+                        # missing `config_app` OR having mismatched `skill_archive.sha256` BEFORE publishing!
+                        r16_3_agents = temporary / "r16_3_agents"
+                        deploy.install(u_zip, str(meta33["sha256"]), r16_3_agents, sync_desktop=False)
+                        r16_3_rel34 = r16_3_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34"
+                        r16_3_rel34.mkdir(parents=True)
+                        r16_3_pin = r16_3_rel34 / "build-manifest.json"
+                        for bad_pin_payload in (
+                            {
+                                "version": "0.1.0-dev.34",
+                                "skill_archive": {
+                                    "sha256": str(meta34["sha256"]),
+                                    "tree_sha256": str(meta34["tree_sha256"]),
+                                },
+                            },
+                            {
+                                "version": "0.1.0-dev.34",
+                                "config_app": {"sha256": exe34_sha},
+                                "skill_archive": {
+                                    "sha256": "e" * 64,
+                                    "tree_sha256": str(meta34["tree_sha256"]),
+                                },
+                            },
+                        ):
+                            bad_pin_raw = (json.dumps(bad_pin_payload, sort_keys=True) + "\n").encode("utf-8")
+                            r16_3_pin.write_bytes(bad_pin_raw)
+                            with self.assertRaises(deploy.DeploymentError):
+                                deploy.install(zip34, str(meta34["sha256"]), r16_3_agents, sync_desktop=False)
+                            self.assertEqual(r16_3_pin.read_bytes(), bad_pin_raw)
+                            self.assertEqual(
+                                deploy._verify_release_tree(
+                                    r16_3_agents / "skills/ts-dev-dispatch",
+                                    expected_version="0.1.0-dev.33",
+                                    allow_pin=False,
+                                    ignore_pycache=False,
+                                )["tree_sha256"],
+                                meta33["tree_sha256"],
+                            )
+
+                        # R16 #4: Hardlinked (`st_nlink=2`) active `RELEASE.json` AND `MANIFEST.json` MUST be rejected
+                        # in `place_for_active_skill` (both `only_if_pinned=True` & explicit) and `upgrade_to_latest`,
+                        # with ZERO pin writes or EXE placements!
+                        r16_4_agents = temporary / "r16_4_agents"
+                        r16_4_desk = temporary / "r16_4_desk"
+                        r16_4_desk.mkdir()
+                        deploy.install(
+                            zip34,
+                            str(meta34["sha256"]),
+                            r16_4_agents,
+                            exe_sha256=exe34_sha,
+                            desktop_dir=r16_4_desk,
+                        )
+                        (r16_4_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").unlink()
+                        for hl_fname in ("RELEASE.json", "MANIFEST.json"):
+                            hl_target = r16_4_agents / "skills/ts-dev-dispatch" / hl_fname
+                            hl_peer = temporary / f"hardlink-peer-{hl_fname}"
+                            if hl_peer.exists():
+                                hl_peer.unlink()
+                            os.link(hl_target, hl_peer)
+                            try:
+                                self.assertGreater(hl_target.lstat().st_nlink, 1)
+                                with patch.object(
+                                    ui_mod_dmg.desktop_sync,
+                                    "place_versioned_desktop_exe",
+                                    side_effect=AssertionError("must never place EXE when version file is hardlinked"),
+                                ), patch.object(
+                                    ui_mod_dmg.desktop_sync,
+                                    "_atomic_write_pin",
+                                    side_effect=AssertionError("must never write pin when version file is hardlinked"),
+                                ):
+                                    hl_auto = ui_mod_dmg.desktop_sync.place_for_active_skill(
+                                        only_if_pinned=True,
+                                        codex_root=r16_4_agents,
+                                        desktop_dir=r16_4_desk,
+                                        home=home,
+                                        hub_dir=hub_sim,
+                                    )
+                                    self.assertFalse(hl_auto["ok"])
+                                    with self.assertRaises(ValueError):
+                                        ui_mod_dmg.desktop_sync.place_for_active_skill(
+                                            expected_version="0.1.0-dev.34",
+                                            expected_exe_sha256=exe34_sha,
+                                            codex_root=r16_4_agents,
+                                            desktop_dir=r16_4_desk,
+                                            home=home,
+                                            hub_dir=hub_sim,
+                                        )
+                                    with self.assertRaises(ValueError):
+                                        ui_mod_dmg.desktop_sync.upgrade_to_latest(
+                                            codex_root=r16_4_agents,
+                                            desktop_dir=r16_4_desk,
+                                            home=home,
+                                            hub_dir=hub_sim,
+                                        )
+                            finally:
+                                hl_peer.unlink()
                 finally:
                     sys.path.remove(str(ui_scripts_src))
                     for mod_n in (

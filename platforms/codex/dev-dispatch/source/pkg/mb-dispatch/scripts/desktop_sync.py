@@ -243,8 +243,9 @@ def _atomic_write_pin(codex_root: Path | None, version: str, mf_bytes: bytes | N
         stat.S_ISLNK(st_pin.st_mode)
         or bool(getattr(st_pin, "st_file_attributes", 0) & REPARSE_POINT)
         or not stat.S_ISREG(st_pin.st_mode)
+        or st_pin.st_nlink > 1
     ):
-        raise ValueError("本机固定摘要路径不能是符号链接或非常规文件")
+        raise ValueError("本机固定摘要路径不能是符号链接、硬链接或非常规文件")
     tmp_name = ""
     try:
         with tempfile.NamedTemporaryFile(
@@ -309,9 +310,10 @@ def _detect_installed_version(
             stat.S_ISLNK(st_f.st_mode)
             or bool(getattr(st_f, "st_file_attributes", 0) & REPARSE_POINT)
             or not stat.S_ISREG(st_f.st_mode)
+            or st_f.st_nlink > 1
         ):
             if strict_io:
-                raise ValueError(f"活动技能版本文件异常（符号链接或非常规文件）: {fpath}")
+                raise ValueError(f"活动技能版本文件异常（符号链接、硬链接或非常规文件）: {fpath}")
             return None
         try:
             raw_text = fpath.read_text(encoding="utf-8")
@@ -953,53 +955,66 @@ def place_versioned_desktop_exe(
     }
 
 
-def _classify_active_skill_health(
+def _verified_active_skill_state(
     codex_root: Path | None, expected_version: str | None = None
-) -> str:
-    """Return `'healthy' | 'damaged' | 'uncertain'` for `skills/ts-dev-dispatch`."""
+) -> tuple[str, str | None]:
+    """Return `('healthy', verified_tree_sha256) | ('damaged', None) | ('uncertain', None)`."""
     if codex_root is None:
-        return "damaged"
+        return "damaged", None
     active_dir = codex_root / "skills" / "ts-dev-dispatch"
     try:
+        dispatch_telemetry.reject_reparse_chain(active_dir)
         st_act = _lstat_if_exists(active_dir)
+    except ValueError:
+        return "damaged", None
     except OSError:
-        return "uncertain"
+        return "uncertain", None
     if st_act is None:
-        return "damaged"
+        return "damaged", None
     if (
         stat.S_ISLNK(st_act.st_mode)
         or bool(getattr(st_act, "st_file_attributes", 0) & REPARSE_POINT)
         or not stat.S_ISDIR(st_act.st_mode)
     ):
-        return "damaged"
+        return "damaged", None
     added_paths = _ensure_deploy_import_paths()
     try:
         import codex_generic_deploy
 
-        codex_generic_deploy._verify_release_tree(
+        mf = codex_generic_deploy._verify_release_tree(
             active_dir,
             expected_version=expected_version,
             allow_pin=False,
             ignore_pycache=True,
         )
-        return "healthy"
+        t_sha = str(mf.get("tree_sha256") or "").strip().lower()
+        if not SHA256_HEX_RE.fullmatch(t_sha):
+            return "damaged", None
+        return "healthy", t_sha
     except FileNotFoundError:
-        return "damaged"
+        return "damaged", None
     except OSError:
-        return "uncertain"
+        return "uncertain", None
     except Exception:  # noqa: BLE001
-        return "damaged"
+        return "damaged", None
     finally:
         for ap in added_paths:
             if ap in sys.path:
                 sys.path.remove(ap)
 
 
+def _classify_active_skill_health(
+    codex_root: Path | None, expected_version: str | None = None
+) -> str:
+    """Return `'healthy' | 'damaged' | 'uncertain'` for `skills/ts-dev-dispatch`."""
+    return _verified_active_skill_state(codex_root, expected_version)[0]
+
+
 def _active_skill_is_healthy(
     codex_root: Path | None, expected_version: str | None = None
 ) -> bool:
     """Verify `skills/ts-dev-dispatch` is a complete, unmodified release tree matching `expected_version`."""
-    return _classify_active_skill_health(codex_root, expected_version) == "healthy"
+    return _verified_active_skill_state(codex_root, expected_version)[0] == "healthy"
 
 
 def _installed_tree_sha(
@@ -1007,9 +1022,11 @@ def _installed_tree_sha(
 ) -> str | None:
     if codex_root is None:
         return None
+    found_shas: list[str] = []
+    # Always inspect the ACTIVE skill (`skills/ts-dev-dispatch`) first, then the cache (`skill-releases`)!
     for cand in (
-        codex_root / "skill-releases" / "ts-dev-dispatch" / version / "MANIFEST.json",
         codex_root / "skills" / "ts-dev-dispatch" / "MANIFEST.json",
+        codex_root / "skill-releases" / "ts-dev-dispatch" / version / "MANIFEST.json",
     ):
         try:
             st_c = _lstat_if_exists(cand)
@@ -1023,9 +1040,10 @@ def _installed_tree_sha(
             stat.S_ISLNK(st_c.st_mode)
             or bool(getattr(st_c, "st_file_attributes", 0) & REPARSE_POINT)
             or not stat.S_ISREG(st_c.st_mode)
+            or st_c.st_nlink > 1
         ):
             if strict_io:
-                raise ValueError(f"技能清单文件异常（符号链接或非常规文件）: {cand}")
+                raise ValueError(f"技能清单文件异常（符号链接、硬链接或非常规文件）: {cand}")
             return None
         try:
             raw_mf = cand.read_text(encoding="utf-8")
@@ -1040,10 +1058,16 @@ def _installed_tree_sha(
             if isinstance(mf, dict) and str(mf.get("version") or "") == version:
                 ts = str(mf.get("tree_sha256") or "").strip().lower()
                 if SHA256_HEX_RE.fullmatch(ts):
-                    return ts
+                    found_shas.append(ts)
         except (ValueError, TypeError):
             continue
-    return None
+    if not found_shas:
+        return None
+    if len(set(found_shas)) > 1:
+        if strict_io:
+            raise ValueError(f"版本 {version} 的活动技能清单与本地缓存清单 tree_sha256 冲突")
+        return None
+    return found_shas[0]
 
 
 def _sync_desktop_locked(
@@ -1165,6 +1189,18 @@ def sync_desktop_for_version(
                 raise ValueError(
                     f"本机活动技能版本为 v{active_ver}，与请求投放版本 v{ver} 不一致"
                 )
+            if (
+                active_ver == ver
+                and _lstat_if_exists(eff_codex_root / "skills" / "ts-dev-dispatch" / "MANIFEST.json") is not None
+            ):
+                act_st, act_tr = _verified_active_skill_state(eff_codex_root, ver)
+                if act_st == "uncertain":
+                    raise OSError("本机活动技能文件当前无法读取，已中止桌面投放")
+                if act_st != "healthy" or not act_tr:
+                    raise ValueError("本机活动技能目录不完整或校验未通过，拒绝投放桌面程序")
+                if expected_tree_sha256 and expected_tree_sha256.strip().lower() != act_tr:
+                    raise ValueError("请求投放的目录树摘要与本机已验证活动技能不一致")
+                expected_tree_sha256 = act_tr
         return _sync_desktop_locked(
             ver,
             desk=desk,
@@ -1237,9 +1273,37 @@ def place_for_active_skill(
             if only_if_pinned:
                 return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unavailable"}}
             raise
+        if pinned is None and only_if_pinned:
+            return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unpinned"}}
+        if pinned is None:
+            exp_ver = (expected_version or "").strip()
+            exp_exe = (expected_exe_sha256 or "").strip().lower()
+            if not exp_ver or validate_version(exp_ver) != inst_ver or not SHA256_HEX_RE.fullmatch(exp_exe):
+                raise ValueError("首次固定桌面程序需确认当前版本与完整 EXE 校验摘要，请刷新界面确认后重试")
+        elif expected_exe_sha256 and expected_exe_sha256.strip().lower() != pinned["exe_sha256"]:
+            raise ValueError("桌面程序校验摘要与本机固定摘要不一致，请刷新界面确认后重试")
+
+        act_state, act_tree_sha = _verified_active_skill_state(eff_codex_root, inst_ver)
+        if act_state == "uncertain":
+            if only_if_pinned:
+                return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unavailable"}}
+            raise OSError("本机活动技能文件当前无法读取，已中止桌面程序投放")
+        if act_state != "healthy" or not act_tree_sha:
+            if only_if_pinned:
+                return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unavailable"}}
+            raise ValueError("本机活动技能目录不完整或校验未通过，请先修复或重装技能后再投放桌面程序")
+        try:
+            cache_or_act_tree = _installed_tree_sha(eff_codex_root, inst_ver, strict_io=True)
+            if cache_or_act_tree and cache_or_act_tree != act_tree_sha:
+                raise ValueError("本机缓存清单与已验证活动技能树摘要冲突，拒绝投放桌面程序")
+            if pinned is not None and pinned["tree_sha256"] != act_tree_sha:
+                raise ValueError("本机固定摘要与已验证活动技能树摘要冲突，拒绝投放桌面程序")
+        except (OSError, ValueError):
+            if only_if_pinned:
+                return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unavailable"}}
+            raise
+
         if pinned is not None:
-            if expected_exe_sha256 and expected_exe_sha256.strip().lower() != pinned["exe_sha256"]:
-                raise ValueError("桌面程序校验摘要与本机固定摘要不一致，请刷新界面确认后重试")
             desk_res = _sync_desktop_locked(
                 inst_ver,
                 desk=desk,
@@ -1249,18 +1313,13 @@ def place_for_active_skill(
                 allow_downgrade=False,
                 pinned_exe_sha256=None,
                 expected_zip_sha256=None,
-                expected_tree_sha256=None,
+                expected_tree_sha256=act_tree_sha,
                 archive_path=None,
                 cfg=cfg,
                 hub_dir=hub_dir,
             )
-        elif only_if_pinned:
-            return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unpinned"}}
         else:
-            exp_ver = (expected_version or "").strip()
             exp_exe = (expected_exe_sha256 or "").strip().lower()
-            if not exp_ver or validate_version(exp_ver) != inst_ver or not SHA256_HEX_RE.fullmatch(exp_exe):
-                raise ValueError("首次固定桌面程序需确认当前版本与完整 EXE 校验摘要，请刷新界面确认后重试")
             desk_res = _sync_desktop_locked(
                 inst_ver,
                 desk=desk,
@@ -1270,11 +1329,16 @@ def place_for_active_skill(
                 allow_downgrade=False,
                 pinned_exe_sha256=exp_exe,
                 expected_zip_sha256=None,
-                expected_tree_sha256=None,
+                expected_tree_sha256=act_tree_sha,
                 archive_path=None,
                 cfg=cfg,
                 hub_dir=hub_dir,
             )
+            if desk_res.get("status") == "unavailable":
+                target_hub = hub_dir if hub_dir is not None else dispatch_telemetry.resolve_hub_dir(cfg, eff_home)
+                for h_rel in discover_hub_releases(cfg=cfg, home=eff_home, hub_dir=target_hub):
+                    if h_rel["version"] == inst_ver and h_rel["tree_sha256"] != act_tree_sha:
+                        raise ValueError("发布中心同版本构建清单与本机已验证活动技能树摘要冲突，拒绝投放桌面程序")
         return {
             "ok": desk_res.get("status") in ("updated", "up_to_date", "skipped"),
             "version": inst_ver,
@@ -1315,11 +1379,12 @@ def check_status(
     active_dir_present = bool(
         eff_codex_root is not None and (eff_codex_root / "skills" / "ts-dev-dispatch").exists()
     )
-    active_healthy = (
-        _active_skill_is_healthy(eff_codex_root, inst_ver)
-        if (active_dir_present and inst_ver)
-        else not active_dir_present
-    )
+    if active_dir_present and inst_ver:
+        act_st_chk, act_tree_chk = _verified_active_skill_state(eff_codex_root, inst_ver)
+        active_healthy = act_st_chk == "healthy"
+    else:
+        active_healthy = not active_dir_present
+        act_tree_chk = None
     active_unhealthy_for_hub = bool(
         active_dir_present
         and not active_healthy
@@ -1339,11 +1404,14 @@ def check_status(
     )
 
     pinned = _read_pinned_release_manifest(eff_codex_root, inst_ver) if inst_ver else None
+    if pinned is not None and act_tree_chk and pinned["tree_sha256"] != act_tree_chk:
+        pinned = None
     expected_inst_sha: str | None = pinned["exe_sha256"] if pinned else None
-    if expected_inst_sha is None and inst_ver:
+    if expected_inst_sha is None and inst_ver and (not active_dir_present or (active_healthy and act_tree_chk)):
+        cand_tree = act_tree_chk if active_dir_present else _installed_tree_sha(eff_codex_root, inst_ver)
         src = find_verified_exe_source(
             inst_ver,
-            expected_tree_sha256=_installed_tree_sha(eff_codex_root, inst_ver),
+            expected_tree_sha256=cand_tree,
             codex_root=eff_codex_root,
             cfg=cfg,
             home=eff_home,
@@ -1424,6 +1492,12 @@ def verify_desktop_only(
             return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unavailable"}}
         if pinned is None:
             return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unpinned"}}
+        if (eff_codex_root / "skills" / "ts-dev-dispatch").exists():
+            v_act_st, v_act_tree = _verified_active_skill_state(eff_codex_root, inst_ver)
+            if v_act_st == "uncertain":
+                return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "unavailable"}}
+            if v_act_st != "healthy" or not v_act_tree or pinned["tree_sha256"] != v_act_tree:
+                return {"ok": False, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "mismatch"}}
 
         if desk is None:
             return {"ok": True, "version": inst_ver, "skill_upgraded": False, "desktop": {"status": "skipped"}}
@@ -1517,7 +1591,21 @@ def upgrade_to_latest(
         ):
             if not inst_ver:
                 raise ValueError("未在局域网发布中心发现经过校验的可用版本")
-            tree_sha = _installed_tree_sha(eff_codex_root, inst_ver, strict_io=True)
+            active_mf_lead = eff_codex_root / "skills" / "ts-dev-dispatch" / "MANIFEST.json"
+            if _lstat_if_exists(active_mf_lead) is not None:
+                lead_st, tree_sha = _verified_active_skill_state(eff_codex_root, inst_ver)
+                if lead_st == "uncertain":
+                    raise OSError("本机活动技能文件当前无法读取，已中止升级")
+                if lead_st != "healthy" or not tree_sha:
+                    return {
+                        "ok": False,
+                        "version": inst_ver,
+                        "skill_upgraded": False,
+                        "desktop": {"status": "unavailable", "version": inst_ver},
+                    }
+                _installed_tree_sha(eff_codex_root, inst_ver, strict_io=True)
+            else:
+                tree_sha = _installed_tree_sha(eff_codex_root, inst_ver, strict_io=True)
             src = find_verified_exe_source(
                 inst_ver,
                 expected_tree_sha256=tree_sha,
@@ -1592,8 +1680,9 @@ def upgrade_to_latest(
                 raise ValueError(f"发布中心 {latest_ver} 配置程序本地副本 SHA-256 校验失败")
 
             same_exact_version = inst_ver == latest_ver
+            verified_act_tree: str | None = None
             if same_exact_version:
-                act_state = _classify_active_skill_health(eff_codex_root, latest_ver)
+                act_state, verified_act_tree = _verified_active_skill_state(eff_codex_root, latest_ver)
                 if act_state == "uncertain":
                     raise OSError("本机活动技能文件当前无法读取，已中止升级以保护现有安装与回滚备份")
                 active_healthy = act_state == "healthy"
@@ -1652,9 +1741,11 @@ def upgrade_to_latest(
                     if str(installed_info.get("version") or "") != latest_ver:
                         raise ValueError("技能安装后版本号核对不一致")
                 else:
+                    if not verified_act_tree or verified_act_tree != tree_sha:
+                        raise ValueError("发布中心清单 tree_sha256 与本机已验证活动技能不一致，拒绝覆盖桌面程序")
                     local_tree = _installed_tree_sha(eff_codex_root, latest_ver, strict_io=True)
-                    if not local_tree or local_tree != tree_sha:
-                        raise ValueError("发布中心清单 tree_sha256 与本机已装版本不一致，拒绝覆盖桌面程序")
+                    if not local_tree or local_tree != verified_act_tree:
+                        raise ValueError("本机缓存清单与已验证活动技能 tree_sha256 冲突，拒绝覆盖桌面程序")
                     existing_pin = _read_pinned_release_manifest(eff_codex_root, latest_ver, strict_io=True)
                     if existing_pin is not None and existing_pin != parsed:
                         raise ValueError("发布中心同版本清单摘要与本机固定摘要冲突，拒绝覆盖")
@@ -1854,6 +1945,7 @@ def _self_test() -> tuple[bool, str]:
         )
         assert no_down["version"] == "0.1.0-dev.34"
         assert no_down["skill_upgraded"] is False
+        shutil.rmtree(agents / "skills")
 
         # Partial Desktop cleanup failure during rollback (.33 & .34 deleted first, then .35 locked) MUST restore .33 & .34!
         b34 = b"MZ-fake-v34"
