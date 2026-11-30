@@ -509,7 +509,13 @@ function switchFormation(mode) {
 }
 function choose(id) {
   const p=profile(id); if(!p)return; selected=id;
-  if(!drafts.has(id)) drafts.set(id,{...clone(p),editName:p.name+(p.builtin?'（自定义）':''),dirty:false});
+  if(!drafts.has(id)){
+    const copy=clone(p);
+    if(p.builtin && state.active && state.active.config && Object.prototype.hasOwnProperty.call(state.active.config,'hub_dir')){
+      copy.config.hub_dir=state.active.config.hub_dir;
+    }
+    drafts.set(id,{...copy,editName:p.name+(p.builtin?'（自定义）':''),dirty:false});
+  }
   draft=drafts.get(id); fill();
   message(draft.dirty?'已恢复这个方案尚未保存的草稿。':'已选中方案，点击应用才改变后续派单。'); schedulePreview();
 }
@@ -692,7 +698,16 @@ $('copy').addEventListener('click',()=>perform(async()=>{
   const result=await api('/api/profiles',{name,mode:draft.mode,config:draft.config});state=result.state;renderState();choose(result.profile.id);
   message('副本已保存，可以继续修改；当前派单配置未改变。');
 }));
-$('recommended').addEventListener('click',()=>{draft.config=clone(state.profiles.find(p=>p.id==='builtin:'+draft.mode).config);draft.dirty=true;fill();schedulePreview();message('已还原此方案的完整推荐模型、思考强度和提示词，点击应用才生效。');});
+$('recommended').addEventListener('click',()=>{
+  collect();
+  const rec=clone(state.profiles.find(p=>p.id==='builtin:'+draft.mode).config);
+  for(const k of ['hub_dir','sandbox_mode','auto_review','default_gate_profile']){
+    if(Object.prototype.hasOwnProperty.call(draft.config,k)) rec[k]=draft.config[k];
+    else delete rec[k];
+  }
+  draft.config=rec;draft.dirty=true;fill();schedulePreview();
+  message('已还原此方案的完整推荐模型、思考强度和提示词，点击应用才生效。');
+});
 $('factory').addEventListener('click',()=>{drafts.delete('builtin:tier');choose('builtin:tier');message('已载入 A 出厂默认方案，点击应用才生效；个人方案库保留。');});
 $('current').addEventListener('click',()=>choose('current'));
 $('personal').addEventListener('change',()=>{if($('personal').value)choose($('personal').value);});

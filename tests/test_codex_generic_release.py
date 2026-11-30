@@ -1864,7 +1864,9 @@ class CodexGenericReleaseTests(unittest.TestCase):
                             return {"version": "0.1.0-dev.34", "backup": str(bak_d)}
 
                         # Control: readable conflicting pin is rejected
-                        with patch.object(deploy, "install", _stub_install_34):
+                        with patch.dict(sys.modules, {"codex_generic_deploy": deploy}), patch.object(
+                            deploy, "install", _stub_install_34
+                        ):
                             with self.assertRaises(ValueError):
                                 ui_mod_dmg.desktop_sync.upgrade_to_latest(
                                     codex_root=r15_3_agents,
@@ -1884,7 +1886,9 @@ class CodexGenericReleaseTests(unittest.TestCase):
                                 raise PermissionError("transient lock reading existing .34 build-manifest.json")
                             return real_read_bytes_r15(self_p, *rba, **rbkw)
 
-                        with patch.object(deploy, "install", _stub_install_34), patch.object(
+                        with patch.dict(sys.modules, {"codex_generic_deploy": deploy}), patch.object(
+                            deploy, "install", _stub_install_34
+                        ), patch.object(
                             Path, "read_bytes", _deny_pin34_read_once
                         ):
                             with self.assertRaises(PermissionError):
@@ -2211,6 +2215,100 @@ class CodexGenericReleaseTests(unittest.TestCase):
                                         )
                             finally:
                                 hl_peer.unlink()
+
+                        # R17 #1: Public `sync_desktop_for_version` when active `RELEASE.json` reports `.34` while
+                        # active `MANIFEST.json` is missing MUST fail WITHOUT falling back to cached Build B manifest,
+                        # writing 0 pins and placing 0 Desktop EXEs!
+                        r17_1_agents = temporary / "r17_1_agents"
+                        r17_1_desk = temporary / "r17_1_desk"
+                        r17_1_desk.mkdir()
+                        deploy.install(zip34_a, str(meta34_a["sha256"]), r17_1_agents, sync_desktop=False)
+                        (r17_1_agents / "skills/ts-dev-dispatch/MANIFEST.json").unlink()
+                        r17_1_cache34 = r17_1_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34"
+                        shutil.rmtree(r17_1_cache34)
+                        deploy.packaging.extract_verified_zip(
+                            zip34.read_bytes(),
+                            str(meta34["sha256"]),
+                            r17_1_agents / "skill-releases/ts-dev-dispatch",
+                            _name_factory=lambda: "0.1.0-dev.34",
+                        )
+                        (r17_1_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").write_bytes(exe34_a_bytes)
+                        with patch.object(
+                            ui_mod_dmg.desktop_sync,
+                            "_atomic_write_pin",
+                            side_effect=AssertionError("sync must not write pin when active MANIFEST.json is missing"),
+                        ), patch.object(
+                            ui_mod_dmg.desktop_sync,
+                            "place_versioned_desktop_exe",
+                            side_effect=AssertionError("sync must not place EXE when active MANIFEST.json is missing"),
+                        ):
+                            with self.assertRaises(ValueError):
+                                ui_mod_dmg.desktop_sync.sync_desktop_for_version(
+                                    "0.1.0-dev.34",
+                                    codex_root=r17_1_agents,
+                                    desktop_dir=r17_1_desk,
+                                    home=home,
+                                    hub_dir=hub_sim,
+                                )
+                        self.assertFalse((r17_1_cache34 / "build-manifest.json").exists())
+                        self.assertEqual(
+                            (r17_1_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes(),
+                            exe34_a_bytes,
+                        )
+
+                        # R17 #2: Real `upgrade_to_latest` (NO `install` double!) when `.32` is in `.backup`, `.33` is
+                        # active, and pre-existing `.34` pin conflicts ONLY on `config_app.sha256` MUST reject BEFORE
+                        # `_publish_release`, preserving `.33` active tree, `.32` `.backup` tree, and `.34` pin!
+                        r17_2_agents = temporary / "r17_2_agents"
+                        r17_2_desk = temporary / "r17_2_desk"
+                        r17_2_desk.mkdir()
+                        deploy.install(v32_zip, str(meta32["sha256"]), r17_2_agents, sync_desktop=False)
+                        deploy.install(
+                            u_zip,
+                            str(meta33["sha256"]),
+                            r17_2_agents,
+                            exe_sha256=fake_sha,
+                            desktop_dir=r17_2_desk,
+                        )
+                        self.assertEqual(
+                            deploy._verify_release_tree(
+                                r17_2_agents / "skills/.ts-dev-dispatch.backup",
+                                expected_version="0.1.0-dev.32",
+                                allow_pin=False,
+                                ignore_pycache=False,
+                            )["tree_sha256"],
+                            meta32["tree_sha256"],
+                        )
+                        r17_2_rel34 = r17_2_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.34"
+                        r17_2_rel34.mkdir(parents=True)
+                        r17_2_pin34 = r17_2_rel34 / "build-manifest.json"
+                        r17_2_pin34.write_bytes(conflict_pin34_bytes)
+                        with self.assertRaises(ValueError):
+                            ui_mod_dmg.desktop_sync.upgrade_to_latest(
+                                codex_root=r17_2_agents,
+                                desktop_dir=r17_2_desk,
+                                home=home,
+                                hub_dir=hub_sim,
+                            )
+                        self.assertEqual(
+                            deploy._verify_release_tree(
+                                r17_2_agents / "skills/ts-dev-dispatch",
+                                expected_version="0.1.0-dev.33",
+                                allow_pin=False,
+                                ignore_pycache=True,
+                            )["tree_sha256"],
+                            meta33["tree_sha256"],
+                        )
+                        self.assertEqual(
+                            deploy._verify_release_tree(
+                                r17_2_agents / "skills/.ts-dev-dispatch.backup",
+                                expected_version="0.1.0-dev.32",
+                                allow_pin=False,
+                                ignore_pycache=False,
+                            )["tree_sha256"],
+                            meta32["tree_sha256"],
+                        )
+                        self.assertEqual(r17_2_pin34.read_bytes(), conflict_pin34_bytes)
                 finally:
                     sys.path.remove(str(ui_scripts_src))
                     for mod_n in (

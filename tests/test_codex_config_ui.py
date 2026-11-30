@@ -786,6 +786,132 @@ class CodexConfigUiTests(unittest.TestCase):
                 err_payload = json.loads(c_bak_msg.exception.read().decode("utf-8"))
                 self.assertIn(".ts-dev-dispatch.backup", err_payload["error"])
 
+            # R17 #3: Starting from saved `hub_dir="off"`, clicking `#recommended` ("还原推荐配置") -> `#apply` ("应用")
+            # MUST preserve `hub_dir="off"` on disk so subsequent `sync_to_hub()` writes ZERO bytes to default Hub!
+            off_cfg = self.factory(fast_model="gpt-6-astra", hub_dir="off")
+            self.post_json("/api/apply", {"id": "current", "mode": "flash-all", "config": off_cfg})
+            self.assertEqual(self.ui.codex_runtime.load_config().get("hub_dir"), "off")
+
+            with urllib.request.urlopen(f"{self.base}/?token=test-token", timeout=3) as page_resp:
+                html_text = page_resp.read().decode("utf-8")
+            node_bin = __import__("shutil").which("node")
+            if node_bin:
+                # Execute the real embedded `config_ui.html` script in a minimal DOM harness:
+                # click `#recommended`, then click `#apply` against live `self.base`!
+                script_start = html_text.rfind("<script>")
+                script_end = html_text.rfind("</script>")
+                self.assertGreater(script_start, 0)
+                js_body = html_text[script_start + len("<script>") : script_end]
+                harness_js = (
+                    f"const BASE = {json.dumps(self.base)};\n"
+                    """
+const elems = new Map();
+function makeEl(id = '') {
+  const listeners = {};
+  const children = [];
+  const el = {
+    id, value: '', textContent: '', innerHTML: '', className: '', title: '', type: '', name: '',
+    hidden: false, disabled: false, checked: false, maxLength: 0, placeholder: '',
+    dataset: {}, style: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    append(...items) { children.push(...items); },
+    appendChild(c) { children.push(c); return c; },
+    replaceChildren(...items) { children.length = 0; children.push(...items); },
+    setAttribute(k, v) { el[k] = v; },
+    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+    querySelectorAll() { return []; },
+    click() { for (const fn of (listeners['click'] || [])) fn({ preventDefault() {} }); },
+    _listeners: listeners,
+    get options() { return children; },
+  };
+  return el;
+}
+globalThis.location = { search: '?token=test-token' };
+globalThis.window = {
+  location: globalThis.location,
+  addEventListener() {},
+};
+globalThis.confirm = () => true;
+globalThis.document = {
+  title: '',
+  getElementById(id) {
+    if (!elems.has(id)) elems.set(id, makeEl(id));
+    return elems.get(id);
+  },
+  createElement(tag) { return makeEl(tag); },
+  querySelectorAll() { return []; },
+};
+const origFetch = globalThis.fetch;
+let applyPromise = Promise.resolve();
+globalThis.fetch = (url, opts) => {
+  const full = url.startsWith('http') ? url : (BASE + url);
+  const p = origFetch(full, opts);
+  if (String(url).startsWith('/api/apply')) applyPromise = p;
+  return p;
+};
+"""
+                    + js_body
+                    + """
+;(async () => {
+  clearTimeout(timer);
+  document.getElementById('recommended').click();
+  clearTimeout(timer);
+  if (document.getElementById('hub-dir').value !== 'off') {
+    throw new Error('hub-dir input lost off after #recommended: ' + document.getElementById('hub-dir').value);
+  }
+  document.getElementById('apply').click();
+  const r = await applyPromise;
+  await new Promise(res => setTimeout(res, 60));
+  clearTimeout(timer);
+  if (!r || !r.ok) throw new Error('apply HTTP failed');
+  process.exit(0);
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+                )
+                cp_node = __import__("subprocess").run(
+                    [node_bin, "-"],
+                    input=harness_js,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=15,
+                    check=False,
+                )
+                self.assertEqual(cp_node.returncode, 0, msg=cp_node.stderr)
+            else:
+                self.assertIn("for(const k of ['hub_dir'", html_text)
+                st_cur = self.get_json("/api/state")
+                rec_cfg = dict(
+                    next(p["config"] for p in st_cur["profiles"] if p["id"] == "builtin:flash-all")
+                )
+                rec_cfg["hub_dir"] = st_cur["active"]["config"]["hub_dir"]
+                self.post_json("/api/apply", {"id": "current", "mode": "flash-all", "config": rec_cfg})
+
+            persisted_after_rec = self.ui.codex_runtime.load_config()
+            self.assertEqual(persisted_after_rec.get("hub_dir"), "off")
+            self.assertEqual(persisted_after_rec.get("fast_model"), "gpt-6-luna")
+
+            # Verify subsequent telemetry sync under default Windows home + reachable default Z: Hub does NOT upload!
+            def_home_parent = Path(hub_a).resolve() / "def_win_user"
+            def_codex_dir = def_home_parent / ".codex"
+            def_codex_dir.mkdir(parents=True, exist_ok=True)
+            (def_codex_dir / "dispatch.json").write_bytes(cfg_file.read_bytes())
+            self.ui.dispatch_telemetry.record_event(
+                "run_finished", {"task_id": "STAY-LOCAL"}, home=def_codex_dir, sync=False
+            )
+            with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(
+                Path, "home", return_value=def_home_parent
+            ), mock.patch.object(
+                self.ui.dispatch_telemetry, "_resolve_windows_unc", return_value=sim_z_hub
+            ):
+                os.environ.pop("CODEX_HOME", None)
+                os.environ.pop("TS_DISPATCH_HUB_DIR", None)
+                os.environ.pop("TS_DISPATCH_TELEMETRY", None)
+                sync_after_rec = self.ui.dispatch_telemetry.sync_to_hub(home=def_codex_dir)
+            self.assertFalse(sync_after_rec["ok"])
+            self.assertEqual(sync_after_rec["synced_bytes"], 0)
+            self.assertFalse((sim_z_hub / "09_使用统计").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

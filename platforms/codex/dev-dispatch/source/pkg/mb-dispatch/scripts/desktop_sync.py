@@ -1022,12 +1022,15 @@ def _installed_tree_sha(
 ) -> str | None:
     if codex_root is None:
         return None
-    found_shas: list[str] = []
-    # Always inspect the ACTIVE skill (`skills/ts-dev-dispatch`) first, then the cache (`skill-releases`)!
-    for cand in (
-        codex_root / "skills" / "ts-dev-dispatch" / "MANIFEST.json",
-        codex_root / "skill-releases" / "ts-dev-dispatch" / version / "MANIFEST.json",
-    ):
+    active_dir = codex_root / "skills" / "ts-dev-dispatch"
+    try:
+        active_present = _lstat_if_exists(active_dir) is not None
+    except OSError:
+        if strict_io:
+            raise
+        return None
+
+    def _read_one_mf_tree(cand: Path, *, required: bool) -> str | None:
         try:
             st_c = _lstat_if_exists(cand)
         except OSError:
@@ -1035,7 +1038,9 @@ def _installed_tree_sha(
                 raise
             return None
         if st_c is None:
-            continue
+            if required and strict_io:
+                raise ValueError(f"活动技能缺少清单文件: {cand}")
+            return None
         if (
             stat.S_ISLNK(st_c.st_mode)
             or bool(getattr(st_c, "st_file_attributes", 0) & REPARSE_POINT)
@@ -1047,8 +1052,10 @@ def _installed_tree_sha(
             return None
         try:
             raw_mf = cand.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
+        except UnicodeDecodeError as exc:
+            if required and strict_io:
+                raise ValueError(f"活动技能清单编码损坏: {cand}") from exc
+            return None
         except OSError:
             if strict_io:
                 raise
@@ -1058,16 +1065,29 @@ def _installed_tree_sha(
             if isinstance(mf, dict) and str(mf.get("version") or "") == version:
                 ts = str(mf.get("tree_sha256") or "").strip().lower()
                 if SHA256_HEX_RE.fullmatch(ts):
-                    found_shas.append(ts)
-        except (ValueError, TypeError):
-            continue
-    if not found_shas:
+                    return ts
+        except (ValueError, TypeError) as exc:
+            if required and strict_io:
+                raise ValueError(f"活动技能清单内容损坏: {cand}") from exc
+            return None
+        if required and strict_io:
+            raise ValueError(f"活动技能清单缺少匹配版本 {version} 的有效 tree_sha256: {cand}")
         return None
-    if len(set(found_shas)) > 1:
-        if strict_io:
-            raise ValueError(f"版本 {version} 的活动技能清单与本地缓存清单 tree_sha256 冲突")
-        return None
-    return found_shas[0]
+
+    cache_mf = codex_root / "skill-releases" / "ts-dev-dispatch" / version / "MANIFEST.json"
+    if active_present:
+        # When `skills/ts-dev-dispatch` exists, NEVER fall back to `skill-releases` if active `MANIFEST.json` is missing/damaged!
+        act_ts = _read_one_mf_tree(active_dir / "MANIFEST.json", required=True)
+        if not act_ts:
+            return None
+        cache_ts = _read_one_mf_tree(cache_mf, required=False)
+        if cache_ts and cache_ts != act_ts:
+            if strict_io:
+                raise ValueError(f"版本 {version} 的活动技能清单与本地缓存清单 tree_sha256 冲突")
+            return None
+        return act_ts
+
+    return _read_one_mf_tree(cache_mf, required=False)
 
 
 def _sync_desktop_locked(
@@ -1180,6 +1200,8 @@ def sync_desktop_for_version(
             lock_stack.enter_context(file_lock(eff_codex_root / ".deploy.lock"))
         lock_stack.enter_context(_desktop_sync_locks(eff_home, desk, lock_base_dir=lock_base))
         if eff_codex_root is not None and not allow_downgrade:
+            active_dir_path = eff_codex_root / "skills" / "ts-dev-dispatch"
+            active_dir_exists = _lstat_if_exists(active_dir_path) is not None
             active_ver = _detect_installed_version(eff_codex_root, strict_io=True)
             if require_active_match and active_ver != ver:
                 raise ValueError(
@@ -1189,15 +1211,13 @@ def sync_desktop_for_version(
                 raise ValueError(
                     f"本机活动技能版本为 v{active_ver}，与请求投放版本 v{ver} 不一致"
                 )
-            if (
-                active_ver == ver
-                and _lstat_if_exists(eff_codex_root / "skills" / "ts-dev-dispatch" / "MANIFEST.json") is not None
-            ):
+            if active_dir_exists:
                 act_st, act_tr = _verified_active_skill_state(eff_codex_root, ver)
                 if act_st == "uncertain":
                     raise OSError("本机活动技能文件当前无法读取，已中止桌面投放")
                 if act_st != "healthy" or not act_tr:
-                    raise ValueError("本机活动技能目录不完整或校验未通过，拒绝投放桌面程序")
+                    raise ValueError("本机活动技能目录不完整或缺少有效 MANIFEST.json，拒绝投放桌面程序")
+                _installed_tree_sha(eff_codex_root, ver, strict_io=True)
                 if expected_tree_sha256 and expected_tree_sha256.strip().lower() != act_tr:
                     raise ValueError("请求投放的目录树摘要与本机已验证活动技能不一致")
                 expected_tree_sha256 = act_tr
@@ -1591,8 +1611,7 @@ def upgrade_to_latest(
         ):
             if not inst_ver:
                 raise ValueError("未在局域网发布中心发现经过校验的可用版本")
-            active_mf_lead = eff_codex_root / "skills" / "ts-dev-dispatch" / "MANIFEST.json"
-            if _lstat_if_exists(active_mf_lead) is not None:
+            if _lstat_if_exists(eff_codex_root / "skills" / "ts-dev-dispatch") is not None:
                 lead_st, tree_sha = _verified_active_skill_state(eff_codex_root, inst_ver)
                 if lead_st == "uncertain":
                     raise OSError("本机活动技能文件当前无法读取，已中止升级")
@@ -1723,14 +1742,18 @@ def upgrade_to_latest(
                         ):
                             raise ValueError("发布中心技能包内部版本或目录树摘要与 build-manifest.json 不一致")
 
-                        installed_info = codex_generic_deploy.install(
-                            staged_zip,
-                            zip_sha,
-                            eff_codex_root,
-                            sync_desktop=False,
-                            forbid_downgrade=True,
-                            _already_locked=True,
-                        )
+                        try:
+                            installed_info = codex_generic_deploy.install(
+                                staged_zip,
+                                zip_sha,
+                                eff_codex_root,
+                                exe_sha256=exe_sha,
+                                sync_desktop=False,
+                                forbid_downgrade=True,
+                                _already_locked=True,
+                            )
+                        except codex_generic_deploy.DeploymentError as dep_exc:
+                            raise ValueError(str(dep_exc)) from dep_exc
                     finally:
                         for ap in added_paths:
                             if ap in sys.path:
