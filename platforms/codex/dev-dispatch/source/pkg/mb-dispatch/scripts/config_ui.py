@@ -804,6 +804,8 @@ class ConfigHandler(BaseHTTPRequestHandler):
             finally:
                 if getattr(self, "connection", None) is not None:
                     self.connection.settimeout(old_timeout)
+            if len(raw_body) != size:
+                raise ValueError("请求正文不完整")
             data = json.loads(raw_body)
             if not isinstance(data, dict):
                 raise TypeError("配置请求必须是对象")

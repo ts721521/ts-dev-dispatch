@@ -252,9 +252,14 @@ def cmd_comment(num: str, text: str, body_file: str | None = None) -> None:
                 verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", report_body, re.IGNORECASE)
                 diff_shas = [
                     s.lower()
-                    for s in re.findall(r"(?i)\bdiff[-_ ]?sha256\s*[：:=]\s*`?([0-9a-f]+)\b`?", report_body)
+                    for s in re.findall(r"(?im)\bdiff[-_ ]?sha256\s*[：:=][ \t]*`?([^\s`]*)", report_body)
                 ]
-                if verdicts and diff_shas and all(len(s) == 64 for s in diff_shas) and len(set(diff_shas)) == 1:
+                if (
+                    verdicts
+                    and diff_shas
+                    and all(re.fullmatch(r"[0-9a-f]{64}", s) for s in diff_shas)
+                    and len(set(diff_shas)) == 1
+                ):
                     import codex_runtime as _crt_c  # noqa: PLC0415
                     import dispatch_mode as _dm_c  # noqa: PLC0415
                     import dispatch_telemetry as _dt_c  # noqa: PLC0415

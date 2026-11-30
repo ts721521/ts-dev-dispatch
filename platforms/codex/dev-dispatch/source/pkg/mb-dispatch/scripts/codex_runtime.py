@@ -1671,12 +1671,12 @@ def run_worker(
                                     labeled = [
                                         s.lower()
                                         for s in re.findall(
-                                            r"(?i)\bdiff[-_ ]?sha256\s*[：:=]\s*`?([0-9a-f]+)\b`?", sec
+                                            r"(?im)\bdiff[-_ ]?sha256\s*[：:=][ \t]*`?([^\s`]*)", sec
                                         )
                                     ]
                                     if (
                                         not labeled
-                                        or any(len(s) != 64 for s in labeled)
+                                        or any(not re.fullmatch(r"[0-9a-f]{64}", s) for s in labeled)
                                         or set(labeled) != {target_diff}
                                     ):
                                         continue
@@ -1684,6 +1684,7 @@ def run_worker(
                             return ""
 
                         rep_txt = ""
+                        fresh_file_seen = False
                         exp_diff = str(run_entry.get("diff_sha256") or "").strip().lower()
                         if track == "local_card":
                             rep_file = runs_path.parent / "local_cards" / f"{base_cid}-review.md"
@@ -1691,6 +1692,7 @@ def run_worker(
                                 with rep_file.open("rb") as rfh:
                                     rf_st = os.fstat(rfh.fileno())
                                     if rf_st.st_mtime >= run_wall_start - 1.0:
+                                        fresh_file_seen = True
                                         rsize = rf_st.st_size
                                         # Only parse contiguous bytes ending at EOF (up to 256 KiB) so
                                         # a truncated prefix can never hide a later REWORK verdict at EOF.
@@ -1700,7 +1702,7 @@ def run_worker(
                                         rep_txt = _extract_bound_report(
                                             tail_b.decode("utf-8", errors="replace"), exp_diff
                                         )
-                        if not rep_txt and last_agent_text:
+                        if not fresh_file_seen and not rep_txt and last_agent_text:
                             rep_txt = _extract_bound_report(last_agent_text[-65536:], exp_diff)
                         verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)
                         if verdicts:
