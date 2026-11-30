@@ -14,11 +14,27 @@ import secrets
 import shutil
 import stat
 import sys
+import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import codex_release_packaging as packaging
+
+_HELPER_IMPORT_LOCK = threading.Lock()
+
+
+def _read_bounded_bytes(path: Path, max_bytes: int = 256 * 1024) -> bytes:
+    """Read a regular, non-link local file strictly bounded on the opened handle (no lstat-to-read TOCTOU)."""
+    _reject_link(path)
+    with path.open("rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode) or getattr(st, "st_nlink", 1) > 1 or st.st_size > max_bytes:
+            raise DeploymentError(f"unsafe or oversized metadata file: {path}")
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise DeploymentError(f"metadata file exceeded {max_bytes} bytes: {path}")
+    return data
 
 
 class DeploymentError(RuntimeError):
@@ -395,56 +411,57 @@ def _run_desktop_sync(
     if not script.is_file():
         return {"status": "unavailable"}
     scripts_dir = str(script.parent)
-    added = False
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-        added = True
-    saved_mods = {m: sys.modules.pop(m, None) for m in ("dispatch_lock", "dispatch_telemetry", "desktop_sync")}
-    prev_dont_write = sys.dont_write_bytecode
-    try:
-        # Compile and exec verified `.py` source bytes directly (never reads `__pycache__/*.pyc`).
-        sys.dont_write_bytecode = True
-        import types
+    with _HELPER_IMPORT_LOCK:
+        added = False
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+            added = True
+        saved_mods = {m: sys.modules.pop(m, None) for m in ("dispatch_lock", "dispatch_telemetry", "desktop_sync")}
+        prev_dont_write = sys.dont_write_bytecode
+        try:
+            # Compile and exec verified `.py` source bytes directly (never reads `__pycache__/*.pyc`).
+            sys.dont_write_bytecode = True
+            import types
 
-        for mod_name in ("dispatch_lock", "dispatch_telemetry", "desktop_sync"):
-            mod_path = script.parent / f"{mod_name}.py"
-            if not mod_path.is_file():
-                continue
-            src_bytes = mod_path.read_bytes()
-            code = compile(src_bytes, str(mod_path), "exec")
-            loaded = types.ModuleType(mod_name)
-            loaded.__file__ = str(mod_path)
-            loaded.__package__ = ""
-            sys.modules[mod_name] = loaded
-            exec(code, loaded.__dict__)
-        mod = sys.modules["desktop_sync"]
-        if retire_newer_only:
-            return mod.retire_newer_desktop_exes(
+            for mod_name in ("dispatch_lock", "dispatch_telemetry", "desktop_sync"):
+                mod_path = script.parent / f"{mod_name}.py"
+                if not mod_path.is_file():
+                    continue
+                src_bytes = mod_path.read_bytes()
+                code = compile(src_bytes, str(mod_path), "exec")
+                loaded = types.ModuleType(mod_name)
+                loaded.__file__ = str(mod_path)
+                loaded.__package__ = ""
+                sys.modules[mod_name] = loaded
+                exec(code, loaded.__dict__)
+            mod = sys.modules["desktop_sync"]
+            if retire_newer_only:
+                return mod.retire_newer_desktop_exes(
+                    version,
+                    codex_root=codex_root,
+                    desktop_dir=desktop_dir,
+                )
+            return mod.sync_desktop_for_version(
                 version,
+                require_pinned=require_pinned,
+                allow_downgrade=allow_downgrade,
+                pinned_exe_sha256=pinned_exe_sha256,
+                expected_zip_sha256=expected_zip_sha256,
+                expected_tree_sha256=expected_tree_sha256,
+                archive_path=archive,
                 codex_root=codex_root,
                 desktop_dir=desktop_dir,
+                _already_deploy_locked=True,
             )
-        return mod.sync_desktop_for_version(
-            version,
-            require_pinned=require_pinned,
-            allow_downgrade=allow_downgrade,
-            pinned_exe_sha256=pinned_exe_sha256,
-            expected_zip_sha256=expected_zip_sha256,
-            expected_tree_sha256=expected_tree_sha256,
-            archive_path=archive,
-            codex_root=codex_root,
-            desktop_dir=desktop_dir,
-            _already_deploy_locked=True,
-        )
-    finally:
-        sys.dont_write_bytecode = prev_dont_write
-        for m, prev in saved_mods.items():
-            if prev is None:
-                sys.modules.pop(m, None)
-            else:
-                sys.modules[m] = prev
-        if added and scripts_dir in sys.path:
-            sys.path.remove(scripts_dir)
+        finally:
+            sys.dont_write_bytecode = prev_dont_write
+            for m, prev in saved_mods.items():
+                if prev is None:
+                    sys.modules.pop(m, None)
+                else:
+                    sys.modules[m] = prev
+            if added and scripts_dir in sys.path:
+                sys.path.remove(scripts_dir)
 
 
 def _verify_release_pins(
@@ -461,12 +478,8 @@ def _verify_release_pins(
         pin_path = codex_root / "skill-releases" / store_name / version / "build-manifest.json"
         if _lstat_if_exists(pin_path) is None:
             continue
-        _reject_link(pin_path)
-        st = pin_path.lstat()
-        if not stat.S_ISREG(st.st_mode) or getattr(st, "st_nlink", 1) > 1 or st.st_size > 256 * 1024:
-            raise DeploymentError(f"unsafe pinned build-manifest.json: {pin_path}")
         try:
-            pin_obj = json.loads(pin_path.read_bytes().decode("utf-8"))
+            pin_obj = json.loads(_read_bounded_bytes(pin_path, 256 * 1024).decode("utf-8"))
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise DeploymentError(f"corrupt build-manifest.json in {pin_path.parent}: {exc}") from exc
         if not isinstance(pin_obj, dict) or str(pin_obj.get("version") or "").strip() != version:
@@ -495,32 +508,42 @@ def _installed_version_if_any(codex_root: Path, *, strict: bool = False) -> str 
             continue
         saw_error = False
         found_for_dir: str | None = None
+        is_previous_name = name == PREVIOUS_SKILL_NAME
         for fname in (packaging.MANIFEST_NAME, "RELEASE.json"):
             fp = active / fname
             if _lstat_if_exists(fp) is None:
                 continue
             try:
-                _reject_link(fp)
-                data = json.loads(fp.read_text(encoding="utf-8"))
+                data = json.loads(_read_bounded_bytes(fp, 256 * 1024).decode("utf-8"))
+                if is_previous_name and (
+                    not isinstance(data, dict)
+                    or data.get("platform") != "codex"
+                    or data.get("variant") != "generic"
+                ):
+                    continue
                 ver = str(data.get("version") or "").strip() if isinstance(data, dict) else ""
                 if ver:
                     _version_order_key(ver)
                     found_for_dir = ver
                     break
                 saw_error = True
-            except (DeploymentError, OSError, ValueError):
-                saw_error = True
+            except (DeploymentError, OSError, UnicodeDecodeError, ValueError):
+                if not is_previous_name or (active / "pkg/mb-dispatch/WORKFLOW.md").is_file():
+                    saw_error = True
                 continue
         if found_for_dir is not None:
             found_versions.append(found_for_dir)
             continue
         # Fail closed if an existing managed installation is missing both MANIFEST.json and RELEASE.json,
-        # while still permitting first-time adoption of a non-skill placeholder directory (backed up to .backup).
-        managed_present = (
-            (active / "SKILL.md").is_file()
-            or (active / "pkg").is_dir()
-            or (active / "anyinit.py").is_file()
-        )
+        # while still permitting first-time adoption of a placeholder or an unrelated skill under the former name.
+        if is_previous_name:
+            managed_present = (active / "pkg/mb-dispatch/WORKFLOW.md").is_file()
+        else:
+            managed_present = (
+                (active / "SKILL.md").is_file()
+                or (active / "pkg").is_dir()
+                or (active / "anyinit.py").is_file()
+            )
         if strict and (saw_error or managed_present):
             raise DeploymentError(
                 "active installation version metadata is missing or unreadable; pass --allow-downgrade to override"
@@ -585,12 +608,8 @@ def _install_unlocked(
             pin_file = release / "build-manifest.json"
             if entries != ["build-manifest.json"] or not pin_file.is_file() or pin_file.is_symlink():
                 raise DeploymentError("version directory exists without a valid manifest")
-            _reject_link(pin_file)
-            pin_st = pin_file.lstat()
-            if not stat.S_ISREG(pin_st.st_mode) or getattr(pin_st, "st_nlink", 1) > 1 or pin_st.st_size > 256 * 1024:
-                raise DeploymentError(f"unsafe pinned build-manifest.json: {pin_file}")
             try:
-                pin_raw = pin_file.read_bytes()
+                pin_raw = _read_bounded_bytes(pin_file, 256 * 1024)
                 pin_obj = json.loads(pin_raw.decode("utf-8"))
             except (OSError, UnicodeDecodeError, ValueError) as exc:
                 raise DeploymentError(f"corrupt build-manifest.json in {release}: {exc}") from exc
@@ -683,14 +702,23 @@ def _install_unlocked(
             except (DeploymentError, OSError):
                 pass
         elif replaced_pin_only and pin_only_manifest is not None and _lstat_if_exists(release) is not None:
+            restored_pin = store / f".{version}.restorepin.{os.getpid()}"
+            failed_rel = store / f".{version}.failedrel.{os.getpid()}"
+            if restored_pin.exists():
+                _remove_directory(restored_pin, store)
+            if failed_rel.exists():
+                _remove_directory(failed_rel, store)
+            restored_pin.mkdir(parents=True, exist_ok=True)
+            (restored_pin / "build-manifest.json").write_bytes(pin_only_manifest)
+            os.replace(release, failed_rel)
             try:
-                restored_pin = store / f".{version}.restorepin.{os.getpid()}"
-                if restored_pin.exists():
-                    _remove_directory(restored_pin, store)
-                restored_pin.mkdir(parents=True, exist_ok=True)
-                (restored_pin / "build-manifest.json").write_bytes(pin_only_manifest)
-                _remove_directory(release, store)
                 os.replace(restored_pin, release)
+            except BaseException:
+                if _lstat_if_exists(release) is None and _lstat_if_exists(failed_rel) is not None:
+                    os.replace(failed_rel, release)
+                raise
+            try:
+                _remove_directory(failed_rel, store)
             except (DeploymentError, OSError):
                 pass
         raise
@@ -788,7 +816,11 @@ def rollback(
             desktop_info: dict[str, object] = {"status": "skipped"}
             if sync_desktop:
                 target_has_desktop_sync = (active_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
-                target_has_pin = (release / "build-manifest.json").is_file()
+                target_has_pin = any(
+                    (codex_root / "skill-releases" / sn / version / "build-manifest.json").is_file()
+                    for sn in (SKILL_NAME, PREVIOUS_SKILL_NAME)
+                )
+                retire_only = not (target_has_desktop_sync and target_has_pin)
                 helper = _find_verified_desktop_helper(codex_root, active_skill, previous)
                 if helper is not None:
                     desktop_info = _run_desktop_sync(
@@ -800,11 +832,16 @@ def rollback(
                         expected_tree_sha256=str(manifest["tree_sha256"]),
                         allow_downgrade=True,
                         require_pinned=True,
-                        retire_newer_only=not (target_has_desktop_sync and target_has_pin),
+                        retire_newer_only=retire_only,
                     )
                 elif desktop_dir is not None:
                     raise DeploymentError("no verified desktop_sync helper available for explicit desktop rollback")
-                if desktop_info.get("status") not in ("updated", "up_to_date", "skipped", "retired_for_legacy"):
+                allowed_statuses = (
+                    ("retired_for_legacy", "skipped")
+                    if retire_only
+                    else ("updated", "up_to_date", "skipped")
+                )
+                if desktop_info.get("status") not in allowed_statuses:
                     raise DeploymentError(f"desktop rollback failed: {desktop_info}")
                 if desktop_dir is not None and desktop_info.get("status") == "skipped":
                     raise DeploymentError(f"explicit desktop rollback failed: {desktop_info}")

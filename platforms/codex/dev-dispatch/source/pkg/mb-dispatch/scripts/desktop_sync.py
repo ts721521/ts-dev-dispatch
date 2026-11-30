@@ -741,11 +741,13 @@ def find_verified_exe_source(
     return None
 
 
-def _known_pinned_exe_shas(codex_root: Path | None) -> set[str]:
-    """Return SHA-256 digests of known locally pinned releases so unversioned cleanup never deletes new installers."""
-    shas: set[str] = set()
+def _known_pinned_exe_shas(codex_root: Path | None, *, max_version: str | None = None) -> set[str]:
+    """Return SHA-256 digests of pinned releases <= `max_version` (excluding any hash pinned by a newer version)."""
+    older_or_eq: set[str] = set()
+    newer: set[str] = set()
     if codex_root is None:
-        return shas
+        return older_or_eq
+    max_key = version_order_key(validate_version(max_version)) if max_version else None
     for store_name in ("ts-dev-dispatch", "dev-dispatch"):
         sdir = codex_root / "skill-releases" / store_name
         try:
@@ -761,13 +763,20 @@ def _known_pinned_exe_shas(codex_root: Path | None) -> set[str]:
                     if not isinstance(cfg_app, dict):
                         continue
                     h = str(cfg_app.get("sha256") or "").strip().lower()
-                    if SHA256_HEX_RE.fullmatch(h):
-                        shas.add(h)
+                    if not SHA256_HEX_RE.fullmatch(h):
+                        continue
+                    if max_key is not None:
+                        ver_raw = str(mf.get("version") or vdir.name).strip()
+                        vkey = version_order_key(validate_version(ver_raw))
+                        if vkey > max_key:
+                            newer.add(h)
+                            continue
+                    older_or_eq.add(h)
                 except (OSError, ValueError):
                     continue
         except OSError:
             continue
-    return shas
+    return older_or_eq - newer
 
 
 def place_versioned_desktop_exe(
@@ -1147,7 +1156,7 @@ def sync_desktop_for_version(
         )
         _cache_verified_exe_for_rollback(eff_root, src_path, actual_sha)
 
-    managed_shas = _known_pinned_exe_shas(eff_root)
+    managed_shas = _known_pinned_exe_shas(eff_root, max_version=ver)
     lock_path = desk / ".ts-dispatch-desktop.lock"
     with file_lock(lock_path):
         return place_versioned_desktop_exe(
@@ -1176,7 +1185,7 @@ def retire_superseded_desktop_exes(
         return []
     target_name = desktop_exe_name(ver)
     target_key = version_order_key(ver)
-    managed_shas = _known_pinned_exe_shas(eff_root)
+    managed_shas = _known_pinned_exe_shas(eff_root, max_version=ver)
     removed: list[str] = []
     try:
         dispatch_telemetry.reject_reparse_chain(desk)

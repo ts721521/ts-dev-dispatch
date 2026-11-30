@@ -663,7 +663,7 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 "sys.exit(1 if model=='gpt-6-astra' else 0)"
             )
 
-            def local_command(model, reasoning, resume=None):
+            def local_command(model, reasoning, resume=None, **_kwargs):
                 del reasoning, resume
                 return [sys.executable, "-c", child, model, str(root)]
 

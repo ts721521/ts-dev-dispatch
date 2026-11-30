@@ -708,10 +708,12 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
             if not isinstance(p, dict):
                 continue
             ek = str(p.get("error_kind") or "none")
+            raw_eff = str(p.get("effort") or "").strip().lower()
+            eff_clean = "medium" if not raw_eff else (raw_eff if raw_eff in ALLOWED_REASONING_EFFORTS else "unknown")
             clean_probes.append(
                 {
                     "model": _clean_model_slug(p.get("model")),
-                    "effort": _clean_simple_id(p.get("effort"), default="medium", max_len=16),
+                    "effort": eff_clean,
                     "ok": bool(p.get("ok", False)),
                     "seconds": round(max(0.0, safe_float(p.get("seconds"), 0.0)), 2),
                     "error_kind": ek if ek in ALLOWED_ERROR_KINDS else "probe_failed",
@@ -945,7 +947,8 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
                 return None
             if not _is_valid_model_slug(p.get("model")) or not isinstance(p.get("ok"), bool):
                 return None
-            if not _is_valid_simple_token(p.get("effort"), allow_empty=False, max_len=16):
+            peff = p.get("effort")
+            if not isinstance(peff, str) or peff not in ALLOWED_REASONING_EFFORTS:
                 return None
             pek = p.get("error_kind")
             if not isinstance(pek, str) or pek not in ALLOWED_ERROR_KINDS:
@@ -1904,8 +1907,18 @@ def summarize_telemetry(
                     if not isinstance(p, dict):
                         continue
                     ek = str(p.get("error_kind") or "none")
-                    if not p.get("ok") and ek != "none":
+                    p_ok = bool(p.get("ok", False))
+                    if not p_ok and ek != "none":
                         error_counts[ek] = error_counts.get(ek, 0) + 1
+                    pm = str(p.get("model") or "").strip()
+                    if pm:
+                        mr_p = _mr_bucket(pm, "probe")
+                        mr_p["runs"] = int(mr_p["runs"]) + 1
+                        if p_ok:
+                            mr_p["completed"] = int(mr_p["completed"]) + 1
+                        mr_p["duration_sum"] = float(mr_p["duration_sum"]) + max(0.0, safe_float(p.get("seconds"), 0.0))
+                        if not p_ok and ek in ("rate_limit_429", "quota_402", "capacity"):
+                            mr_p["error_429_402"] = int(mr_p["error_429_402"]) + 1
 
         used = scan_stats["bytes_scanned"] - before_bytes
         remaining_budget = max(0, remaining_budget - used)
@@ -1938,6 +1951,16 @@ def summarize_telemetry(
                     "target": f"{r['model']} ({r['role']})",
                     "summary": f"近 {days} 天执行成功率偏低（{r['ok_rate']}%，共 {r['runs']} 次）",
                     "recommendation": "建议在配置中心切换更稳定的 Magpie 分组或提高该角色思考档位",
+                }
+            )
+        elif r["role"] == "probe" and r["runs"] >= 1 and r["ok_rate"] < 50.0:
+            pain_points.append(
+                {
+                    "kind": "probe_failed",
+                    "severity": "high",
+                    "target": f"{r['model']} (probe)",
+                    "summary": f"近 {days} 天连通性实测失败偏高（成功率 {r['ok_rate']}%，共 {r['runs']} 次）",
+                    "recommendation": "请检查该模型通道配额、网关或凭据后重新点击连通性实测",
                 }
             )
         if r["sandbox_blocks"] >= 1:

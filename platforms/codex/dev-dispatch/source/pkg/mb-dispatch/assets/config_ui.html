@@ -363,7 +363,7 @@ function renderTelemetry(tele) {
     td.colSpan = 7; td.className = 'muted'; td.textContent = '暂无历史派单或探针运行记录，开始派单或点击上方“⚡ 实测当前模型连通性”后将自动记录。';
     tr.append(td); tbody.append(tr);
   } else {
-    const roleMap = {worker:'日常干活',complex:'复杂攻坚',reviewer:'独立盲审',coordinator:'组织协调'};
+    const roleMap = {worker:'日常干活',complex:'复杂攻坚',reviewer:'独立盲审',coordinator:'组织协调',probe:'连通探针'};
     rows.forEach(r => {
       const tr = document.createElement('tr');
       [

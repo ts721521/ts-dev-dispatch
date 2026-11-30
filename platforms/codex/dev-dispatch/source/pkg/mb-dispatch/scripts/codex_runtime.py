@@ -1365,6 +1365,7 @@ def run_worker(
     commands_failed = 0
     policy_rejections = 0
     attempt_model = model
+    attempt_effort = reasoning
     last_agent_text = ""
     with log_path.open("w", encoding="utf-8") as log:
         try:
@@ -1382,7 +1383,7 @@ def run_worker(
                 commands_failed = 0
                 last_agent_text = ""
                 attempt_effort = align_effort(attempt_model, reasoning, explicit=False)
-                command = build_command(attempt_model, attempt_effort, resume)
+                command = build_command(attempt_model, attempt_effort, resume, provider=eff_provider)
                 with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as prompt_stream:
                     prompt_stream.write(attempt_prompt)
                     prompt_stream.flush()
@@ -1582,7 +1583,7 @@ def run_worker(
                         "sandbox_mode": cfg.get("sandbox_mode", "workspace-write"),
                         "model_requested": model,
                         "model_actual": attempt_model,
-                        "reasoning": reasoning,
+                        "reasoning": attempt_effort,
                         "is_resume": bool(resume),
                         "auto_review": bool(run_entry.get("autoReview", False)),
                         "status": updates["status"],
