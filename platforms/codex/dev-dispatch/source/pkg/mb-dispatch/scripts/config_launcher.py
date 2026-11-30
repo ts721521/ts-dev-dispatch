@@ -199,10 +199,15 @@ def run_desktop(
                         break
                     now_ts = time.monotonic()
                     req_close_ts = float(getattr(server, "shutdown_requested_at", 0.0) or 0.0)
+                    last_ping_ts = float(getattr(server, "last_ping", 0.0) or 0.0)
+                    # A newer page reload or heartbeat cancels any stale `/api/close` request.
+                    close_active = req_close_ts > 0.0 and last_ping_ts <= req_close_ts
                     idle_expired = (
-                        server.client_connected and now_ts - server.last_ping > 15.0
+                        server.client_connected and now_ts - last_ping_ts > 15.0
                     ) or (not server.client_connected and now_ts - start_ts > 45.0)
-                    if req_close_ts > 0.0 and drain_deadline is None:
+                    if not close_active and not idle_expired:
+                        drain_deadline = None
+                    elif close_active and drain_deadline is None:
                         drain_deadline = req_close_ts + 15.0
                     elif idle_expired and drain_deadline is None:
                         drain_deadline = now_ts + 15.0

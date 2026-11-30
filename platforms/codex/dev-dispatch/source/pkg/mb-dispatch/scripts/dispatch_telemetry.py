@@ -2058,6 +2058,14 @@ def summarize_telemetry(
                 }
             )
 
+    partial_coverage = bool(
+        meta["dir_capped"]
+        or int(meta.get("discovery_errors") or 0) > 0
+        or task_capped
+        or dedup_capped
+        or scan_stats["truncated_files"] > 0
+        or scan_stats["read_errors"] > 0
+    )
     fp_total = len(first_review_by_task)
     fp_accept = 0
     for tk, (_in_ep, in_v) in first_review_by_task.items():
@@ -2070,16 +2078,8 @@ def summarize_telemetry(
             fp_accept += 1
     review_accept_rate = (
         None
-        if (task_capped or fp_total == 0)
+        if (partial_coverage or fp_total == 0)
         else round(fp_accept * 100.0 / fp_total, 1)
-    )
-    partial_coverage = bool(
-        meta["dir_capped"]
-        or int(meta.get("discovery_errors") or 0) > 0
-        or task_capped
-        or dedup_capped
-        or scan_stats["truncated_files"] > 0
-        or scan_stats["read_errors"] > 0
     )
 
     return {

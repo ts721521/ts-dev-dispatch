@@ -108,34 +108,34 @@ def _publish_release_artifacts(
     """Transactionally publish all build outputs (`EXE` first) under per-directory lock."""
     out_dir = publish_plan[0][1].parent if publish_plan else backup_dir.parent
     with _output_publish_lock(out_dir):
-        # Refuse overwriting an already-published version with conflicting digests so pinned clients are never stranded.
+        # Refuse overwriting an already-published version (including after an interrupted publish where
+        # `build-manifest.json` was unlinked) with conflicting bytes so pinned clients are never stranded.
+        new_mf_obj = None
+        old_mf_obj = None
         for src, dst in publish_plan:
-            if dst.name == "build-manifest.json" and dst.is_file() and not dst.is_symlink():
+            if dst.name == "build-manifest.json":
                 try:
-                    old_mf = json.loads(dst.read_text(encoding="utf-8"))
-                    new_mf = json.loads(src.read_text(encoding="utf-8"))
+                    new_mf_obj = json.loads(src.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
-                    old_mf, new_mf = None, None
-                if (
-                    isinstance(old_mf, dict)
-                    and isinstance(new_mf, dict)
-                    and str(old_mf.get("version") or "").strip() == str(new_mf.get("version") or "").strip()
-                ):
-                    old_exe = str((old_mf.get("config_app") or {}).get("sha256") or "").strip().lower() if isinstance(old_mf.get("config_app"), dict) else ""
-                    new_exe = str((new_mf.get("config_app") or {}).get("sha256") or "").strip().lower() if isinstance(new_mf.get("config_app"), dict) else ""
-                    old_sa = old_mf.get("skill_archive") if isinstance(old_mf.get("skill_archive"), dict) else {}
-                    new_sa = new_mf.get("skill_archive") if isinstance(new_mf.get("skill_archive"), dict) else {}
-                    old_zip = str(old_sa.get("sha256") or "").strip().lower()
-                    new_zip = str(new_sa.get("sha256") or "").strip().lower()
-                    old_tree = str(old_sa.get("tree_sha256") or "").strip().lower()
-                    new_tree = str(new_sa.get("tree_sha256") or "").strip().lower()
-                    if (
-                        (old_exe and new_exe and old_exe != new_exe)
-                        or (old_zip and new_zip and old_zip != new_zip)
-                        or (old_tree and new_tree and old_tree != new_tree)
-                    ):
+                    new_mf_obj = None
+                if dst.is_file() and not dst.is_symlink():
+                    try:
+                        old_mf_obj = json.loads(dst.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        old_mf_obj = None
+        is_explicit_version_bump = (
+            isinstance(old_mf_obj, dict)
+            and isinstance(new_mf_obj, dict)
+            and bool(str(old_mf_obj.get("version") or "").strip())
+            and bool(str(new_mf_obj.get("version") or "").strip())
+            and str(old_mf_obj.get("version") or "").strip() != str(new_mf_obj.get("version") or "").strip()
+        )
+        if isinstance(new_mf_obj, dict) and not is_explicit_version_bump:
+            for src, dst in publish_plan:
+                if dst.is_file() and not dst.is_symlink():
+                    if _sha256(dst) != _sha256(src):
                         raise RuntimeError(
-                            f"refusing to overwrite existing published v{new_mf.get('version')} with conflicting digests; bump version instead"
+                            f"refusing to overwrite existing published artifact {dst.name} for v{new_mf_obj.get('version')} with conflicting digests; bump version instead"
                         )
         backup_dir.mkdir(parents=True, exist_ok=True)
         prepared: list[tuple[Path, Path, Path | None]] = []

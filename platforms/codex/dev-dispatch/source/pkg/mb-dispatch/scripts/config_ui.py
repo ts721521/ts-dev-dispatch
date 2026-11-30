@@ -709,8 +709,10 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 self.server.active_requests = getattr(self.server, "active_requests", 0) + 1
                 if getattr(self.server, "desktop_mode", False):
                     self.server.last_ping = __import__("time").monotonic()
+                    self.server.shutdown_requested_at = 0.0
         elif getattr(self.server, "desktop_mode", False):
             self.server.last_ping = __import__("time").monotonic()
+            self.server.shutdown_requested_at = 0.0
         mark_connected = False
         try:
             if path == "/health":

@@ -633,10 +633,13 @@ def find_latest_hub_release(
                     continue
                 exe_sha = str(cfg_app.get("sha256") or "").strip().lower()
                 zip_sha = str(sk_arc.get("sha256") or "").strip().lower()
-                tree_raw = sk_arc.get("tree_sha256")
-                tree_sha = str(tree_raw or "").strip().lower()
-                if tree_raw is not None and str(tree_raw).strip() and not SHA256_HEX_RE.fullmatch(tree_sha):
-                    continue
+                if "tree_sha256" in sk_arc:
+                    tree_raw = sk_arc.get("tree_sha256")
+                    if not isinstance(tree_raw, str) or not SHA256_HEX_RE.fullmatch(tree_raw.strip().lower()):
+                        continue
+                    tree_sha = tree_raw.strip().lower()
+                else:
+                    tree_sha = ""
                 exe_name = str(cfg_app.get("filename") or "TS-Dispatch-Config.exe")
                 zip_name = str(sk_arc.get("filename") or f"ts-dev-dispatch-{ver}.zip")
                 if not (SHA256_HEX_RE.fullmatch(exe_sha) and SHA256_HEX_RE.fullmatch(zip_sha)):
@@ -1387,37 +1390,122 @@ def place_for_active_skill(
     on_local_mutation: Callable[[], object] | None = None,
 ) -> dict[str, object]:
     eff_home, eff_root, _ = _resolve_sync_roots(home, codex_root)
-    with file_lock(eff_root / ".deploy.lock"):
-        inst_ver = _detect_installed_version(eff_root, strict_io=True)
-        if not inst_ver:
-            raise ValueError("尚未安装本机 ts-dev-dispatch 技能")
-        if expected_version and validate_version(expected_version) != inst_ver:
-            raise ValueError(f"本机当前技能版本已变更为 v{inst_ver}，与请求版本 v{expected_version} 不符")
-        healthy, tree_sha = _active_skill_tree_sha(eff_root, inst_ver)
-        if not healthy:
-            raise ValueError(f"本机技能 v{inst_ver} 文件完整性校验未通过")
-        dres = sync_desktop_for_version(
-            inst_ver,
-            require_pinned=only_if_pinned,
-            pinned_exe_sha256=expected_exe_sha256,
-            expected_tree_sha256=tree_sha,
-            archive_path=archive_path,
-            codex_root=eff_root,
-            desktop_dir=desktop_dir,
-            cfg=cfg,
-            home=eff_home,
-            hub_dir=hub_dir,
-            _already_deploy_locked=True,
-            on_local_mutation=on_local_mutation,
-        )
-        if desktop_dir is not None and dres.get("status") == "skipped":
+    # Phase 1 (unlocked): verify current skill, discover and stage remote/local EXE bytes to local SSD
+    # so a stalled SMB share NEVER holds `.deploy.lock` or `active_mutations`.
+    inst_ver = _detect_installed_version(eff_root, strict_io=True)
+    if not inst_ver:
+        raise ValueError("尚未安装本机 ts-dev-dispatch 技能")
+    if expected_version and validate_version(expected_version) != inst_ver:
+        raise ValueError(f"本机当前技能版本已变更为 v{inst_ver}，与请求版本 v{expected_version} 不符")
+    healthy, tree_sha = _active_skill_tree_sha(eff_root, inst_ver)
+    if not healthy:
+        raise ValueError(f"本机技能 v{inst_ver} 文件完整性校验未通过")
+    desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
+    if desk is None:
+        if desktop_dir is not None:
             raise ValueError(f"指定的桌面目录不可用: {desktop_dir}")
         return {
-            "ok": dres.get("status") in ("updated", "up_to_date", "skipped"),
+            "ok": True,
             "version": inst_ver,
             "skill_upgraded": False,
-            "desktop": dres,
+            "desktop": {"status": "skipped", "version": inst_ver, "reason": "desktop_unavailable"},
         }
+    ver = validate_version(inst_ver)
+    pinned = load_pinned_release_manifest(eff_root, ver, strict_io=True)
+    pin_sha = (
+        str((pinned.get("config_app") or {}).get("sha256") or "").strip().lower()
+        if isinstance(pinned, dict)
+        else ""
+    )
+    eff_exp = (expected_exe_sha256 or "").strip().lower() or pin_sha
+    if only_if_pinned and not pin_sha:
+        return {
+            "ok": False,
+            "version": inst_ver,
+            "skill_upgraded": False,
+            "desktop": {"status": "unavailable", "version": ver, "reason": "unpinned"},
+        }
+    if pin_sha and eff_exp and pin_sha != eff_exp:
+        raise ValueError(f"v{ver} 预期 EXE 摘要与本机固定摘要不一致")
+
+    src = find_verified_exe_source(
+        ver,
+        expected_exe_sha256=eff_exp or None,
+        expected_tree_sha256=tree_sha,
+        archive_path=archive_path,
+        codex_root=eff_root,
+        desktop_dir=desk,
+        hub_dir=hub_dir,
+        cfg=cfg,
+        home=eff_home,
+    )
+    if src is None:
+        return {
+            "ok": False,
+            "version": inst_ver,
+            "skill_upgraded": False,
+            "desktop": {"status": "unavailable", "version": ver, "desktop_dir": str(desk)},
+        }
+    src_path, actual_sha = src
+    stg_dir = Path(tempfile.mkdtemp(prefix="ts-place-stg-"))
+    try:
+        local_src = stg_dir / "TS-Dispatch-Config.exe"
+        if _copy_bounded_file(src_path, local_src, max_bytes=MAX_EXE_BYTES) != actual_sha:
+            raise ValueError("源配置程序在本地暂存期间发生变更或校验失败，拒绝投放桌面")
+
+        # Phase 2 (fast local-only): acquire `.deploy.lock`, revalidate active skill/pin, and commit locally.
+        mut_ctx = on_local_mutation() if on_local_mutation is not None else nullcontext()
+        with mut_ctx, file_lock(eff_root / ".deploy.lock"):
+            inst_ver2 = _detect_installed_version(eff_root, strict_io=True)
+            if not inst_ver2 or inst_ver2 != inst_ver:
+                raise ValueError(f"本机技能版本已变更为 v{inst_ver2 or 'none'}，请刷新后重试")
+            healthy2, tree_sha2 = _active_skill_tree_sha(eff_root, inst_ver2)
+            if not healthy2 or tree_sha2 != tree_sha:
+                raise ValueError(f"本机技能 v{inst_ver2} 文件完整性校验未通过")
+            pinned2 = load_pinned_release_manifest(eff_root, ver, strict_io=True)
+            pin_sha2 = (
+                str((pinned2.get("config_app") or {}).get("sha256") or "").strip().lower()
+                if isinstance(pinned2, dict)
+                else ""
+            )
+            if only_if_pinned and not pin_sha2:
+                return {
+                    "ok": False,
+                    "version": inst_ver2,
+                    "skill_upgraded": False,
+                    "desktop": {"status": "unavailable", "version": ver, "reason": "unpinned"},
+                }
+            if pin_sha2 and pin_sha2 != actual_sha:
+                raise ValueError(f"v{ver} 预期 EXE 摘要与本机固定摘要不一致")
+
+            def _pin_hook() -> None:
+                save_pinned_release_manifest(
+                    eff_root,
+                    ver,
+                    actual_sha,
+                    tree_sha256=tree_sha2,
+                )
+                _cache_verified_exe_for_rollback(eff_root, local_src, actual_sha)
+
+            managed_shas = _known_pinned_exe_shas(eff_root, max_version=ver, extra_target_sha=actual_sha)
+            with file_lock(desk / ".ts-dispatch-desktop.lock"):
+                dres = place_versioned_desktop_exe(
+                    local_src,
+                    actual_sha,
+                    ver,
+                    desk,
+                    allow_downgrade=False,
+                    post_place_hook=_pin_hook,
+                    managed_unversioned_shas=managed_shas,
+                )
+            return {
+                "ok": dres.get("status") in ("updated", "up_to_date", "skipped"),
+                "version": inst_ver2,
+                "skill_upgraded": False,
+                "desktop": dres,
+            }
+    finally:
+        shutil.rmtree(stg_dir, ignore_errors=True)
 
 
 def upgrade_to_latest(

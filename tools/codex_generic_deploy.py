@@ -865,6 +865,24 @@ def _default_windows_desktop_dir() -> Path | None:
     return Path.home() / "Desktop"
 
 
+def _reject_reparse_chain(path: Path) -> None:
+    """Reject any symlink or Windows reparse point along `path` or its ancestors (matches desktop_sync)."""
+    cur = path
+    seen: set[str] = set()
+    while True:
+        key = os.path.normcase(str(cur))
+        if key in seen:
+            break
+        seen.add(key)
+        st = _lstat_if_exists(cur)
+        if st is not None and (stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & 0x400)):
+            raise DeploymentError(f"unsafe link or reparse path: {cur}")
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+
+
 def _is_desktop_applicable(codex_root: Path, desktop_dir: Path | None) -> bool:
     """Match desktop_sync.resolve_desktop_dir directory resolution before requiring a Desktop EXE pin."""
     if desktop_dir is not None:
@@ -876,7 +894,7 @@ def _is_desktop_applicable(codex_root: Path, desktop_dir: Path | None) -> bool:
             return False
         p = Path(trimmed).expanduser()
         try:
-            _reject_link(p)
+            _reject_reparse_chain(p)
             return p.is_dir()
         except (DeploymentError, OSError):
             return False
@@ -896,7 +914,7 @@ def _is_desktop_applicable(codex_root: Path, desktop_dir: Path | None) -> bool:
         desk = _default_windows_desktop_dir()
         if desk is None:
             return False
-        _reject_link(desk)
+        _reject_reparse_chain(desk)
         return desk.is_dir()
     except (DeploymentError, OSError):
         return False
