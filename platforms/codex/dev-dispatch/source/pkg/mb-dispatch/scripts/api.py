@@ -958,7 +958,6 @@ def cmd_accept(num: str, head: str, title: str, body: str,
 
         _mode = str(_dm.load_mode().get("mode") or "flash-all")
         _cfg = _crt.load_config()
-        _combo = _crt.match_active_combo(_cfg, _mode)
         _runs = _crt._read_runs(RUNS_JSON) if RUNS_JSON.is_file() else {}
         _w = _runs.get(str(num), {})
         _r = (
@@ -969,7 +968,12 @@ def cmd_accept(num: str, head: str, title: str, body: str,
         _w_tier = str(_w.get("tier") or tier or "T1")
         _w_role = str(_w.get("role") or ("complex" if _w_tier == "T3" else "worker"))
         _d_mode = str(_w.get("dispatchMode") or _mode)
-        _c_id = _combo["id"] if _combo else "custom"
+        _saved_c_id = str(_w.get("comboId") or "").strip()
+        if _saved_c_id:
+            _c_id = _saved_c_id
+        else:
+            _combo = _crt.match_active_combo(_cfg, _d_mode)
+            _c_id = _combo["id"] if _combo else "custom"
         _rev_anchor = str(
             _r.get("sessionId")
             or _r.get("diff_sha256")

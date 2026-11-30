@@ -653,8 +653,16 @@ $('probe').addEventListener('click',()=>perform(async()=>{
   });
   message(res.ok?'当前配置全部角色模型实测连通正常，可以放心派单！':'部分角色模型实测失败，请更换上方组合后重试。', !res.ok);
 }));
+function refreshExternalAsync(){
+  if(!token)return;
+  const markInitFail=(msg)=>{state.deferred_external=false;state.telemetry={...(state.telemetry||{}),loading:false,ok:false,error:msg||'统计状态加载失败'};renderTelemetry(state.telemetry);};
+  fetch('/api/state?tele_scope='+encodeURIComponent(teleScope)+'&token='+encodeURIComponent(token))
+    .then(async r=>{const s=await r.json().catch(()=>null);if(!r.ok||!s)throw new Error((s&&s.error)||('HTTP '+r.status));state.desktop_sync=s.desktop_sync;state.telemetry=s.telemetry;state.deferred_external=false;renderSkillBar();renderTelemetry(state.telemetry);})
+    .catch(e=>markInitFail(e&&e.message?e.message:'统计状态加载失败'));
+}
 $('refresh-models').addEventListener('click',()=>perform(async()=>{
   collect();const result=await api('/api/refresh-models',{});state=result.state;renderState();fill();schedulePreview();
+  if(state.deferred_external)refreshExternalAsync();
   message('已刷新本机 Codex / Magpie 可用模型目录（共 '+(state.models||[]).length+' 个可选型号）。');
 }));
 $('install-skill').addEventListener('click',()=>perform(async()=>{
@@ -700,21 +708,24 @@ $('tele-refresh').addEventListener('click',()=>perform(async()=>{await fetchTele
 $('apply').addEventListener('click',()=>perform(async()=>{
   collect();const result=await api('/api/apply',{id:selected,mode:draft.mode,config:draft.config});state=result.state;
   if(selected!=='current')drafts.delete('current');draft.dirty=false;renderState();updateSyncTag();$('personal').value=personal()?selected:'';
+  if(state.deferred_external)refreshExternalAsync();
   message('已正式生效：'+state.active.mode_label+' ｜ '+state.active.combo_name+'。'+(draft.dirty?'':'当前已启动的旧任务保持原配置。'));
 }));
 $('save').addEventListener('click',()=>perform(async()=>{
   collect();const result=await api('/api/profiles',{id:personal()?selected:undefined,name:draft.editName.trim(),mode:draft.mode,config:draft.config});
   const old=selected;state=result.state;drafts.delete(old);drafts.set(result.profile.id,{...clone(result.profile),editName:result.profile.name,dirty:false});renderState();choose(result.profile.id);
+  if(state.deferred_external)refreshExternalAsync();
   message('方案已保存。当前派单配置未改变，点击“应用此方案”即可启用。');
 }));
 $('delete').addEventListener('click',()=>{
   if(!personal()||!confirm('删除这个个人方案？已经应用的派单配置会保留。'))return;
-  perform(async()=>{const result=await api('/api/delete',{id:selected});drafts.delete(selected);state=result.state;renderState();choose('current');message('个人方案已删除，当前配置保留。');});
+  perform(async()=>{const result=await api('/api/delete',{id:selected});drafts.delete(selected);state=result.state;renderState();choose('current');if(state.deferred_external)refreshExternalAsync();message('个人方案已删除，当前配置保留。');});
 });
 $('copy').addEventListener('click',()=>perform(async()=>{
   collect();let name=draft.editName.trim().slice(0,48)+' 副本',index=2;
   while(state.profiles.some(p=>p.name.toLowerCase()===name.toLowerCase()))name=draft.editName.trim().slice(0,48)+' 副本 '+index++;
   const result=await api('/api/profiles',{name,mode:draft.mode,config:draft.config});state=result.state;renderState();choose(result.profile.id);
+  if(state.deferred_external)refreshExternalAsync();
   message('副本已保存，可以继续修改；当前派单配置未改变。');
 }));
 $('recommended').addEventListener('click',()=>{
@@ -732,10 +743,5 @@ $('current').addEventListener('click',()=>choose('current'));
 $('personal').addEventListener('change',()=>{if($('personal').value)choose($('personal').value);});
 window.addEventListener('beforeunload',event=>{if([...drafts.values()].some(d=>d.dirty)){event.preventDefault();event.returnValue='';}});
 renderState();createControls();choose(state.active.id);
-if(state.deferred_external&&token){
-  const markInitFail=(msg)=>{state.deferred_external=false;state.telemetry={...(state.telemetry||{}),loading:false,ok:false,error:msg||'统计状态加载失败'};renderTelemetry(state.telemetry);};
-  fetch('/api/state?tele_scope='+encodeURIComponent(teleScope)+'&token='+encodeURIComponent(token))
-    .then(async r=>{const s=await r.json().catch(()=>null);if(!r.ok||!s)throw new Error((s&&s.error)||('HTTP '+r.status));state.desktop_sync=s.desktop_sync;state.telemetry=s.telemetry;state.deferred_external=false;renderSkillBar();renderTelemetry(state.telemetry);})
-    .catch(e=>markInitFail(e&&e.message?e.message:'统计状态加载失败'));
-}
+if(state.deferred_external&&token){refreshExternalAsync();}
 </script></body></html>

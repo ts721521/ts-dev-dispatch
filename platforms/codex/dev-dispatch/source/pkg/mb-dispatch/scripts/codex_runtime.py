@@ -1513,7 +1513,12 @@ def run_worker(
                         d_mode = str(_dm.load_mode().get("mode") or "flash-all")
                     except Exception:  # noqa: BLE001
                         d_mode = "flash-all"
-                matched = match_active_combo(cfg, d_mode) if d_mode in MODES else None
+                saved_combo_id = str(run_entry.get("comboId") or "").strip()
+                if saved_combo_id:
+                    eff_combo_id = saved_combo_id
+                else:
+                    matched = match_active_combo(cfg, d_mode) if d_mode in MODES else None
+                    eff_combo_id = matched["id"] if matched else "custom"
                 track = "local_card" if str(runs_key).upper().startswith("L") else "gitea"
                 err_kind = dispatch_telemetry.classify_error(
                     error,
@@ -1529,7 +1534,7 @@ def run_worker(
                         "role": role,
                         "tier": str(run_entry.get("tier") or "T1"),
                         "dispatch_mode": d_mode,
-                        "combo_id": matched["id"] if matched else "custom",
+                        "combo_id": eff_combo_id,
                         "provider": eff_provider,
                         "sandbox_mode": cfg.get("sandbox_mode", "workspace-write"),
                         "model_requested": model,
@@ -1586,14 +1591,16 @@ def run_worker(
                                 or run_entry.get("startedAt")
                                 or runs_key
                             )
+                            w_combo_id = str(w_entry.get("comboId") or "").strip() or eff_combo_id
+                            w_d_mode = str(w_entry.get("dispatchMode") or "").strip() or d_mode
                             dispatch_telemetry.record_event(
                                 "review_verdict",
                                 {
                                     "track": track,
                                     "task_id": base_cid,
                                     "tier": w_tier,
-                                    "dispatch_mode": d_mode,
-                                    "combo_id": matched["id"] if matched else "custom",
+                                    "dispatch_mode": w_d_mode,
+                                    "combo_id": w_combo_id,
                                     "verdict": verdicts[-1].upper(),
                                     "worker_model": str(w_entry.get("model") or ""),
                                     "worker_role": w_role,

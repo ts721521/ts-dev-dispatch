@@ -316,6 +316,8 @@ def spawn_local(
     prev_entry = prev_runs.get(cid, {})
     resume = prev_entry.get("sessionId") if (rework_file and prev_entry.get("provider") == provider) else None
 
+    matched_combo = codex_runtime.match_active_combo(cfg, mode)
+    combo_id = matched_combo["id"] if matched_combo else "custom"
     worker_role = "complex" if card["tier"] == "T3" else "worker"
     entry = {
         "kind": "local-worker",
@@ -336,6 +338,7 @@ def spawn_local(
         "status": "running",
         "sessionId": resume,
         "dispatchMode": mode,
+        "comboId": combo_id,
         "autoReview": use_auto_review,
     }
     codex_runtime.update_run(runs_path, cid, entry, replace=True)
@@ -355,6 +358,8 @@ def spawn_local(
     codex_runtime.update_run(runs_path, cid, {"pid": proc.pid})
     card["status"] = "running"
     card["workdir"] = str(workdir)
+    card["dispatch_mode"] = mode
+    card["combo_id"] = combo_id
     if rework_file is not None:
         card["rework_count"] = int(card.get("rework_count") or 0) + 1
     _save_card(cards_dir, card)
@@ -443,6 +448,11 @@ def review_local(
     log_path = cards_dir / f"{cid}-review-session.log"
     prompt_file.write_text(prompt, encoding="utf-8")
     fallback_model = cfg["standard_model"] if (provider == "openai" and not model.startswith("mac/")) else "none"
+    matched_rev_combo = codex_runtime.match_active_combo(cfg, mode)
+    rev_combo_id = str(
+        card.get("combo_id")
+        or (matched_rev_combo["id"] if matched_rev_combo else "custom")
+    )
     rev_key = f"{cid}-review"
     entry = {
         "kind": "t3-review",
@@ -461,7 +471,8 @@ def review_local(
         "diff_sha256": diff_sha,
         "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
         "status": "running",
-        "dispatchMode": mode,
+        "dispatchMode": str(card.get("dispatch_mode") or mode),
+        "comboId": rev_combo_id,
     }
     codex_runtime.update_run(runs_path, rev_key, entry, replace=True)
     cmd = [
@@ -620,9 +631,19 @@ def accept_local(
         all_runs = codex_runtime._read_runs(runs_path) if runs_path.is_file() else {}
         w_run = all_runs.get(cid, {})
         r_run = all_runs.get(f"{cid}-review", {})
-        d_mode = str(w_run.get("dispatchMode") or dispatch_mode.load_mode().get("mode") or "flash-all")
+        d_mode = str(
+            w_run.get("dispatchMode")
+            or card.get("dispatch_mode")
+            or dispatch_mode.load_mode().get("mode")
+            or "flash-all"
+        )
         cfg = codex_runtime.load_config()
-        matched = codex_runtime.match_active_combo(cfg, d_mode)
+        saved_combo = str(w_run.get("comboId") or card.get("combo_id") or "").strip()
+        if saved_combo:
+            eff_combo_id = saved_combo
+        else:
+            matched = codex_runtime.match_active_combo(cfg, d_mode)
+            eff_combo_id = matched["id"] if matched else "custom"
         dispatch_telemetry.record_event(
             "task_closed",
             {
@@ -631,7 +652,7 @@ def accept_local(
                 "outcome": "merged",
                 "tier": str(card.get("tier") or "T1"),
                 "dispatch_mode": d_mode,
-                "combo_id": matched["id"] if matched else "custom",
+                "combo_id": eff_combo_id,
                 "worker_model": str(w_run.get("model") or ""),
                 "reviewer_model": str(r_run.get("model") or ""),
                 "rework_count": int(card.get("rework_count") or 0),

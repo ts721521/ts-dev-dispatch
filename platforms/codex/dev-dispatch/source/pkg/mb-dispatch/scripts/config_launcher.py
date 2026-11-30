@@ -144,6 +144,14 @@ def _open_standalone_window_fallback(url: str) -> None:
     webbrowser.open(url)
 
 
+def _pending_mutations(srv) -> int:
+    a_lk = getattr(srv, "activity_lock", None)
+    if a_lk is not None:
+        with a_lk:
+            return int(getattr(srv, "active_mutations", 0) or 0)
+    return int(getattr(srv, "active_mutations", 0) or 0)
+
+
 def run_desktop(
     make_server: Callable,
     *,
@@ -183,13 +191,6 @@ def run_desktop(
                 serve_thread = threading.Thread(target=server.serve_forever, daemon=True)
                 serve_thread.start()
                 _open_standalone_window_fallback(desktop_url)
-                def _pending_mutations(srv) -> int:
-                    a_lk = getattr(srv, "activity_lock", None)
-                    if a_lk is not None:
-                        with a_lk:
-                            return int(getattr(srv, "active_mutations", 0) or 0)
-                    return int(getattr(srv, "active_mutations", 0) or 0)
-
                 start_ts = time.monotonic()
                 mut_wait_since: float | None = None
                 while serve_thread.is_alive():

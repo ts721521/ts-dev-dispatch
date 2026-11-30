@@ -860,7 +860,10 @@ class ConfigHandler(BaseHTTPRequestHandler):
                             0, getattr(self.server, "active_mutations", 1) - 1
                         )
             if base_st_after is not None:
-                result["state"] = _attach_external_state(base_st_after, tele_scope=t_scope)
+                if path in ("/api/apply", "/api/profiles", "/api/delete", "/api/refresh-models"):
+                    result["state"] = _attach_deferred_external_state(base_st_after, tele_scope=t_scope)
+                else:
+                    result["state"] = _attach_external_state(base_st_after, tele_scope=t_scope)
             self._json(result)
         except (OSError, ValueError, TypeError, RuntimeError) as exc:
             self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)

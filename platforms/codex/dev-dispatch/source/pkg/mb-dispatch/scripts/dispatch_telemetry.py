@@ -95,6 +95,9 @@ ALLOWED_GATE_LABELS = frozenset(
         "⑨ 知识锚点对照",
         "⑩ 合流探针",
         "⑪ 锚可解析性",
+        "⚠ 预检异常",
+        "F2-t3-bound",
+        "E3-quote",
         "precheck-error",
         "precheck-red",
     }
@@ -179,21 +182,23 @@ def safe_float(value: object, default: float = 0.0) -> float:
 
 
 def is_explicit_hub_path_str(raw: str) -> bool:
-    """Require an explicit absolute drive path (`C:\\...`, `/...`) or UNC path (`\\\\srv\\share`)."""
+    """Require an explicit OS-native absolute path (`C:\\...` or `\\\\srv\\share` on Windows; `/...` on POSIX)."""
     val = raw.strip()
     if not val or "\n" in val or "\r" in val or "\x00" in val or len(val) > 512:
         return False
     if val.lower() in ("off", "none", "auto"):
         return False
-    if val.startswith("\\\\") or val.startswith("//"):
-        parts = [p for p in re.split(r"[\\/]+", val[2:]) if p]
-        return len(parts) >= 2 and ".." not in parts
-    if _WIN_ABS_DRIVE_RE.match(val):
-        parts = [p for p in re.split(r"[\\/]+", val[3:]) if p]
-        return ".." not in parts
-    if os.name != "nt" and val.startswith("/"):
+    if os.name == "nt":
+        if val.startswith("\\\\") or val.startswith("//"):
+            parts = [p for p in re.split(r"[\\/]+", val[2:]) if p]
+            return len(parts) >= 2 and ".." not in parts and Path(val).is_absolute()
+        if _WIN_ABS_DRIVE_RE.match(val):
+            parts = [p for p in re.split(r"[\\/]+", val[3:]) if p]
+            return ".." not in parts and Path(val).is_absolute()
+        return False
+    if val.startswith("/") and not val.startswith("//") and "\\" not in val:
         parts = [p for p in val.split("/") if p]
-        return ".." not in parts
+        return ".." not in parts and Path(val).is_absolute()
     return False
 
 
@@ -264,39 +269,6 @@ def _skill_version() -> str:
     return "unknown"
 
 
-def machine_id(home: Path | None = None) -> str:
-    override = os.environ.get("TS_DISPATCH_MACHINE_ID", "").strip()
-    if override:
-        cleaned = _SAFE_HOST_RE.sub("-", override).strip("-_")[:40]
-        if cleaned:
-            return cleaned
-    eff_home = _codex_home(home)
-    raw_host = platform.node() or os.environ.get("COMPUTERNAME") or "host"
-    clean_host = _SAFE_HOST_RE.sub("-", raw_host).strip("-_").lower()[:24] or "host"
-    try:
-        scope_path = Path.home() if _is_default_codex_home(eff_home) else eff_home.resolve()
-        anchor = f"{raw_host.lower()}|{os.path.normcase(str(scope_path))}"
-    except OSError:
-        anchor = raw_host.lower()
-    short_hash = hashlib.sha256(anchor.encode("utf-8")).hexdigest()[:8]
-    return f"{clean_host}-{short_hash}"
-
-
-def redact_text(value: object, *, max_len: int = 160) -> str:
-    text = str(value or "")
-    if not text:
-        return ""
-    text = _URL_CRED_RE.sub(r"\1***@", text)
-    text = _BEARER_RE.sub(r"\1 [REDACTED]", text)
-    text = _SK_RE.sub("sk-[REDACTED]", text)
-    text = _TOKEN_PREFIX_RE.sub("[REDACTED]", text)
-    text = _KV_SECRET_RE.sub(r"\1\2[REDACTED]\3", text)
-    text = " ".join(text.split())
-    if len(text) > max_len:
-        return text[: max_len - 1] + "…"
-    return text
-
-
 def _has_ctrl_chars(val: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in val)
 
@@ -329,6 +301,54 @@ def _looks_like_secret_or_url(val: str) -> bool:
         ):
             return True
     return bool(_SK_RE.search(val) or _BEARER_RE.search(val) or _KV_SECRET_RE.search(val))
+
+
+def machine_id(home: Path | None = None) -> str:
+    override = os.environ.get("TS_DISPATCH_MACHINE_ID", "").strip()
+    if override:
+        cleaned = _SAFE_HOST_RE.sub("-", override).strip("-_")[:40]
+        if (
+            cleaned
+            and not _has_ctrl_chars(override)
+            and not _looks_like_secret_or_url(override)
+            and not _looks_like_secret_or_url(cleaned)
+            and _VALID_HOST_RE.fullmatch(cleaned)
+        ):
+            return cleaned
+        op_hash = hashlib.sha256(override.encode("utf-8", errors="ignore")).hexdigest()[:8]
+        return f"host-{op_hash}"
+    eff_home = _codex_home(home)
+    raw_host = platform.node() or os.environ.get("COMPUTERNAME") or "host"
+    clean_host = _SAFE_HOST_RE.sub("-", raw_host).strip("-_").lower()[:24] or "host"
+    if (
+        _has_ctrl_chars(raw_host)
+        or _looks_like_secret_or_url(raw_host)
+        or _looks_like_secret_or_url(clean_host)
+        or not _VALID_HOST_RE.fullmatch(clean_host)
+    ):
+        clean_host = "host"
+    try:
+        scope_path = Path.home() if _is_default_codex_home(eff_home) else eff_home.resolve()
+        anchor = f"{raw_host.lower()}|{os.path.normcase(str(scope_path))}"
+    except OSError:
+        anchor = raw_host.lower()
+    short_hash = hashlib.sha256(anchor.encode("utf-8")).hexdigest()[:8]
+    return f"{clean_host}-{short_hash}"
+
+
+def redact_text(value: object, *, max_len: int = 160) -> str:
+    text = str(value or "")
+    if not text:
+        return ""
+    text = _URL_CRED_RE.sub(r"\1***@", text)
+    text = _BEARER_RE.sub(r"\1 [REDACTED]", text)
+    text = _SK_RE.sub("sk-[REDACTED]", text)
+    text = _TOKEN_PREFIX_RE.sub("[REDACTED]", text)
+    text = _KV_SECRET_RE.sub(r"\1\2[REDACTED]\3", text)
+    text = " ".join(text.split())
+    if len(text) > max_len:
+        return text[: max_len - 1] + "…"
+    return text
 
 
 def _is_valid_model_slug(value: object) -> bool:
@@ -1501,7 +1521,7 @@ def sync_to_hub(
         with file_lock(eff_home / "dispatch-telemetry-upload.lock"):
             init_intent, init_exp, init_err = _locked_local_hub_intent()
             target_hub, hub_err = _resolve_from_intent(init_intent, init_exp, init_err)
-            if target_hub is None:
+            if target_hub is None or not target_hub.is_absolute():
                 return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": hub_err or "hub_unconfigured"}
 
             reject_reparse_chain(target_hub)
@@ -1872,6 +1892,8 @@ def record_event(
         "project": proj,
         **norm,
     }
+    if _validate_loaded_event_record(dict(record)) is None:
+        return None
     line = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     try:
         reject_reparse_chain(eff_home)
@@ -2005,7 +2027,13 @@ def _discover_ledger_files(
     hub_dir: Path | None,
 ) -> tuple[list[Path], dict[str, object], float]:
     eff_home = _codex_home(home)
-    target_hub = hub_dir if hub_dir is not None else resolve_hub_dir(cfg, eff_home)
+    target_hub = (
+        (hub_dir if hub_dir is not None else resolve_hub_dir(cfg, eff_home))
+        if scope == "lan"
+        else None
+    )
+    if target_hub is not None and not target_hub.is_absolute():
+        target_hub = None
     hub_connected = False
     dir_capped = False
     files: list[Path] = []
@@ -3686,6 +3714,36 @@ def _self_test() -> tuple[bool, str]:
                 t_up.join(3.0)
             finally:
                 globals()["_append_verified_hub_file_tracked"] = real_append_tr
+
+            # Astra Pass #8 regressions:
+            # 1) P0 #2: PAT/secret-shaped `TS_DISPATCH_MACHINE_ID` NEVER enters local ledger or machine filename!
+            home_p8 = root / "home_p8"
+            home_p8.mkdir()
+            os.environ["TS_DISPATCH_MACHINE_ID"] = "ghp_1234567890abcdefABCDEF"
+            mid_p8 = machine_id(home_p8)
+            assert "ghp" not in mid_p8.lower() and mid_p8.startswith("host-")
+            ev_p8 = record_event("run_finished", {"task_id": "M-P8", "status": "completed", "exit_code": 0}, home=home_p8, sync=False)
+            assert ev_p8 is not None and ev_p8["machine"] == mid_p8
+            assert b"ghp_" not in (home_p8 / LOCAL_LEDGER_NAME).read_bytes()
+
+            # 2) P1 #4: `summarize_telemetry(scope="local")` NEVER invokes `resolve_hub_dir`!
+            real_res_hub = globals()["resolve_hub_dir"]
+            globals()["resolve_hub_dir"] = lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("local scope must not probe hub"))
+            try:
+                sum_loc_p8 = summarize_telemetry(scope="local", days=30, home=home_p8)
+                assert sum_loc_p8["totals"]["runs"] == 1
+            finally:
+                globals()["resolve_hub_dir"] = real_res_hub
+
+            # 3) P1 #5: `F2-t3-bound`, `E3-quote`, and `⚠ 预检异常` round-trip through `gate_result`!
+            ev_gates_p8 = record_event(
+                "gate_result",
+                {"task_id": "G-P8", "ok": False, "red_gates": ["F2-t3-bound", "E3-quote", "⚠ 预检异常", "② Python 语法/Ruff"]},
+                home=home_p8,
+                sync=False,
+            )
+            assert ev_gates_p8 is not None
+            assert ev_gates_p8["red_gates"] == ["F2-t3-bound", "E3-quote", "⚠ 预检异常", "② Python 语法-Ruff"]
         finally:
             for k, v in old_env.items():
                 if v is None:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -13,7 +14,56 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
+
+
+@contextmanager
+def _output_publish_lock(output_dir: Path, timeout: float = 300.0):
+    """Serialize artifact publication per `output_dir` so concurrent builds never interleave files."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = output_dir / ".build-publish.lock"
+    deadline = time.monotonic() + timeout
+    with lock_path.open("a+b") as fh:
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            while True:
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"timed out acquiring build publish lock: {lock_path}")
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+        else:
+            import fcntl
+
+            while True:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"timed out acquiring build publish lock: {lock_path}")
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
 
 CORE_UI_SCRIPTS = (
     "config_ui.py",
@@ -55,46 +105,48 @@ def _sha256(path: Path) -> str:
 def _publish_release_artifacts(
     publish_plan: list[tuple[Path, Path]], backup_dir: Path
 ) -> None:
-    """Transactionally publish all build outputs (`EXE` first), preserving recovery copies if rollback fails."""
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    prepared: list[tuple[Path, Path, Path | None]] = []
-    for idx, (src, dst) in enumerate(publish_plan):
-        if dst.is_symlink():
-            shutil.rmtree(backup_dir, ignore_errors=True)
-            raise RuntimeError(f"refusing to overwrite symlink in output directory: {dst}")
-        if dst.exists():
-            st_dst = dst.lstat()
-            if getattr(st_dst, "st_file_attributes", 0) & 0x400:
+    """Transactionally publish all build outputs (`EXE` first) under per-directory lock."""
+    out_dir = publish_plan[0][1].parent if publish_plan else backup_dir.parent
+    with _output_publish_lock(out_dir):
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        prepared: list[tuple[Path, Path, Path | None]] = []
+        for idx, (src, dst) in enumerate(publish_plan):
+            if dst.is_symlink():
                 shutil.rmtree(backup_dir, ignore_errors=True)
-                raise RuntimeError(f"refusing to overwrite reparse point in output directory: {dst}")
-            bak = backup_dir / f"bak-{idx}-{dst.name}"
-            shutil.copyfile(dst, bak)
-            prepared.append((src, dst, bak))
-        else:
-            prepared.append((src, dst, None))
+                raise RuntimeError(f"refusing to overwrite symlink in output directory: {dst}")
+            if dst.exists():
+                st_dst = dst.lstat()
+                if getattr(st_dst, "st_file_attributes", 0) & 0x400:
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+                    raise RuntimeError(f"refusing to overwrite reparse point in output directory: {dst}")
+                bak = backup_dir / f"bak-{idx}-{dst.name}"
+                shutil.copyfile(dst, bak)
+                prepared.append((src, dst, bak))
+            else:
+                prepared.append((src, dst, None))
 
-    completed: list[tuple[Path, Path | None]] = []
-    try:
-        for src, dst, bak in prepared:
-            os.replace(src, dst)
-            completed.append((dst, bak))
-    except BaseException as pub_exc:
-        rb_errs: list[str] = []
-        for dst, bak in reversed(completed):
-            try:
-                if bak is not None:
-                    os.replace(bak, dst)
-                else:
-                    dst.unlink(missing_ok=True)
-            except BaseException as rb_exc:  # noqa: BLE001
-                rb_errs.append(f"{dst.name}: {rb_exc}")
-        if rb_errs:
-            raise RuntimeError(
-                f"{pub_exc}; artifact rollback failed ({', '.join(rb_errs)}; recovery copies preserved in {backup_dir})"
-            ) from pub_exc
+        completed: list[tuple[Path, Path | None]] = []
+        try:
+            for src, dst, bak in prepared:
+                os.replace(src, dst)
+                completed.append((dst, bak))
+        except BaseException as pub_exc:
+            rb_errs: list[str] = []
+            for dst, bak in reversed(completed):
+                try:
+                    if bak is not None:
+                        os.replace(bak, dst)
+                    else:
+                        dst.unlink(missing_ok=True)
+                except BaseException as rb_exc:  # noqa: BLE001
+                    rb_errs.append(f"{dst.name}: {rb_exc}")
+            if rb_errs:
+                raise RuntimeError(
+                    f"{pub_exc}; artifact rollback failed ({', '.join(rb_errs)}; recovery copies preserved in {backup_dir})"
+                ) from pub_exc
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            raise
         shutil.rmtree(backup_dir, ignore_errors=True)
-        raise
-    shutil.rmtree(backup_dir, ignore_errors=True)
 
 
 def _git_blob(repo: Path, commit: str, rel_posix: str, *, optional: bool = False) -> bytes | None:
