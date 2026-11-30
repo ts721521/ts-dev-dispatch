@@ -976,15 +976,15 @@ def cmd_accept(num: str, head: str, title: str, body: str,
             if isinstance(_w.get("review_keys"), list) and _w.get("review_keys")
             else [f"{num}-review", f"{num}-review-a", f"{num}-review-b"]
         )
-        _w_diff = str(_w.get("diff_sha256") or "").strip()
+        _cur_diff = str(meta.get("diff_sha") or _w.get("diff_sha256") or "").strip().lower()
         _r = {}
-        if _w_diff:
+        if _cur_diff:
             for _rk in _cur_rkeys:
                 _cand = _runs.get(str(_rk))
                 if not (isinstance(_cand, dict) and _cand.get("status") == "completed" and bool(_cand.get("model"))):
                     continue
-                _c_diff = str(_cand.get("diff_sha256") or "").strip()
-                if _c_diff != _w_diff:
+                _c_diff = str(_cand.get("diff_sha256") or "").strip().lower()
+                if _c_diff != _cur_diff:
                     continue
                 _r = _cand
                 break
@@ -997,13 +997,11 @@ def cmd_accept(num: str, head: str, title: str, body: str,
         else:
             _combo = _crt.match_active_combo(_cfg, _d_mode)
             _c_id = _combo["id"] if _combo else "custom"
-        has_review_evidence = (
-            (isinstance(_r, dict) and _r.get("status") == "completed" and bool(_r.get("model")))
-            or meta.get("t3_bound") == "match"
-        )
+        has_review_evidence = bool(_r) or (meta.get("t3_bound") == "match" and bool(_cur_diff))
         if has_review_evidence:
             _rev_anchor = str(
-                _r.get("sessionId")
+                (_cur_diff[:16] if _cur_diff else "")
+                or _r.get("sessionId")
                 or _r.get("diff_sha256")
                 or _r.get("startedAt")
                 or f"accept-{num}"
@@ -1022,11 +1020,11 @@ def cmd_accept(num: str, head: str, title: str, body: str,
                     "worker_role": _w_role,
                     "reviewer_model": str(_r.get("model") or ""),
                     "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", body or "")),
-                    **({"round_key": _w_diff[:16]} if _w_diff else {}),
+                    **({"round_key": _cur_diff[:16]} if _cur_diff else {}),
                 },
                 cfg=None,
                 sync=False,
-                eid_seed=f"verdict|gitea|{num}|{_rev_anchor}",
+                eid_seed=f"verdict|gitea|{num}|ACCEPT|{_rev_anchor}",
             )
         _dt.record_event(
             "task_closed",
@@ -2129,7 +2127,7 @@ def self_test() -> tuple[bool, str]:
                     {"project": "org/alpha", "track": "gitea", "task_id": "9903", "verdict": "ACCEPT"},
                     home=thome,
                     sync=False,
-                    eid_seed="verdict|gitea|9903|sess-9903",
+                    eid_seed=f"verdict|gitea|9903|ACCEPT|{'b' * 16}",
                 )
                 with contextlib.redirect_stdout(io.StringIO()):
                     cmd_accept("9903", "t9903-ok", "t", "b")

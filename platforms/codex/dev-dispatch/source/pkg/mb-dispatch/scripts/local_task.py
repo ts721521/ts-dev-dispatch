@@ -446,6 +446,11 @@ def review_local(
 
     prompt_file = cards_dir / f".prompt-{cid}-review.txt"
     log_path = cards_dir / f"{cid}-review-session.log"
+    # Remove any prior-session review report before spawning so runtime never attributes a stale file to this run.
+    try:
+        report_path.unlink(missing_ok=True)
+    except OSError:
+        pass
     prompt_file.write_text(prompt, encoding="utf-8")
     fallback_model = cfg["standard_model"] if (provider == "openai" and not model.startswith("mac/")) else "none"
     matched_rev_combo = codex_runtime.match_active_combo(cfg, mode)

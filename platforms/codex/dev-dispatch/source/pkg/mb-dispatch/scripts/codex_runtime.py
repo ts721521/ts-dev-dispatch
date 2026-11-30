@@ -1388,6 +1388,7 @@ def run_worker(
     error = ""
     rc = 1
     run_t0 = time.monotonic()
+    run_wall_start = time.time()
     in_tokens = 0
     cached_tokens = 0
     out_tokens = 0
@@ -1659,31 +1660,35 @@ def run_worker(
                             rep_file = runs_path.parent / "local_cards" / f"{base_cid}-review.md"
                             if rep_file.is_file() and not rep_file.is_symlink():
                                 with rep_file.open("rb") as rfh:
-                                    rsize = os.fstat(rfh.fileno()).st_size
-                                    if rsize <= 65536:
-                                        rbytes = rfh.read(65536)
-                                    else:
-                                        head_b = rfh.read(16384)
-                                        rfh.seek(max(16384, rsize - 49152))
-                                        rbytes = head_b + b"\n" + rfh.read(49152)
-                                rep_txt = rbytes.decode("utf-8", errors="replace")
-                                # Guard against reading a stale previous-round `<card>-review.md` if
-                                # this round's diff_sha256 is known and missing from the file on disk.
-                                if exp_diff and exp_diff not in rep_txt.lower():
-                                    rep_txt = ""
+                                    rf_st = os.fstat(rfh.fileno())
+                                    if rf_st.st_mtime >= run_wall_start - 1.0:
+                                        rsize = rf_st.st_size
+                                        if rsize <= 65536:
+                                            rbytes = rfh.read(65536)
+                                        else:
+                                            head_b = rfh.read(16384)
+                                            rfh.seek(max(16384, rsize - 49152))
+                                            rbytes = head_b + b"\n" + rfh.read(49152)
+                                        rep_txt = rbytes.decode("utf-8", errors="replace")
+                                        # Guard against reading a stale previous-round `<card>-review.md` if
+                                        # this round's diff_sha256 is known and missing from the file on disk.
+                                        if exp_diff and exp_diff not in rep_txt.lower():
+                                            rep_txt = ""
                         if not rep_txt and last_agent_text:
                             cand_txt = last_agent_text[-65536:]
                             if not exp_diff or exp_diff in cand_txt.lower():
                                 rep_txt = cand_txt
                         verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)
                         if verdicts:
+                            verdict_u = verdicts[-1].upper()
                             all_runs = _read_runs(runs_path)
                             w_entry = all_runs.get(base_cid, {})
                             w_tier = str(w_entry.get("tier") or run_entry.get("tier") or "T1")
                             w_role = str(w_entry.get("role") or ("complex" if w_tier == "T3" else "worker"))
                             anchors = len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rep_txt))
                             rev_anchor = str(
-                                thread_id
+                                (exp_diff[:16] if (track == "gitea" and exp_diff) else "")
+                                or thread_id
                                 or run_entry.get("diff_sha256")
                                 or run_entry.get("startedAt")
                                 or runs_key
@@ -1697,7 +1702,7 @@ def run_worker(
                                     "tier": w_tier,
                                     "dispatch_mode": w_d_mode,
                                     "combo_id": w_combo_id,
-                                    "verdict": verdicts[-1].upper(),
+                                    "verdict": verdict_u,
                                     "worker_model": str(w_entry.get("model") or ""),
                                     "worker_role": w_role,
                                     "reviewer_model": attempt_model,
@@ -1713,7 +1718,7 @@ def run_worker(
                                 cfg=None,
                                 cwd=cwd,
                                 sync=False,
-                                eid_seed=f"verdict|{track}|{base_cid}|{rev_anchor}",
+                                eid_seed=f"verdict|{track}|{base_cid}|{verdict_u}|{rev_anchor}",
                                 lock_timeout=1.5,
                             )
         except Exception:  # noqa: BLE001

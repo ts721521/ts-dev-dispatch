@@ -1281,12 +1281,7 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                         _prev_rev = _cand
                         break
                 if _prev_rev:
-                    _rev_anchor = str(
-                        _prev_rev.get("sessionId")
-                        or _prev_rev.get("diff_sha256")
-                        or _prev_rev.get("startedAt")
-                        or f"rework-{prev_rework_count + 1}"
-                    )
+                    _rev_anchor = _prev_diff.lower()[:16]
                     _dt.record_event(
                         "review_verdict",
                         {
@@ -1300,12 +1295,12 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                             "worker_role": str(prev_entry.get("role") or ("complex" if tier == "T3" else "worker")),
                             "reviewer_model": str(_prev_rev.get("model") or ""),
                             "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rework or "")),
-                            "round_key": _prev_diff[:16],
+                            "round_key": _rev_anchor,
                         },
                         cfg=None,
                         cwd=workdir,
                         sync=False,
-                        eid_seed=f"verdict|gitea|{num}|{_rev_anchor}",
+                        eid_seed=f"verdict|gitea|{num}|REWORK|{_rev_anchor}",
                     )
             except Exception:  # noqa: BLE001
                 pass

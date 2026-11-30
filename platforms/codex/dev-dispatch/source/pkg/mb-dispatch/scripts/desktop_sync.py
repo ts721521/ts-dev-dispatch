@@ -633,7 +633,10 @@ def find_latest_hub_release(
                     continue
                 exe_sha = str(cfg_app.get("sha256") or "").strip().lower()
                 zip_sha = str(sk_arc.get("sha256") or "").strip().lower()
-                tree_sha = str(sk_arc.get("tree_sha256") or "").strip().lower()
+                tree_raw = sk_arc.get("tree_sha256")
+                tree_sha = str(tree_raw or "").strip().lower()
+                if tree_raw is not None and str(tree_raw).strip() and not SHA256_HEX_RE.fullmatch(tree_sha):
+                    continue
                 exe_name = str(cfg_app.get("filename") or "TS-Dispatch-Config.exe")
                 zip_name = str(sk_arc.get("filename") or f"ts-dev-dispatch-{ver}.zip")
                 if not (SHA256_HEX_RE.fullmatch(exe_sha) and SHA256_HEX_RE.fullmatch(zip_sha)):
@@ -1215,30 +1218,39 @@ def sync_desktop_for_version(
     if src is None:
         return {"status": "unavailable", "version": ver, "desktop_dir": str(desk)}
     src_path, actual_sha = src
+    # Stage verified EXE bytes locally BEFORE entering the local mutation guard or Desktop lock
+    # so a stalled SMB share on the second read can never hold active_mutations or locks open.
+    stg_dir = Path(tempfile.mkdtemp(prefix="ts-desk-stg-"))
+    try:
+        local_src = stg_dir / "TS-Dispatch-Config.exe"
+        if _copy_bounded_file(src_path, local_src, max_bytes=MAX_EXE_BYTES) != actual_sha:
+            raise ValueError("源配置程序在本地暂存期间发生变更或校验失败，拒绝投放桌面")
 
-    def _pin_hook() -> None:
-        save_pinned_release_manifest(
-            eff_root,
-            ver,
-            actual_sha,
-            zip_sha256=expected_zip_sha256,
-            tree_sha256=expected_tree_sha256,
-        )
-        _cache_verified_exe_for_rollback(eff_root, src_path, actual_sha)
+        def _pin_hook() -> None:
+            save_pinned_release_manifest(
+                eff_root,
+                ver,
+                actual_sha,
+                zip_sha256=expected_zip_sha256,
+                tree_sha256=expected_tree_sha256,
+            )
+            _cache_verified_exe_for_rollback(eff_root, local_src, actual_sha)
 
-    managed_shas = _known_pinned_exe_shas(eff_root, max_version=ver, extra_target_sha=actual_sha)
-    lock_path = desk / ".ts-dispatch-desktop.lock"
-    mut_ctx = on_local_mutation() if on_local_mutation is not None else nullcontext()
-    with mut_ctx, file_lock(lock_path):
-        return place_versioned_desktop_exe(
-            src_path,
-            actual_sha,
-            ver,
-            desk,
-            allow_downgrade=allow_downgrade,
-            post_place_hook=_pin_hook,
-            managed_unversioned_shas=managed_shas,
-        )
+        managed_shas = _known_pinned_exe_shas(eff_root, max_version=ver, extra_target_sha=actual_sha)
+        lock_path = desk / ".ts-dispatch-desktop.lock"
+        mut_ctx = on_local_mutation() if on_local_mutation is not None else nullcontext()
+        with mut_ctx, file_lock(lock_path):
+            return place_versioned_desktop_exe(
+                local_src,
+                actual_sha,
+                ver,
+                desk,
+                allow_downgrade=allow_downgrade,
+                post_place_hook=_pin_hook,
+                managed_unversioned_shas=managed_shas,
+            )
+    finally:
+        shutil.rmtree(stg_dir, ignore_errors=True)
 
 
 def retire_superseded_desktop_exes(

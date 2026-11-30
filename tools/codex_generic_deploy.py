@@ -838,14 +838,48 @@ def install(
         )
 
 
+def _default_windows_desktop_dir() -> Path | None:
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wintypes.DWORD),
+                ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        folder_id = _GUID(0xB4BFCC3A, 0xDB2C, 0x424C, (ctypes.c_ubyte * 8)(0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41))
+        p_out = ctypes.c_wchar_p()
+        rc = ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(folder_id), 0, None, ctypes.byref(p_out))
+        if rc == 0 and p_out.value:
+            val = Path(p_out.value)
+            ctypes.windll.ole32.CoTaskMemFree(p_out)
+            return val
+    except Exception:  # noqa: BLE001
+        pass
+    return Path.home() / "Desktop"
+
+
 def _is_desktop_applicable(codex_root: Path, desktop_dir: Path | None) -> bool:
-    """Match desktop_sync.resolve_desktop_dir applicability before requiring a Desktop EXE pin."""
+    """Match desktop_sync.resolve_desktop_dir directory resolution before requiring a Desktop EXE pin."""
     if desktop_dir is not None:
         return True
     env_desk = os.environ.get("TS_DISPATCH_DESKTOP_DIR")
     if env_desk is not None:
         trimmed = env_desk.strip()
-        return bool(trimmed) and trimmed.lower() not in ("off", "none", "false", "0")
+        if not trimmed or trimmed.lower() in ("off", "none", "false", "0"):
+            return False
+        p = Path(trimmed).expanduser()
+        try:
+            _reject_link(p)
+            return p.is_dir()
+        except (DeploymentError, OSError):
+            return False
     if os.name != "nt":
         return False
     try:
@@ -857,8 +891,14 @@ def _is_desktop_applicable(codex_root: Path, desktop_dir: Path | None) -> bool:
             os.path.normcase(str(Path(raw_ch).expanduser().resolve()))
             == os.path.normcase(str((Path.home() / ".codex").resolve()))
         )
-        return is_def_root and is_def_home
-    except OSError:
+        if not (is_def_root and is_def_home):
+            return False
+        desk = _default_windows_desktop_dir()
+        if desk is None:
+            return False
+        _reject_link(desk)
+        return desk.is_dir()
+    except (DeploymentError, OSError):
         return False
 
 

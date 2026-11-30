@@ -192,25 +192,30 @@ def run_desktop(
                 serve_thread.start()
                 _open_standalone_window_fallback(desktop_url)
                 start_ts = time.monotonic()
+                drain_deadline: float | None = None
                 while serve_thread.is_alive():
                     serve_thread.join(timeout=1.0)
                     if not serve_thread.is_alive():
                         break
                     now_ts = time.monotonic()
+                    req_close_ts = float(getattr(server, "shutdown_requested_at", 0.0) or 0.0)
                     idle_expired = (
                         server.client_connected and now_ts - server.last_ping > 15.0
                     ) or (not server.client_connected and now_ts - start_ts > 45.0)
-                    if idle_expired:
-                        if _pending_mutations(server) > 0:
-                            # Never terminate the HTTP server while an install/rollback/save mutation is active.
+                    if req_close_ts > 0.0 and drain_deadline is None:
+                        drain_deadline = req_close_ts + 15.0
+                    elif idle_expired and drain_deadline is None:
+                        drain_deadline = now_ts + 15.0
+                    if drain_deadline is not None:
+                        if _pending_mutations(server) > 0 and now_ts < drain_deadline:
                             continue
                         server.shutdown()
                         break
             finally:
                 interrupted_mutation = False
                 if server is not None:
-                    drain_deadline = time.monotonic() + 15.0
-                    while _pending_mutations(server) > 0 and time.monotonic() < drain_deadline:
+                    final_deadline = drain_deadline if drain_deadline is not None else (time.monotonic() + 15.0)
+                    while _pending_mutations(server) > 0 and time.monotonic() < final_deadline:
                         time.sleep(0.05)
                     interrupted_mutation = _pending_mutations(server) > 0
                     server.server_close()

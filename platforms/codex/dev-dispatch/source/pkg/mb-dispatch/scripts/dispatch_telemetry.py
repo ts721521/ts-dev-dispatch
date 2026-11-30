@@ -2060,12 +2060,12 @@ def summarize_telemetry(
 
     fp_total = len(first_review_by_task)
     fp_accept = 0
-    for tk, (in_ep, in_v) in first_review_by_task.items():
+    for tk, (_in_ep, in_v) in first_review_by_task.items():
         eff_v = in_v
         if tk in prior_review_by_task:
-            p_ep, p_v = prior_review_by_task[tk]
-            if p_ep < in_ep or (p_ep == in_ep and p_v == "REWORK"):
-                eff_v = p_v
+            _p_ep, p_v = prior_review_by_task[tk]
+            if p_v == "REWORK":
+                eff_v = "REWORK"
         if eff_v == "ACCEPT":
             fp_accept += 1
     review_accept_rate = (

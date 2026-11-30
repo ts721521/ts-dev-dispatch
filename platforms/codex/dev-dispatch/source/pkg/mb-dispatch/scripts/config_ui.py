@@ -830,6 +830,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                     if path == "/api/close":
                         if getattr(self.server, "desktop_mode", False):
                             close_ts = __import__("time").monotonic()
+                            self.server.shutdown_requested_at = close_ts
 
                             def _maybe_shutdown(srv=self.server, ts=close_ts, retries=0) -> None:
                                 a_lock = getattr(srv, "activity_lock", None)
@@ -838,7 +839,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                         mut_cnt = getattr(srv, "active_mutations", 0)
                                 else:
                                     mut_cnt = getattr(srv, "active_mutations", 0)
-                                if mut_cnt > 0 and retries < 200:
+                                if mut_cnt > 0 and retries < 10:
                                     t_retry = threading.Timer(
                                         1.5, _maybe_shutdown, kwargs={"srv": srv, "ts": ts, "retries": retries + 1}
                                     )
