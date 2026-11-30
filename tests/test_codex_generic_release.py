@@ -2019,6 +2019,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
                         r16_self_exe = temporary / "R16-Bundled-Config-34.exe"
                         r16_self_exe.write_bytes(b"MZ-bundled-34")
                         real_replace_r16 = os.replace
+                        real_link_r16 = os.link
                         r16_desk_hit = {"hit": False}
 
                         def _fail_desk34_replace(src_p, dst_p, *ra, **rkw):
@@ -2026,6 +2027,12 @@ class CodexGenericReleaseTests(unittest.TestCase):
                                 r16_desk_hit["hit"] = True
                                 raise PermissionError("desktop write blocked during one-click install")
                             return real_replace_r16(src_p, dst_p, *ra, **rkw)
+
+                        def _fail_desk34_link(src_p, dst_p, *la, **lkw):
+                            if Path(dst_p).name == "TS-Dispatch-Config-v0.1.0-dev.34.exe":
+                                r16_desk_hit["hit"] = True
+                                raise PermissionError("desktop write blocked during one-click install")
+                            return real_link_r16(src_p, dst_p, *la, **lkw)
 
                         with patch.object(ui_mod_dmg, "_bundled_release_dir", return_value=r16_bundle_dir), patch.object(
                             ui_mod_dmg, "codex_skills_root", return_value=r16_1_agents
@@ -2035,7 +2042,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
                             sys, "_MEIPASS", str(r16_bundle_dir.parent), create=True
                         ), patch.object(sys, "executable", str(r16_self_exe)), patch.object(
                             os, "replace", _fail_desk34_replace
-                        ):
+                        ), patch.object(os, "link", _fail_desk34_link):
                             (r16_bundle_dir.parent / "bundled_release").mkdir(exist_ok=True)
                             shutil.copy2(
                                 r16_bundle_dir / "release-info.json",
@@ -2740,18 +2747,31 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 bystander_exe = temporary / "cli_swapped_identity.exe"
                 bystander_exe.write_bytes(b"CONCURRENT-OTHER-PROCESS-EXE")
                 real_os_rep_cli = os.replace
+                real_os_link_cli = os.link
+                swapped_cli = {"done": False}
 
-                def _swap_after_replace_cli(src_p, dst_p, *ra, **rkw):
-                    res_r = real_os_rep_cli(src_p, dst_p, *ra, **rkw)
-                    if Path(dst_p) == (cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe"):
+                def _do_swap_cli(dst_p):
+                    if not swapped_cli["done"] and Path(dst_p) == (cli_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe"):
+                        swapped_cli["done"] = True
                         shutil_mod = __import__("shutil")
                         bystander_copy = temporary / "cli_swapped_identity_2.exe"
                         shutil_mod.copy2(bystander_exe, bystander_copy)
                         real_os_rep_cli(bystander_copy, dst_p)
+
+                def _swap_after_replace_cli(src_p, dst_p, *ra, **rkw):
+                    res_r = real_os_rep_cli(src_p, dst_p, *ra, **rkw)
+                    _do_swap_cli(dst_p)
                     return res_r
 
+                def _swap_after_link_cli(src_p, dst_p, *la, **lkw):
+                    res_l = real_os_link_cli(src_p, dst_p, *la, **lkw)
+                    _do_swap_cli(dst_p)
+                    return res_l
+
                 buf_inst = io.StringIO()
-                with patch.object(os, "replace", side_effect=_swap_after_replace_cli), contextlib.redirect_stdout(
+                with patch.object(os, "replace", side_effect=_swap_after_replace_cli), patch.object(
+                    os, "link", side_effect=_swap_after_link_cli
+                ), contextlib.redirect_stdout(
                     buf_inst
                 ):
                     rc_inst = deploy.main(
@@ -3167,6 +3187,64 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertEqual((pub_out / "TS-Dispatch-Config.exe").read_bytes(), b"OLD_EXE")
                 self.assertEqual((pub_out / "ts-dev-dispatch-0.1.0-dev.33.zip").read_bytes(), b"OLD_ZIP")
                 self.assertEqual((pub_out / "build-manifest.json").read_bytes(), b"OLD_MF")
+
+                # 4) Pass #7 P1 #8: If BOTH artifact publish AND rollback of `TS-Dispatch-Config.exe` fail,
+                #    `backup_dir` MUST remain preserved on disk with the recovery copy!
+                pub_bak_keep = temporary / "pub_bak_keep"
+                (pub_stg / "TS-Dispatch-Config.exe").write_bytes(b"NEW_EXE_2")
+                (pub_stg / "build-manifest.json").write_bytes(b"NEW_MF_2")
+
+                def _fail_mf_and_exe_rollback(s_p, d_p):
+                    if Path(d_p).name == "build-manifest.json" and Path(s_p).parent == pub_stg:
+                        raise PermissionError("manifest locked")
+                    if Path(d_p).name == "TS-Dispatch-Config.exe" and Path(s_p).parent == pub_bak_keep:
+                        raise PermissionError("exe locked during rollback")
+                    return real_os_rep_p6(s_p, d_p)
+
+                with patch.object(app_builder.os, "replace", side_effect=_fail_mf_and_exe_rollback):
+                    with self.assertRaisesRegex(RuntimeError, "recovery copies preserved"):
+                        app_builder._publish_release_artifacts(
+                            [
+                                (pub_stg / "TS-Dispatch-Config.exe", pub_out / "TS-Dispatch-Config.exe"),
+                                (pub_stg / "build-manifest.json", pub_out / "build-manifest.json"),
+                            ],
+                            pub_bak_keep,
+                        )
+                self.assertTrue(pub_bak_keep.is_dir())
+                saved_exes = list(pub_bak_keep.glob("*TS-Dispatch-Config.exe"))
+                self.assertEqual(len(saved_exes), 1)
+                self.assertEqual(saved_exes[0].read_bytes(), b"OLD_EXE")
+
+                # 5) Pass #7 P1 #2: Failed upgrade (`v32` in `.backup`, `v33` active -> failed `v34` upgrade)
+                #    MUST preserve BOTH `v33` active AND `v32` in `.ts-dev-dispatch.backup`!
+                gen_agents = temporary / "gen_preserve_agents"
+                deploy.install(v32_zip, str(meta32["sha256"]), gen_agents, sync_desktop=False)
+                deploy.install(u_zip, str(meta33["sha256"]), gen_agents, sync_desktop=False)
+                self.assertEqual(
+                    json.loads((gen_agents / "skills/.ts-dev-dispatch.backup/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.32",
+                )
+                with patch.object(
+                    ds_p3, "place_versioned_desktop_exe", side_effect=PermissionError("desk fail keep v32 backup")
+                ):
+                    with self.assertRaises(PermissionError):
+                        ds_p3.upgrade_to_latest(
+                            expected_version="0.1.0-dev.34",
+                            expected_exe_sha256=exe34_sha,
+                            expected_zip_sha256=str(meta34["sha256"]),
+                            codex_root=gen_agents,
+                            desktop_dir=desk,
+                            home=home,
+                            hub_dir=hub_sim,
+                        )
+                self.assertEqual(
+                    json.loads((gen_agents / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.33",
+                )
+                self.assertEqual(
+                    json.loads((gen_agents / "skills/.ts-dev-dispatch.backup/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.32",
+                )
 
 
 if __name__ == "__main__":

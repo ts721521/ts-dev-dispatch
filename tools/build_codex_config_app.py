@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -54,15 +55,17 @@ def _sha256(path: Path) -> str:
 def _publish_release_artifacts(
     publish_plan: list[tuple[Path, Path]], backup_dir: Path
 ) -> None:
-    """Transactionally publish all build outputs (`EXE` first), restoring prior files on any failure."""
+    """Transactionally publish all build outputs (`EXE` first), preserving recovery copies if rollback fails."""
     backup_dir.mkdir(parents=True, exist_ok=True)
     prepared: list[tuple[Path, Path, Path | None]] = []
     for idx, (src, dst) in enumerate(publish_plan):
         if dst.is_symlink():
+            shutil.rmtree(backup_dir, ignore_errors=True)
             raise RuntimeError(f"refusing to overwrite symlink in output directory: {dst}")
         if dst.exists():
             st_dst = dst.lstat()
             if getattr(st_dst, "st_file_attributes", 0) & 0x400:
+                shutil.rmtree(backup_dir, ignore_errors=True)
                 raise RuntimeError(f"refusing to overwrite reparse point in output directory: {dst}")
             bak = backup_dir / f"bak-{idx}-{dst.name}"
             shutil.copyfile(dst, bak)
@@ -87,9 +90,11 @@ def _publish_release_artifacts(
                 rb_errs.append(f"{dst.name}: {rb_exc}")
         if rb_errs:
             raise RuntimeError(
-                f"{pub_exc}; artifact rollback failed ({', '.join(rb_errs)})"
+                f"{pub_exc}; artifact rollback failed ({', '.join(rb_errs)}; recovery copies preserved in {backup_dir})"
             ) from pub_exc
+        shutil.rmtree(backup_dir, ignore_errors=True)
         raise
+    shutil.rmtree(backup_dir, ignore_errors=True)
 
 
 def _git_blob(repo: Path, commit: str, rel_posix: str, *, optional: bool = False) -> bytes | None:
@@ -380,7 +385,7 @@ def build_green_app(
                 (staged_exe_sha, output_dir / f"{exe_name}.sha256"),
                 (staged_mf, output_dir / "build-manifest.json"),
             ],
-            tmp / "prev-output-backups",
+            output_dir / f".prev-build-backup-{os.getpid()}-{secrets.token_hex(4)}",
         )
     return manifest
 

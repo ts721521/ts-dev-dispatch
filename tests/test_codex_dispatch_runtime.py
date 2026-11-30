@@ -740,6 +740,28 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 self.assertEqual(rc_ok, 0)
                 self.assertEqual(json.loads(runs.read_text(encoding="utf-8"))["L7"]["status"], "completed")
 
+                # Assistant prose mentioning "blocked by policy" on a successful 0-command run MUST NOT trigger sandbox_blocked!
+                def prose_mentions_policy_popen(_command, **_kwargs):
+                    return FakeProcess([
+                        '{"type":"thread.started","thread_id":"t-prose"}\n',
+                        '{"type":"item.completed","item":{"type":"agent_message","text":"Note: writes outside workspace are blocked by policy or rejected by user approval."}}\n',
+                        '{"type":"turn.completed","usage":{"input_tokens":12,"output_tokens":8}}\n',
+                    ], returncode=0)
+
+                rc_prose = self.runtime.run_worker(
+                    prompt_file=prompt, log_path=log, runs_path=runs,
+                    runs_key="L7", cwd=root, model="gpt-6-luna",
+                    reasoning="medium", popen=prose_mentions_policy_popen,
+                )
+                self.assertEqual(rc_prose, 0)
+                last_ev = json.loads(
+                    (self.runtime.codex_home() / "dispatch-telemetry.jsonl")
+                    .read_text(encoding="utf-8")
+                    .splitlines()[-1]
+                )
+                self.assertEqual(last_ev["policy_rejections"], 0)
+                self.assertEqual(last_ev["error_kind"], "none")
+
                 # Relative hub_dir must be rejected (#23)
                 with self.assertRaises(self.runtime.ConfigError):
                     self.runtime.validate_config({"hub_dir": "relative/path"})

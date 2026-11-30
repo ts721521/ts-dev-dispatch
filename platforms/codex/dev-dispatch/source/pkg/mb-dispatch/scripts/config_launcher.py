@@ -183,20 +183,37 @@ def run_desktop(
                 serve_thread = threading.Thread(target=server.serve_forever, daemon=True)
                 serve_thread.start()
                 _open_standalone_window_fallback(desktop_url)
+                def _pending_mutations(srv) -> int:
+                    a_lk = getattr(srv, "activity_lock", None)
+                    if a_lk is not None:
+                        with a_lk:
+                            return int(getattr(srv, "active_mutations", 0) or 0)
+                    return int(getattr(srv, "active_mutations", 0) or 0)
+
                 start_ts = time.monotonic()
+                mut_wait_since: float | None = None
                 while serve_thread.is_alive():
                     serve_thread.join(timeout=1.0)
                     if not serve_thread.is_alive():
                         break
                     now_ts = time.monotonic()
-                    if server.client_connected and now_ts - server.last_ping > 15.0:
+                    idle_expired = (
+                        server.client_connected and now_ts - server.last_ping > 15.0
+                    ) or (not server.client_connected and now_ts - start_ts > 45.0)
+                    if idle_expired:
+                        if _pending_mutations(server) > 0:
+                            if mut_wait_since is None:
+                                mut_wait_since = now_ts
+                            if now_ts - mut_wait_since < 300.0:
+                                continue
                         server.shutdown()
                         break
-                    if not server.client_connected and now_ts - start_ts > 45.0:
-                        server.shutdown()
-                        break
+                    mut_wait_since = None
             finally:
                 if server is not None:
+                    drain_deadline = time.monotonic() + 300.0
+                    while _pending_mutations(server) > 0 and time.monotonic() < drain_deadline:
+                        time.sleep(0.05)
                     server.server_close()
                     server = None
                 if token:

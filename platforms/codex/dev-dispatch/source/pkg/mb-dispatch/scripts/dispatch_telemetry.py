@@ -77,6 +77,28 @@ ALLOWED_ERROR_KINDS = frozenset(
         "probe_failed",
     }
 )
+ALLOWED_GATE_LABELS = frozenset(
+    {
+        "① 提交与差异",
+        "① diff-提交数",
+        "② Python 语法-Ruff",
+        "② Python 语法",
+        "② ruff 逐文件",
+        "③ 凭据密扫",
+        "③ 密扫",
+        "④ 合流探针",
+        "④ 三门+索引",
+        "⑤ 数值复算",
+        "⑥ 证据包绑定",
+        "⑦ 审查链级",
+        "⑧ 渲染物取证",
+        "⑨ 知识锚点对照",
+        "⑩ 合流探针",
+        "⑪ 锚可解析性",
+        "precheck-error",
+        "precheck-red",
+    }
+)
 
 _URL_CRED_RE = re.compile(r"(https?://)[^/\s@]+@")
 _BEARER_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}")
@@ -114,8 +136,6 @@ _VALID_VERSION_TOKEN_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,47}\Z")
 _VALID_ROLE_RE = re.compile(r"^[A-Za-z0-9._+-]{1,24}\Z")
 _VALID_HOST_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}\Z")
 _VALID_PROJ_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?\Z")
-_SAFE_GATE_LABEL_RE = re.compile(r"[^A-Za-z0-9\u2460-\u2473\u4e00-\u9fff._+ -]+")
-_VALID_GATE_LABEL_RE = re.compile(r"^[A-Za-z0-9\u2460-\u2473\u4e00-\u9fff._+ -]{1,48}\Z")
 _WIN_ABS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
@@ -693,12 +713,9 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
     if event_type == "gate_result":
         clean_gates: list[str] = []
         for g in (payload.get("red_gates") if isinstance(payload.get("red_gates"), list) else [])[:12]:
-            # Keep only gate header label before ':' so file snippets/secrets/Markdown never enter
-            head = str(g or "").split(":", 1)[0].strip()
-            if not head or _has_ctrl_chars(head) or _looks_like_secret_or_url(head):
-                continue
-            head = _SAFE_GATE_LABEL_RE.sub("-", head).strip(" -")[:48]
-            if head and not _looks_like_secret_or_url(head) and _VALID_GATE_LABEL_RE.fullmatch(head):
+            # Enforce exact built-in gate identifier allowlist so arbitrary free-form prose never persists!
+            head = " ".join(str(g or "").split(":", 1)[0].replace("/", "-").split())
+            if head in ALLOWED_GATE_LABELS and head not in clean_gates:
                 clean_gates.append(head)
         return {
             "track": _clean_simple_id(payload.get("track"), default="gitea", max_len=24),
@@ -904,12 +921,7 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
         if not isinstance(rg, list) or len(rg) > 24:
             return None
         for g_entry in rg:
-            if (
-                not isinstance(g_entry, str)
-                or _has_ctrl_chars(g_entry)
-                or _looks_like_secret_or_url(g_entry)
-                or not _VALID_GATE_LABEL_RE.fullmatch(g_entry)
-            ):
+            if not isinstance(g_entry, str) or g_entry not in ALLOWED_GATE_LABELS:
                 return None
 
     if "probes" in item and item["probes"] is not None:
@@ -1099,20 +1111,27 @@ def _stream_fd_tail_eids(
         if not raw_ln or len(raw_ln) > MAX_EVENT_LINE_BYTES:
             return
         try:
-            d = json.loads(raw_ln.decode("utf-8", errors="ignore"))
-        except (ValueError, RecursionError):
+            d = json.loads(raw_ln.decode("utf-8", errors="strict"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
             return
-        if isinstance(d, dict):
-            ev_eid = d.get("eid")
-            if isinstance(ev_eid, str) and re.fullmatch(r"[0-9a-fA-F]{8,64}", ev_eid):
-                k = ev_eid.lower()
-                if k in eids:
-                    eids.move_to_end(k)
-                else:
-                    eids[k] = None
-                    if len(eids) > max_eids:
-                        eids.popitem(last=False)
-                        evicted = True
+        if not isinstance(d, dict):
+            return
+        try:
+            validated = _validate_loaded_event_record(d)
+        except (TypeError, ValueError):
+            return
+        if validated is None:
+            return
+        ev_eid = validated.get("eid")
+        if isinstance(ev_eid, str) and ev_eid:
+            k = ev_eid.lower()
+            if k in eids:
+                eids.move_to_end(k)
+            else:
+                eids[k] = None
+                if len(eids) > max_eids:
+                    eids.popitem(last=False)
+                    evicted = True
 
     while rem > 0:
         chunk = fh.read(min(65536, rem))
@@ -1182,13 +1201,20 @@ def _filter_existing_hub_eids_in_prefix(
             if not raw_ln or len(raw_ln) > MAX_EVENT_LINE_BYTES or not candidates:
                 return
             try:
-                d = json.loads(raw_ln.decode("utf-8", errors="ignore"))
-            except (ValueError, RecursionError):
+                d = json.loads(raw_ln.decode("utf-8", errors="strict"))
+            except (UnicodeDecodeError, ValueError, RecursionError):
                 return
-            if isinstance(d, dict):
-                ev_eid = d.get("eid")
-                if isinstance(ev_eid, str):
-                    candidates.pop(ev_eid.lower(), None)
+            if not isinstance(d, dict):
+                return
+            try:
+                validated = _validate_loaded_event_record(d)
+            except (TypeError, ValueError):
+                return
+            if validated is None:
+                return
+            ev_eid = validated.get("eid")
+            if isinstance(ev_eid, str) and ev_eid:
+                candidates.pop(ev_eid.lower(), None)
 
         while rem > 0 and candidates:
             chunk = hf.read(min(65536, rem))
@@ -1411,30 +1437,70 @@ def sync_to_hub(
         reject_reparse_chain(local_file)
         reject_reparse_chain(sync_state_file)
 
-        def _current_effective_hub() -> tuple[Path | None, str | None]:
+        def _read_local_hub_intent() -> tuple[str, Path | None, str | None]:
+            """Purely local (<1 ms) hub config check — NEVER performs remote UNC/SMB stat while holding sync lock!"""
             if hub_dir is not None:
-                return hub_dir, None
+                return "explicit", hub_dir, None
             env_hub = os.environ.get("TS_DISPATCH_HUB_DIR")
-            if env_hub is not None and env_hub.strip().lower() != "auto":
-                res = resolve_hub_dir(None, eff_home)
-                return res, (None if res is not None else "hub_unconfigured")
-            c_state, _ = _load_saved_hub_setting_state(eff_home)
+            if env_hub is not None:
+                t_env = env_hub.strip()
+                if not t_env or t_env.lower() in ("off", "none", "0", "false"):
+                    return "disabled", None, "hub_unconfigured"
+                if t_env.lower() != "auto":
+                    if not is_explicit_hub_path_str(t_env):
+                        return "disabled", None, "hub_unconfigured"
+                    return "explicit", Path(t_env), None
+            c_state, c_val = _load_saved_hub_setting_state(eff_home)
             if c_state == "error":
-                return None, "config_unreadable"
+                return "error", None, "config_unreadable"
             if c_state == "ok":
-                res = resolve_hub_dir(None, eff_home)
-                return res, (None if res is not None else "hub_unconfigured")
-            res = resolve_hub_dir(cfg, eff_home)
-            return res, (None if res is not None else "hub_unconfigured")
+                if isinstance(c_val, str) and c_val.strip():
+                    t_cfg = c_val.strip()
+                    if t_cfg.lower() in ("off", "none"):
+                        return "disabled", None, "hub_unconfigured"
+                    if t_cfg.lower() != "auto":
+                        if not is_explicit_hub_path_str(t_cfg):
+                            return "disabled", None, "hub_unconfigured"
+                        return "explicit", Path(t_cfg), None
+            elif cfg is not None and "hub_dir" in cfg:
+                mem_val = cfg.get("hub_dir")
+                if not isinstance(mem_val, str):
+                    return "disabled", None, "hub_unconfigured"
+                t_mem = mem_val.strip()
+                if t_mem:
+                    if t_mem.lower() in ("off", "none"):
+                        return "disabled", None, "hub_unconfigured"
+                    if t_mem.lower() != "auto":
+                        if not is_explicit_hub_path_str(t_mem):
+                            return "disabled", None, "hub_unconfigured"
+                        return "explicit", Path(t_mem), None
+            if not _is_default_codex_home(eff_home) or os.name != "nt":
+                return "disabled", None, "hub_unconfigured"
+            return "auto_default", None, None
 
-        def _locked_effective_hub() -> tuple[Path | None, str | None]:
-            # Micro-lock (<1 ms local read) shared with save_config / replace_config so UI config saves
-            # never block behind slow SMB uploads while still guaranteeing atomic visibility of `off`!
+        def _locked_local_hub_intent() -> tuple[str, Path | None, str | None]:
             with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
-                return _current_effective_hub()
+                return _read_local_hub_intent()
+
+        def _resolve_from_intent(
+            intent: str, exp_p: Path | None, err_s: str | None
+        ) -> tuple[Path | None, str | None]:
+            if intent == "explicit" and exp_p is not None:
+                return exp_p, None
+            if intent in ("disabled", "error"):
+                return None, err_s or "hub_unconfigured"
+            if intent == "auto_default" and os.name == "nt":
+                resolved = _resolve_windows_unc(DEFAULT_Z_HUB)
+                try:
+                    if resolved.is_dir() and not _is_link_or_reparse(resolved):
+                        return resolved, None
+                except OSError:
+                    pass
+            return None, "hub_unconfigured"
 
         with file_lock(eff_home / "dispatch-telemetry-upload.lock"):
-            target_hub, hub_err = _locked_effective_hub()
+            init_intent, init_exp, init_err = _locked_local_hub_intent()
+            target_hub, hub_err = _resolve_from_intent(init_intent, init_exp, init_err)
             if target_hub is None:
                 return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": hub_err or "hub_unconfigured"}
 
@@ -1451,20 +1517,19 @@ def sync_to_hub(
                         file_lock(shared_parent / f".ts-dispatch-tele-{hub_key}.lock")
                     )
 
-                # Re-verify saved Hub setting under sync lock BEFORE creating remote dirs or opening files!
+                # Re-verify saved Hub setting under local micro-lock BEFORE creating remote dirs (releasing lock BEFORE SMB I/O!)
                 if hub_dir is None:
-                    with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
-                        re_hub, re_err = _current_effective_hub()
-                        if re_err is not None or re_hub != target_hub:
-                            return {
-                                "ok": False,
-                                "synced_bytes": 0,
-                                "hub_file": None,
-                                "reason": re_err or "hub_changed_or_disabled",
-                            }
-                        machines_dir.mkdir(parents=True, exist_ok=True)
-                else:
-                    machines_dir.mkdir(parents=True, exist_ok=True)
+                    re_intent, re_exp, re_err = _locked_local_hub_intent()
+                    if re_err is not None or re_intent != init_intent or (
+                        re_intent == "explicit" and re_exp != target_hub
+                    ):
+                        return {
+                            "ok": False,
+                            "synced_bytes": 0,
+                            "hub_file": None,
+                            "reason": re_err or "hub_changed_or_disabled",
+                        }
+                machines_dir.mkdir(parents=True, exist_ok=True)
                 reject_reparse_chain(machines_dir)
                 reject_reparse_chain(hub_file)
 
@@ -1686,21 +1751,20 @@ def sync_to_hub(
 
                                 if out_buf:
                                     if hub_dir is None:
-                                        # Hold `dispatch-telemetry-sync.lock` across BOTH the live `off` check AND the append
-                                        # so NO upload can ever start or land after `save_config({'hub_dir': 'off'})` returns!
-                                        with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
-                                            re_hub2, re_err2 = _current_effective_hub()
-                                            if re_err2 is not None or re_hub2 != target_hub:
-                                                aborted_mid_sync = True
-                                                abort_reason = re_err2 or "hub_changed_or_disabled"
-                                                break
-                                            hub_tr = _append_verified_hub_file_tracked(
-                                                hub_file, bytes(out_buf), hub_tr
-                                            )
-                                    else:
-                                        hub_tr = _append_verified_hub_file_tracked(
-                                            hub_file, bytes(out_buf), hub_tr
-                                        )
+                                        # Re-check local hub setting under `<1 ms` micro-lock and release BEFORE remote SMB append
+                                        # so a stalled SMB write NEVER blocks local `save_config({'hub_dir': 'off'})`!
+                                        re_intent2, re_exp2, re_err2 = _locked_local_hub_intent()
+                                        if (
+                                            re_err2 is not None
+                                            or re_intent2 != init_intent
+                                            or (re_intent2 == "explicit" and re_exp2 != target_hub)
+                                        ):
+                                            aborted_mid_sync = True
+                                            abort_reason = re_err2 or "hub_changed_or_disabled"
+                                            break
+                                    hub_tr = _append_verified_hub_file_tracked(
+                                        hub_file, bytes(out_buf), hub_tr
+                                    )
                                     total_synced += len(out_buf)
                                 local_tr.feed(chunk[:consumed])
                                 offset += consumed
@@ -3563,6 +3627,65 @@ def _self_test() -> tuple[bool, str]:
                 assert sum_aba_cap1["partial_coverage"] is True
             finally:
                 globals()["MAX_FIRST_REVIEW_TASKS"] = old_cap_aba
+
+            # Astra Pass #7 regressions:
+            # 1) P1 #4: Free-form prose in `red_gates` is blocked at record, upload, and digest boundaries
+            home_p7 = root / "home_p7"
+            hub_p7 = root / "hub_p7"
+            home_p7.mkdir()
+            os.environ["TS_DISPATCH_MACHINE_ID"] = "pc-p7"
+            ev_gate_p7 = record_event(
+                "gate_result",
+                {"task_id": "G-P7", "ok": False, "red_gates": ["Synthetic customer case is paused: details", "③ 密扫: hit"]},
+                home=home_p7,
+                sync=False,
+            )
+            assert ev_gate_p7 is not None and ev_gate_p7["red_gates"] == ["③ 密扫"]
+            assert b"Synthetic customer" not in (home_p7 / LOCAL_LEDGER_NAME).read_bytes()
+            poison_gate_row = (
+                b'{"v":1,"eid":"778899001122","ts":"2026-11-30T10:00:00Z","epoch":1796032800.0,'
+                b'"event":"gate_result","machine":"pc-p7","skill_version":"0.1.0-dev.33","project":"org/p7",'
+                b'"ok":false,"red_gates":["Synthetic customer case is paused"]}\n'
+            )
+            assert _validate_record_for_sync(poison_gate_row) is None
+
+            # 2) P1 #5: An invalid ID-only hub row `{"eid": ...}` MUST NOT suppress uploading/digesting the valid local row!
+            ev_valid_p7 = record_event("run_finished", {"task_id": "VALID-P7", "status": "completed", "exit_code": 0}, home=home_p7, sync=False)
+            assert ev_valid_p7 is not None
+            rem_p7_dir = hub_p7 / TELEMETRY_SUBDIR / MACHINES_SUBDIR
+            rem_p7_dir.mkdir(parents=True, exist_ok=True)
+            (rem_p7_dir / "pc-p7.jsonl").write_text(json.dumps({"eid": ev_valid_p7["eid"]}) + "\n", encoding="utf-8")
+            s_p7 = sync_to_hub(home=home_p7, hub_dir=hub_p7)
+            assert s_p7["ok"] is True and s_p7["synced_bytes"] > 0
+            sum_p7_hub = summarize_telemetry(scope="lan", days=0, home=root / "empty_p7", hub_dir=hub_p7)
+            assert sum_p7_hub["totals"]["runs"] == 1
+
+            # 3) P1 #7: `dispatch-telemetry-sync.lock` is NEVER held during `_append_verified_hub_file_tracked`!
+            import threading as _th_p7
+            entered_append = _th_p7.Event()
+            release_append = _th_p7.Event()
+            real_append_tr = globals()["_append_verified_hub_file_tracked"]
+            (home_p7 / "dispatch.json").write_text(json.dumps({"hub_dir": str(hub_p7)}) + "\n", encoding="utf-8")
+            os.environ["TS_DISPATCH_HUB_DIR"] = "auto"
+            record_event("run_finished", {"task_id": "STALL-CHK"}, home=home_p7, sync=False)
+
+            def _stalled_smb_append(hf_p: Path, data_b: bytes, tr_b: _BoundaryTracker) -> _BoundaryTracker:
+                entered_append.set()
+                release_append.wait(5.0)
+                return real_append_tr(hf_p, data_b, tr_b)
+
+            globals()["_append_verified_hub_file_tracked"] = _stalled_smb_append
+            try:
+                t_up = _th_p7.Thread(target=lambda: sync_to_hub(home=home_p7), daemon=True)
+                t_up.start()
+                assert entered_append.wait(2.0)
+                # Local config lock MUST be immediately acquirable (<0.2s) even while SMB append is stalled!
+                with file_lock(home_p7 / "dispatch-telemetry-sync.lock", timeout=0.2):
+                    (home_p7 / "dispatch.json").write_text('{"hub_dir":"off"}\n', encoding="utf-8")
+                release_append.set()
+                t_up.join(3.0)
+            finally:
+                globals()["_append_verified_hub_file_tracked"] = real_append_tr
         finally:
             for k, v in old_env.items():
                 if v is None:

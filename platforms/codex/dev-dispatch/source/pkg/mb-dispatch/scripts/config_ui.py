@@ -764,65 +764,101 @@ class ConfigHandler(BaseHTTPRequestHandler):
                     self.server.last_ping = __import__("time").monotonic()
                 with self.server.config_lock:
                     cfg = codex_runtime.load_config()
-                synced = _handle_desktop_sync_action(data, cfg)
+                is_mut_sync = str(data.get("action") or "verify").strip().lower() != "verify"
+                if is_mut_sync and act_lock is not None:
+                    with act_lock:
+                        self.server.active_mutations = getattr(self.server, "active_mutations", 0) + 1
+                try:
+                    synced = _handle_desktop_sync_action(data, cfg)
+                finally:
+                    if is_mut_sync and act_lock is not None:
+                        with act_lock:
+                            self.server.active_mutations = max(
+                                0, getattr(self.server, "active_mutations", 1) - 1
+                            )
                 with self.server.config_lock:
                     base_st = _local_state()
                 self._json({"sync": synced, "state": _attach_external_state(base_st, tele_scope=t_scope)})
                 return
             base_st_after: dict | None = None
-            with self.server.config_lock:
-                if getattr(self.server, "desktop_mode", False):
-                    self.server.last_ping = __import__("time").monotonic()
-                if path == "/api/close":
+            is_cfg_mut = path in ("/api/delete", "/api/install-skill", "/api/apply", "/api/profiles")
+            if is_cfg_mut and act_lock is not None:
+                with act_lock:
+                    self.server.active_mutations = getattr(self.server, "active_mutations", 0) + 1
+            try:
+                with self.server.config_lock:
                     if getattr(self.server, "desktop_mode", False):
-                        close_ts = __import__("time").monotonic()
+                        self.server.last_ping = __import__("time").monotonic()
+                    if path == "/api/close":
+                        if getattr(self.server, "desktop_mode", False):
+                            close_ts = __import__("time").monotonic()
 
-                        def _maybe_shutdown(srv=self.server, ts=close_ts) -> None:
-                            if getattr(srv, "last_ping", 0.0) <= ts:
-                                srv.shutdown()
+                            def _maybe_shutdown(srv=self.server, ts=close_ts, retries=0) -> None:
+                                a_lock = getattr(srv, "activity_lock", None)
+                                if a_lock is not None:
+                                    with a_lock:
+                                        mut_cnt = getattr(srv, "active_mutations", 0)
+                                else:
+                                    mut_cnt = getattr(srv, "active_mutations", 0)
+                                if mut_cnt > 0 and retries < 200:
+                                    t_retry = threading.Timer(
+                                        1.5, _maybe_shutdown, kwargs={"srv": srv, "ts": ts, "retries": retries + 1}
+                                    )
+                                    t_retry.daemon = True
+                                    t_retry.start()
+                                    return
+                                if getattr(srv, "last_ping", 0.0) <= ts:
+                                    srv.shutdown()
 
-                        t = threading.Timer(1.5, _maybe_shutdown)
-                        t.daemon = True
-                        t.start()
-                    result = {"closing": True}
-                elif path == "/api/delete":
-                    config_profiles.delete_profile(data.get("id"))
-                    base_st_after = _local_state()
-                    result = {}
-                elif path == "/api/refresh-models":
-                    base_st_after = _local_state(include_magpie_cli=True)
-                    result = {}
-                elif path == "/api/install-skill":
-                    installed = install_bundled_skill()
-                    base_st_after = _local_state()
-                    result = {"installed": installed}
-                elif path in ("/api/apply", "/api/profiles", "/api/preview"):
-                    mode = data.get("mode")
-                    if mode not in codex_runtime.MODES:
-                        raise ValueError("请选择 A/B/C/D 调度方式")
-                    config = codex_runtime.validate_config(data.get("config"))
-                    if path == "/api/preview":
-                        result = preview(config, mode)
-                    elif path == "/api/profiles":
-                        record = config_profiles.save_profile(
-                            data.get("name"), mode, config, data.get("id")
-                        )
-                        base_st_after = _local_state()
-                        result = {"profile": record}
-                    else:
-                        profile_id = data.get("id", "current")
-                        allowed = (
-                            {p["id"] for p in builtin_profiles() + config_profiles.load_profiles()}
-                            | {"current"}
-                        )
-                        if not isinstance(profile_id, str) or profile_id not in allowed:
-                            raise ValueError("方案已变更，请重新选择")
-                        _save_configuration(config, mode, profile_id)
+                            t = threading.Timer(1.5, _maybe_shutdown)
+                            t.daemon = True
+                            t.start()
+                        result = {"closing": True}
+                    elif path == "/api/delete":
+                        config_profiles.delete_profile(data.get("id"))
                         base_st_after = _local_state()
                         result = {}
-                else:
-                    self._json({"error": "操作不存在"}, HTTPStatus.NOT_FOUND)
-                    return
+                    elif path == "/api/refresh-models":
+                        base_st_after = _local_state(include_magpie_cli=True)
+                        result = {}
+                    elif path == "/api/install-skill":
+                        installed = install_bundled_skill()
+                        base_st_after = _local_state()
+                        result = {}
+                        result["installed"] = installed
+                    elif path in ("/api/apply", "/api/profiles", "/api/preview"):
+                        mode = data.get("mode")
+                        if mode not in codex_runtime.MODES:
+                            raise ValueError("请选择 A/B/C/D 调度方式")
+                        config = codex_runtime.validate_config(data.get("config"))
+                        if path == "/api/preview":
+                            result = preview(config, mode)
+                        elif path == "/api/profiles":
+                            record = config_profiles.save_profile(
+                                data.get("name"), mode, config, data.get("id")
+                            )
+                            base_st_after = _local_state()
+                            result = {"profile": record}
+                        else:
+                            profile_id = data.get("id", "current")
+                            allowed = (
+                                {p["id"] for p in builtin_profiles() + config_profiles.load_profiles()}
+                                | {"current"}
+                            )
+                            if not isinstance(profile_id, str) or profile_id not in allowed:
+                                raise ValueError("方案已变更，请重新选择")
+                            _save_configuration(config, mode, profile_id)
+                            base_st_after = _local_state()
+                            result = {}
+                    else:
+                        self._json({"error": "操作不存在"}, HTTPStatus.NOT_FOUND)
+                        return
+            finally:
+                if is_cfg_mut and act_lock is not None:
+                    with act_lock:
+                        self.server.active_mutations = max(
+                            0, getattr(self.server, "active_mutations", 1) - 1
+                        )
             if base_st_after is not None:
                 result["state"] = _attach_external_state(base_st_after, tele_scope=t_scope)
             self._json(result)
@@ -832,8 +868,6 @@ class ConfigHandler(BaseHTTPRequestHandler):
             if act_lock is not None:
                 with act_lock:
                     self.server.active_requests = max(0, getattr(self.server, "active_requests", 1) - 1)
-                    if getattr(self.server, "desktop_mode", False):
-                        self.server.last_ping = __import__("time").monotonic()
 
 
 def make_server(port: int = 0, token: str | None = None) -> ThreadingHTTPServer:
@@ -843,6 +877,7 @@ def make_server(port: int = 0, token: str | None = None) -> ThreadingHTTPServer:
     server.config_lock = threading.Lock()
     server.activity_lock = threading.Lock()
     server.active_requests = 0
+    server.active_mutations = 0
     return server
 
 

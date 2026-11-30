@@ -1366,15 +1366,17 @@ def run_worker(
                     for line in proc.stdout:
                         log.write(line)
                         log.flush()
-                        low_line = line.lower()
-                        if "blocked by policy" in low_line or "rejected by user approval" in low_line:
-                            policy_rejections += 1
                         try:
                             event = json.loads(line)
                         except ValueError:
+                            low_nonjson = line.lower()
+                            if "blocked by policy" in low_nonjson or "rejected by user approval" in low_nonjson:
+                                policy_rejections += 1
                             if line.strip() == CAPACITY_ERROR:
                                 error = CAPACITY_ERROR
                                 capacity_error = True
+                            continue
+                        if not isinstance(event, dict):
                             continue
                         ev_type = event.get("type")
                         if ev_type == "thread.started" and event.get("thread_id"):
@@ -1386,11 +1388,30 @@ def run_worker(
                                 if item.get("type") == "command_execution":
                                     commands_run += 1
                                     ex_code = item.get("exit_code")
+                                    cmd_status = str(item.get("status") or "").lower()
                                     if isinstance(ex_code, int) and ex_code != 0:
                                         commands_failed += 1
-                                    agg = str(item.get("aggregated_output") or "").lower()
-                                    if "permission denied" in agg or "access to the path" in agg:
-                                        policy_rejections += 1
+                                    cmd_succeeded = (
+                                        isinstance(ex_code, int)
+                                        and ex_code == 0
+                                        and cmd_status not in ("declined", "blocked", "denied", "failed")
+                                    )
+                                    if not cmd_succeeded:
+                                        agg = (
+                                            f"{item.get('aggregated_output') or ''} {item.get('error') or ''}"
+                                        ).lower()
+                                        if cmd_status in ("declined", "blocked", "denied") or any(
+                                            tok in agg
+                                            for tok in (
+                                                "blocked by policy",
+                                                "rejected by user approval",
+                                                "permission denied",
+                                                "access to the path",
+                                                "access is denied",
+                                                "read-only file system",
+                                            )
+                                        ):
+                                            policy_rejections += 1
                                 elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
                                     last_agent_text = item["text"]
                         elif ev_type == "turn.completed":
@@ -1424,6 +1445,19 @@ def run_worker(
                             if isinstance(detail, dict):
                                 detail = detail.get("message") or detail
                             error = str(detail)
+                            low_err = error.lower()
+                            if any(
+                                tok in low_err
+                                for tok in (
+                                    "blocked by policy",
+                                    "rejected by user approval",
+                                    "permission denied",
+                                    "access to the path",
+                                    "access is denied",
+                                    "read-only file system",
+                                )
+                            ):
+                                policy_rejections += 1
                             capacity_error = capacity_error or error == CAPACITY_ERROR
                     rc = proc.wait()
                     update_run(runs_path, runs_key, {"agentLaunching": False})

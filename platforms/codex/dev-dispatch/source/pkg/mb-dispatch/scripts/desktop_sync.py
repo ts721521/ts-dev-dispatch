@@ -892,8 +892,8 @@ def find_verified_exe_source(
 
 def _stream_verified_backup_file(
     src_path: Path, backup_dir: Path
-) -> tuple[Path, str, tuple[int, int]]:
-    """Stream `src_path` via verified single-link fd in `1 MiB` chunks to a disk backup, returning `(bak_path, sha256, dev_ino)`."""
+) -> tuple[Path, str, tuple[int, int], tuple[int, int] | None]:
+    """Stream `src_path` via verified single-link fd in `1 MiB` chunks to a disk backup, returning `(bak_path, sha256, dev_ino, win_id)`."""
     fd = open_verified_local_fd(src_path, os.O_RDONLY)
     hasher = hashlib.sha256()
     bname = ""
@@ -904,12 +904,13 @@ def _stream_verified_backup_file(
             bname = bfh.name
             fst = os.fstat(sfh.fileno())
             dev_ino = (fst.st_dev, fst.st_ino)
+            win_id = _win32_fd_identity(sfh.fileno())
             for chunk in iter(lambda: sfh.read(1024 * 1024), b""):
                 bfh.write(chunk)
                 hasher.update(chunk)
             bfh.flush()
             os.fsync(bfh.fileno())
-        return Path(bname), hasher.hexdigest(), dev_ino
+        return Path(bname), hasher.hexdigest(), dev_ino, win_id
     except BaseException:
         if bname:
             try:
@@ -1040,9 +1041,12 @@ def _vacate_owned_target_exclusively(
     *,
     placed_dev_ino: tuple[int, int] | None,
     placed_win_id: tuple[int, int] | None,
+    keep_vacated_at: Path | None = None,
 ) -> tuple[str, str | None]:
-    """Vacate `target` ONLY if it still has our placed file identity; never touch a concurrent file."""
-    if os.name == "nt" and placed_win_id is not None:
+    """Vacate `target` ONLY if it still has our expected file identity; never touch a concurrent file."""
+    if os.name == "nt":
+        if placed_win_id is None:
+            return "uncertain", "missing Windows file identity"
         import ctypes
         from ctypes import wintypes
 
@@ -1074,9 +1078,19 @@ def _vacate_owned_target_exclusively(
             err = ctypes.get_last_error()
             if err in (2, 3):
                 return "absent", None
+            if err in (5, 32):
+                return "locked", str(ctypes.WinError(err))
             return "uncertain", str(ctypes.WinError(err))
 
-        vacate_tmp = target.parent / f".{target.name}.vacate.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+        vacate_tmp = (
+            keep_vacated_at
+            if keep_vacated_at is not None
+            else (target.parent / f".{target.name}.vacate.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        )
+        try:
+            vacate_tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
         renamed_ok = False
         try:
             cur_id, nlinks, unsafe = _win32_handle_identity(h)
@@ -1097,11 +1111,13 @@ def _vacate_owned_target_exclusively(
             ctypes.memmove(ctypes.addressof(buf) + hdr_size, name_bytes, len(name_bytes))
             if not k32.SetFileInformationByHandle(wintypes.HANDLE(h), 3, ctypes.byref(buf), len(buf)):
                 err = ctypes.get_last_error()
+                if err in (5, 32):
+                    return "locked", str(ctypes.WinError(err))
                 return "uncertain", str(ctypes.WinError(err))
             renamed_ok = True
         finally:
             k32.CloseHandle(wintypes.HANDLE(h))
-        if renamed_ok:
+        if renamed_ok and keep_vacated_at is None:
             try:
                 vacate_tmp.unlink(missing_ok=True)
             except OSError:
@@ -1110,43 +1126,61 @@ def _vacate_owned_target_exclusively(
 
     if placed_dev_ino is None or not placed_dev_ino[1]:
         return "uncertain", "missing placed file identity"
-    claim_tmp = target.parent / f".{target.name}.claim.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    claim_tmp = (
+        keep_vacated_at
+        if keep_vacated_at is not None
+        else (target.parent / f".{target.name}.claim.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    )
+    kept_claim = False
     try:
         claim_tmp.unlink(missing_ok=True)
-        os.link(target, claim_tmp)
+        os.replace(target, claim_tmp)
     except FileNotFoundError:
         return "absent", None
+    except PermissionError as exc:
+        return "locked", str(exc)
     except OSError as exc:
         return "uncertain", str(exc)
     try:
         st_c = claim_tmp.lstat()
         if (
-            stat.S_ISLNK(st_c.st_mode)
-            or (st_c.st_dev, st_c.st_ino) != placed_dev_ino
-            or st_c.st_nlink != 2
+            not stat.S_ISLNK(st_c.st_mode)
+            and (st_c.st_dev, st_c.st_ino) == placed_dev_ino
+            and st_c.st_nlink == 1
         ):
-            return "foreign", None
-        target.unlink()
-        return "vacated", None
-    except FileNotFoundError:
-        return "absent", None
+            kept_claim = keep_vacated_at is not None
+            return "vacated", None
+        if not stat.S_ISLNK(st_c.st_mode):
+            r_st, _ = _place_restored_file_exclusively(claim_tmp, target)
+            if r_st == "ok":
+                kept_claim = False
+                return "foreign", None
+        kept_claim = True
+        return "uncertain", f"unexpected target preserved at {claim_tmp}"
+    except PermissionError as exc:
+        kept_claim = True
+        return "locked", str(exc)
     except OSError as exc:
+        kept_claim = True
         return "uncertain", str(exc)
     finally:
-        try:
-            claim_tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if not kept_claim:
+            try:
+                claim_tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _place_restored_file_exclusively(restore_tmp: Path, target: Path) -> tuple[str, str | None]:
-    """Place `restore_tmp` at `target` WITHOUT overwriting any concurrent file (`'ok' | 'occupied' | 'error'`)."""
+    """Place `restore_tmp` at `target` WITHOUT overwriting any concurrent file (`'ok' | 'occupied' | 'permission' | 'error'`)."""
     try:
         os.link(restore_tmp, target)
         restore_tmp.unlink(missing_ok=True)
         return "ok", None
     except FileExistsError:
         return "occupied", None
+    except PermissionError as perm_exc:
+        return "permission", str(perm_exc)
     except OSError as link_exc:
         if os.name == "nt":
             import ctypes
@@ -1161,6 +1195,8 @@ def _place_restored_file_exclusively(restore_tmp: Path, target: Path) -> tuple[s
             err = ctypes.get_last_error()
             if err in (80, 183):
                 return "occupied", None
+            if err in (5, 32):
+                return "permission", str(ctypes.WinError(err))
             return "error", str(ctypes.WinError(err))
         return "error", str(link_exc)
 
@@ -1200,7 +1236,7 @@ def _compensate_placed_target(
                     f"桌面目标文件 {target} 已被其他进程替换，已保留该新文件并将原备份另存于：{src_hint}"
                 )
             return None
-        if v_state == "uncertain":
+        if v_state in ("uncertain", "locked"):
             if backup_file is not None:
                 src_hint = _stage_desktop_salvage_from_file(target.name, backup_file, desktop_dir)
                 return (
@@ -1296,6 +1332,8 @@ def place_versioned_desktop_exe(
     with tempfile.TemporaryDirectory(prefix="ts-desk-rb-") as rb_raw:
         rb_dir = Path(rb_raw)
         target_bak_file: Path | None = None
+        orig_tgt_dev_ino: tuple[int, int] | None = None
+        orig_tgt_win_id: tuple[int, int] | None = None
         st_tgt_init = _lstat_if_exists(target)
         if st_tgt_init is not None:
             if (
@@ -1304,7 +1342,12 @@ def place_versioned_desktop_exe(
                 or not stat.S_ISREG(st_tgt_init.st_mode)
             ):
                 raise ValueError("桌面目标路径不能是符号链接或非常规文件")
-            target_bak_file, existing_sha, _ = _stream_verified_backup_file(target, rb_dir)
+            (
+                target_bak_file,
+                existing_sha,
+                orig_tgt_dev_ino,
+                orig_tgt_win_id,
+            ) = _stream_verified_backup_file(target, rb_dir)
         else:
             existing_sha = ""
 
@@ -1315,6 +1358,7 @@ def place_versioned_desktop_exe(
             copied = False
         else:
             tmp_path: Path | None = None
+            prior_vacate: Path | None = None
             try:
                 hasher = hashlib.sha256()
                 with source_exe.open("rb") as src_fh, tempfile.NamedTemporaryFile(
@@ -1331,24 +1375,90 @@ def place_versioned_desktop_exe(
                     tmp_fh.flush()
                     os.fsync(tmp_fh.fileno())
                     tmp_st = os.fstat(tmp_fh.fileno())
+                    tmp_win_id = _win32_fd_identity(tmp_fh.fileno())
                 if hasher.hexdigest() != exp_sha:
                     raise ValueError("源配置程序 SHA-256 校验失败，拒绝投放桌面")
                 if _is_link(target):
                     raise ValueError("桌面目标路径不能是符号链接")
-                os.replace(tmp_path, target)
-                tmp_path = None
+
+                if target_bak_file is None:
+                    p_st, p_err = _place_restored_file_exclusively(tmp_path, target)
+                    if p_st == "ok":
+                        tmp_path = None
+                    elif p_st == "occupied":
+                        raise ValueError(
+                            f"桌面目标文件 {target} 在投放期间被其他进程并发创建，已保留该新文件未覆盖"
+                        )
+                    elif p_st == "permission":
+                        raise PermissionError(f"桌面目标文件投放无权限: {p_err}")
+                    else:
+                        raise OSError(f"桌面目标文件投放失败: {p_err}")
+                else:
+                    prior_vacate = (
+                        desktop_dir
+                        / f".{target_name}.prior.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+                    )
+                    v_st, v_err = _vacate_owned_target_exclusively(
+                        target,
+                        placed_dev_ino=orig_tgt_dev_ino,
+                        placed_win_id=orig_tgt_win_id,
+                        keep_vacated_at=prior_vacate,
+                    )
+                    if v_st in ("foreign", "absent"):
+                        raise ValueError(
+                            f"桌面目标文件 {target} 在备份后被其他进程修改或替换，已中止覆盖并保留当前文件"
+                        )
+                    if v_st == "locked":
+                        raise PermissionError(
+                            f"桌面配置程序 {target.name} 正在运行或被占用，请先关闭后再更新（{v_err}）"
+                        )
+                    if v_st != "vacated":
+                        raise OSError(f"桌面目标文件 {target} 状态无法确认，已中止覆盖: {v_err}")
+
+                    p_st, p_err = _place_restored_file_exclusively(tmp_path, target)
+                    if p_st == "ok":
+                        tmp_path = None
+                        prior_vacate.unlink(missing_ok=True)
+                        prior_vacate = None
+                    elif p_st == "occupied":
+                        prior_vacate.unlink(missing_ok=True)
+                        prior_vacate = None
+                        src_hint = _stage_desktop_salvage_from_file(
+                            target.name, target_bak_file, desktop_dir
+                        )
+                        raise ValueError(
+                            f"桌面目标路径 {target} 已被其他进程并发占用，已保留该新文件并将原备份另存于：{src_hint}"
+                        )
+                    else:
+                        r_st, _ = _place_restored_file_exclusively(prior_vacate, target)
+                        if r_st == "ok":
+                            prior_vacate = None
+                            if p_st == "permission":
+                                raise PermissionError(f"桌面目标文件替换无权限，已恢复原文件: {p_err}")
+                            raise OSError(f"桌面目标文件替换失败，已恢复原文件: {p_err}")
+                        src_hint = _stage_desktop_salvage_from_file(
+                            target.name, target_bak_file, desktop_dir
+                        )
+                        raise OSError(
+                            f"桌面目标文件替换失败（{p_err}；可用恢复来源：{src_hint}）"
+                        )
+
                 try:
                     ver_fd = open_verified_local_fd(target, os.O_RDONLY)
                     try:
                         tgt_st = os.fstat(ver_fd)
+                        tgt_win_id = _win32_fd_identity(ver_fd)
                         if (
-                            tmp_st.st_ino
-                            and tgt_st.st_ino
-                            and (tmp_st.st_dev, tmp_st.st_ino) != (tgt_st.st_dev, tgt_st.st_ino)
+                            (
+                                tmp_st.st_ino
+                                and tgt_st.st_ino
+                                and (tmp_st.st_dev, tmp_st.st_ino) != (tgt_st.st_dev, tgt_st.st_ino)
+                            )
+                            or (tmp_win_id is not None and tgt_win_id != tmp_win_id)
                         ):
                             raise ValueError("桌面目标文件身份发生变化，拒绝继续")
                         placed_dev_ino = (tgt_st.st_dev, tgt_st.st_ino)
-                        placed_win_id = _win32_fd_identity(ver_fd)
+                        placed_win_id = tgt_win_id
                     finally:
                         os.close(ver_fd)
                 except BaseException as id_exc:
@@ -1366,6 +1476,11 @@ def place_versioned_desktop_exe(
                 if tmp_path is not None:
                     try:
                         tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                if prior_vacate is not None:
+                    try:
+                        prior_vacate.unlink(missing_ok=True)
                     except OSError:
                         pass
 
@@ -1432,56 +1547,46 @@ def place_versioned_desktop_exe(
                     or not stat.S_ISREG(st_item.st_mode)
                 ):
                     continue
-                # NEVER retire `item` without first persisting a verified disk backup AND verifying file identity!
+                # NEVER retire `item` without first persisting a verified disk backup AND handle-verified vacate!
                 try:
-                    item_bak_file, _, item_dev_ino = _stream_verified_backup_file(item, rb_dir)
+                    item_bak_file, _, item_dev_ino, item_win_id = _stream_verified_backup_file(item, rb_dir)
                 except (OSError, ValueError) as exc:
                     if allow_downgrade and is_newer:
                         raise type(exc)(f"无法核验或备份高版本桌面程序 {item.name}: {exc}") from exc
                     deferred.append(item.name)
                     continue
-                ret_tmp: Path | None = None
-                try:
-                    ret_tmp = desktop_dir / f".retired-{item.name}.{os.getpid()}.{len(removed_backups)}.tmp"
-                    ret_tmp.unlink(missing_ok=True)
-                    os.link(item, ret_tmp)
-                    st_ret = ret_tmp.lstat()
-                    if (
-                        stat.S_ISLNK(st_ret.st_mode)
-                        or (getattr(st_ret, "st_file_attributes", 0) & 0x400)
-                        or st_ret.st_nlink != 2
-                        or (
-                            item_dev_ino[1]
-                            and st_ret.st_ino
-                            and (st_ret.st_dev, st_ret.st_ino) != item_dev_ino
-                        )
-                    ):
-                        # `item` was replaced concurrently after backup — remove only our temp link and keep `item`!
-                        ret_tmp.unlink(missing_ok=True)
-                        ret_tmp = None
-                        item_bak_file.unlink(missing_ok=True)
-                        if allow_downgrade and is_newer:
-                            raise ValueError(f"高版本桌面程序 {item.name} 在备份后被其他进程替换，已中止回滚")
-                        deferred.append(item.name)
-                        continue
-                    item.unlink()
+                ret_tmp = desktop_dir / f".retired-{item.name}.{os.getpid()}.{len(removed_backups)}.tmp"
+                v_item_st, v_item_err = _vacate_owned_target_exclusively(
+                    item,
+                    placed_dev_ino=item_dev_ino,
+                    placed_win_id=item_win_id,
+                    keep_vacated_at=ret_tmp,
+                )
+                if v_item_st == "vacated":
                     removed.append(item.name)
                     removed_backups.append((item, item_bak_file, ret_tmp))
-                except PermissionError as exc:
-                    if ret_tmp is not None:
-                        ret_tmp.unlink(missing_ok=True)
+                elif v_item_st == "absent":
+                    ret_tmp.unlink(missing_ok=True)
+                    item_bak_file.unlink(missing_ok=True)
+                elif v_item_st == "foreign":
+                    ret_tmp.unlink(missing_ok=True)
+                    item_bak_file.unlink(missing_ok=True)
+                    if allow_downgrade and is_newer:
+                        raise ValueError(f"高版本桌面程序 {item.name} 在备份后被其他进程替换，已中止回滚")
+                    deferred.append(item.name)
+                elif v_item_st == "locked":
+                    ret_tmp.unlink(missing_ok=True)
                     item_bak_file.unlink(missing_ok=True)
                     if allow_downgrade and is_newer:
                         raise PermissionError(
-                            f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚"
-                        ) from exc
+                            f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚（{v_item_err}）"
+                        )
                     deferred.append(item.name)
-                except OSError as exc:
-                    if ret_tmp is not None:
-                        ret_tmp.unlink(missing_ok=True)
+                else:
+                    ret_tmp.unlink(missing_ok=True)
                     item_bak_file.unlink(missing_ok=True)
                     if allow_downgrade and is_newer:
-                        raise OSError(f"无法移除高版本桌面程序 {item.name}: {exc}") from exc
+                        raise OSError(f"无法移除高版本桌面程序 {item.name}: {v_item_err}")
                     deferred.append(item.name)
 
             if post_place_hook is not None:
@@ -2241,6 +2346,7 @@ def upgrade_to_latest(
 
             skill_upgraded = False
             installed_backup: Path | None = None
+            prior_backup_stash: Path | None = None
             installed_info: dict[str, object] | None = None
             rel_ver_dir = eff_codex_root / "skill-releases" / "ts-dev-dispatch" / latest_ver
             had_rel_ver_dir = rel_ver_dir.exists()
@@ -2274,11 +2380,18 @@ def upgrade_to_latest(
                             sync_desktop=False,
                             forbid_downgrade=True,
                             _already_locked=True,
+                            _preserve_prior_backup=True,
                         )
                     except codex_generic_deploy.DeploymentError as dep_exc:
                         raise ValueError(str(dep_exc)) from dep_exc
                     bak_str = installed_info.get("backup") if isinstance(installed_info, dict) else None
                     installed_backup = Path(str(bak_str)) if bak_str else None
+                    prior_str = (
+                        installed_info.get("prior_backup_stash")
+                        if isinstance(installed_info, dict)
+                        else None
+                    )
+                    prior_backup_stash = Path(str(prior_str)) if prior_str else None
                     skill_upgraded = True
                     if str(installed_info.get("version") or "") != latest_ver:
                         raise ValueError("技能安装后版本号核对不一致")
@@ -2335,6 +2448,14 @@ def upgrade_to_latest(
                             for pyc_d in list(active_dir.rglob("__pycache__")):
                                 if pyc_d.is_dir() and not _is_link(pyc_d):
                                     shutil.rmtree(pyc_d, ignore_errors=True)
+                        backup_slot = eff_codex_root / "skills" / ".ts-dev-dispatch.backup"
+                        if (
+                            prior_backup_stash is not None
+                            and prior_backup_stash.is_dir()
+                            and not _is_link(prior_backup_stash)
+                            and _lstat_if_exists(backup_slot) is None
+                        ):
+                            os.replace(prior_backup_stash, backup_slot)
                     except OSError as bak_exc:
                         restore_errors.append(
                             f"原技能自动恢复失败（备份已保留于 {installed_backup}: {bak_exc}）"
@@ -2377,6 +2498,9 @@ def upgrade_to_latest(
                 if restore_errors:
                     raise OSError(f"{orig_exc}；{'; '.join(restore_errors)}") from orig_exc
                 raise
+
+            if prior_backup_stash is not None and prior_backup_stash.is_dir() and not _is_link(prior_backup_stash):
+                shutil.rmtree(prior_backup_stash, ignore_errors=True)
 
             return {
                 "ok": desk_res.get("status") in ("updated", "up_to_date", "skipped"),
@@ -2504,14 +2628,14 @@ def _self_test() -> tuple[bool, str]:
         (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").write_bytes(b33)
         (desk / "TS-Dispatch-Config-v0.1.0-dev.35.exe").write_bytes(b"MZ-v35-locked")
         src32_exe = rel32 / "TS-Dispatch-Config.exe"
-        real_unlink = Path.unlink
+        real_vacate_item = globals()["_vacate_owned_target_exclusively"]
 
-        def _unlink_34_ok_35_locked(self_p: Path, *u_args, **u_kw):
-            if self_p.name == "TS-Dispatch-Config-v0.1.0-dev.35.exe":
-                raise PermissionError("v35 running")
-            return real_unlink(self_p, *u_args, **u_kw)
+        def _vacate_34_ok_35_locked(tgt_p: Path, **vkw):
+            if tgt_p.name == "TS-Dispatch-Config-v0.1.0-dev.35.exe":
+                return "locked", "v35 running"
+            return real_vacate_item(tgt_p, **vkw)
 
-        Path.unlink = _unlink_34_ok_35_locked  # type: ignore[method-assign]
+        globals()["_vacate_owned_target_exclusively"] = _vacate_34_ok_35_locked
         try:
             try:
                 place_versioned_desktop_exe(src32_exe, s32, "0.1.0-dev.32", desk, allow_downgrade=True)
@@ -2519,7 +2643,7 @@ def _self_test() -> tuple[bool, str]:
             except PermissionError:
                 pass
         finally:
-            Path.unlink = real_unlink  # type: ignore[method-assign]
+            globals()["_vacate_owned_target_exclusively"] = real_vacate_item
         assert (desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes() == b33
         assert (desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes() == b34
         assert not (desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe").exists()
@@ -2535,7 +2659,7 @@ def _self_test() -> tuple[bool, str]:
                 return "desktop ACL blocked restore of v34"
             return real_restore_excl(old_p, bak_p, ret_p)
 
-        Path.unlink = _unlink_34_ok_35_locked  # type: ignore[method-assign]
+        globals()["_vacate_owned_target_exclusively"] = _vacate_34_ok_35_locked
         globals()["_restore_retired_exclusively"] = _deny_restore_34
         try:
             try:
@@ -2547,7 +2671,7 @@ def _self_test() -> tuple[bool, str]:
                 assert "可用恢复来源" in err_txt
                 assert "08_正式发布/v0.1.0-dev.34/TS-Dispatch-Config.exe" in err_txt
         finally:
-            Path.unlink = real_unlink  # type: ignore[method-assign]
+            globals()["_vacate_owned_target_exclusively"] = real_vacate_item
             globals()["_restore_retired_exclusively"] = real_restore_excl
         salvage_files = list((root / ".ts-dispatch-salvage").glob("salvage-*0.1.0-dev.34*.exe")) + list(
             (fake_home / "desktop-salvage").glob("salvage-*0.1.0-dev.34*.exe")
@@ -2555,6 +2679,48 @@ def _self_test() -> tuple[bool, str]:
         assert salvage_files and salvage_files[0].read_bytes() == b34
         (desk / "TS-Dispatch-Config-v0.1.0-dev.35.exe").unlink()
         (desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").write_bytes(b34)
+
+        # Pass #7 P0 #1: Forward publication AND retirement MUST both preserve concurrent sync-client replacements!
+        p7_desk = root / "p7_desk"
+        p7_desk.mkdir()
+        p7_tgt = p7_desk / "TS-Dispatch-Config-v0.1.0-dev.32.exe"
+        p7_tgt.write_bytes(b"INITIAL-STALE-V32")
+
+        def _sync_replaces_target_mid_copy(tgt_p: Path, **vkw):
+            if tgt_p == p7_tgt:
+                rep_f = p7_desk / ".sync-pub.tmp"
+                rep_f.write_bytes(b"SYNC-CLIENT-NEW-V32")
+                os.replace(rep_f, p7_tgt)
+            return real_vacate_item(tgt_p, **vkw)
+
+        globals()["_vacate_owned_target_exclusively"] = _sync_replaces_target_mid_copy
+        try:
+            try:
+                place_versioned_desktop_exe(src32_exe, s32, "0.1.0-dev.32", p7_desk)
+                raise AssertionError("should abort overwrite when target replaced during copy")
+            except ValueError:
+                pass
+        finally:
+            globals()["_vacate_owned_target_exclusively"] = real_vacate_item
+        assert p7_tgt.read_bytes() == b"SYNC-CLIENT-NEW-V32"
+
+        p7_old = p7_desk / "TS-Dispatch-Config-v0.1.0-dev.31.exe"
+        p7_old.write_bytes(b"OLD-RETIRE-V31")
+
+        def _sync_replaces_retired_mid_backup(tgt_p: Path, **vkw):
+            if tgt_p == p7_old:
+                rep_f = p7_desk / ".sync-ret.tmp"
+                rep_f.write_bytes(b"SYNC-CLIENT-NEW-V31")
+                os.replace(rep_f, p7_old)
+            return real_vacate_item(tgt_p, **vkw)
+
+        globals()["_vacate_owned_target_exclusively"] = _sync_replaces_retired_mid_backup
+        try:
+            res_p7_ret = place_versioned_desktop_exe(rel33 / "TS-Dispatch-Config.exe", s33, "0.1.0-dev.33", p7_desk)
+            assert p7_old.name in res_p7_ret["deferred_old"]
+        finally:
+            globals()["_vacate_owned_target_exclusively"] = real_vacate_item
+        assert p7_old.read_bytes() == b"SYNC-CLIENT-NEW-V31"
 
         # Hardlink/identity `ValueError` on .35 after .33 & .34 were already deleted MUST also restore .33 & .34!
         hl_src = root / "hl_bystander.bin"
@@ -2854,9 +3020,10 @@ def _self_test() -> tuple[bool, str]:
         real_vacate = globals()["_vacate_owned_target_exclusively"]
         try:
             def _replace_during_restore_copy(tgt: Path, **vkw):
-                rep_tmp = tgt.parent / ".sync-client.tmp"
-                rep_tmp.write_bytes(b"SYNC-CLIENT-REPLACED-DURING-COPY")
-                os.replace(rep_tmp, tgt)
+                if vkw.get("keep_vacated_at") is None:
+                    rep_tmp = tgt.parent / ".sync-client.tmp"
+                    rep_tmp.write_bytes(b"SYNC-CLIENT-REPLACED-DURING-COPY")
+                    os.replace(rep_tmp, tgt)
                 return real_vacate(tgt, **vkw)
 
             globals()["_vacate_owned_target_exclusively"] = _replace_during_restore_copy

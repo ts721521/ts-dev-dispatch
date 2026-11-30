@@ -447,7 +447,9 @@ def _is_incomplete_tree(tree_dir: Path) -> bool:
     return _classify_tree_health(tree_dir, verify_hashes=False) == "damaged"
 
 
-def _publish_release(release: Path, codex_root: Path) -> Path | None:
+def _publish_release(
+    release: Path, codex_root: Path, *, _prior_backup_out: list[Path] | None = None
+) -> Path | None:
     skills = codex_root / "skills"
     current = skills / SKILL_NAME
     staging = skills / f".{SKILL_NAME}.new"
@@ -462,6 +464,7 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
         ignore=shutil.ignore_patterns("build-manifest.json", "__pycache__", "*.pyc", "*.pyo"),
     )
     previous: Path | None = None
+    prior_backup: Path | None = None
     published = False
     try:
         _check_payload(staging)
@@ -488,11 +491,13 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
                         _remove_directory(current, skills)
                         previous = backup
                     else:
-                        _remove_directory(backup, skills)
+                        prior_backup = skills / f".{SKILL_NAME}.backup.prior.{os.getpid()}.{secrets.token_hex(4)}"
+                        os.replace(backup, prior_backup)
                         os.replace(current, backup)
                         previous = backup
                 else:
-                    _remove_directory(backup, skills)
+                    prior_backup = skills / f".{SKILL_NAME}.backup.prior.{os.getpid()}.{secrets.token_hex(4)}"
+                    os.replace(backup, prior_backup)
                     os.replace(current, backup)
                     previous = backup
             else:
@@ -505,12 +510,19 @@ def _publish_release(release: Path, codex_root: Path) -> Path | None:
         os.replace(staging, current)
         published = True
         _check_payload(current)
+        if prior_backup is not None:
+            if _prior_backup_out is not None:
+                _prior_backup_out.append(prior_backup)
+            else:
+                _remove_directory(prior_backup, skills)
         return previous
     except BaseException:
         if published and current.exists():
             _remove_directory(current, skills)
         if previous is not None and previous.exists():
             os.replace(previous, current)
+        if prior_backup is not None and prior_backup.exists() and not backup.exists():
+            os.replace(prior_backup, backup)
         if staging.exists():
             _remove_directory(staging, skills)
         raise
@@ -1074,6 +1086,7 @@ def _install_unlocked(
     require_desktop: bool = False,
     desktop_dir: Path | None = None,
     forbid_downgrade: bool = True,
+    _preserve_prior_backup: bool = False,
 ) -> dict[str, object]:
     skills = codex_root / "skills"
     release_root = codex_root / "skill-releases"
@@ -1158,6 +1171,7 @@ def _install_unlocked(
             _remove_directory(extracted, store)
 
     previous: Path | None = None
+    prior_baks: list[Path] = []
     published = False
     cfg_migrated = False
     cfg_restores: list[tuple] = []
@@ -1165,7 +1179,7 @@ def _install_unlocked(
     retired: dict[str, object] | None = None
     renamed: dict[str, object] | None = None
     try:
-        previous = _publish_release(release, codex_root)
+        previous = _publish_release(release, codex_root, _prior_backup_out=prior_baks)
         published = True
         active_skill = skills / SKILL_NAME
         if is_downgrade or not forbid_downgrade:
@@ -1212,25 +1226,36 @@ def _install_unlocked(
             else:
                 desktop_info = {"status": "unavailable"} if require_desktop else {"status": "skipped"}
             has_newer_desktop = False
-            desk_probe = (
-                Path(str(desktop_info["desktop_dir"]))
-                if isinstance(desktop_info, dict) and desktop_info.get("desktop_dir")
-                else desktop_dir
-            )
-            if desk_probe is not None and desk_probe.is_dir():
-                for d_item in desk_probe.iterdir():
-                    m_app = re.match(r"^TS-Dispatch-Config(?:-v([0-9A-Za-z._+-]+))?\.exe\Z", d_item.name, re.IGNORECASE)
-                    if not m_app:
-                        continue
-                    if m_app.group(1) is None:
-                        has_newer_desktop = True
-                        break
-                    try:
-                        if _version_order_key(m_app.group(1)) > _version_order_key(version):
+            # Probe `desktop_dir` ONLY when Desktop was NOT modified (`unavailable`) so post-commit errors never happen!
+            if (
+                isinstance(desktop_info, dict)
+                and desktop_info.get("status") == "unavailable"
+                and not strict_downgrade
+                and not require_desktop
+            ):
+                desk_probe = (
+                    Path(str(desktop_info["desktop_dir"]))
+                    if desktop_info.get("desktop_dir")
+                    else desktop_dir
+                )
+                if desk_probe is not None and desk_probe.is_dir():
+                    for d_item in desk_probe.iterdir():
+                        m_app = re.match(
+                            r"^TS-Dispatch-Config(?:-v([0-9A-Za-z._+-]+))?\.exe\Z",
+                            d_item.name,
+                            re.IGNORECASE,
+                        )
+                        if not m_app:
+                            continue
+                        if m_app.group(1) is None:
                             has_newer_desktop = True
                             break
-                    except DeploymentError:
-                        continue
+                        try:
+                            if _version_order_key(m_app.group(1)) > _version_order_key(version):
+                                has_newer_desktop = True
+                                break
+                        except DeploymentError:
+                            continue
             if require_desktop or (strict_downgrade and desktop_dir is not None):
                 allowed_down: tuple[str, ...] = ("updated", "up_to_date")
             elif strict_downgrade or has_newer_desktop:
@@ -1276,6 +1301,7 @@ def _install_unlocked(
     except BaseException as post_exc:
         comp_errors: list[str] = []
         active_skill = skills / SKILL_NAME
+        backup_slot = skills / f".{SKILL_NAME}.backup"
         if published:
             try:
                 if _lstat_if_exists(active_skill) is not None:
@@ -1286,6 +1312,8 @@ def _install_unlocked(
                         _strip_pycache(active_skill)
                     except (DeploymentError, OSError):
                         pass
+                if prior_baks and _lstat_if_exists(prior_baks[0]) is not None and _lstat_if_exists(backup_slot) is None:
+                    os.replace(prior_baks[0], backup_slot)
             except BaseException as rev_exc:  # noqa: BLE001
                 comp_errors.append(f"active skill revert failed ({previous}): {rev_exc}")
         if cfg_restores or created_baks:
@@ -1341,8 +1369,13 @@ def _install_unlocked(
                 b_rec[2].unlink(missing_ok=True)
             except OSError:
                 pass
+    if prior_baks and not _preserve_prior_backup:
+        try:
+            _remove_directory(prior_baks[0], skills)
+        except (DeploymentError, OSError):
+            pass
 
-    return {
+    out_payload: dict[str, object] = {
         "version": version,
         "tree_sha256": manifest["tree_sha256"],
         "archive_sha256": archive_sha,
@@ -1354,6 +1387,9 @@ def _install_unlocked(
         "renamed_legacy": renamed,
         "desktop": desktop_info,
     }
+    if _preserve_prior_backup and prior_baks:
+        out_payload["prior_backup_stash"] = str(prior_baks[0])
+    return out_payload
 
 
 def install(
@@ -1367,6 +1403,7 @@ def install(
     desktop_dir: Path | None = None,
     forbid_downgrade: bool = True,
     _already_locked: bool = False,
+    _preserve_prior_backup: bool = False,
 ) -> dict[str, object]:
     codex_root = codex_root.resolve()
     if _already_locked:
@@ -1379,6 +1416,7 @@ def install(
             require_desktop=require_desktop,
             desktop_dir=desktop_dir,
             forbid_downgrade=forbid_downgrade,
+            _preserve_prior_backup=_preserve_prior_backup,
         )
     with _deploy_lock(codex_root):
         return _install_unlocked(
@@ -1390,6 +1428,7 @@ def install(
             require_desktop=require_desktop,
             desktop_dir=desktop_dir,
             forbid_downgrade=forbid_downgrade,
+            _preserve_prior_backup=_preserve_prior_backup,
         )
 
 
@@ -1423,9 +1462,11 @@ def rollback(
             release, expected_version=ver, allow_pin=True, ignore_pycache=True
         )
 
-        previous = _publish_release(release, codex_root)
+        rb_prior_baks: list[Path] = []
+        previous = _publish_release(release, codex_root, _prior_backup_out=rb_prior_baks)
         active_skill = codex_root / "skills" / SKILL_NAME
         skills_dir = codex_root / "skills"
+        backup_slot = skills_dir / f".{SKILL_NAME}.backup"
 
         def _revert_active_skill() -> None:
             if active_skill.exists():
@@ -1436,6 +1477,8 @@ def rollback(
                     _strip_pycache(active_skill)
                 except (DeploymentError, OSError):
                     pass
+            if rb_prior_baks and _lstat_if_exists(rb_prior_baks[0]) is not None and _lstat_if_exists(backup_slot) is None:
+                os.replace(rb_prior_baks[0], backup_slot)
 
         try:
             _verify_release_tree(active_skill, expected_version=ver, allow_pin=False, ignore_pycache=False)
@@ -1516,6 +1559,11 @@ def rollback(
                     b_rec[2].unlink(missing_ok=True)
                 except OSError:
                     pass
+        if rb_prior_baks:
+            try:
+                _remove_directory(rb_prior_baks[0], skills_dir)
+            except (DeploymentError, OSError):
+                pass
 
         return {
             "version": str(manifest["version"]),
