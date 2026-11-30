@@ -592,6 +592,36 @@ def _installed_version_if_any(codex_root: Path, *, strict: bool = False) -> str 
     return None
 
 
+def _restore_active_skill_after_failure(
+    skills_dir: Path,
+    active_skill: Path,
+    previous: Path | None,
+    backup_slot: Path,
+    prior_baks: list[Path],
+    orig_exc: BaseException,
+) -> None:
+    """Move failed active tree aside BEFORE cleanup so locked files never block restoring `previous`."""
+    failed_slot: Path | None = None
+    try:
+        if _lstat_if_exists(active_skill) is not None:
+            failed_slot = skills_dir / f".{SKILL_NAME}.failed.{os.getpid()}.{secrets.token_hex(4)}"
+            os.replace(active_skill, failed_slot)
+        if previous is not None and _lstat_if_exists(previous) is not None:
+            os.replace(previous, active_skill)
+            _strip_pycache(active_skill)
+        if prior_baks and _lstat_if_exists(prior_baks[0]) is not None and _lstat_if_exists(backup_slot) is None:
+            os.replace(prior_baks[0], backup_slot)
+    except (DeploymentError, OSError) as rb_exc:
+        raise DeploymentError(
+            f"skill restore failed after {orig_exc}; active={active_skill}, backup={previous}, failed_tree={failed_slot}: {rb_exc}"
+        ) from orig_exc
+    if failed_slot is not None and _lstat_if_exists(failed_slot) is not None:
+        try:
+            _remove_directory(failed_slot, skills_dir)
+        except (DeploymentError, OSError):
+            pass
+
+
 def _restore_pin_only_release(
     store: Path, version: str, release: Path, pin_only_manifest: bytes
 ) -> None:
@@ -756,17 +786,13 @@ def _install_unlocked(
                 desktop_info = {"status": "unavailable"}
             if require_desktop and desktop_info.get("status") not in ("updated", "up_to_date", "retired_for_legacy"):
                 raise DeploymentError(f"desktop sync failed or unavailable: {desktop_info}")
-    except BaseException:
+    except BaseException as orig_exc:
         active_skill = skills / SKILL_NAME
         backup_slot = skills / f".{SKILL_NAME}.backup"
         if published:
-            if _lstat_if_exists(active_skill) is not None:
-                _remove_directory(active_skill, skills)
-            if previous is not None and _lstat_if_exists(previous) is not None:
-                os.replace(previous, active_skill)
-                _strip_pycache(active_skill)
-            if prior_baks and _lstat_if_exists(prior_baks[0]) is not None and _lstat_if_exists(backup_slot) is None:
-                os.replace(prior_baks[0], backup_slot)
+            _restore_active_skill_after_failure(
+                skills, active_skill, previous, backup_slot, prior_baks, orig_exc
+            )
         if created_new_release and _lstat_if_exists(release) is not None:
             try:
                 _remove_directory(release, store)
@@ -985,14 +1011,10 @@ def rollback(
                         target_has_desktop_sync and desktop_info.get("reason") != "desktop_unavailable"
                     ):
                         raise DeploymentError(f"desktop rollback failed: {desktop_info}")
-        except BaseException:
-            if _lstat_if_exists(active_skill) is not None:
-                _remove_directory(active_skill, skills_dir)
-            if previous is not None and _lstat_if_exists(previous) is not None:
-                os.replace(previous, active_skill)
-                _strip_pycache(active_skill)
-            if rb_prior_baks and _lstat_if_exists(rb_prior_baks[0]) is not None and _lstat_if_exists(backup_slot) is None:
-                os.replace(rb_prior_baks[0], backup_slot)
+        except BaseException as orig_exc:
+            _restore_active_skill_after_failure(
+                skills_dir, active_skill, previous, backup_slot, rb_prior_baks, orig_exc
+            )
             raise
 
         if rb_prior_baks:

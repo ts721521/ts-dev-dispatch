@@ -192,7 +192,6 @@ def run_desktop(
                 serve_thread.start()
                 _open_standalone_window_fallback(desktop_url)
                 start_ts = time.monotonic()
-                drain_deadline: float | None = None
                 while serve_thread.is_alive():
                     serve_thread.join(timeout=1.0)
                     if not serve_thread.is_alive():
@@ -206,29 +205,25 @@ def run_desktop(
                         server.client_connected and now_ts - last_ping_ts > 15.0
                     ) or (not server.client_connected and now_ts - start_ts > 45.0)
                     if not close_active and not idle_expired:
-                        drain_deadline = None
-                    elif close_active and drain_deadline is None:
-                        drain_deadline = req_close_ts + 15.0
-                    elif idle_expired and drain_deadline is None:
-                        drain_deadline = now_ts + 15.0
-                    if drain_deadline is not None:
-                        if _pending_mutations(server) > 0 and now_ts < drain_deadline:
-                            continue
-                        server.shutdown()
-                        break
+                        continue
+                    # Honor a 1.5s reload grace period after `/api/close` even with 0 active mutations.
+                    if close_active and now_ts - req_close_ts < 1.5:
+                        continue
+                    # Never interrupt a fast local-only install/placement transaction mid-flight.
+                    if _pending_mutations(server) > 0:
+                        continue
+                    server.shutdown()
+                    break
             finally:
-                interrupted_mutation = False
                 if server is not None:
-                    final_deadline = drain_deadline if drain_deadline is not None else (time.monotonic() + 15.0)
-                    while _pending_mutations(server) > 0 and time.monotonic() < final_deadline:
+                    while _pending_mutations(server) > 0:
                         time.sleep(0.05)
-                    interrupted_mutation = _pending_mutations(server) > 0
                     server.server_close()
                     server = None
                 if token:
                     _remove_owned_record(record_path, token)
                     token = ""
-        return 1 if interrupted_mutation else 0
+        return 0
     except (OSError, RuntimeError, ValueError) as exc:
         _report_error(exc)
         return 1

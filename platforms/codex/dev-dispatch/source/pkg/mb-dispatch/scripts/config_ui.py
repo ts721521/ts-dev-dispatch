@@ -829,31 +829,11 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 with self.server.config_lock:
                     if getattr(self.server, "desktop_mode", False):
                         self.server.last_ping = __import__("time").monotonic()
+                        if path != "/api/close":
+                            self.server.shutdown_requested_at = 0.0
                     if path == "/api/close":
                         if getattr(self.server, "desktop_mode", False):
-                            close_ts = __import__("time").monotonic()
-                            self.server.shutdown_requested_at = close_ts
-
-                            def _maybe_shutdown(srv=self.server, ts=close_ts, retries=0) -> None:
-                                a_lock = getattr(srv, "activity_lock", None)
-                                if a_lock is not None:
-                                    with a_lock:
-                                        mut_cnt = getattr(srv, "active_mutations", 0)
-                                else:
-                                    mut_cnt = getattr(srv, "active_mutations", 0)
-                                if mut_cnt > 0 and retries < 10:
-                                    t_retry = threading.Timer(
-                                        1.5, _maybe_shutdown, kwargs={"srv": srv, "ts": ts, "retries": retries + 1}
-                                    )
-                                    t_retry.daemon = True
-                                    t_retry.start()
-                                    return
-                                if getattr(srv, "last_ping", 0.0) <= ts:
-                                    srv.shutdown()
-
-                            t = threading.Timer(1.5, _maybe_shutdown)
-                            t.daemon = True
-                            t.start()
+                            self.server.shutdown_requested_at = __import__("time").monotonic()
                         result = {"closing": True}
                     elif path == "/api/delete":
                         config_profiles.delete_profile(data.get("id"))

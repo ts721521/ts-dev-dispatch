@@ -1617,6 +1617,8 @@ def _iter_jsonl(
                 if scan_stats is not None:
                     scan_stats["bytes_scanned"] = scan_stats.get("bytes_scanned", 0) + len(raw_ln)
                 if len(raw_ln) > MAX_EVENT_LINE_BYTES:
+                    if scan_stats is not None:
+                        scan_stats["malformed_lines"] = scan_stats.get("malformed_lines", 0) + 1
                     continue
                 stripped = raw_ln.strip()
                 if not stripped:
@@ -1624,14 +1626,22 @@ def _iter_jsonl(
                 try:
                     item = json.loads(stripped.decode("utf-8", errors="strict"))
                 except (UnicodeDecodeError, ValueError, RecursionError):
+                    if scan_stats is not None:
+                        scan_stats["malformed_lines"] = scan_stats.get("malformed_lines", 0) + 1
                     continue
                 if not isinstance(item, dict):
+                    if scan_stats is not None:
+                        scan_stats["malformed_lines"] = scan_stats.get("malformed_lines", 0) + 1
                     continue
                 try:
                     validated = _validate_loaded_event_record(item)
                 except (TypeError, ValueError, OverflowError):
+                    if scan_stats is not None:
+                        scan_stats["malformed_lines"] = scan_stats.get("malformed_lines", 0) + 1
                     continue
                 if validated is None:
+                    if scan_stats is not None:
+                        scan_stats["malformed_lines"] = scan_stats.get("malformed_lines", 0) + 1
                     continue
                 if cutoff_epoch > 0.0 and safe_float(validated.get("epoch"), -1.0) < cutoff_epoch:
                     continue
@@ -2065,6 +2075,7 @@ def summarize_telemetry(
         or dedup_capped
         or scan_stats["truncated_files"] > 0
         or scan_stats["read_errors"] > 0
+        or scan_stats.get("malformed_lines", 0) > 0
     )
     fp_total = len(first_review_by_task)
     fp_accept = 0
@@ -2346,7 +2357,11 @@ def _self_test() -> tuple[bool, str]:
             with hub_ledger.open("ab") as hf:
                 hf.write((poison + "\n").encode("utf-8"))
             lan_sum = summarize_telemetry(scope="lan", days=30, home=home, hub_dir=hub)
-            assert lan_sum["totals"]["runs"] == 3 and lan_sum["partial_coverage"] is False
+            assert (
+                lan_sum["totals"]["runs"] == 3
+                and lan_sum["partial_coverage"] is True
+                and lan_sum["totals"]["review_accept_rate"] is None
+            )
 
             real_res_hub = globals()["resolve_hub_dir"]
             globals()["resolve_hub_dir"] = lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("local scope must not probe hub"))

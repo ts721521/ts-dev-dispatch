@@ -123,12 +123,18 @@ def _publish_release_artifacts(
                         old_mf_obj = json.loads(dst.read_text(encoding="utf-8"))
                     except (OSError, ValueError):
                         old_mf_obj = None
+        new_ver = str(new_mf_obj.get("version") or "").strip() if isinstance(new_mf_obj, dict) else ""
+        if new_ver and out_dir.name.startswith("v") and out_dir.name != f"v{new_ver}":
+            raise RuntimeError(
+                f"refusing to publish v{new_ver} into mismatched versioned directory {out_dir.name}"
+            )
         is_explicit_version_bump = (
             isinstance(old_mf_obj, dict)
             and isinstance(new_mf_obj, dict)
             and bool(str(old_mf_obj.get("version") or "").strip())
-            and bool(str(new_mf_obj.get("version") or "").strip())
-            and str(old_mf_obj.get("version") or "").strip() != str(new_mf_obj.get("version") or "").strip()
+            and bool(new_ver)
+            and str(old_mf_obj.get("version") or "").strip() != new_ver
+            and not out_dir.name.startswith("v")
         )
         if isinstance(new_mf_obj, dict) and not is_explicit_version_bump:
             for src, dst in publish_plan:

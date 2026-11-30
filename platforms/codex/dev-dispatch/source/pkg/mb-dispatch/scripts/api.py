@@ -243,51 +243,58 @@ def cmd_comment(num: str, text: str, body_file: str | None = None) -> None:
     print(f"comment -> #{num} ({st})")
     if st in (200, 201) and "### T3 预审报告" in text:
         try:
-            verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", text, re.IGNORECASE)
-            diff_shas = re.findall(r"(?i)diff-sha256[：:]\s*`?([0-9a-f]{64})`?", text)
-            if verdicts and diff_shas:
-                import codex_runtime as _crt_c  # noqa: PLC0415
-                import dispatch_mode as _dm_c  # noqa: PLC0415
-                import dispatch_telemetry as _dt_c  # noqa: PLC0415
+            # Strip Markdown blockquotes so quoted historical reports can never overwrite the active round.
+            unquoted = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith(">"))
+            m_head = re.search(r"(?m)^\s*###\s+T3\s+预审报告\b", unquoted)
+            if m_head:
+                report_body = unquoted[m_head.start():]
+                verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", report_body, re.IGNORECASE)
+                diff_shas = re.findall(r"(?i)diff-sha256[：:]\s*`?([0-9a-f]{64})`?", report_body)
+                if verdicts and diff_shas:
+                    import codex_runtime as _crt_c  # noqa: PLC0415
+                    import dispatch_mode as _dm_c  # noqa: PLC0415
+                    import dispatch_telemetry as _dt_c  # noqa: PLC0415
 
-                verdict_u = verdicts[-1].upper()
-                dsha = diff_shas[-1].lower()
-                _runs_c = _crt_c._read_runs(RUNS_JSON) if RUNS_JSON.is_file() else {}
-                _w_c = _runs_c.get(str(num), {})
-                _r_c = {}
-                for _rk_c in (
-                    _w_c.get("review_keys")
-                    if isinstance(_w_c.get("review_keys"), list) and _w_c.get("review_keys")
-                    else [f"{num}-review", f"{num}-review-a", f"{num}-review-b"]
-                ):
-                    _cand_c = _runs_c.get(str(_rk_c))
-                    if isinstance(_cand_c, dict) and str(_cand_c.get("diff_sha256") or "").strip().lower() == dsha:
-                        _r_c = _cand_c
-                        break
-                _mode_c = str(_w_c.get("dispatchMode") or _dm_c.load_mode().get("mode") or "flash-all")
-                _tier_c = str(_w_c.get("tier") or "T3")
-                _role_c = str(_w_c.get("role") or ("complex" if _tier_c == "T3" else "worker"))
-                _cid_c = str(_w_c.get("comboId") or "").strip() or "custom"
-                _dt_c.record_event(
-                    "review_verdict",
-                    {
-                        "project": REPO,
-                        "track": "gitea",
-                        "task_id": str(num),
-                        "tier": _tier_c,
-                        "dispatch_mode": _mode_c,
-                        "combo_id": _cid_c,
-                        "verdict": verdict_u,
-                        "worker_model": str(_w_c.get("model") or ""),
-                        "worker_role": _role_c,
-                        "reviewer_model": str(_r_c.get("model") or ""),
-                        "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", text)),
-                        "round_key": dsha[:16],
-                    },
-                    cfg=None,
-                    sync=False,
-                    eid_seed=f"verdict|gitea|{num}|{verdict_u}|{dsha[:16]}",
-                )
+                    verdict_u = verdicts[-1].upper()
+                    dsha = diff_shas[-1].lower()
+                    _runs_c = _crt_c._read_runs(RUNS_JSON) if RUNS_JSON.is_file() else {}
+                    _w_c = _runs_c.get(str(num), {})
+                    _r_c = {}
+                    for _rk_c in (
+                        _w_c.get("review_keys")
+                        if isinstance(_w_c.get("review_keys"), list) and _w_c.get("review_keys")
+                        else [f"{num}-review", f"{num}-review-a", f"{num}-review-b"]
+                    ):
+                        _cand_c = _runs_c.get(str(_rk_c))
+                        if isinstance(_cand_c, dict) and str(_cand_c.get("diff_sha256") or "").strip().lower() == dsha:
+                            _r_c = _cand_c
+                            break
+                    # Only record when the report's diff_sha256 is bound to an active/current review seat!
+                    if _r_c:
+                        _mode_c = str(_w_c.get("dispatchMode") or _dm_c.load_mode().get("mode") or "flash-all")
+                        _tier_c = str(_w_c.get("tier") or "T3")
+                        _role_c = str(_w_c.get("role") or ("complex" if _tier_c == "T3" else "worker"))
+                        _cid_c = str(_w_c.get("comboId") or "").strip() or "custom"
+                        _dt_c.record_event(
+                            "review_verdict",
+                            {
+                                "project": REPO,
+                                "track": "gitea",
+                                "task_id": str(num),
+                                "tier": _tier_c,
+                                "dispatch_mode": _mode_c,
+                                "combo_id": _cid_c,
+                                "verdict": verdict_u,
+                                "worker_model": str(_w_c.get("model") or ""),
+                                "worker_role": _role_c,
+                                "reviewer_model": str(_r_c.get("model") or ""),
+                                "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", report_body)),
+                                "round_key": dsha[:16],
+                            },
+                            cfg=None,
+                            sync=False,
+                            eid_seed=f"verdict|gitea|{num}|{verdict_u}|{dsha[:16]}",
+                        )
         except Exception:  # noqa: BLE001
             pass
 
