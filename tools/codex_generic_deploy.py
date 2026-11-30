@@ -484,11 +484,33 @@ def _install_unlocked(
         )
 
     release = store / version
+    pin_only_manifest: bytes | None = None
     if release.exists():
-        existing = _verify_release_tree(release, expected_version=version, allow_pin=True, ignore_pycache=True)
-        if existing.get("tree_sha256") != manifest["tree_sha256"]:
-            raise DeploymentError("version already exists with different content")
-    else:
+        if (release / packaging.MANIFEST_NAME).is_file():
+            existing = _verify_release_tree(release, expected_version=version, allow_pin=True, ignore_pycache=True)
+            if existing.get("tree_sha256") != manifest["tree_sha256"]:
+                raise DeploymentError("version already exists with different content")
+        else:
+            # Handle a pin-only directory created by standalone `desktop_sync.py sync --version` before install.
+            entries = [p.name for p in release.iterdir()] if release.is_dir() and not release.is_symlink() else []
+            pin_file = release / "build-manifest.json"
+            if entries != ["build-manifest.json"] or not pin_file.is_file() or pin_file.is_symlink():
+                raise DeploymentError("version directory exists without a valid manifest")
+            try:
+                pin_raw = pin_file.read_bytes()
+                pin_obj = json.loads(pin_raw.decode("utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                raise DeploymentError(f"corrupt build-manifest.json in {release}: {exc}") from exc
+            if not isinstance(pin_obj, dict) or str(pin_obj.get("version") or "").strip() != version:
+                raise DeploymentError("pinned build-manifest.json version mismatch")
+            sa = pin_obj.get("skill_archive") if isinstance(pin_obj.get("skill_archive"), dict) else {}
+            if sa.get("sha256") and str(sa["sha256"]).strip().lower() != archive_sha:
+                raise DeploymentError("archive sha256 conflicts with existing pin")
+            if sa.get("tree_sha256") and str(sa["tree_sha256"]).strip().lower() != str(manifest["tree_sha256"]).lower():
+                raise DeploymentError("archive tree_sha256 conflicts with existing pin")
+            pin_only_manifest = pin_raw
+
+    if not release.exists() or pin_only_manifest is not None:
         extracted = store / f".{version}.extract.{os.getpid()}"
         if extracted.exists():
             _remove_directory(extracted, store)
@@ -497,7 +519,21 @@ def _install_unlocked(
         )
         try:
             _check_payload(extracted)
-            os.replace(extracted, release)
+            if pin_only_manifest is not None:
+                (extracted / "build-manifest.json").write_bytes(pin_only_manifest)
+                old_pin_dir = store / f".{version}.pinonly.{os.getpid()}"
+                if old_pin_dir.exists():
+                    _remove_directory(old_pin_dir, store)
+                os.replace(release, old_pin_dir)
+                try:
+                    os.replace(extracted, release)
+                except BaseException:
+                    if not release.exists() and old_pin_dir.exists():
+                        os.replace(old_pin_dir, release)
+                    raise
+                _remove_directory(old_pin_dir, store)
+            else:
+                os.replace(extracted, release)
         except BaseException:
             if extracted.exists():
                 _remove_directory(extracted, store)
@@ -647,7 +683,9 @@ def rollback(
                     )
                 elif desktop_dir is not None:
                     raise DeploymentError("no verified desktop_sync helper available for explicit desktop rollback")
-                if desktop_dir is not None and desktop_info.get("status") not in ("updated", "up_to_date"):
+                if desktop_info.get("status") not in ("updated", "up_to_date", "skipped"):
+                    raise DeploymentError(f"desktop rollback failed: {desktop_info}")
+                if desktop_dir is not None and desktop_info.get("status") == "skipped":
                     raise DeploymentError(f"explicit desktop rollback failed: {desktop_info}")
         except BaseException:
             if _lstat_if_exists(active_skill) is not None:

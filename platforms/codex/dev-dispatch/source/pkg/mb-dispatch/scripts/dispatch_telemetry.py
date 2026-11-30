@@ -649,6 +649,11 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
             "commands_failed": max(0, safe_int(payload.get("commands_failed"), 0)),
             "policy_rejections": max(0, safe_int(payload.get("policy_rejections"), 0)),
             "fallback_from": _clean_model_slug(payload.get("fallback_from"), default=""),
+            "fallback_error_kind": (
+                str(payload.get("fallback_error_kind") or "none")
+                if str(payload.get("fallback_error_kind") or "none") in ALLOWED_ERROR_KINDS
+                else "none"
+            ),
             "error_kind": (
                 str(payload.get("error_kind") or "none")
                 if str(payload.get("error_kind") or "none") in ALLOWED_ERROR_KINDS
@@ -731,7 +736,7 @@ _EVENT_KEYS: dict[str, frozenset[str]] = {
             "sandbox_mode", "model_requested", "model_actual", "reasoning", "is_resume",
             "auto_review", "status", "exit_code", "duration_sec", "input_tokens",
             "cached_input_tokens", "output_tokens", "reasoning_tokens", "commands_run",
-            "commands_failed", "policy_rejections", "fallback_from", "error_kind",
+            "commands_failed", "policy_rejections", "fallback_from", "fallback_error_kind", "error_kind",
         }
     ),
     "review_verdict": frozenset(
@@ -760,6 +765,15 @@ _EVENT_KEYS: dict[str, frozenset[str]] = {
             "dispatch_mode", "combo_id", "provider", "ok", "probes",
         }
     ),
+}
+
+_COMMON_REQUIRED_KEYS = frozenset({"v", "eid", "ts", "epoch", "event", "machine", "skill_version", "project"})
+_REQUIRED_EVENT_KEYS: dict[str, frozenset[str]] = {
+    "run_finished": _COMMON_REQUIRED_KEYS | {"status", "exit_code", "role", "model_actual"},
+    "review_verdict": _COMMON_REQUIRED_KEYS | {"verdict"},
+    "gate_result": _COMMON_REQUIRED_KEYS | {"ok", "red_gates"},
+    "task_closed": _COMMON_REQUIRED_KEYS | {"outcome"},
+    "probe_finished": _COMMON_REQUIRED_KEYS | {"ok", "probes"},
 }
 
 
@@ -807,7 +821,9 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
         return None
     if set(item.keys()) - _EVENT_KEYS[ev_name]:
         return None
-    if "v" in item and (isinstance(item["v"], bool) or item["v"] != 1):
+    if _REQUIRED_EVENT_KEYS[ev_name] - set(item.keys()):
+        return None
+    if isinstance(item["v"], bool) or item["v"] != 1:
         return None
     eid = item.get("eid")
     if not isinstance(eid, str) or not re.fullmatch(r"[0-9a-fA-F]{8,64}", eid):
@@ -902,10 +918,11 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
             return None
         if not math.isfinite(df) or df < 0 or df > MAX_SAFE_FLOAT:
             return None
-    if "error_kind" in item:
-        ek_val = item["error_kind"]
-        if not isinstance(ek_val, str) or ek_val not in ALLOWED_ERROR_KINDS:
-            return None
+    for ekey in ("error_kind", "fallback_error_kind"):
+        if ekey in item:
+            ek_val = item[ekey]
+            if not isinstance(ek_val, str) or ek_val not in ALLOWED_ERROR_KINDS:
+                return None
     if "red_gates" in item:
         rg = item["red_gates"]
         if not isinstance(rg, list) or len(rg) > 24 or any(
@@ -1016,21 +1033,41 @@ def record_event(
     return record
 
 
+def _file_prefix_fingerprint_fh(fh, upto_offset: int) -> tuple[int, str]:
+    """Return `(upto_offset, sha256_prefix)` binding head + tail immediately before `upto_offset`."""
+    size = os.fstat(fh.fileno()).st_size
+    if upto_offset < 0 or size < upto_offset:
+        return -1, ""
+    if upto_offset == 0:
+        return 0, ""
+    h = hashlib.sha256()
+    fh.seek(0)
+    head_len = min(512, upto_offset)
+    h.update(fh.read(head_len))
+    tail_start = max(0, upto_offset - 4096)
+    fh.seek(tail_start)
+    h.update(fh.read(upto_offset - tail_start))
+    return upto_offset, h.hexdigest()[:16]
+
+
 def _hub_file_fingerprint(hub_file: Path) -> tuple[int, str]:
-    """Return `(byte_size, sha256_prefix_of_last_4KiB)` for `hub_file`, or `(0, '')` if absent/empty."""
+    """Return `(byte_size, sha256_prefix_of_head_and_last_4KiB)` for `hub_file`, or `(0, '')` if absent/empty."""
     try:
         fd = open_verified_local_fd(hub_file, os.O_RDONLY)
     except FileNotFoundError:
         return 0, ""
     with os.fdopen(fd, "rb") as fh:
         size = os.fstat(fh.fileno()).st_size
-        if size <= 0:
-            return 0, ""
-        tail_start = max(0, size - 4096)
-        if tail_start > 0:
-            fh.seek(tail_start)
-        tail = fh.read(4096)
-        return size, hashlib.sha256(tail).hexdigest()[:16]
+        return _file_prefix_fingerprint_fh(fh, size)
+
+
+def _local_prefix_fingerprint(local_file: Path, upto_offset: int) -> tuple[int, str]:
+    try:
+        fd = open_verified_local_fd(local_file, os.O_RDONLY)
+    except FileNotFoundError:
+        return -1, ""
+    with os.fdopen(fd, "rb") as fh:
+        return _file_prefix_fingerprint_fh(fh, upto_offset)
 
 
 def _find_hub_existing_eids(hub_file: Path, needle_eids: set[str]) -> set[str]:
@@ -1108,25 +1145,29 @@ def sync_to_hub(
             reject_reparse_chain(hub_file)
 
             hub_sz, hub_tail = _hub_file_fingerprint(hub_file)
+            st_data = _read_bounded_checkpoint(sync_state_file) if (not full_resync and sync_state_file.is_file()) else None
             offset = 0
-            if not full_resync and sync_state_file.is_file():
-                st_data = _read_bounded_checkpoint(sync_state_file)
+            checkpoint_valid = False
+            total_synced = 0
+            catchup_pending = False
+            candidates: list[tuple[str, bytes]] = []
+            batch_seen: set[str] = set()
+            local_prefix_sha = ""
+            with os.fdopen(open_verified_local_fd(local_file, os.O_RDONLY), "rb") as lf:
+                total_len = os.fstat(lf.fileno()).st_size
                 if (
                     isinstance(st_data, dict)
                     and st_data.get("hub_file") == str(hub_file)
                     and st_data.get("hub_size") == hub_sz
                     and st_data.get("hub_tail_sha") == hub_tail
                 ):
-                    offset = max(0, safe_int(st_data.get("offset"), 0))
-
-            total_synced = 0
-            catchup_pending = False
-            candidates: list[tuple[str, bytes]] = []
-            batch_seen: set[str] = set()
-            with os.fdopen(open_verified_local_fd(local_file, os.O_RDONLY), "rb") as lf:
-                total_len = os.fstat(lf.fileno()).st_size
-                if offset > total_len:
-                    offset = 0
+                    cp_off = max(0, safe_int(st_data.get("offset"), 0))
+                    cp_loc_sha = st_data.get("local_prefix_sha")
+                    if cp_off <= total_len and isinstance(cp_loc_sha, str):
+                        got_off, got_sha = _file_prefix_fingerprint_fh(lf, cp_off)
+                        if got_off == cp_off and got_sha == cp_loc_sha:
+                            offset = cp_off
+                            checkpoint_valid = True
                 lf.seek(offset)
                 read_bytes = 0
                 while offset < total_len:
@@ -1158,10 +1199,18 @@ def sync_to_hub(
                     if read_bytes >= MAX_SYNC_BATCH_BYTES:
                         catchup_pending = offset < total_len
                         break
+                _, local_prefix_sha = _file_prefix_fingerprint_fh(lf, offset)
 
             batch = bytearray()
             if candidates:
-                already_on_hub = _find_hub_existing_eids(hub_file, batch_seen) if hub_sz > 0 else set()
+                # When checkpoint matches BOTH local prefix and hub file fingerprints, newly appended
+                # local bytes have never been uploaded — avoid scanning the entire remote ledger (O(1) I/O).
+                # Only scan remote EIDs on recovery / full_resync / unverified checkpoint.
+                already_on_hub = (
+                    _find_hub_existing_eids(hub_file, batch_seen)
+                    if (hub_sz > 0 and not checkpoint_valid)
+                    else set()
+                )
                 for eid_k, norm_b in candidates:
                     if eid_k not in already_on_hub:
                         batch.extend(norm_b)
@@ -1195,6 +1244,7 @@ def sync_to_hub(
                         "offset": offset,
                         "hub_size": hub_sz,
                         "hub_tail_sha": hub_tail,
+                        "local_prefix_sha": local_prefix_sha,
                     },
                     ensure_ascii=False,
                 )
@@ -1371,12 +1421,15 @@ def _discover_ledger_files(
                     cur_hsz, cur_htail = -1, ""
                 if cp.get("hub_size") == cur_hsz and cp.get("hub_tail_sha") == cur_htail:
                     cp_off = max(0, safe_int(cp.get("offset"), 0))
+                    cp_loc_sha = cp.get("local_prefix_sha")
                     try:
                         loc_sz = local_file.lstat().st_size
-                        if 0 < cp_off <= loc_sz:
-                            local_start_off = cp_off
-                            skip_local_fully = cp_off == loc_sz
-                    except OSError:
+                        if 0 < cp_off <= loc_sz and isinstance(cp_loc_sha, str):
+                            got_off, got_sha = _local_prefix_fingerprint(local_file, cp_off)
+                            if got_off == cp_off and got_sha == cp_loc_sha:
+                                local_start_off = cp_off
+                                skip_local_fully = cp_off == loc_sz
+                    except (OSError, ValueError):
                         pass
         if not skip_local_fully:
             files.append(local_file)
@@ -1527,7 +1580,15 @@ def summarize_telemetry(
                 if ek == "sandbox_blocked" or safe_int(ev.get("policy_rejections"), 0) > 0:
                     mr["sandbox_blocks"] = int(mr["sandbox_blocks"]) + 1
                 if ev.get("fallback_from"):
-                    mr["fallbacks"] = int(mr["fallbacks"]) + 1
+                    fb_model = str(ev["fallback_from"])
+                    fb_ek = str(ev.get("fallback_error_kind") or "none")
+                    if fb_ek == "none":
+                        fb_ek = "capacity"
+                    error_counts[fb_ek] = error_counts.get(fb_ek, 0) + 1
+                    mr_orig = _mr_bucket(fb_model, str(ev.get("role") or "worker"))
+                    mr_orig["fallbacks"] = int(mr_orig["fallbacks"]) + 1
+                    if fb_ek in ("rate_limit_429", "quota_402", "capacity"):
+                        mr_orig["error_429_402"] = int(mr_orig["error_429_402"]) + 1
 
                 cb = _combo_bucket(str(ev.get("combo_id") or "custom"))
                 cb["runs"] = int(cb["runs"]) + 1

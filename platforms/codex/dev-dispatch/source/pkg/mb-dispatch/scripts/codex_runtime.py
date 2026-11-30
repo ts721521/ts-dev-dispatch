@@ -1475,6 +1475,16 @@ def run_worker(
                     exit_code=rc,
                     completed=completed,
                 )
+                fb_err_kind = (
+                    dispatch_telemetry.classify_error(
+                        fallback_reason,
+                        policy_rejections=0,
+                        exit_code=1,
+                        completed=False,
+                    )
+                    if fallback_from
+                    else "none"
+                )
                 dispatch_telemetry.record_event(
                     "run_finished",
                     {
@@ -1502,6 +1512,7 @@ def run_worker(
                         "commands_failed": commands_failed,
                         "policy_rejections": policy_rejections,
                         "fallback_from": fallback_from,
+                        "fallback_error_kind": fb_err_kind,
                         "error_kind": err_kind,
                     },
                     cfg=None,

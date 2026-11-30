@@ -239,6 +239,7 @@ def builtin_profiles() -> list[dict]:
 
 def _normalized(config: dict) -> dict:
     result = codex_runtime.validate_config(config)
+    result.pop("hub_dir", None)
     result["modes"] = {
         mode: {
             role: {

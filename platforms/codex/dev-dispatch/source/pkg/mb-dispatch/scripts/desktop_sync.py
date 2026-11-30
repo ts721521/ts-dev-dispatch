@@ -314,22 +314,45 @@ def save_pinned_release_manifest(
     rel_dir.mkdir(parents=True, exist_ok=True)
     pin_path = rel_dir / "build-manifest.json"
     existing = load_pinned_release_manifest(codex_root, ver)
+    old_zip = ""
+    old_tree = ""
     if existing is not None:
         old_exe = str((existing.get("config_app") or {}).get("sha256") or "").strip().lower()
         if old_exe and old_exe != exe_h:
             raise ValueError(f"本机已固定 v{ver} 的不同 EXE 摘要，拒绝覆盖")
+        old_sa = existing.get("skill_archive")
+        if isinstance(old_sa, dict):
+            old_zip = str(old_sa.get("sha256") or "").strip().lower()
+            old_tree = str(old_sa.get("tree_sha256") or "").strip().lower()
+    new_zip = ""
+    if zip_sha256:
+        cand_z = zip_sha256.strip().lower()
+        if not SHA256_HEX_RE.fullmatch(cand_z):
+            raise ValueError("无效的技能包 SHA-256")
+        if old_zip and old_zip != cand_z:
+            raise ValueError(f"本机已固定 v{ver} 的不同技能包摘要，拒绝覆盖")
+        new_zip = cand_z
+    new_tree = ""
+    if tree_sha256:
+        cand_t = tree_sha256.strip().lower()
+        if not SHA256_HEX_RE.fullmatch(cand_t):
+            raise ValueError("无效的技能树 SHA-256")
+        if old_tree and old_tree != cand_t:
+            raise ValueError(f"本机已固定 v{ver} 的不同技能树摘要，拒绝覆盖")
+        new_tree = cand_t
     payload: dict[str, object] = {
         "version": ver,
         "config_app": {"filename": "TS-Dispatch-Config.exe", "sha256": exe_h},
     }
-    if zip_sha256 or tree_sha256:
-        sa: dict[str, str] = {}
-        if zip_sha256 and SHA256_HEX_RE.fullmatch(zip_sha256.strip().lower()):
-            sa["sha256"] = zip_sha256.strip().lower()
-        if tree_sha256 and SHA256_HEX_RE.fullmatch(tree_sha256.strip().lower()):
-            sa["tree_sha256"] = tree_sha256.strip().lower()
-        if sa:
-            payload["skill_archive"] = sa
+    sa: dict[str, str] = {}
+    eff_zip = new_zip or old_zip
+    eff_tree = new_tree or old_tree
+    if eff_zip and SHA256_HEX_RE.fullmatch(eff_zip):
+        sa["sha256"] = eff_zip
+    if eff_tree and SHA256_HEX_RE.fullmatch(eff_tree):
+        sa["tree_sha256"] = eff_tree
+    if sa:
+        payload["skill_archive"] = sa
     raw = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     tmp_name = ""
     try:
@@ -463,22 +486,10 @@ def find_verified_exe_source(
         self_exe = Path(sys.executable)
         if self_exe.is_file() and not _is_link(self_exe):
             candidates.append((self_exe, exp))
-    if archive_path is not None:
-        sib_dir = archive_path.parent
-        sib_exe = sib_dir / "TS-Dispatch-Config.exe"
-        sib_sha = exp
-        sib_mf = sib_dir / "build-manifest.json"
-        if sib_sha is None and sib_mf.is_file() and not _is_link(sib_mf):
-            try:
-                mf = _read_json_bounded(sib_mf)
-                if str(mf.get("version") or "").strip() == ver:
-                    cand_h = str((mf.get("config_app") or {}).get("sha256") or "").strip().lower()
-                    if SHA256_HEX_RE.fullmatch(cand_h):
-                        sib_sha = cand_h
-            except (OSError, ValueError):
-                pass
+    if archive_path is not None and exp is not None:
+        sib_exe = archive_path.parent / "TS-Dispatch-Config.exe"
         if sib_exe.is_file() and not _is_link(sib_exe):
-            candidates.append((sib_exe, sib_sha))
+            candidates.append((sib_exe, exp))
     target_hub = hub_dir if hub_dir is not None else dispatch_telemetry.resolve_hub_dir(cfg, home)
     if target_hub is not None:
         rel_dir = target_hub / RELEASES_SUBDIR / f"v{ver}"
@@ -601,14 +612,16 @@ def place_versioned_desktop_exe(
 
             if post_place_hook is not None:
                 post_place_hook()
-        except BaseException:
+        except BaseException as orig_exc:
+            comp_errors: list[str] = []
             for old_item, bak_item in reversed(retired_newer_baks):
                 rest_i = desktop_dir / f".{old_item.name}.restore.{os.getpid()}.tmp"
                 try:
                     _copy_bounded_file(bak_item, rest_i, max_bytes=MAX_EXE_BYTES)
                     os.replace(rest_i, old_item)
-                except OSError:
+                except OSError as exc:
                     preserve_rb = True
+                    comp_errors.append(f"restore {old_item.name}: {exc}")
                 finally:
                     rest_i.unlink(missing_ok=True)
             if copied:
@@ -617,15 +630,20 @@ def place_versioned_desktop_exe(
                     try:
                         _copy_bounded_file(target_bak, rest_tmp, max_bytes=MAX_EXE_BYTES)
                         os.replace(rest_tmp, target)
-                    except OSError:
+                    except OSError as exc:
                         preserve_rb = True
+                        comp_errors.append(f"restore {target.name}: {exc}")
                     finally:
                         rest_tmp.unlink(missing_ok=True)
                 else:
                     try:
                         target.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        comp_errors.append(f"remove uncommitted {target}: {exc}")
+            if comp_errors:
+                raise RuntimeError(
+                    f"桌面部署失败且回滚补偿不完整（残留文件未清理: {'; '.join(comp_errors)}）: {orig_exc}"
+                ) from orig_exc
             raise
 
         # Post-commit best-effort retirement of older/unversioned EXEs (never fails a committed placement)
