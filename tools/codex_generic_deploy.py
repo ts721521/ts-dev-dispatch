@@ -363,7 +363,9 @@ def _retire_legacy_generic(
 
 
 def _find_verified_desktop_helper(
-    codex_root: Path, *preferred_trees: Path | None
+    codex_root: Path,
+    *preferred_trees: Path | None,
+    trusted_tree: Path | None = None,
 ) -> Path | None:
     """Locate a verified `desktop_sync.py` in active/previous trees or cached skill-releases."""
     candidates: list[Path] = [p for p in preferred_trees if p is not None and p.is_dir()]
@@ -386,7 +388,13 @@ def _find_verified_desktop_helper(
             continue
         try:
             mf = _verify_release_tree(tree, allow_pin=True, ignore_pycache=True)
-            _verify_release_pins(codex_root, str(mf["version"]), str(mf["tree_sha256"]))
+            is_trusted = trusted_tree is not None and tree == trusted_tree
+            _verify_release_pins(
+                codex_root,
+                str(mf["version"]),
+                str(mf["tree_sha256"]),
+                require_tree_pin=not is_trusted,
+            )
             return tree
         except (DeploymentError, OSError):
             continue
@@ -470,12 +478,14 @@ def _verify_release_pins(
     tree_sha256: str,
     *,
     archive_sha256: str | None = None,
+    require_tree_pin: bool = False,
 ) -> str | None:
     """Verify locally pinned `build-manifest.json` files for `version` before caching, publishing, or running helpers."""
     expected_tree = tree_sha256.strip().lower()
     expected_zip = archive_sha256.strip().lower() if archive_sha256 else None
     seen_exe_sha: str | None = None
     seen_zip_sha: str | None = None
+    seen_tree_pin = False
     for store_name in (SKILL_NAME, PREVIOUS_SKILL_NAME):
         pin_path = codex_root / "skill-releases" / store_name / version / "build-manifest.json"
         if _lstat_if_exists(pin_path) is None:
@@ -517,10 +527,14 @@ def _verify_release_pins(
                         f"release archive sha256 conflicts with pinned build-manifest.json ({pin_path})"
                     )
             pin_tree = str(sa.get("tree_sha256") or "").strip().lower()
-            if pin_tree and pin_tree != expected_tree:
-                raise DeploymentError(
-                    f"release tree_sha256 conflicts with pinned build-manifest.json ({pin_path})"
-                )
+            if pin_tree:
+                if pin_tree != expected_tree:
+                    raise DeploymentError(
+                        f"release tree_sha256 conflicts with pinned build-manifest.json ({pin_path})"
+                    )
+                seen_tree_pin = True
+    if require_tree_pin and not seen_tree_pin:
+        raise DeploymentError(f"fallback helper v{version} lacks independently pinned tree_sha256")
     return seen_exe_sha
 
 
@@ -722,7 +736,9 @@ def _install_unlocked(
         desktop_info: dict[str, object] = {"status": "skipped"}
         if sync_desktop or require_desktop:
             target_has_desktop_sync = (active_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
-            helper = _find_verified_desktop_helper(codex_root, active_skill, previous)
+            helper = _find_verified_desktop_helper(
+                codex_root, active_skill, previous, trusted_tree=active_skill
+            )
             if helper is not None:
                 desktop_info = _run_desktop_sync(
                     helper,
@@ -843,6 +859,11 @@ def rollback(
         if manifest.get("platform") != "codex" or manifest.get("variant") != "generic":
             raise DeploymentError("rollback release has the wrong platform")
         pinned_exe_sha = _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
+        target_has_desktop_sync = (release / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
+        if sync_desktop and target_has_desktop_sync and not pinned_exe_sha:
+            raise DeploymentError(
+                f"cannot roll back Desktop EXE for v{version}: pinned build-manifest.json lacks a valid EXE digest"
+            )
 
         skills_dir = codex_root / "skills"
         active_skill = skills_dir / SKILL_NAME
@@ -852,16 +873,7 @@ def rollback(
         try:
             desktop_info: dict[str, object] = {"status": "skipped"}
             if sync_desktop:
-                target_has_desktop_sync = (active_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
-                target_has_pin = any(
-                    (codex_root / "skill-releases" / sn / version / "build-manifest.json").is_file()
-                    for sn in (SKILL_NAME, PREVIOUS_SKILL_NAME)
-                )
                 retire_only = not target_has_desktop_sync
-                if target_has_desktop_sync and not target_has_pin:
-                    raise DeploymentError(
-                        f"cannot roll back Desktop EXE for v{version}: pinned build-manifest.json is missing"
-                    )
                 helper = _find_verified_desktop_helper(codex_root, active_skill, previous)
                 if helper is not None:
                     desktop_info = _run_desktop_sync(

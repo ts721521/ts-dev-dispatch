@@ -123,7 +123,11 @@ def _bundled_release_dir() -> Path | None:
 def skill_install_status() -> dict:
     root = codex_skills_root()
     target = root / "skills" / "ts-dev-dispatch"
-    installed_version = desktop_sync._detect_installed_version(root)
+    installed_version = None
+    try:
+        installed_version = desktop_sync._detect_installed_version(root)
+    except OSError:
+        installed_version = None
     installed_tree = None
     try:
         man_data = json.loads((target / "MANIFEST.json").read_text(encoding="utf-8"))
@@ -157,11 +161,14 @@ def skill_install_status() -> dict:
         except ValueError:
             installed_newer = False
 
-    active_healthy = (
-        desktop_sync._active_skill_is_healthy(root, installed_version)
-        if (installed_version and (target / "MANIFEST.json").exists())
-        else True
-    )
+    try:
+        active_healthy = (
+            desktop_sync._active_skill_is_healthy(root, installed_version)
+            if (installed_version and (target / "MANIFEST.json").exists())
+            else True
+        )
+    except OSError:
+        active_healthy = False
     up_to_date = bool(
         installed_version
         and bundled_version
@@ -642,7 +649,7 @@ def _save_configuration(
                 raise
 
     if needs_hub_lock:
-        with codex_runtime.file_lock(home / "dispatch-hub-setting.lock"):
+        with codex_runtime.file_lock(home / "dispatch-hub-setting.lock", timeout=3.0):
             _run_under_config_lock()
     else:
         _run_under_config_lock()

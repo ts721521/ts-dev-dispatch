@@ -36,11 +36,18 @@ def reject_reparse_chain(path: Path, *, stop_at: Path | None = None) -> None:
             raise ValueError(f"unsafe link or reparse path: {node}")
 
 
-def _open_verified_windows_fd(path: Path, flags: int) -> int:
-    """Open `path` on Windows with `FILE_FLAG_OPEN_REPARSE_POINT` so links are never followed."""
+_WIN_BY_HANDLE_INFO_CLS = None
+_WIN_K32 = None
+_WIN_INVALID_HANDLE = None
+
+
+def _get_windows_kernel32():
+    """Initialize Win32 BY_HANDLE_FILE_INFORMATION Structure and kernel32 prototypes once per process."""
+    global _WIN_BY_HANDLE_INFO_CLS, _WIN_K32, _WIN_INVALID_HANDLE
+    if _WIN_K32 is not None:
+        return _WIN_K32, _WIN_BY_HANDLE_INFO_CLS, _WIN_INVALID_HANDLE
     import ctypes
     import ctypes.wintypes as wt
-    import msvcrt
 
     class _BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
         _fields_ = [
@@ -56,6 +63,27 @@ def _open_verified_windows_fd(path: Path, flags: int) -> int:
             ("nFileIndexLow", wt.DWORD),
         ]
 
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wt.HANDLE
+    k32.CreateFileW.argtypes = [
+        wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.LPVOID, wt.DWORD, wt.DWORD, wt.HANDLE,
+    ]
+    k32.GetFileInformationByHandle.restype = wt.BOOL
+    k32.GetFileInformationByHandle.argtypes = [wt.HANDLE, ctypes.POINTER(_BY_HANDLE_FILE_INFORMATION)]
+    k32.CloseHandle.restype = wt.BOOL
+    k32.CloseHandle.argtypes = [wt.HANDLE]
+
+    _WIN_BY_HANDLE_INFO_CLS = _BY_HANDLE_FILE_INFORMATION
+    _WIN_K32 = k32
+    _WIN_INVALID_HANDLE = ctypes.c_void_p(-1).value
+    return _WIN_K32, _WIN_BY_HANDLE_INFO_CLS, _WIN_INVALID_HANDLE
+
+
+def _open_verified_windows_fd(path: Path, flags: int) -> int:
+    """Open `path` on Windows with `FILE_FLAG_OPEN_REPARSE_POINT` so links are never followed."""
+    import ctypes
+    import msvcrt
+
     GENERIC_READ = 0x80000000
     GENERIC_WRITE = 0x40000000
     FILE_APPEND_DATA = 0x00000004
@@ -65,7 +93,6 @@ def _open_verified_windows_fd(path: Path, flags: int) -> int:
     FILE_ATTRIBUTE_DIRECTORY = 0x00000010
     FILE_ATTRIBUTE_NORMAL = 0x00000080
     FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
-    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
     acc_mode = flags & (os.O_RDONLY | os.O_WRONLY | os.O_RDWR)
     is_append = bool(flags & os.O_APPEND)
@@ -87,23 +114,14 @@ def _open_verified_windows_fd(path: Path, flags: int) -> int:
     else:
         creation = 3  # OPEN_EXISTING
 
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateFileW.restype = wt.HANDLE
-    k32.CreateFileW.argtypes = [
-        wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.LPVOID, wt.DWORD, wt.DWORD, wt.HANDLE,
-    ]
-    k32.GetFileInformationByHandle.restype = wt.BOOL
-    k32.GetFileInformationByHandle.argtypes = [wt.HANDLE, ctypes.POINTER(_BY_HANDLE_FILE_INFORMATION)]
-    k32.CloseHandle.restype = wt.BOOL
-    k32.CloseHandle.argtypes = [wt.HANDLE]
-
+    k32, info_cls, invalid_handle = _get_windows_kernel32()
     handle = k32.CreateFileW(
         str(path), access, SHARE_ALL, None, creation,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, None,
     )
-    if handle == INVALID_HANDLE_VALUE:
+    if handle == invalid_handle:
         raise ctypes.WinError(ctypes.get_last_error())
-    info = _BY_HANDLE_FILE_INFORMATION()
+    info = info_cls()
     try:
         if not k32.GetFileInformationByHandle(handle, ctypes.byref(info)):
             raise ctypes.WinError(ctypes.get_last_error())

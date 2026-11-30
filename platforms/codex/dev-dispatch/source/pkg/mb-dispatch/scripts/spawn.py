@@ -1263,12 +1263,23 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                     _matched_c = codex_runtime.match_active_combo(codex_cfg_run, _prev_mode)
                     _prev_combo_id = _matched_c["id"] if _matched_c else "custom"
                 _all_r = codex_runtime._read_runs(RUNS) if RUNS.is_file() else {}
-                _prev_rev = _all_r.get(f"{num}-review") or _all_r.get(f"{num}-review-a") or {}
-                if (
-                    isinstance(_prev_rev, dict)
-                    and _prev_rev.get("status") == "completed"
-                    and bool(_prev_rev.get("model"))
-                ):
+                _cur_rkeys = (
+                    prev_entry.get("review_keys")
+                    if isinstance(prev_entry.get("review_keys"), list) and prev_entry.get("review_keys")
+                    else [f"{num}-review", f"{num}-review-a", f"{num}-review-b"]
+                )
+                _prev_diff = str(prev_entry.get("diff_sha256") or "").strip()
+                _prev_rev = {}
+                for _rk in _cur_rkeys:
+                    _cand = _all_r.get(str(_rk))
+                    if not (isinstance(_cand, dict) and _cand.get("status") == "completed" and bool(_cand.get("model"))):
+                        continue
+                    _c_diff = str(_cand.get("diff_sha256") or "").strip()
+                    if _prev_diff and _c_diff and _c_diff != _prev_diff:
+                        continue
+                    _prev_rev = _cand
+                    break
+                if _prev_rev:
                     _rev_anchor = str(
                         _prev_rev.get("sessionId")
                         or _prev_rev.get("diff_sha256")

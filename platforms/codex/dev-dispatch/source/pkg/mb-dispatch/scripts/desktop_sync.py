@@ -471,7 +471,17 @@ def load_pinned_release_manifest(
             if strict_io:
                 raise ValueError(f"本机固定摘要文件不可读或已损坏 {p}: {exc}") from exc
             return None
-    return preferred_mf
+    if preferred_mf is None:
+        return None
+    merged = dict(preferred_mf)
+    if seen_zip or seen_tree:
+        sa_out = dict(merged.get("skill_archive")) if isinstance(merged.get("skill_archive"), dict) else {}
+        if seen_zip:
+            sa_out["sha256"] = seen_zip
+        if seen_tree:
+            sa_out["tree_sha256"] = seen_tree
+        merged["skill_archive"] = sa_out
+    return merged
 
 
 def save_pinned_release_manifest(

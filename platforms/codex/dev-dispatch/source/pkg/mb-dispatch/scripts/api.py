@@ -971,11 +971,22 @@ def cmd_accept(num: str, head: str, title: str, body: str,
         _cfg = _crt.load_config()
         _runs = _crt._read_runs(RUNS_JSON) if RUNS_JSON.is_file() else {}
         _w = _runs.get(str(num), {})
-        _r = (
-            _runs.get(f"{num}-review")
-            or _runs.get(f"{num}-review-a")
-            or {}
+        _cur_rkeys = (
+            _w.get("review_keys")
+            if isinstance(_w.get("review_keys"), list) and _w.get("review_keys")
+            else [f"{num}-review", f"{num}-review-a", f"{num}-review-b"]
         )
+        _w_diff = str(_w.get("diff_sha256") or "").strip()
+        _r = {}
+        for _rk in _cur_rkeys:
+            _cand = _runs.get(str(_rk))
+            if not (isinstance(_cand, dict) and _cand.get("status") == "completed" and bool(_cand.get("model"))):
+                continue
+            _c_diff = str(_cand.get("diff_sha256") or "").strip()
+            if _w_diff and _c_diff and _c_diff != _w_diff:
+                continue
+            _r = _cand
+            break
         _w_tier = str(_w.get("tier") or tier or "T1")
         _w_role = str(_w.get("role") or ("complex" if _w_tier == "T3" else "worker"))
         _d_mode = str(_w.get("dispatchMode") or _mode)

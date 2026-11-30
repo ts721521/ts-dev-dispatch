@@ -1347,38 +1347,15 @@ def update_run(path: Path, key: str, updates: dict, *, replace: bool = False) ->
                     pass
 
 
-_HTTP_STATUS_HINT_RE = re.compile(
-    r"(?:http(?:/\d(?:\.\d)?)?\s+|status(?:[\s_]+code)?\s*[:=]\s*|\berror\s+)(429|402|503|401|403)\b"
-)
+def _classify_nonjson_error_hint(line: str) -> str:
+    """Delegate plain-text child failure classification to the shared telemetry classifier."""
+    try:
+        import dispatch_telemetry as _dt
 
-
-def _classify_nonjson_error_hint(low: str) -> str:
-    """Classify plain-text child failure output into a fixed telemetry error_kind without retaining raw text."""
-    # Check explicit error phrases first so timestamps or durations never masquerade as HTTP status codes.
-    if any(k in low for k in ("rate limit", "too many requests")):
-        return "rate_limit_429"
-    if any(k in low for k in ("insufficient_quota", "exceeded your current quota", "payment required", "billing")):
-        return "quota_402"
-    if any(k in low for k in ("at capacity", "overloaded", "service unavailable")):
-        return "capacity"
-    if any(k in low for k in ("unauthorized", "invalid api key", "authentication failed", "forbidden")):
-        return "auth"
-    if any(k in low for k in ("timed out", "timeout")):
-        return "timeout"
-    if any(k in low for k in ("connection refused", "connection reset", "econn", "name or service not known")):
-        return "network"
-    m = _HTTP_STATUS_HINT_RE.search(low)
-    if m:
-        code = m.group(1)
-        if code == "429":
-            return "rate_limit_429"
-        if code == "402":
-            return "quota_402"
-        if code == "503":
-            return "capacity"
-        if code in ("401", "403"):
-            return "auth"
-    return ""
+        ek = _dt.classify_error(line, exit_code=1, completed=False)
+        return "" if ek in ("none", "exec_failed", "no_turn_completed") else ek
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def run_worker(

@@ -53,6 +53,7 @@ ALLOWED_EVENTS = frozenset(
     {"run_finished", "review_verdict", "gate_result", "task_closed", "probe_finished"}
 )
 ALLOWED_PROVIDERS = frozenset({"auto", "magpie", "openai", "custom"})
+ALLOWED_ROLES = frozenset({"worker", "complex", "reviewer", "coordinator"})
 ALLOWED_REASONING_EFFORTS = frozenset(
     {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto", "unknown"}
 )
@@ -628,12 +629,17 @@ def _detect_project(cwd: Path | None) -> str:
     return "unknown"
 
 
+def _clean_role_id(value: object, *, default: str = "worker") -> str:
+    val = str(value or "").strip().lower()
+    return val if val in ALLOWED_ROLES else default
+
+
 def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dict[str, object]:
     if event_type == "run_finished":
         return {
             "track": _clean_simple_id(payload.get("track"), default="gitea", max_len=24),
             "task_id": _clean_task_id(payload.get("task_id")),
-            "role": _clean_simple_id(payload.get("role"), default="worker", max_len=24),
+            "role": _clean_role_id(payload.get("role"), default="worker"),
             "tier": _clean_simple_id(payload.get("tier"), default="T1", max_len=12),
             "dispatch_mode": _clean_simple_id(payload.get("dispatch_mode"), default="flash-all", max_len=24),
             "combo_id": _clean_simple_id(payload.get("combo_id"), default="custom", max_len=48),
@@ -690,7 +696,7 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
             "combo_id": _clean_simple_id(payload.get("combo_id"), default="custom", max_len=48),
             "verdict": verdict,
             "worker_model": _clean_model_slug(payload.get("worker_model"), default=""),
-            "worker_role": _clean_simple_id(payload.get("worker_role"), default="worker", max_len=24),
+            "worker_role": _clean_role_id(payload.get("worker_role"), default="worker"),
             "reviewer_model": _clean_model_slug(payload.get("reviewer_model"), default=""),
             "anchor_count": max(0, safe_int(payload.get("anchor_count"), 0)),
         }
@@ -903,6 +909,10 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
     if "provider" in item:
         if not isinstance(item["provider"], str) or item["provider"] not in ALLOWED_PROVIDERS:
             return None
+    for rkey in ("role", "worker_role"):
+        if rkey in item:
+            if not isinstance(item[rkey], str) or item[rkey] not in ALLOWED_ROLES:
+                return None
     if "reasoning" in item:
         if not isinstance(item["reasoning"], str) or item["reasoning"] not in ALLOWED_REASONING_EFFORTS:
             return None
@@ -1439,35 +1449,33 @@ def sync_to_hub(
                         batch.extend(norm_b)
 
             if batch:
-                # Hold hub-setting lock across BOTH final destination re-check and remote append
-                # so hub changes strictly serialize with SMB writes without blocking unrelated model saves.
                 prev_hub_sz = hub_sz
                 prev_hub_tail = hub_tail
-                with file_lock(eff_home / "dispatch-hub-setting.lock", timeout=lock_timeout, poll=0.1):
-                    if hub_dir is None:
-                        re_i2, re_e2, re_err2 = _read_local_hub_intent(eff_home, cfg=cfg, hub_dir=hub_dir)
-                        if re_err2 or re_i2 != init_intent or (re_i2 == "explicit" and re_e2 != target_hub):
-                            return {
-                                "ok": False,
-                                "synced_bytes": 0,
-                                "hub_file": str(hub_file),
-                                "reason": re_err2 or "hub_changed_or_disabled",
-                            }
-                    pre_sz, pre_tail = _hub_file_fingerprint(hub_file)
-                    if (pre_sz, pre_tail) != (hub_sz, hub_tail):
+                pre_sz, pre_tail = _hub_file_fingerprint(hub_file)
+                if (pre_sz, pre_tail) != (hub_sz, hub_tail):
+                    return {
+                        "ok": False,
+                        "synced_bytes": 0,
+                        "hub_file": str(hub_file),
+                        "reason": "hub_rotated_before_append",
+                    }
+                prefix_nl = _ensure_newline_prefix(hub_file)
+                if hub_dir is None:
+                    # Fast local-only re-check right before append; never hold hub-setting lock across SMB I/O.
+                    re_i2, re_e2, re_err2 = _locked_intent()
+                    if re_err2 or re_i2 != init_intent or (re_i2 == "explicit" and re_e2 != target_hub):
                         return {
                             "ok": False,
                             "synced_bytes": 0,
                             "hub_file": str(hub_file),
-                            "reason": "hub_rotated_before_append",
+                            "reason": re_err2 or "hub_changed_or_disabled",
                         }
-                    prefix_nl = _ensure_newline_prefix(hub_file)
-                    hfd = open_verified_local_fd(hub_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-                    try:
-                        _write_all_fd(hfd, prefix_nl + bytes(batch))
-                        os.fsync(hfd)
-                    finally:
-                        os.close(hfd)
+                hfd = open_verified_local_fd(hub_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+                try:
+                    _write_all_fd(hfd, prefix_nl + bytes(batch))
+                    os.fsync(hfd)
+                finally:
+                    os.close(hfd)
                 total_synced = len(batch)
                 hub_sz, hub_tail = _hub_file_fingerprint(hub_file)
                 # Confirm BOTH the previously checkpointed prefix [0, prev_hub_sz] AND the newly appended
