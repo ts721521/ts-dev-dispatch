@@ -547,11 +547,13 @@ def _handle_desktop_sync_action(data: dict, cfg: dict) -> dict:
     if action == "place":
         exp_ver = str(data.get("expected_version") or "").strip()
         exp_exe = str(data.get("expected_exe_sha256") or "").strip().lower()
+        require_pinned = (not exp_exe) or bool(data.get("require_pinned"))
         if not exp_ver:
             raise ValueError("桌面投放请求缺少确认的目标版本，请先刷新界面确认后重试")
         return desktop_sync.place_for_active_skill(
             expected_version=exp_ver,
             expected_exe_sha256=exp_exe or None,
+            only_if_pinned=require_pinned,
             codex_root=root,
             cfg=cfg,
         )

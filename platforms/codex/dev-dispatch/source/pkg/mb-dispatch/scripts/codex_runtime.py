@@ -969,9 +969,8 @@ def _read_hub_dir_file(home: Path) -> str | None:
     return val.strip() or None
 
 
-def _atomic_write_json(target: Path, data: dict) -> bytes:
+def _atomic_write_bytes(target: Path, payload: bytes) -> bytes:
     target.parent.mkdir(parents=True, exist_ok=True)
-    payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     tmp_name = ""
     try:
         with tempfile.NamedTemporaryFile(
@@ -994,6 +993,11 @@ def _atomic_write_json(target: Path, data: dict) -> bytes:
                 Path(tmp_name).unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def _atomic_write_json(target: Path, data: dict) -> bytes:
+    payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return _atomic_write_bytes(target, payload)
 
 
 def _write_hub_dir_file(home: Path, hub_val: str | None) -> None:
@@ -1027,11 +1031,28 @@ def _persist_split_config(target: Path, home: Path, cfg: dict) -> dict:
     """Persist core settings in `dispatch.json` (v32-compatible) and `hub_dir` in `dispatch-hub.json`."""
     disk_cfg = dict(cfg)
     hub_val = disk_cfg.pop("hub_dir", None)
-    if target.name == "dispatch.json":
-        _write_hub_dir_file(home, hub_val if isinstance(hub_val, str) else None)
-    elif hub_val is not None:
-        disk_cfg["hub_dir"] = hub_val
+    if target.name != "dispatch.json":
+        if hub_val is not None:
+            disk_cfg["hub_dir"] = hub_val
+        _atomic_write_json(target, disk_cfg)
+        return cfg
+
+    try:
+        prev_target: bytes | None = target.read_bytes()
+    except FileNotFoundError:
+        prev_target = None
     _atomic_write_json(target, disk_cfg)
+    try:
+        _write_hub_dir_file(home, hub_val if isinstance(hub_val, str) else None)
+    except BaseException:
+        try:
+            if prev_target is None:
+                target.unlink(missing_ok=True)
+            else:
+                _atomic_write_bytes(target, prev_target)
+        except OSError:
+            pass
+        raise
     return cfg
 
 

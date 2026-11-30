@@ -682,7 +682,7 @@ if($('sync-desktop'))$('sync-desktop').addEventListener('click',()=>{
   }else if(!ds.desktop_synced){
     if(ds.pinned_exe_sha256){
       if(!ds.installed_version){message('请先安装本机技能后再放置桌面配置程序。',true);return;}
-      payload={action:'place',expected_version:ds.installed_version};
+      payload={action:'place',expected_version:ds.installed_version,expected_exe_sha256:ds.pinned_exe_sha256,require_pinned:true};
     }else{
       const candSha=String(ds.candidate_exe_sha256||'');
       if(!ds.installed_version||!candSha){message('当前版本尚未固定本机摘要且未发现匹配发布清单，请连接发布中心或使用绿色单文件程序安装。',true);return;}
@@ -712,8 +712,14 @@ $('apply').addEventListener('click',()=>perform(async()=>{
   message('已正式生效：'+state.active.mode_label+' ｜ '+state.active.combo_name+'。'+(draft.dirty?'':'当前已启动的旧任务保持原配置。'));
 }));
 $('save').addEventListener('click',()=>perform(async()=>{
-  collect();const result=await api('/api/profiles',{id:personal()?selected:undefined,name:draft.editName.trim(),mode:draft.mode,config:draft.config});
-  const old=selected;state=result.state;drafts.delete(old);drafts.set(result.profile.id,{...clone(result.profile),editName:result.profile.name,dirty:false});renderState();choose(result.profile.id);
+  collect();
+  const hasDraftHub=Object.prototype.hasOwnProperty.call(draft.config,'hub_dir');
+  const keepHub=hasDraftHub?draft.config.hub_dir:(state.active&&state.active.config&&Object.prototype.hasOwnProperty.call(state.active.config,'hub_dir')?state.active.config.hub_dir:undefined);
+  const result=await api('/api/profiles',{id:personal()?selected:undefined,name:draft.editName.trim(),mode:draft.mode,config:draft.config});
+  const old=selected;state=result.state;drafts.delete(old);
+  const savedCopy=clone(result.profile);
+  if(keepHub!==undefined)savedCopy.config.hub_dir=keepHub;
+  drafts.set(result.profile.id,{...savedCopy,editName:result.profile.name,dirty:false});renderState();choose(result.profile.id);
   if(state.deferred_external)refreshExternalAsync();
   message('方案已保存。当前派单配置未改变，点击“应用此方案”即可启用。');
 }));

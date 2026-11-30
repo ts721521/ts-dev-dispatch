@@ -534,6 +534,7 @@ def place_versioned_desktop_exe(
         raise ValueError("桌面目标路径不能是符号链接")
 
     rb_dir = Path(tempfile.mkdtemp(prefix="ts-desk-rb-"))
+    preserve_rb = False
     target_bak: Path | None = None
     copied = False
     tmp_path: Path | None = None
@@ -607,7 +608,7 @@ def place_versioned_desktop_exe(
                     _copy_bounded_file(bak_item, rest_i, max_bytes=MAX_EXE_BYTES)
                     os.replace(rest_i, old_item)
                 except OSError:
-                    pass
+                    preserve_rb = True
                 finally:
                     rest_i.unlink(missing_ok=True)
             if copied:
@@ -616,14 +617,23 @@ def place_versioned_desktop_exe(
                     try:
                         _copy_bounded_file(target_bak, rest_tmp, max_bytes=MAX_EXE_BYTES)
                         os.replace(rest_tmp, target)
+                    except OSError:
+                        preserve_rb = True
                     finally:
                         rest_tmp.unlink(missing_ok=True)
                 else:
-                    target.unlink(missing_ok=True)
+                    try:
+                        target.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             raise
 
-        # Post-commit best-effort retirement of older/unversioned EXEs
-        for item in sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold()):
+        # Post-commit best-effort retirement of older/unversioned EXEs (never fails a committed placement)
+        try:
+            items = sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold())
+        except OSError:
+            items = []
+        for item in items:
             if item.name.casefold() == target_name.casefold():
                 continue
             m = DESKTOP_APP_RE.match(item.name)
@@ -660,8 +670,9 @@ def place_versioned_desktop_exe(
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
-        # Never raise a cleanup error from temp backup dir after placement/pinning has committed!
-        shutil.rmtree(rb_dir, ignore_errors=True)
+        # Preserve recovery copies when rollback restoration itself failed; otherwise remove temp backup dir.
+        if not preserve_rb:
+            shutil.rmtree(rb_dir, ignore_errors=True)
 
 
 def check_status(
@@ -798,7 +809,7 @@ def sync_desktop_for_version(
         else ""
     )
     eff_exp = (pinned_exe_sha256 or "").strip().lower() or pin_sha
-    if require_pinned and not eff_exp:
+    if require_pinned and not pin_sha:
         return {"status": "unavailable", "version": ver, "reason": "unpinned"}
     if pin_sha and eff_exp and pin_sha != eff_exp:
         raise ValueError(f"v{ver} 预期 EXE 摘要与本机固定摘要不一致")

@@ -321,22 +321,22 @@ def _retire_legacy_generic(
         return {"status": "retained-unknown", "path": str(legacy)}
 
     version = manifest["version"]
-    release_root = codex_root / "skill-releases"
-    release_root.mkdir(parents=True, exist_ok=True)
-    _reject_link(release_root)
-    retired_store = release_root / skill_name
-    retired_store.mkdir(parents=True, exist_ok=True)
-    _reject_link(retired_store)
-    target = retired_store / f"retired-{version}"
-    suffix = 1
-    while target.exists() or target.is_symlink():
-        target = retired_store / f"retired-{version}-{suffix}"
-        suffix += 1
-    if target.parent != retired_store:
-        return {"status": "retained-unknown", "path": str(legacy)}
     try:
+        release_root = codex_root / "skill-releases"
+        release_root.mkdir(parents=True, exist_ok=True)
+        _reject_link(release_root)
+        retired_store = release_root / skill_name
+        retired_store.mkdir(parents=True, exist_ok=True)
+        _reject_link(retired_store)
+        target = retired_store / f"retired-{version}"
+        suffix = 1
+        while target.exists() or target.is_symlink():
+            target = retired_store / f"retired-{version}-{suffix}"
+            suffix += 1
+        if target.parent != retired_store:
+            return {"status": "retained-unknown", "path": str(legacy)}
         os.replace(legacy, target)
-    except OSError:
+    except (OSError, DeploymentError):
         return {"status": "retained-move-failed", "path": str(legacy)}
     return {"status": "retired", "path": str(target)}
 
@@ -530,9 +530,6 @@ def _install_unlocked(
                 desktop_info = {"status": "unavailable"}
             if require_desktop and desktop_info.get("status") not in ("updated", "up_to_date"):
                 raise DeploymentError(f"desktop sync failed or unavailable: {desktop_info}")
-
-        retired = _retire_legacy_generic(codex_root)
-        renamed = _retire_legacy_generic(codex_root, PREVIOUS_SKILL_NAME)
     except BaseException:
         active_skill = skills / SKILL_NAME
         backup_slot = skills / f".{SKILL_NAME}.backup"
@@ -546,6 +543,9 @@ def _install_unlocked(
                 os.replace(prior_baks[0], backup_slot)
         raise
 
+    # Post-commit cleanup: legacy retirement and stale backup deletion never roll back a committed install.
+    retired = _retire_legacy_generic(codex_root)
+    renamed = _retire_legacy_generic(codex_root, PREVIOUS_SKILL_NAME)
     if prior_baks:
         try:
             _remove_directory(prior_baks[0], skills)
