@@ -981,21 +981,44 @@ def _inherit_pre_rollback_hub_dir(target: Path, raw: dict, home: Path) -> dict:
     return merged
 
 
-def load_config(path: Path | None = None) -> dict:
+def _load_config_snapshot(target: Path, home: Path) -> object:
+    for _ in range(4):
+        try:
+            b1: bytes | None = target.read_bytes()
+        except FileNotFoundError:
+            b1 = None
+        except OSError as exc:
+            raise ConfigError(f"无法读取 Codex 派单配置 {target}: {exc}") from exc
+
+        if b1 is None:
+            merged: object = _inherit_pre_rollback_hub_dir(target, {}, home)
+        else:
+            try:
+                raw = json.loads(b1.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise ConfigError(f"Codex 派单配置 JSON 损坏 {target}: {exc}") from exc
+            merged = _inherit_pre_rollback_hub_dir(target, raw, home) if isinstance(raw, dict) else raw
+
+        try:
+            b2: bytes | None = target.read_bytes()
+        except FileNotFoundError:
+            b2 = None
+        except OSError:
+            b2 = b1
+        if b1 == b2:
+            return merged
+    return merged
+
+
+def load_config(path: Path | None = None, *, _already_locked: bool = False) -> dict:
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
-    try:
-        text = target.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return validate_config(_inherit_pre_rollback_hub_dir(target, {}, home), home=home)
-    except OSError as exc:
-        raise ConfigError(f"无法读取 Codex 派单配置 {target}: {exc}") from exc
-    try:
-        raw = json.loads(text)
-    except ValueError as exc:
-        raise ConfigError(f"Codex 派单配置 JSON 损坏 {target}: {exc}") from exc
-    if isinstance(raw, dict):
-        raw = _inherit_pre_rollback_hub_dir(target, raw, home)
+    lock_file = home / "dispatch-telemetry-sync.lock"
+    if not _already_locked and lock_file.exists() and not lock_file.is_symlink():
+        with file_lock(lock_file):
+            raw = _load_config_snapshot(target, home)
+    else:
+        raw = _load_config_snapshot(target, home)
     return validate_config(raw, migrate=True, home=home)
 
 
@@ -1081,7 +1104,7 @@ def save_config(changes: dict, path: Path | None = None) -> dict:
     home = target.parent if path is not None else codex_home()
     home.mkdir(parents=True, exist_ok=True)
     with file_lock(home / "dispatch-telemetry-sync.lock"):
-        cfg = load_config(target)
+        cfg = load_config(target, _already_locked=True)
         cfg.update(changes)
         if changes.get("provider") == "auto":
             cfg.pop("provider", None)

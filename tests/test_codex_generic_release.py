@@ -2975,6 +2975,56 @@ class CodexGenericReleaseTests(unittest.TestCase):
                     "off",
                 )
 
+                # Astra Pass #3 regressions:
+                # 1) Rebuilding genuine `0.1.0-dev.32` from `ROOT` at `v32_commit_pin` does NOT inject v33 deploy tools
+                rebuilt32_zip = temporary / "rebuilt-real-v32.zip"
+                rebuilt32_meta = builder.build(
+                    ROOT, rebuilt32_zip, version="0.1.0-dev.32", source_commit=v32_commit_pin
+                )
+                rebuilt32_mf, rebuilt32_files = builder.packaging.audit_zip(
+                    rebuilt32_zip.read_bytes(), str(rebuilt32_meta["sha256"])
+                )
+                self.assertNotIn("pkg/mb-dispatch/scripts/codex_generic_deploy.py", rebuilt32_files)
+                self.assertNotIn("pkg/mb-dispatch/scripts/codex_release_packaging.py", rebuilt32_files)
+                self.assertEqual(rebuilt32_mf["version"], "0.1.0-dev.32")
+
+                # 2) `sync_desktop_for_version` with `CODEX_HOME` set and `CODEX_SKILLS_ROOT` omitted still checks active skill
+                p3_user_home = temporary / "p3_user_home"
+                p3_def_agents = p3_user_home / ".agents"
+                p3_custom_ch = temporary / "p3_custom_codex_home"
+                p3_desk = temporary / "p3_desk"
+                p3_user_home.mkdir()
+                p3_custom_ch.mkdir()
+                p3_desk.mkdir()
+                deploy.install(u_zip, str(meta33["sha256"]), p3_def_agents, sync_desktop=False)
+                ds_p3 = ui_mod_dmg.desktop_sync
+                p3_env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k not in ("CODEX_SKILLS_ROOT", "TS_DISPATCH_DESKTOP_DIR")
+                }
+                p3_env["CODEX_HOME"] = str(p3_custom_ch)
+                with patch.dict(os.environ, p3_env, clear=True), patch.object(
+                    Path, "home", return_value=p3_user_home
+                ):
+                    with self.assertRaises(ValueError):
+                        ds_p3.sync_desktop_for_version(
+                            "0.1.0-dev.32", desktop_dir=p3_desk, hub_dir=old_share_hub
+                        )
+
+                # 3) `_load_one_trusted_module` rejects a hardlinked helper before module execution
+                bad_helper_dir = temporary / "bad_helper_dir"
+                bad_helper_dir.mkdir()
+                evil_py = temporary / "evil_outside.py"
+                evil_py.write_text("raise RuntimeError('MUST_NEVER_EXEC')\n", encoding="utf-8")
+                os.link(evil_py, bad_helper_dir / "codex_generic_deploy.py")
+                with self.assertRaises(ImportError):
+                    ds_p3._load_one_trusted_module(
+                        "codex_generic_deploy_evil",
+                        bad_helper_dir / "codex_generic_deploy.py",
+                        bad_helper_dir,
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

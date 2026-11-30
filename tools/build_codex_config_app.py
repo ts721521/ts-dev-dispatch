@@ -218,6 +218,10 @@ def build_green_app(
             f"{stage_dir / 'bundled_release'}{sep}bundled_release",
             "--add-data",
             f"{stage_dir / 'RELEASE.json'}{sep}.",
+            "--add-data",
+            f"{stage_dir / 'codex_generic_deploy.py'}{sep}.",
+            "--add-data",
+            f"{stage_dir / 'codex_release_packaging.py'}{sep}.",
         ]
         icon_file = stage_dir / "assets" / "app.ico"
         if icon_file.is_file():
@@ -253,6 +257,8 @@ def build_green_app(
             **os.environ,
             "CODEX_HOME": str(smoke_home),
             "CODEX_SKILLS_ROOT": str(smoke_skills),
+            "TS_DISPATCH_DESKTOP_DIR": "off",
+            "TS_DISPATCH_TELEMETRY": "off",
         }
         smoke = subprocess.run(
             [str(exe_output), "--self-check"],
@@ -270,6 +276,26 @@ def build_green_app(
         smoke_report = json.loads(smoke.stdout.strip())
         if not smoke_report.get("ok") or not smoke_report.get("skill_install", {}).get("can_install"):
             raise RuntimeError(f"unexpected self-check report: {smoke_report}")
+
+        if (stage_dir / "desktop_sync.py").is_file():
+            inst_smoke = subprocess.run(
+                [str(exe_output), "--install-skill"],
+                env=smoke_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=60,
+                check=False,
+            )
+            if inst_smoke.returncode != 0:
+                raise RuntimeError(
+                    f"portable executable --install-skill failed (exit {inst_smoke.returncode}): {inst_smoke.stderr}"
+                )
+            inst_payload = json.loads(inst_smoke.stdout.strip())
+            if inst_payload.get("version") != version or not (
+                smoke_skills / "skills" / "ts-dev-dispatch" / "SKILL.md"
+            ).is_file():
+                raise RuntimeError(f"unexpected --install-skill payload: {inst_payload}")
 
     exe_sha = _sha256(exe_output)
     zip_sha = str(archive_meta["sha256"])

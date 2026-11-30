@@ -999,6 +999,44 @@ globalThis.fetch = (url, opts) => {
             self.assertIn("恢复原配置文件", str(dual_ctx.exception))
             pre_rb_p.unlink(missing_ok=True)
 
+            # 3) `load_profiles` consistent snapshot retries when concurrent writer updates primary & removes `.pre-rollback.json`
+            prof_p = self.ui.config_profiles.profiles_path()
+            prof_rb_p = prof_p.parent / "dispatch-presets.pre-rollback.json"
+            base_cfg_no_hub = dict(
+                next(p["config"] for p in self.ui.builtin_profiles() if p["id"] == "builtin:flash-all")
+            )
+            base_cfg_no_hub.pop("hub_dir", None)
+            base_cfg_off = dict(base_cfg_no_hub, hub_dir="off")
+            race_id = "a" * 32
+            prof_p.write_text(
+                json.dumps([{"id": race_id, "name": "并发方案", "mode": "flash-all", "config": base_cfg_no_hub}]) + "\n",
+                encoding="utf-8",
+            )
+            prof_rb_p.write_text(
+                json.dumps([{"id": race_id, "name": "并发方案", "mode": "flash-all", "config": base_cfg_off}]) + "\n",
+                encoding="utf-8",
+            )
+            real_inherit = self.ui.config_profiles._inherit_pre_rollback_presets_hub_dir
+            swapped_once = {"done": False}
+
+            def _simulate_concurrent_save_before_inherit(target_arg, parsed_arg, home_arg):
+                if not swapped_once["done"]:
+                    swapped_once["done"] = True
+                    prof_p.write_text(
+                        json.dumps([{"id": race_id, "name": "并发方案", "mode": "flash-all", "config": base_cfg_off}]) + "\n",
+                        encoding="utf-8",
+                    )
+                    prof_rb_p.unlink(missing_ok=True)
+                return real_inherit(target_arg, parsed_arg, home_arg)
+
+            with mock.patch.object(
+                self.ui.config_profiles,
+                "_inherit_pre_rollback_presets_hub_dir",
+                _simulate_concurrent_save_before_inherit,
+            ):
+                loaded_profs = self.ui.config_profiles.load_profiles()
+            self.assertEqual(loaded_profs[0]["config"].get("hub_dir"), "off")
+
 
 if __name__ == "__main__":
     unittest.main()

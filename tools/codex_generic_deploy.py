@@ -565,11 +565,13 @@ def _sync_desktop_post_install(
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
         added = True
+    saved_mods = {
+        m_name: sys.modules.pop(m_name, None)
+        for m_name in ("dispatch_lock", "dispatch_telemetry", "desktop_sync")
+    }
     try:
         import importlib
 
-        for m_name in ("dispatch_lock", "dispatch_telemetry", "desktop_sync"):
-            sys.modules.pop(m_name, None)
         mod = importlib.import_module("desktop_sync")
         return mod.sync_desktop_for_version(
             version,
@@ -585,6 +587,11 @@ def _sync_desktop_post_install(
             _already_deploy_locked=_already_deploy_locked,
         )
     finally:
+        for m_name, prev_m in saved_mods.items():
+            if prev_m is None:
+                sys.modules.pop(m_name, None)
+            else:
+                sys.modules[m_name] = prev_m
         if added and scripts_dir in sys.path:
             sys.path.remove(scripts_dir)
 

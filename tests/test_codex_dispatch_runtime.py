@@ -770,6 +770,11 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
     def test_desktop_sync_rejects_tampered_exe_and_orders_versions(self):
         sys.path.insert(0, str(RUNTIME_PATH.parent))
         try:
+            if Path(getattr(sys.modules.get("desktop_sync"), "__file__", "")).resolve() != (
+                RUNTIME_PATH.parent / "desktop_sync.py"
+            ).resolve():
+                for _m in ("dispatch_lock", "dispatch_telemetry", "desktop_sync"):
+                    sys.modules.pop(_m, None)
             import desktop_sync
         finally:
             sys.path.pop(0)

@@ -106,28 +106,53 @@ def _inherit_pre_rollback_presets_hub_dir(target: Path, raw_list: list, home: Pa
     return merged_list
 
 
-def load_profiles(path: Path | None = None) -> list[dict]:
+def _load_profiles_snapshot(target: Path, home: Path) -> list[dict]:
+    pre_rb = target.parent / "dispatch-presets.pre-rollback.json"
+    for _ in range(4):
+        try:
+            b1: bytes | None = target.read_bytes()
+        except FileNotFoundError:
+            b1 = None
+        except OSError as exc:
+            raise codex_runtime.ConfigError(f"无法读取个人方案库 {target}: {exc}") from exc
+
+        if b1 is None:
+            raw_list = (
+                _load_pre_rollback_presets_list(pre_rb, home)
+                if target.name == "dispatch-presets.json"
+                else None
+            )
+        else:
+            try:
+                parsed = json.loads(b1.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise codex_runtime.ConfigError(f"个人方案库 JSON 损坏 {target}: {exc}") from exc
+            if not isinstance(parsed, list):
+                raise codex_runtime.ConfigError("个人方案库必须是 JSON 数组")
+            raw_list = _inherit_pre_rollback_presets_hub_dir(target, parsed, home)
+
+        try:
+            b2: bytes | None = target.read_bytes()
+        except FileNotFoundError:
+            b2 = None
+        except OSError:
+            b2 = b1
+        if b1 == b2:
+            return raw_list or []
+    return raw_list or []
+
+
+def load_profiles(path: Path | None = None, *, _already_locked: bool = False) -> list[dict]:
     target = path or profiles_path()
     home = target.parent if path is not None else codex_runtime.codex_home()
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        if target.name == "dispatch-presets.json":
-            bak_only = _load_pre_rollback_presets_list(
-                target.parent / "dispatch-presets.pre-rollback.json", home
-            )
-            if bak_only is None:
-                return []
-            raw = bak_only
-        else:
-            return []
-    except OSError as exc:
-        raise codex_runtime.ConfigError(f"无法读取个人方案库 {target}: {exc}") from exc
-    except ValueError as exc:
-        raise codex_runtime.ConfigError(f"个人方案库 JSON 损坏 {target}: {exc}") from exc
-    if not isinstance(raw, list):
-        raise codex_runtime.ConfigError("个人方案库必须是 JSON 数组")
-    raw = _inherit_pre_rollback_presets_hub_dir(target, raw, home)
+    lock_file = home / "dispatch-telemetry-sync.lock"
+    if not _already_locked and lock_file.exists() and not lock_file.is_symlink():
+        with codex_runtime.file_lock(lock_file):
+            raw = _load_profiles_snapshot(target, home)
+    else:
+        raw = _load_profiles_snapshot(target, home)
+    if not raw:
+        return []
     profiles = [_validate_record(item, migrate=True, home=home) for item in raw]
     ids = [item["id"] for item in profiles]
     names = [item["name"].casefold() for item in profiles]
@@ -225,7 +250,7 @@ def save_profile(name: str, mode: str, config: dict,
     home = codex_runtime.codex_home()
     home.mkdir(parents=True, exist_ok=True)
     with codex_runtime.file_lock(home / "dispatch-telemetry-sync.lock"):
-        profiles = load_profiles()
+        profiles = load_profiles(_already_locked=True)
         if profile_id is not None and _reserved(profile_id):
             raise codex_runtime.ConfigError("内置方案和当前配置不能写入个人方案库")
         candidate = _validate_record({
@@ -257,7 +282,7 @@ def delete_profile(profile_id: str) -> None:
     home = codex_runtime.codex_home()
     home.mkdir(parents=True, exist_ok=True)
     with codex_runtime.file_lock(home / "dispatch-telemetry-sync.lock"):
-        profiles = load_profiles()
+        profiles = load_profiles(_already_locked=True)
         remaining = [item for item in profiles if item["id"] != profile_id]
         if len(remaining) == len(profiles):
             raise codex_runtime.ConfigError(f"找不到个人方案: {profile_id}")

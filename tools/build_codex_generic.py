@@ -130,15 +130,17 @@ def build(repo: Path, output: Path, *, version: str, source_commit: str) -> dict
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="codex-generic-build-", dir=output.parent) as raw_stage:
         staged = Path(raw_stage) / "dev-dispatch"
-        for relative, content in _committed_source(repo, source_commit).items():
+        committed_files = _committed_source(repo, source_commit)
+        for relative, content in committed_files.items():
             target = staged / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         _verify_staged_source(repo, staged, source_commit)
-        for relative, content in _committed_bundled_tools(repo, source_commit).items():
-            target = staged / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(content)
+        if "pkg/mb-dispatch/scripts/desktop_sync.py" in committed_files:
+            for relative, content in _committed_bundled_tools(repo, source_commit).items():
+                target = staged / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
         manifest = packaging.build_manifest(
             staged,
             platform="codex",

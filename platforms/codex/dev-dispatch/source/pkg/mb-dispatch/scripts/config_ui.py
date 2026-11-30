@@ -615,11 +615,16 @@ class ConfigHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._json({"error": "请从配置程序或桌面入口重新打开界面"}, HTTPStatus.FORBIDDEN)
             return
+        act_lock = getattr(self.server, "activity_lock", None)
+        if act_lock is not None:
+            with act_lock:
+                self.server.active_requests = getattr(self.server, "active_requests", 0) + 1
+                if getattr(self.server, "desktop_mode", False):
+                    self.server.last_ping = __import__("time").monotonic()
+        elif getattr(self.server, "desktop_mode", False):
+            self.server.last_ping = __import__("time").monotonic()
+        mark_connected = False
         try:
-            if getattr(self.server, "desktop_mode", False):
-                self.server.last_ping = __import__("time").monotonic()
-                if path in ("/", "/api/state"):
-                    self.server.client_connected = True
             if path == "/health":
                 self._json({"app": "codex-dev-dispatch"})
             elif path in ("/", "/api/state"):
@@ -634,6 +639,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                     self._send(HTTPStatus.OK, _render_page_from_state(full_st), "text/html; charset=utf-8")
                 else:
                     self._json(full_st)
+                mark_connected = True
             elif path == "/api/telemetry":
                 q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 scope = q.get("scope", ["lan"])[0]
@@ -653,12 +659,30 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 {"error": dispatch_telemetry.redact_text(exc, max_len=200) or "请求处理失败"},
                 HTTPStatus.INTERNAL_SERVER_ERROR,
             )
+        finally:
+            if act_lock is not None:
+                with act_lock:
+                    self.server.active_requests = max(0, getattr(self.server, "active_requests", 1) - 1)
+                    if getattr(self.server, "desktop_mode", False):
+                        self.server.last_ping = __import__("time").monotonic()
+                        if mark_connected:
+                            self.server.client_connected = True
+            elif getattr(self.server, "desktop_mode", False):
+                self.server.last_ping = __import__("time").monotonic()
+                if mark_connected:
+                    self.server.client_connected = True
 
     def do_POST(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
         if not self._authorized():
             self._json({"error": "请从配置程序或桌面入口重新打开界面"}, HTTPStatus.FORBIDDEN)
             return
+        act_lock = getattr(self.server, "activity_lock", None)
+        if act_lock is not None:
+            with act_lock:
+                self.server.active_requests = getattr(self.server, "active_requests", 0) + 1
+                if getattr(self.server, "desktop_mode", False):
+                    self.server.last_ping = __import__("time").monotonic()
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 2 * 1024 * 1024:
@@ -745,12 +769,20 @@ class ConfigHandler(BaseHTTPRequestHandler):
             self._json(result)
         except (OSError, ValueError, TypeError, RuntimeError) as exc:
             self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+        finally:
+            if act_lock is not None:
+                with act_lock:
+                    self.server.active_requests = max(0, getattr(self.server, "active_requests", 1) - 1)
+                    if getattr(self.server, "desktop_mode", False):
+                        self.server.last_ping = __import__("time").monotonic()
 
 
 def make_server(port: int = 0, token: str | None = None) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("127.0.0.1", port), ConfigHandler)
     server.token = token or secrets.token_urlsafe(24)
     server.config_lock = threading.Lock()
+    server.activity_lock = threading.Lock()
+    server.active_requests = 0
     return server
 
 

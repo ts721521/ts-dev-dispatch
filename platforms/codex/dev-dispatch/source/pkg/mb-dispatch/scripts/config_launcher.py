@@ -189,6 +189,8 @@ def run_desktop(
                     if not serve_thread.is_alive():
                         break
                     now_ts = time.monotonic()
+                    if getattr(server, "active_requests", 0) > 0:
+                        continue
                     if server.client_connected and now_ts - server.last_ping > 15.0:
                         server.shutdown()
                         break

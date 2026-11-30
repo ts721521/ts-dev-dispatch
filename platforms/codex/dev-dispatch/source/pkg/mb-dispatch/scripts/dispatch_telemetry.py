@@ -27,12 +27,17 @@ import re
 import secrets
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
 from pathlib import Path
 
-from dispatch_lock import file_lock, open_verified_local_fd, reject_reparse_chain
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from dispatch_lock import file_lock, open_verified_local_fd, reject_reparse_chain  # noqa: E402
 
 TELEMETRY_SUBDIR = "09_使用统计"
 MACHINES_SUBDIR = "machines"
@@ -47,7 +52,8 @@ TAIL_FP_BYTES = 65536
 MAX_EVENT_LINE_BYTES = 16 * 1024
 MAX_REMOTE_DEDUP_SCAN_BYTES = 8 * 1024 * 1024
 MAX_DEDUP_EIDS = 32768
-MAX_FILE_SCAN_BYTES = 16 * 1024 * 1024
+MAX_FILE_SCAN_BYTES = 64 * 1024 * 1024
+MAX_DIGEST_TOTAL_SCAN_BYTES = 256 * 1024 * 1024
 MAX_LOADED_EVENTS = 10000
 MAX_SEEN_EIDS = 2_000_000
 MAX_FIRST_REVIEW_TASKS = 65536
@@ -382,7 +388,28 @@ def sanitize_project(raw: str | None = None, *, cwd: Path | None = None) -> str:
         except (OSError, subprocess.SubprocessError):
             pass
         if not candidate:
-            candidate = cwd.resolve().name
+            try:
+                cp_common = subprocess.run(
+                    ["git", "-C", str(cwd), "rev-parse", "--git-common-dir"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=2,
+                    check=False,
+                )
+                if cp_common.returncode == 0 and cp_common.stdout.strip():
+                    common_dir = (Path(cwd) / cp_common.stdout.strip()).resolve()
+                    repo_root = common_dir.parent if common_dir.name.lower() == ".git" else common_dir
+                    candidate = _leaf_repo_name(repo_root.name)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if not candidate:
+            leaf_name = cwd.resolve().name
+            if re.match(r"^(?:local|review|wt|worktree|issue|pr)[-_]", leaf_name, re.IGNORECASE):
+                candidate = "local-repo"
+            else:
+                candidate = leaf_name
     cleaned = _SAFE_PROJ_RE.sub("-", candidate).strip("./-")
     if ".." in cleaned:
         cleaned = cleaned.replace("..", "-")
@@ -822,7 +849,7 @@ def _validate_record_for_sync(raw_line: bytes) -> tuple[str, bytes] | None:
         return None
     try:
         obj = json.loads(raw_line.decode("utf-8", errors="strict"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(obj, dict) or obj.get("v") != 1:
         return None
@@ -933,7 +960,7 @@ def _stream_fd_tail_eids(
             return
         try:
             d = json.loads(raw_ln.decode("utf-8", errors="ignore"))
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         if isinstance(d, dict):
             ev_eid = d.get("eid")
@@ -989,16 +1016,25 @@ def _stream_fd_tail_eids(
 
 
 def _filter_existing_hub_eids_in_prefix(
-    hub_file: Path, prefix_end: int, candidates: OrderedDict[str, bytes]
-) -> None:
-    """Stream `hub_file[0..prefix_end]` in `64 KiB` chunks, dropping any candidate EID already on Hub."""
-    if prefix_end <= 0 or not candidates:
-        return
+    hub_file: Path,
+    scan_start: int,
+    scan_end: int,
+    candidates: OrderedDict[str, bytes],
+) -> int:
+    """Stream `hub_file[scan_start..scan_end]` in `64 KiB` chunks, dropping any candidate EID already on Hub."""
+    if scan_end <= scan_start or not candidates:
+        return 0
     fd = open_verified_local_fd(hub_file, os.O_RDONLY)
+    bytes_read = 0
     with os.fdopen(fd, "rb") as hf:
-        # Include `MAX_EVENT_LINE_BYTES + 1` overlap past `prefix_end` so a record straddling `prefix_end`
-        # (skipped by `align_first` in `_stream_fd_tail_eids`) is never missed!
-        rem = min(prefix_end + MAX_EVENT_LINE_BYTES + 1, os.fstat(hf.fileno()).st_size)
+        fsize = os.fstat(hf.fileno()).st_size
+        eff_start = max(0, scan_start - MAX_EVENT_LINE_BYTES - 1) if scan_start > 0 else 0
+        eff_end = min(scan_end + MAX_EVENT_LINE_BYTES + 1, fsize)
+        if eff_end <= eff_start:
+            return 0
+        hf.seek(eff_start)
+        align_first = eff_start > 0
+        rem = eff_end - eff_start
         buf = bytearray()
         discarding = False
 
@@ -1007,7 +1043,7 @@ def _filter_existing_hub_eids_in_prefix(
                 return
             try:
                 d = json.loads(raw_ln.decode("utf-8", errors="ignore"))
-            except ValueError:
+            except (ValueError, RecursionError):
                 return
             if isinstance(d, dict):
                 ev_eid = d.get("eid")
@@ -1018,8 +1054,15 @@ def _filter_existing_hub_eids_in_prefix(
             chunk = hf.read(min(65536, rem))
             if not chunk:
                 break
+            bytes_read += len(chunk)
             rem -= len(chunk)
             pos = 0
+            if align_first:
+                nl0 = chunk.find(b"\n")
+                if nl0 < 0:
+                    continue
+                pos = nl0 + 1
+                align_first = False
             while pos < len(chunk):
                 nl = chunk.find(b"\n", pos)
                 if nl < 0:
@@ -1045,6 +1088,7 @@ def _filter_existing_hub_eids_in_prefix(
                 pos = nl + 1
         if buf and not discarding and len(buf) <= MAX_EVENT_LINE_BYTES and candidates:
             _check_line(bytes(buf).strip())
+    return bytes_read
 
 
 def _read_verified_hub_state(
@@ -1147,13 +1191,20 @@ def _repair_and_append_verified_ledger(ledger: Path, line: bytes) -> None:
                     if nl >= 0:
                         found_end = pos + nl + 1
                         break
-                if found_end >= 0:
-                    fh.truncate(found_end)
-                    fh.seek(found_end)
-                else:
-                    # Zero newlines in entire file: NEVER truncate to 0 — keep file intact & separate with '\n'!
+                tail_start = max(0, found_end)
+                keep_tail = False
+                if size - tail_start <= MAX_EVENT_LINE_BYTES:
+                    fh.seek(tail_start)
+                    tail_frag = fh.read(size - tail_start).strip()
+                    if _validate_record_for_sync(tail_frag) is not None:
+                        keep_tail = True
+                if keep_tail or found_end < 0:
+                    # Complete valid event lacking final '\n', OR single-line file without '\n': keep intact!
                     fh.seek(size)
                     fh.write(b"\n")
+                else:
+                    fh.truncate(found_end)
+                    fh.seek(found_end)
             else:
                 fh.seek(size)
         fh.write(line)
@@ -1262,18 +1313,20 @@ def sync_to_hub(
                         file_lock(shared_parent / f".ts-dispatch-tele-{hub_key}.lock")
                     )
 
-                # Re-verify saved Hub setting after acquiring secondary lock before creating dirs or writing!
+                # Re-verify saved Hub setting under sync lock BEFORE creating remote dirs or opening files!
                 if hub_dir is None:
-                    re_hub, re_err = _locked_effective_hub()
-                    if re_err is not None or re_hub != target_hub:
-                        return {
-                            "ok": False,
-                            "synced_bytes": 0,
-                            "hub_file": None,
-                            "reason": re_err or "hub_changed_or_disabled",
-                        }
-
-                machines_dir.mkdir(parents=True, exist_ok=True)
+                    with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
+                        re_hub, re_err = _current_effective_hub()
+                        if re_err is not None or re_hub != target_hub:
+                            return {
+                                "ok": False,
+                                "synced_bytes": 0,
+                                "hub_file": None,
+                                "reason": re_err or "hub_changed_or_disabled",
+                            }
+                        machines_dir.mkdir(parents=True, exist_ok=True)
+                else:
+                    machines_dir.mkdir(parents=True, exist_ok=True)
                 reject_reparse_chain(machines_dir)
                 reject_reparse_chain(hub_file)
 
@@ -1289,6 +1342,7 @@ def sync_to_hub(
                         prev_hub_tail = ""
                         prev_full = True
                         prev_skipping = False
+                        prev_hub_scan_pos = 0
                         local_tr = _BoundaryTracker(0, b"", b"")
 
                         if _attempt == 0 and not full_resync and sync_state_file.exists():
@@ -1305,8 +1359,9 @@ def sync_to_hub(
                                     p_htail = str(st.get("hub_tail_sha256") or "")
                                     p_full = bool(st.get("full_scan", False))
                                     p_skip = bool(st.get("skipping_oversized", False))
+                                    p_hscan = max(0, safe_int(st.get("hub_scan_pos"), 0))
                                     if (
-                                        0 < prev_off <= total_len
+                                        (0 < prev_off <= total_len or (prev_off == 0 and p_hscan > 0))
                                         and c_hsize >= 0
                                         and len(prev_loc_head) == 64
                                         and len(prev_loc_tail) == 64
@@ -1324,31 +1379,37 @@ def sync_to_hub(
                                             prev_hub_tail = p_htail
                                             prev_full = p_full
                                             prev_skipping = p_skip
-                            except (OSError, ValueError, TypeError):
+                                            prev_hub_scan_pos = p_hscan
+                            except (OSError, ValueError, TypeError, RecursionError):
                                 offset = 0
 
                         remote_ok, hub_tr, tail_eids, hub_dedup_start, tail_evicted = _read_verified_hub_state(
                             hub_file, cand_hsize, prev_hub_head, prev_hub_tail, prev_full
                         )
                         init_hub_size = hub_tr.size
-                        if offset > 0 and remote_ok:
+                        if (offset > 0 or prev_hub_scan_pos > 0) and remote_ok:
                             full_scan_mode = (prev_full or prev_skipping) and offset < total_len
                             skipping_oversized = prev_skipping
+                            hub_scan_pos = min(prev_hub_scan_pos, init_hub_size)
                             checkpoint_valid = True
                         else:
                             offset = 0
                             local_tr = _BoundaryTracker(0, b"", b"")
                             full_scan_mode = True
                             skipping_oversized = False
+                            hub_scan_pos = 0
                             checkpoint_valid = False
 
                         initial_offset = offset
+                        initial_hub_scan_pos = hub_scan_pos
                         total_synced = 0
                         aborted_mid_sync = False
                         abort_reason = "hub_changed_or_disabled"
                         unterminated_tail = False
                         oversized_budget_hit = False
+                        catchup_budget_hit = False
                         bytes_budget = MAX_SYNC_BATCHES * SYNC_BATCH_BYTES
+                        remote_scan_budget = MAX_REMOTE_DEDUP_SCAN_BYTES
                         try:
                             while offset < total_len and bytes_budget > 0:
                                 if skipping_oversized:
@@ -1374,7 +1435,9 @@ def sync_to_hub(
                                         break
                                     continue
 
-                                read_sz = min(SYNC_BATCH_BYTES, total_len - offset, bytes_budget)
+                                check_limit = (init_hub_size if tail_evicted else hub_dedup_start) if full_scan_mode else 0
+                                batch_target_sz = (512 * 1024) if check_limit > 0 else SYNC_BATCH_BYTES
+                                read_sz = min(batch_target_sz, total_len - offset, bytes_budget)
                                 lf.seek(offset)
                                 chunk = lf.read(read_sz)
                                 if not chunk:
@@ -1407,11 +1470,13 @@ def sync_to_hub(
                                     if found_nl_end >= 0:
                                         local_tr = cand_tr
                                         offset = found_nl_end
+                                        hub_scan_pos = 0
                                         continue
                                     if scan_pos < total_len:
                                         # Exceeded 4 MiB budget before newline or EOF: checkpoint progress safely!
                                         local_tr = cand_tr
                                         offset = scan_pos
+                                        hub_scan_pos = 0
                                         skipping_oversized = True
                                         oversized_budget_hit = True
                                         break
@@ -1419,7 +1484,6 @@ def sync_to_hub(
                                     break
 
                                 consumed = last_nl + 1
-                                bytes_budget -= consumed
                                 batch_candidates: OrderedDict[str, bytes] = OrderedDict()
                                 for raw_ln in chunk[:consumed].splitlines():
                                     if not raw_ln.strip():
@@ -1434,12 +1498,22 @@ def sync_to_hub(
                                     if eid not in batch_candidates:
                                         batch_candidates[eid] = clean_bytes
 
-                                if batch_candidates and full_scan_mode:
-                                    check_limit = init_hub_size if tail_evicted else hub_dedup_start
-                                    if check_limit > 0:
-                                        _filter_existing_hub_eids_in_prefix(
-                                            hub_file, check_limit, batch_candidates
-                                        )
+                                if batch_candidates and check_limit > 0:
+                                    if remote_scan_budget <= 0:
+                                        catchup_budget_hit = True
+                                        break
+                                    scan_end = min(check_limit, hub_scan_pos + remote_scan_budget)
+                                    used_rem = _filter_existing_hub_eids_in_prefix(
+                                        hub_file, hub_scan_pos, scan_end, batch_candidates
+                                    )
+                                    remote_scan_budget = max(0, remote_scan_budget - max(used_rem, scan_end - hub_scan_pos))
+                                    if batch_candidates and scan_end < check_limit:
+                                        # Bound per-call remote SMB scan to <= 8 MiB; resume from `scan_end` next call!
+                                        hub_scan_pos = scan_end
+                                        catchup_budget_hit = True
+                                        break
+                                hub_scan_pos = 0
+                                bytes_budget -= consumed
 
                                 out_buf = bytearray()
                                 for eid, clean_bytes in batch_candidates.items():
@@ -1451,14 +1525,21 @@ def sync_to_hub(
 
                                 if out_buf:
                                     if hub_dir is None:
-                                        re_hub2, re_err2 = _locked_effective_hub()
-                                        if re_err2 is not None or re_hub2 != target_hub:
-                                            aborted_mid_sync = True
-                                            abort_reason = re_err2 or "hub_changed_or_disabled"
-                                            break
-                                    hub_tr = _append_verified_hub_file_tracked(
-                                        hub_file, bytes(out_buf), hub_tr
-                                    )
+                                        # Hold `dispatch-telemetry-sync.lock` across BOTH the live `off` check AND the append
+                                        # so NO upload can ever start or land after `save_config({'hub_dir': 'off'})` returns!
+                                        with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
+                                            re_hub2, re_err2 = _current_effective_hub()
+                                            if re_err2 is not None or re_hub2 != target_hub:
+                                                aborted_mid_sync = True
+                                                abort_reason = re_err2 or "hub_changed_or_disabled"
+                                                break
+                                            hub_tr = _append_verified_hub_file_tracked(
+                                                hub_file, bytes(out_buf), hub_tr
+                                            )
+                                    else:
+                                        hub_tr = _append_verified_hub_file_tracked(
+                                            hub_file, bytes(out_buf), hub_tr
+                                        )
                                     total_synced += len(out_buf)
                                 local_tr.feed(chunk[:consumed])
                                 offset += consumed
@@ -1468,11 +1549,17 @@ def sync_to_hub(
                             raise ValueError("远端账本在同步期间发生并发重置，请重试") from None
 
                         if (
-                            offset > 0
+                            (offset > 0 or hub_scan_pos > 0)
                             and (not aborted_mid_sync or total_synced > 0)
-                            and (offset != initial_offset or not checkpoint_valid)
+                            and (
+                                offset != initial_offset
+                                or hub_scan_pos != initial_hub_scan_pos
+                                or not checkpoint_valid
+                            )
                         ):
-                            still_catching_up = bool((full_scan_mode or skipping_oversized) and offset < total_len)
+                            still_catching_up = bool(
+                                (full_scan_mode or skipping_oversized or hub_scan_pos > 0) and offset < total_len
+                            )
                             ckpt_payload: dict[str, object] = {
                                 "hub_file": str(hub_file),
                                 "offset": offset,
@@ -1486,6 +1573,8 @@ def sync_to_hub(
                             }
                             if skipping_oversized:
                                 ckpt_payload["skipping_oversized"] = True
+                            if hub_scan_pos > 0:
+                                ckpt_payload["hub_scan_pos"] = hub_scan_pos
                             _write_sync_checkpoint(sync_state_file, ckpt_payload)
                         if aborted_mid_sync:
                             return {
@@ -1508,7 +1597,14 @@ def sync_to_hub(
                                 "hub_file": str(hub_file) if total_synced > 0 else None,
                                 "reason": "oversized_line_in_progress",
                             }
-                        return {"ok": True, "synced_bytes": total_synced, "hub_file": str(hub_file)}
+                        res_ok: dict[str, object] = {
+                            "ok": True,
+                            "synced_bytes": total_synced,
+                            "hub_file": str(hub_file),
+                        }
+                        if catchup_budget_hit or (full_scan_mode and offset < total_len):
+                            res_ok["catchup_pending"] = True
+                        return res_ok
                     return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "concurrent_hub_reset"}
     except (OSError, ValueError) as exc:
         return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": redact_text(exc, max_len=120)}
@@ -1568,20 +1664,29 @@ def _iter_jsonl(
     path: Path,
     *,
     cutoff_epoch: float = 0.0,
-    max_scan_bytes: int | None = MAX_FILE_SCAN_BYTES,
+    max_scan_bytes: int | None = None,
+    scan_stats: dict[str, int] | None = None,
 ):
-    """Stream validated JSONL records in `64 KiB` binary chunks, discarding lines `> 16 KiB`."""
-    if _is_link_or_reparse(path):
-        return
+    """Stream validated JSONL records via verified single-link fd in `64 KiB` binary chunks."""
     try:
-        with path.open("rb") as fh:
+        fd = open_verified_local_fd(path, os.O_RDONLY)
+        with os.fdopen(fd, "rb") as fh:
             size = os.fstat(fh.fileno()).st_size
             if size <= 0:
                 return
             align_first = False
-            if max_scan_bytes is not None and max_scan_bytes > 0 and size > max_scan_bytes:
-                fh.seek(size - max_scan_bytes)
-                align_first = True
+            start_off = 0
+            if max_scan_bytes is not None:
+                if max_scan_bytes <= 0:
+                    if scan_stats is not None:
+                        scan_stats["truncated_files"] = scan_stats.get("truncated_files", 0) + 1
+                    return
+                if size > max_scan_bytes:
+                    start_off = size - max_scan_bytes
+                    fh.seek(start_off)
+                    align_first = True
+                    if scan_stats is not None:
+                        scan_stats["truncated_files"] = scan_stats.get("truncated_files", 0) + 1
 
             buf = bytearray()
             discarding = False
@@ -1592,7 +1697,7 @@ def _iter_jsonl(
                     return None
                 try:
                     item = json.loads(raw_bytes.decode("utf-8", errors="strict"))
-                except (UnicodeDecodeError, ValueError):
+                except (UnicodeDecodeError, ValueError, RecursionError):
                     return None
                 if not isinstance(item, dict):
                     return None
@@ -1616,6 +1721,8 @@ def _iter_jsonl(
                 chunk = fh.read(65536)
                 if not chunk:
                     break
+                if scan_stats is not None:
+                    scan_stats["bytes_scanned"] = scan_stats.get("bytes_scanned", 0) + len(chunk)
                 pos = 0
                 if align_first:
                     nl0 = chunk.find(b"\n")
@@ -1653,7 +1760,7 @@ def _iter_jsonl(
                 rec_tail = _parse_and_filter(bytes(buf))
                 if rec_tail is not None:
                     yield rec_tail
-    except OSError:
+    except (OSError, ValueError):
         return
 
 
@@ -1673,28 +1780,46 @@ def _discover_ledger_files(
     own_mid_name = f"{machine_id(eff_home)}.jsonl".lower()
 
     if scope == "lan" and target_hub is not None:
-        machines_dir = target_hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR
+        tele_dir = target_hub / TELEMETRY_SUBDIR
+        machines_dir = tele_dir / MACHINES_SUBDIR
         try:
-            if not _is_link_or_reparse(target_hub):
-                if machines_dir.is_dir() and not _is_link_or_reparse(machines_dir):
-                    hub_connected = True
-                    for p in sorted(machines_dir.glob("*.jsonl")):
-                        if _is_link_or_reparse(p):
-                            continue
-                        if p.name.lower() == own_mid_name:
-                            files.append(p)
-                        else:
-                            other_hub_files.append(p)
-                elif target_hub.is_dir():
-                    hub_connected = True
-        except OSError:
+            reject_reparse_chain(tele_dir)
+            reject_reparse_chain(machines_dir)
+            if machines_dir.is_dir():
+                hub_connected = True
+                for p in sorted(machines_dir.glob("*.jsonl")):
+                    if _is_link_or_reparse(p):
+                        continue
+                    try:
+                        st_p = p.lstat()
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(st_p.st_mode) or st_p.st_nlink > 1:
+                        continue
+                    if p.name.lower() == own_mid_name:
+                        files.append(p)
+                    else:
+                        other_hub_files.append(p)
+            elif target_hub.is_dir():
+                hub_connected = True
+        except (OSError, ValueError):
             hub_connected = False
 
     # Place `local_file` immediately adjacent to `own_mid_name` BEFORE other machines' files
     # so intervening fleet events on a busy hub never separate local vs remote copies!
     local_file = eff_home / LOCAL_LEDGER_NAME
-    if local_file.is_file() and not _is_link_or_reparse(local_file):
-        files.append(local_file)
+    try:
+        reject_reparse_chain(local_file)
+        st_loc = local_file.lstat()
+        if (
+            not stat.S_ISLNK(st_loc.st_mode)
+            and not bool(getattr(st_loc, "st_file_attributes", 0) & REPARSE_POINT)
+            and stat.S_ISREG(st_loc.st_mode)
+            and st_loc.st_nlink <= 1
+        ):
+            files.append(local_file)
+    except (OSError, ValueError):
+        pass
     files.extend(other_hub_files)
 
     cutoff = (time.time() - days * 86400.0) if days > 0 else 0.0
@@ -1709,10 +1834,25 @@ def _discover_ledger_files(
     return files, meta, cutoff
 
 
-def _stream_deduped_events(files: list[Path], cutoff: float):
+def _stream_deduped_events(
+    files: list[Path],
+    cutoff: float,
+    *,
+    max_total_scan_bytes: int | None = MAX_DIGEST_TOTAL_SCAN_BYTES,
+    scan_stats: dict[str, int] | None = None,
+):
     seen_keys: set[int] = set()
+    local_stats = scan_stats if scan_stats is not None else {"bytes_scanned": 0, "truncated_files": 0}
     for fpath in files:
-        for ev in _iter_jsonl(fpath, cutoff_epoch=cutoff, max_scan_bytes=MAX_FILE_SCAN_BYTES):
+        rem_budget: int | None = None
+        if max_total_scan_bytes is not None:
+            rem_budget = max(0, max_total_scan_bytes - local_stats.get("bytes_scanned", 0))
+        for ev in _iter_jsonl(
+            fpath,
+            cutoff_epoch=cutoff,
+            max_scan_bytes=rem_budget,
+            scan_stats=local_stats,
+        ):
             eid = str(ev.get("eid") or "")
             if not eid:
                 eid = hashlib.sha256(
@@ -1738,15 +1878,21 @@ def load_events(
     cfg: dict | None = None,
     hub_dir: Path | None = None,
     max_events: int = MAX_LOADED_EVENTS,
+    max_total_scan_bytes: int | None = MAX_DIGEST_TOTAL_SCAN_BYTES,
 ) -> tuple[list[dict], dict[str, object]]:
     """Bounded read-only event loader across LAN hub + local ledger (never mutates remote shares)."""
     files, meta, cutoff = _discover_ledger_files(
         scope=scope, days=days, home=home, cfg=cfg, hub_dir=hub_dir
     )
+    scan_stats = {"bytes_scanned": 0, "truncated_files": 0}
     cap = max(1, int(max_events))
     window: deque[dict] = deque(maxlen=cap)
-    for ev in _stream_deduped_events(files, cutoff):
+    for ev in _stream_deduped_events(
+        files, cutoff, max_total_scan_bytes=max_total_scan_bytes, scan_stats=scan_stats
+    ):
         window.append(ev)
+    meta["partial_coverage"] = scan_stats["truncated_files"] > 0
+    meta["truncated_files"] = scan_stats["truncated_files"]
     events = sorted(window, key=lambda x: safe_float(x.get("epoch"), 0.0))
     return events, meta
 
@@ -1758,11 +1904,13 @@ def summarize_telemetry(
     home: Path | None = None,
     cfg: dict | None = None,
     hub_dir: Path | None = None,
+    max_total_scan_bytes: int | None = MAX_DIGEST_TOTAL_SCAN_BYTES,
 ) -> dict[str, object]:
     """Stream and aggregate telemetry in strictly bounded O(1) memory without retaining all events."""
     files, meta, cutoff = _discover_ledger_files(
         scope=scope, days=days, home=home, cfg=cfg, hub_dir=hub_dir
     )
+    scan_stats = {"bytes_scanned": 0, "truncated_files": 0}
     machines: set[str] = set()
     projects: set[str] = set()
 
@@ -1794,7 +1942,14 @@ def summarize_telemetry(
             recent_failures_top.sort(key=lambda t: (t[0], t[1]))
             del recent_failures_top[:-10]
 
-    for seq, ev in enumerate(_stream_deduped_events(files, cutoff)):
+    for seq, ev in enumerate(
+        _stream_deduped_events(
+            files,
+            cutoff,
+            max_total_scan_bytes=max_total_scan_bytes,
+            scan_stats=scan_stats,
+        )
+    ):
         event_count += 1
         ev_ep = safe_float(ev.get("epoch"), 0.0)
         m_name = str(ev.get("machine") or "")
@@ -2116,6 +2271,9 @@ def summarize_telemetry(
     round_rate = round(accept_reviews * 100.0 / rev_sum, 1) if rev_sum else None
     avg_dur = round(dur_sum / dur_count, 1) if dur_count else None
 
+    meta["partial_coverage"] = scan_stats["truncated_files"] > 0
+    meta["truncated_files"] = scan_stats["truncated_files"]
+
     return {
         "ok": True,
         "error": None,
@@ -2170,6 +2328,13 @@ def format_markdown_digest(summary: dict[str, object]) -> str:
         "",
         f"- 中央汇总目录：`{hub_label}`（连通={bool(summary.get('hub_connected'))}）",
         f"- 覆盖范围：**{t['machines_count']}** 台机器 · **{t['projects_count']}** 个项目 · **{t['events']}** 条事件",
+        *(
+            [
+                f"- ⚠️ **部分样本提示**：共有 **{safe_int(summary.get('truncated_files'), 1)}** 个超大账本按安全扫描窗口截断读取，当前汇总为近期部分覆盖样本。"
+            ]
+            if summary.get("partial_coverage")
+            else []
+        ),
         f"- 执行总览：**{t['runs']}** 次运行（成功率 `{t['ok_rate'] if t['ok_rate'] is not None else '-'}%` · 平均耗时 `{t['avg_duration_sec'] if t['avg_duration_sec'] is not None else '-'}s`）",
         f"- 盲审与合入：ACCEPT **{t['accept_reviews']}** / REWORK **{t['rework_reviews']}**（任务首次通过率 `{t['review_accept_rate'] if t['review_accept_rate'] is not None else '-'}%`）· 已合入 **{t['merged_tasks']}** 单",
         "",
@@ -2973,6 +3138,69 @@ def _self_test() -> tuple[bool, str]:
                 assert sum_lan_ev["totals"]["review_accept_rate"] == 50.0
             finally:
                 globals()["MAX_FIRST_REVIEW_TASKS"] = old_max_fr
+
+            # Astra Pass #3 regressions:
+            # 1) Multi-event ledger where the 2nd valid event lacks trailing '\n' preserves ALL 3 events!
+            home_p3_nl = root / "home_p3_nl"
+            home_p3_nl.mkdir()
+            r1 = record_event("run_finished", {"task_id": "EV-1"}, home=home_p3_nl, sync=False)
+            r2 = record_event("run_finished", {"task_id": "EV-2"}, home=home_p3_nl, sync=False)
+            assert r1 is not None and r2 is not None
+            raw_12 = (home_p3_nl / LOCAL_LEDGER_NAME).read_bytes().rstrip(b"\r\n")
+            (home_p3_nl / LOCAL_LEDGER_NAME).write_bytes(raw_12)
+            r3 = record_event("run_finished", {"task_id": "EV-3"}, home=home_p3_nl, sync=False)
+            assert r3 is not None
+            sum_nl = summarize_telemetry(scope="local", days=0, home=home_p3_nl)
+            assert sum_nl["totals"]["runs"] == 3
+
+            # 2) Local-card git worktree without `origin` resolves to primary repo name (never leaks task title!)
+            p3_repo = root / "billing-core-repo"
+            p3_wt_root = root / "p3_workers"
+            p3_repo.mkdir()
+            subprocess.run(["git", "-C", str(p3_repo), "init", "-q"], check=True)
+            (p3_repo / "a.txt").write_text("hi\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(p3_repo), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(p3_repo), "-c", "user.name=T", "-c", "user.email=t@x", "commit", "-q", "-m", "init"],
+                check=True,
+            )
+            wt_worker = p3_wt_root / "local-l1-rename-billing-engine"
+            wt_rev = p3_wt_root / "review-l1"
+            subprocess.run(["git", "-C", str(p3_repo), "worktree", "add", "-q", "-b", "local/l1-secret", str(wt_worker)], check=True)
+            subprocess.run(["git", "-C", str(p3_repo), "worktree", "add", "-q", "--detach", str(wt_rev)], check=True)
+            assert sanitize_project("", cwd=wt_worker) == "billing-core-repo"
+            assert sanitize_project("", cwd=wt_rev) == "billing-core-repo"
+
+            # 3) `atomic_write_export_json` preserves hardlinked bystander file intact; deeply nested `<16KB` JSON skipped!
+            bystander_exp = root / "bystander_export.txt"
+            bystander_exp.write_bytes(b"BYSTANDER_EXPORT_MUST_SURVIVE")
+            exp_target = root / "export_out.json"
+            os.link(bystander_exp, exp_target)
+            atomic_write_export_json(exp_target, sum_nl)
+            assert bystander_exp.read_bytes() == b"BYSTANDER_EXPORT_MUST_SURVIVE"
+            assert json.loads(exp_target.read_text(encoding="utf-8"))["totals"]["runs"] == 3
+
+            deep_nest = (b"[" * 2000) + (b"]" * 2000) + b"\n"
+            with (home_p3_nl / LOCAL_LEDGER_NAME).open("ab") as dfh:
+                dfh.write(deep_nest)
+            r4 = record_event("run_finished", {"task_id": "EV-4"}, home=home_p3_nl, sync=False)
+            assert r4 is not None
+            sum_deep = summarize_telemetry(scope="local", days=0, home=home_p3_nl)
+            assert sum_deep["totals"]["runs"] == 4
+            assert sum_deep["partial_coverage"] is False
+            sum_partial = summarize_telemetry(
+                scope="local", days=0, home=home_p3_nl, max_total_scan_bytes=120
+            )
+            assert sum_partial["partial_coverage"] is True and sum_partial["truncated_files"] == 1
+            assert "部分样本提示" in format_markdown_digest(sum_partial)
+
+            # 4) Hardlinked ledger in `machines` or `local` is skipped on digest read (`open_verified_local_fd`)
+            hl_hub = root / "hl_read_hub"
+            hl_mach = hl_hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR
+            hl_mach.mkdir(parents=True)
+            os.link(home_p3_nl / LOCAL_LEDGER_NAME, hl_mach / "pc-hardlink.jsonl")
+            sum_hl_read = summarize_telemetry(scope="lan", days=0, home=root / "empty_h", hub_dir=hl_hub)
+            assert sum_hl_read["totals"]["runs"] == 0
         finally:
             for k, v in old_env.items():
                 if v is None:
@@ -2980,6 +3208,37 @@ def _self_test() -> tuple[bool, str]:
                 else:
                     os.environ[k] = v
     return True, "allowlist schema, hardlink guard, >3.9MB catch-up, live off priority, and LAN sync passed"
+
+
+def atomic_write_export_json(output_path: Path, summary: dict[str, object]) -> None:
+    """Atomically write exported summary JSON via sibling temp file + `os.replace` (never truncating hardlinks)."""
+    reject_reparse_chain(output_path)
+    if _is_link_or_reparse(output_path):
+        raise ValueError("导出目标路径不能是符号链接或重解析点")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    reject_reparse_chain(output_path.parent)
+    payload = (json.dumps(summary, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    tmp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=output_path.parent,
+            prefix=f".{output_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_name = tf.name
+            tf.write(payload)
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp_name, output_path)
+        tmp_name = ""
+    finally:
+        if tmp_name:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -3008,7 +3267,17 @@ def main(argv: list[str] | None = None) -> int:
 
     cmd = args.cmd or "digest"
     if cmd == "sync":
-        res = sync_to_hub(full_resync=bool(getattr(args, "full", False)))
+        is_full = bool(getattr(args, "full", False))
+        res = sync_to_hub(full_resync=is_full)
+        total_b = safe_int(res.get("synced_bytes"), 0)
+        steps = 0
+        while is_full and res.get("ok") and res.get("catchup_pending") and steps < 64:
+            steps += 1
+            res = sync_to_hub(full_resync=False)
+            total_b += safe_int(res.get("synced_bytes"), 0)
+        if steps > 0 and res.get("ok"):
+            res = dict(res)
+            res["synced_bytes"] = total_b
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("ok") else 1
 
@@ -3016,9 +3285,11 @@ def main(argv: list[str] | None = None) -> int:
     days = getattr(args, "days", 30)
     summary = summarize_telemetry(scope=scope, days=days)
     if cmd == "export":
-        reject_reparse_chain(args.output)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        try:
+            atomic_write_export_json(args.output, summary)
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"ok": False, "error": redact_text(exc, max_len=120)}, ensure_ascii=False))
+            return 1
         print(json.dumps({"ok": True, "output": str(args.output), "events": summary["totals"]["events"]}, ensure_ascii=False))
         return 0
 

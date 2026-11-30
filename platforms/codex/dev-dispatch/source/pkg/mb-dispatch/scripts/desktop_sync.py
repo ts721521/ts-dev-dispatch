@@ -29,8 +29,12 @@ from contextlib import ExitStack, contextmanager
 import tempfile
 from pathlib import Path
 
-import dispatch_telemetry
-from dispatch_lock import file_lock, open_verified_local_fd
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+import dispatch_telemetry  # noqa: E402
+from dispatch_lock import file_lock, open_verified_local_fd  # noqa: E402
 
 RELEASES_SUBDIR = "08_正式发布"
 SEMVER_RE = re.compile(
@@ -648,41 +652,67 @@ _REPO_SOURCE_SUFFIX = (
 )
 
 
+def _has_trusted_deploy_files(cand_dir: Path) -> bool:
+    for helper_name in ("codex_generic_deploy.py", "codex_release_packaging.py"):
+        hp = cand_dir / helper_name
+        st_h = _lstat_if_exists(hp)
+        if (
+            st_h is None
+            or stat.S_ISLNK(st_h.st_mode)
+            or bool(getattr(st_h, "st_file_attributes", 0) & REPARSE_POINT)
+            or not stat.S_ISREG(st_h.st_mode)
+        ):
+            return False
+    return True
+
+
 def _resolve_trusted_deploy_dir(script_file: Path | None = None) -> Path:
     """Resolve trusted directory for `codex_generic_deploy.py` & `codex_release_packaging.py` without `sys.path` search."""
     if script_file is None:
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
-            mp = Path(meipass).resolve()
-            if (mp / "codex_generic_deploy.py").is_file() and (mp / "codex_release_packaging.py").is_file():
+            raw_mp = Path(meipass)
+            dispatch_telemetry.reject_reparse_chain(raw_mp)
+            mp = raw_mp.resolve()
+            if _has_trusted_deploy_files(mp):
                 return mp
-    here = (script_file or Path(__file__)).resolve()
+    raw_here = script_file or Path(__file__)
+    dispatch_telemetry.reject_reparse_chain(raw_here)
+    here = raw_here.resolve()
     bundled = here.parent
-    if (bundled / "codex_generic_deploy.py").is_file() and (bundled / "codex_release_packaging.py").is_file():
+    dispatch_telemetry.reject_reparse_chain(bundled)
+    if _has_trusted_deploy_files(bundled):
         return bundled
     if (
         len(here.parents) >= 8
         and tuple(p.lower() for p in here.parts[-8:]) == _REPO_SOURCE_SUFFIX
     ):
-        repo_tools = (here.parents[7] / "tools").resolve()
-        if (repo_tools / "codex_generic_deploy.py").is_file() and (
-            repo_tools / "codex_release_packaging.py"
-        ).is_file():
+        raw_tools = here.parents[7] / "tools"
+        dispatch_telemetry.reject_reparse_chain(raw_tools)
+        repo_tools = raw_tools.resolve()
+        if _has_trusted_deploy_files(repo_tools):
             return repo_tools
     raise ImportError("未找到受信任的部署校验模块")
 
 
-def _load_one_trusted_module(mod_name: str, file_path: Path):
-    target_file = file_path.resolve()
-    dispatch_telemetry.reject_reparse_chain(target_file)
-    st = _lstat_if_exists(target_file)
+def _load_one_trusted_module(mod_name: str, file_path: Path, trusted_dir: Path | None = None):
+    if trusted_dir is not None:
+        dispatch_telemetry.reject_reparse_chain(trusted_dir)
+    dispatch_telemetry.reject_reparse_chain(file_path)
+    st_raw = _lstat_if_exists(file_path)
     if (
-        st is None
-        or stat.S_ISLNK(st.st_mode)
-        or bool(getattr(st, "st_file_attributes", 0) & REPARSE_POINT)
-        or not stat.S_ISREG(st.st_mode)
+        st_raw is None
+        or stat.S_ISLNK(st_raw.st_mode)
+        or bool(getattr(st_raw, "st_file_attributes", 0) & REPARSE_POINT)
+        or not stat.S_ISREG(st_raw.st_mode)
+        or st_raw.st_nlink > 1
     ):
-        raise ImportError(f"受信任部署模块路径异常: {target_file}")
+        raise ImportError(f"受信任部署模块路径异常: {file_path}")
+    target_file = file_path.resolve()
+    if trusted_dir is not None and os.path.normcase(str(target_file.parent)) != os.path.normcase(
+        str(trusted_dir.resolve())
+    ):
+        raise ImportError(f"受信任部署模块超出受控目录: {file_path}")
     existing = sys.modules.get(mod_name)
     if existing is not None:
         ex_file = getattr(existing, "__file__", None)
@@ -696,14 +726,21 @@ def _load_one_trusted_module(mod_name: str, file_path: Path):
     cached_trusted = sys.modules.get(spec_key)
     if cached_trusted is not None:
         return cached_trusted
+    try:
+        vfd = open_verified_local_fd(file_path, os.O_RDONLY)
+        with os.fdopen(vfd, "rb") as mfh:
+            src_bytes = mfh.read()
+    except (OSError, ValueError) as exc:
+        raise ImportError(f"无法安全读取部署模块 {file_path}: {exc}") from exc
     spec = importlib.util.spec_from_file_location(spec_key, target_file)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"无法加载部署模块: {target_file}")
+    if spec is None:
+        raise ImportError(f"无法创建部署模块规范: {target_file}")
     mod = importlib.util.module_from_spec(spec)
+    mod.__file__ = str(target_file)
     sys.modules[spec_key] = mod
     saved_path = list(sys.path)
     try:
-        spec.loader.exec_module(mod)
+        exec(compile(src_bytes, str(target_file), "exec"), mod.__dict__)
     except BaseException:
         sys.modules.pop(spec_key, None)
         raise
@@ -715,11 +752,15 @@ def _load_one_trusted_module(mod_name: str, file_path: Path):
 def _load_trusted_deploy_modules(script_file: Path | None = None):
     """Load `(codex_generic_deploy, codex_release_packaging)` strictly by verified path."""
     trusted_dir = _resolve_trusted_deploy_dir(script_file)
-    pkg_mod = _load_one_trusted_module("codex_release_packaging", trusted_dir / "codex_release_packaging.py")
+    pkg_mod = _load_one_trusted_module(
+        "codex_release_packaging", trusted_dir / "codex_release_packaging.py", trusted_dir
+    )
     prev_pkg = sys.modules.get("codex_release_packaging")
     sys.modules["codex_release_packaging"] = pkg_mod
     try:
-        dep_mod = _load_one_trusted_module("codex_generic_deploy", trusted_dir / "codex_generic_deploy.py")
+        dep_mod = _load_one_trusted_module(
+            "codex_generic_deploy", trusted_dir / "codex_generic_deploy.py", trusted_dir
+        )
     finally:
         if prev_pkg is None:
             sys.modules.pop("codex_release_packaging", None)
@@ -1314,6 +1355,8 @@ def sync_desktop_for_version(
     _already_deploy_locked: bool = False,
 ) -> dict[str, object]:
     eff_home, eff_codex_root, isolated_no_home = _resolve_sync_roots(home, codex_root)
+    if eff_codex_root is None:
+        eff_codex_root = (Path.home() / ".agents").resolve()
     desk, desk_mode = resolve_desktop_state(
         explicit_dir=desktop_dir, codex_root=eff_codex_root, home=eff_home
     )

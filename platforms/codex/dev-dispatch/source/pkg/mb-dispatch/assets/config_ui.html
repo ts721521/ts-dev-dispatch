@@ -306,11 +306,12 @@ function renderTelemetry(tele) {
   const teleErr = (tele.ok === false || tele.error) ? String(tele.error || '统计账本读取失败') : '';
   $('tele-lan').classList.toggle('qactive', reqScope === 'lan');
   $('tele-local').classList.toggle('qactive', reqScope === 'local');
+  const partNote = tele.partial_coverage ? '（⚠ 账本超大已按安全窗口扫描，当前为近期部分样本）' : '';
   $('tele-hub-meta').textContent = teleErr
     ? ('⚠ 统计账本读取失败：' + teleErr)
-    : (isLan
+    : ((isLan
         ? ('当前展示：全局域网集中汇总（目录：' + (tele.hub_dir || '-') + ' · 近 ' + (tele.days || 30) + ' 天）')
-        : ('当前展示：仅本机使用账本' + (reqScope === 'lan' && !tele.hub_connected ? '（局域网汇总目录暂未连接，已自动回退本机）' : '') + ' · 近 ' + (tele.days || 30) + ' 天'));
+        : ('当前展示：仅本机使用账本' + (reqScope === 'lan' && !tele.hub_connected ? '（局域网汇总目录暂未连接，已自动回退本机）' : '') + ' · 近 ' + (tele.days || 30) + ' 天')) + partNote);
   const kpis = $('tele-kpis');
   kpis.replaceChildren();
   [
