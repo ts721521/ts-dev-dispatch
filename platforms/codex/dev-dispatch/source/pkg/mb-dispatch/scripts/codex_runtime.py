@@ -1358,6 +1358,55 @@ def _classify_nonjson_error_hint(line: str) -> str:
         return ""
 
 
+def _extract_labeled_diff_shas(text: str) -> list[str]:
+    """Extract all `diff[-_ ]?sha256` field values (preserving invalid/empty ones for strict validation)."""
+    out: list[str] = []
+    for m in re.finditer(
+        r"(?im)(?<![A-Za-z0-9])([`*_]*)diff[-_ ]?sha256([`*_]*)\s*[：:=]([`*_]*)[ \t]*([^\s]*)",
+        text,
+    ):
+        open_w, close_w, post_w, raw_tok = m.group(1), m.group(2), m.group(3), m.group(4)
+        tok = raw_tok
+        if open_w and not close_w and not post_w:
+            if open_w == "`":
+                m_bt = re.match(r"^([^`]*)`(?:[^\w]|$)", tok)
+                if m_bt:
+                    tok = m_bt.group(1)
+            elif tok.endswith(open_w):
+                tok = tok[: -len(open_w)]
+        while len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("`", "*", "_"):
+            tok = tok[1:-1]
+        out.append(tok.lower())
+    return out
+
+
+def _extract_bound_report(raw_txt: str, target_diff: str, *, truncated: bool = False) -> str:
+    if truncated:
+        # Discard the potentially mid-line first fragment so every remaining line
+        # starts at a true line boundary (preventing sliced `> ###` blockquotes).
+        raw_txt = raw_txt.split("\n", 1)[1] if "\n" in raw_txt else ""
+    unq = "\n".join(ln for ln in raw_txt.splitlines() if not ln.lstrip().startswith(">"))
+    heads = list(re.finditer(r"(?m)^\s*###\s+T3\s+预审报告\b", unq))
+    if heads:
+        # Only evaluate the single newest report section; never revive an older one.
+        sec = unq[heads[-1].start():]
+    elif truncated:
+        return ""
+    else:
+        sec = unq
+    if not re.search(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", sec, re.IGNORECASE):
+        return ""
+    if target_diff:
+        labeled = _extract_labeled_diff_shas(sec)
+        if (
+            not labeled
+            or any(not re.fullmatch(r"[0-9a-f]{64}", s) for s in labeled)
+            or set(labeled) != {target_diff}
+        ):
+            return ""
+    return sec
+
+
 def run_worker(
     *, prompt_file: Path, log_path: Path, runs_path: Path, runs_key: str,
     cwd: Path, model: str, reasoning: str, resume: str | None = None,
@@ -1654,39 +1703,6 @@ def run_worker(
                     m_rev = re.match(r"^(.+)-review(?:-[ab])?\Z", str(runs_key))
                     if m_rev:
                         base_cid = m_rev.group(1)
-                        def _extract_bound_report(
-                            raw_txt: str, target_diff: str, *, truncated: bool = False
-                        ) -> str:
-                            if truncated:
-                                # Discard the potentially mid-line first fragment so every remaining line
-                                # starts at a true line boundary (preventing sliced `> ###` blockquotes).
-                                raw_txt = raw_txt.split("\n", 1)[1] if "\n" in raw_txt else ""
-                            unq = "\n".join(ln for ln in raw_txt.splitlines() if not ln.lstrip().startswith(">"))
-                            heads = list(re.finditer(r"(?m)^\s*###\s+T3\s+预审报告\b", unq))
-                            if heads:
-                                # Only evaluate the single newest report section; never revive an older one.
-                                sec = unq[heads[-1].start():]
-                            elif truncated:
-                                return ""
-                            else:
-                                sec = unq
-                            if not re.search(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", sec, re.IGNORECASE):
-                                return ""
-                            if target_diff:
-                                labeled = [
-                                    s.lower()
-                                    for s in re.findall(
-                                        r"(?im)\bdiff[-_ ]?sha256[`*]*\s*[：:=][ \t]*[`*]*([^\s`*]*)", sec
-                                    )
-                                ]
-                                if (
-                                    not labeled
-                                    or any(not re.fullmatch(r"[0-9a-f]{64}", s) for s in labeled)
-                                    or set(labeled) != {target_diff}
-                                ):
-                                    return ""
-                            return sec
-
                         rep_txt = ""
                         fresh_file_seen = False
                         exp_diff = str(run_entry.get("diff_sha256") or "").strip().lower()
