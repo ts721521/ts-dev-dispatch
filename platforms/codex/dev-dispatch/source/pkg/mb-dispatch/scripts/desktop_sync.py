@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import errno
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -209,10 +210,12 @@ def _read_pinned_release_manifest(
     return None
 
 
-def _atomic_write_pin(codex_root: Path | None, version: str, mf_bytes: bytes | None) -> bool:
-    """Atomically write `build-manifest.json` pin after verifying no conflicting/unreadable pin exists."""
+def _preflight_pin_write(
+    codex_root: Path | None, version: str, mf_bytes: bytes | None
+) -> dict[str, str] | None:
+    """Read-only validation before Desktop EXE publication so failed placement never leaves a new pin."""
     if codex_root is None or not mf_bytes:
-        return False
+        return None
     parsed = parse_build_manifest_bytes(mf_bytes)
     if parsed is None:
         raise ValueError("待固定的构建清单格式或摘要无效")
@@ -229,14 +232,8 @@ def _atomic_write_pin(codex_root: Path | None, version: str, mf_bytes: bytes | N
     ):
         raise ValueError(f"本机技能版本缓存路径异常（符号链接或非目录）: {rel_store}")
     existing = _read_pinned_release_manifest(codex_root, ver, strict_io=True)
-    if existing is not None:
-        if existing != parsed:
-            raise ValueError(f"版本 {ver} 的本机固定摘要与新清单冲突，拒绝覆盖")
-        return True
-    created_rel_store = st_rel is None
-    if created_rel_store:
-        rel_store.mkdir(parents=True, exist_ok=True)
-        dispatch_telemetry.reject_reparse_chain(rel_store)
+    if existing is not None and existing != parsed:
+        raise ValueError(f"版本 {ver} 的本机固定摘要与新清单冲突，拒绝覆盖")
     pin_file = rel_store / "build-manifest.json"
     st_pin = _lstat_if_exists(pin_file)
     if st_pin is not None and (
@@ -246,6 +243,25 @@ def _atomic_write_pin(codex_root: Path | None, version: str, mf_bytes: bytes | N
         or st_pin.st_nlink > 1
     ):
         raise ValueError("本机固定摘要路径不能是符号链接、硬链接或非常规文件")
+    return parsed
+
+
+def _atomic_write_pin(codex_root: Path | None, version: str, mf_bytes: bytes | None) -> bool:
+    """Atomically write `build-manifest.json` pin after verifying no conflicting/unreadable pin exists."""
+    parsed = _preflight_pin_write(codex_root, version, mf_bytes)
+    if codex_root is None or not mf_bytes or parsed is None:
+        return False
+    ver = parsed["version"]
+    existing = _read_pinned_release_manifest(codex_root, ver, strict_io=True)
+    if existing is not None:
+        return True
+    rel_store = codex_root / "skill-releases" / "ts-dev-dispatch" / ver
+    st_rel = _lstat_if_exists(rel_store)
+    created_rel_store = st_rel is None
+    if created_rel_store:
+        rel_store.mkdir(parents=True, exist_ok=True)
+        dispatch_telemetry.reject_reparse_chain(rel_store)
+    pin_file = rel_store / "build-manifest.json"
     tmp_name = ""
     try:
         with tempfile.NamedTemporaryFile(
@@ -616,20 +632,142 @@ def _is_inside_controlled_hub(candidate_dir: Path, target_hub: Path | None) -> b
         return False
 
 
-def _ensure_deploy_import_paths() -> list[str]:
-    added: list[str] = []
-    here = Path(__file__).resolve()
-    candidates = [here.parent]
-    if len(here.parents) >= 8:
-        repo_tools = here.parents[7] / "tools"
-        if repo_tools.is_dir():
-            candidates.append(repo_tools)
-    for cand in candidates:
-        s = str(cand)
-        if s not in sys.path:
-            sys.path.insert(0, s)
-            added.append(s)
-    return added
+_REPO_SOURCE_SUFFIX = (
+    "platforms",
+    "codex",
+    "dev-dispatch",
+    "source",
+    "pkg",
+    "mb-dispatch",
+    "scripts",
+    "desktop_sync.py",
+)
+
+
+def _resolve_trusted_deploy_dir(script_file: Path | None = None) -> Path:
+    """Resolve trusted directory for `codex_generic_deploy.py` & `codex_release_packaging.py` without `sys.path` search."""
+    if script_file is None:
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            mp = Path(meipass).resolve()
+            if (mp / "codex_generic_deploy.py").is_file() and (mp / "codex_release_packaging.py").is_file():
+                return mp
+    here = (script_file or Path(__file__)).resolve()
+    bundled = here.parent
+    if (bundled / "codex_generic_deploy.py").is_file() and (bundled / "codex_release_packaging.py").is_file():
+        return bundled
+    if (
+        len(here.parents) >= 8
+        and tuple(p.lower() for p in here.parts[-8:]) == _REPO_SOURCE_SUFFIX
+    ):
+        repo_tools = (here.parents[7] / "tools").resolve()
+        if (repo_tools / "codex_generic_deploy.py").is_file() and (
+            repo_tools / "codex_release_packaging.py"
+        ).is_file():
+            return repo_tools
+    raise ImportError("未找到受信任的部署校验模块")
+
+
+def _load_one_trusted_module(mod_name: str, file_path: Path):
+    target_file = file_path.resolve()
+    dispatch_telemetry.reject_reparse_chain(target_file)
+    st = _lstat_if_exists(target_file)
+    if (
+        st is None
+        or stat.S_ISLNK(st.st_mode)
+        or bool(getattr(st, "st_file_attributes", 0) & REPARSE_POINT)
+        or not stat.S_ISREG(st.st_mode)
+    ):
+        raise ImportError(f"受信任部署模块路径异常: {target_file}")
+    existing = sys.modules.get(mod_name)
+    if existing is not None:
+        ex_file = getattr(existing, "__file__", None)
+        if ex_file:
+            try:
+                if os.path.normcase(str(Path(ex_file).resolve())) == os.path.normcase(str(target_file)):
+                    return existing
+            except OSError:
+                pass
+    spec_key = f"_trusted_{mod_name}_{hashlib.sha256(os.path.normcase(str(target_file)).encode('utf-8')).hexdigest()[:12]}"
+    cached_trusted = sys.modules.get(spec_key)
+    if cached_trusted is not None:
+        return cached_trusted
+    spec = importlib.util.spec_from_file_location(spec_key, target_file)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"无法加载部署模块: {target_file}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec_key] = mod
+    saved_path = list(sys.path)
+    try:
+        spec.loader.exec_module(mod)
+    except BaseException:
+        sys.modules.pop(spec_key, None)
+        raise
+    finally:
+        sys.path[:] = saved_path
+    return mod
+
+
+def _load_trusted_deploy_modules(script_file: Path | None = None):
+    """Load `(codex_generic_deploy, codex_release_packaging)` strictly by verified path."""
+    trusted_dir = _resolve_trusted_deploy_dir(script_file)
+    pkg_mod = _load_one_trusted_module("codex_release_packaging", trusted_dir / "codex_release_packaging.py")
+    prev_pkg = sys.modules.get("codex_release_packaging")
+    sys.modules["codex_release_packaging"] = pkg_mod
+    try:
+        dep_mod = _load_one_trusted_module("codex_generic_deploy", trusted_dir / "codex_generic_deploy.py")
+    finally:
+        if prev_pkg is None:
+            sys.modules.pop("codex_release_packaging", None)
+        else:
+            sys.modules["codex_release_packaging"] = prev_pkg
+    return dep_mod, pkg_mod
+
+
+def _snapshot_desktop_app_files(desktop_dir: Path | None) -> dict[Path, bytes]:
+    """Snapshot existing `TS-Dispatch-Config*.exe` files before placement so post-EXE pin failure can revert."""
+    snap: dict[Path, bytes] = {}
+    if desktop_dir is None or not desktop_dir.is_dir() or _is_link(desktop_dir):
+        return snap
+    for item in sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold()):
+        if not DESKTOP_APP_RE.match(item.name):
+            continue
+        try:
+            st_i = item.lstat()
+        except OSError:
+            continue
+        if (
+            stat.S_ISLNK(st_i.st_mode)
+            or bool(getattr(st_i, "st_file_attributes", 0) & REPARSE_POINT)
+            or not stat.S_ISREG(st_i.st_mode)
+        ):
+            continue
+        try:
+            fd = open_verified_local_fd(item, os.O_RDONLY)
+            with os.fdopen(fd, "rb") as fh:
+                snap[item] = fh.read()
+        except (OSError, ValueError):
+            continue
+    return snap
+
+
+def _revert_desktop_snapshot(
+    desktop_dir: Path, target_ver: str, snapshot: dict[Path, bytes]
+) -> list[str]:
+    """Restore Desktop `TS-Dispatch-Config*.exe` state after a post-placement pin write failure."""
+    failures: list[str] = []
+    target_path = desktop_dir / desktop_exe_name(target_ver)
+    snap_by_case = {p.name.casefold(): (p, b) for p, b in snapshot.items()}
+    if target_path.name.casefold() not in snap_by_case and target_path.exists():
+        err_rm = _restore_or_unlink_target(target_path, None)
+        if err_rm is not None:
+            failures.append(f"回退清理新桌面程序 {target_path} 失败（{err_rm}）")
+    for orig_p, orig_b in snapshot.items():
+        err_rest = _restore_or_unlink_target(orig_p, orig_b)
+        if err_rest is not None:
+            src_hint = _stage_desktop_salvage_copy(orig_p.name, orig_b, desktop_dir)
+            failures.append(f"恢复原桌面程序 {orig_p} 失败（{err_rest}；可用恢复来源：{src_hint}）")
+    return failures
 
 
 def find_verified_exe_source(
@@ -977,10 +1115,8 @@ def _verified_active_skill_state(
         or not stat.S_ISDIR(st_act.st_mode)
     ):
         return "damaged", None
-    added_paths = _ensure_deploy_import_paths()
     try:
-        import codex_generic_deploy
-
+        codex_generic_deploy, _ = _load_trusted_deploy_modules()
         mf = codex_generic_deploy._verify_release_tree(
             active_dir,
             expected_version=expected_version,
@@ -997,10 +1133,6 @@ def _verified_active_skill_state(
         return "uncertain", None
     except Exception:  # noqa: BLE001
         return "damaged", None
-    finally:
-        for ap in added_paths:
-            if ap in sys.path:
-                sys.path.remove(ap)
 
 
 def _classify_active_skill_health(
@@ -1135,35 +1267,24 @@ def _sync_desktop_locked(
     if eff_codex_root is not None and not mf_bytes:
         raise ValueError("缺少可固定的版本构建清单摘要")
 
-    rel_ver_dir = (
-        eff_codex_root / "skill-releases" / "ts-dev-dispatch" / ver
-        if eff_codex_root is not None
-        else None
-    )
-    pin_file = rel_ver_dir / "build-manifest.json" if rel_ver_dir is not None else None
-    had_rel_ver_dir = bool(rel_ver_dir and rel_ver_dir.exists())
-    had_pin = bool(pin_file and pin_file.exists())
+    # Read-only preflight check BEFORE touching Desktop; write pin AFTER Desktop EXE succeeds
+    # so a failed Desktop placement can NEVER leave a newly trusted pin behind!
     if mf_bytes and eff_codex_root is not None:
-        if not _atomic_write_pin(eff_codex_root, ver, mf_bytes):
-            raise OSError(f"无法写入版本 {ver} 的本机固定摘要")
-    try:
-        return place_versioned_desktop_exe(
-            exe_path, exe_sha, ver, desk, allow_downgrade=allow_downgrade
-        )
-    except BaseException:
-        if not had_pin and pin_file is not None:
-            try:
-                if pin_file.exists() and not _is_link(pin_file):
-                    pin_file.unlink(missing_ok=True)
-            except OSError:
-                pass
-        if not had_rel_ver_dir and rel_ver_dir is not None:
-            try:
-                if rel_ver_dir.is_dir() and not _is_link(rel_ver_dir) and not any(rel_ver_dir.iterdir()):
-                    rel_ver_dir.rmdir()
-            except OSError:
-                pass
-        raise
+        _preflight_pin_write(eff_codex_root, ver, mf_bytes)
+    prev_desk_snap = _snapshot_desktop_app_files(desk)
+    placed_res = place_versioned_desktop_exe(
+        exe_path, exe_sha, ver, desk, allow_downgrade=allow_downgrade
+    )
+    if mf_bytes and eff_codex_root is not None:
+        try:
+            if not _atomic_write_pin(eff_codex_root, ver, mf_bytes):
+                raise OSError(f"无法写入版本 {ver} 的本机固定摘要")
+        except BaseException as pin_exc:
+            rev_errs = _revert_desktop_snapshot(desk, ver, prev_desk_snap)
+            if rev_errs:
+                raise OSError(f"{pin_exc}；{'; '.join(rev_errs)}") from pin_exc
+            raise
+    return placed_res
 
 
 def sync_desktop_for_version(
@@ -1641,29 +1762,19 @@ def upgrade_to_latest(
             else:
                 if _sha256_file(src[0]) != src[1]:
                     raise ValueError("源配置程序 SHA-256 校验失败")
-                lead_rel_dir = eff_codex_root / "skill-releases" / "ts-dev-dispatch" / inst_ver
-                lead_pin = lead_rel_dir / "build-manifest.json"
-                lead_had_dir = lead_rel_dir.exists()
-                lead_had_pin = lead_pin.exists()
                 if src[2]:
-                    if not _atomic_write_pin(eff_codex_root, inst_ver, src[2]):
-                        raise OSError(f"无法写入版本 {inst_ver} 的本机固定摘要")
-                try:
-                    desk_res = place_versioned_desktop_exe(src[0], src[1], inst_ver, desk)
-                except BaseException:
-                    if not lead_had_pin:
-                        try:
-                            if lead_pin.exists() and not _is_link(lead_pin):
-                                lead_pin.unlink(missing_ok=True)
-                        except OSError:
-                            pass
-                    if not lead_had_dir:
-                        try:
-                            if lead_rel_dir.is_dir() and not _is_link(lead_rel_dir) and not any(lead_rel_dir.iterdir()):
-                                lead_rel_dir.rmdir()
-                        except OSError:
-                            pass
-                    raise
+                    _preflight_pin_write(eff_codex_root, inst_ver, src[2])
+                lead_prev_desk = _snapshot_desktop_app_files(desk)
+                desk_res = place_versioned_desktop_exe(src[0], src[1], inst_ver, desk)
+                if src[2]:
+                    try:
+                        if not _atomic_write_pin(eff_codex_root, inst_ver, src[2]):
+                            raise OSError(f"无法写入版本 {inst_ver} 的本机固定摘要")
+                    except BaseException as lead_pin_exc:
+                        lead_rev_errs = _revert_desktop_snapshot(desk, inst_ver, lead_prev_desk)
+                        if lead_rev_errs:
+                            raise OSError(f"{lead_pin_exc}；{'; '.join(lead_rev_errs)}") from lead_pin_exc
+                        raise
             return {
                 "ok": desk_res.get("status") in ("updated", "up_to_date", "skipped"),
                 "version": inst_ver,
@@ -1713,6 +1824,9 @@ def upgrade_to_latest(
                 or not active_healthy
                 or version_sort_key(latest_ver) > version_sort_key(inst_ver)
             )
+            # Read-only pin check BEFORE skill publish or Desktop EXE placement!
+            _preflight_pin_write(eff_codex_root, latest_ver, staged_mf_bytes)
+
             skill_upgraded = False
             installed_backup: Path | None = None
             installed_info: dict[str, object] | None = None
@@ -1720,6 +1834,8 @@ def upgrade_to_latest(
             had_rel_ver_dir = rel_ver_dir.exists()
             pin_file = rel_ver_dir / "build-manifest.json"
             had_pin: bool | None = None
+            desk_placed = False
+            upg_prev_desk: dict[Path, bytes] = {}
             try:
                 if need_skill:
                     zip_src = latest.get("zip_path")
@@ -1730,34 +1846,26 @@ def upgrade_to_latest(
                     if _sha256_file(staged_zip) != zip_sha:
                         raise ValueError(f"发布中心 {latest_ver} 技能包本地副本 SHA-256 校验失败")
 
-                    added_paths = _ensure_deploy_import_paths()
+                    codex_generic_deploy, packaging = _load_trusted_deploy_modules()
+                    zip_mf, _ = packaging.audit_zip(staged_zip.read_bytes(), zip_sha)
+                    if (
+                        str(zip_mf.get("version") or "") != latest_ver
+                        or str(zip_mf.get("tree_sha256") or "") != tree_sha
+                    ):
+                        raise ValueError("发布中心技能包内部版本或目录树摘要与 build-manifest.json 不一致")
+
                     try:
-                        import codex_generic_deploy
-                        import codex_release_packaging as packaging
-
-                        zip_mf, _ = packaging.audit_zip(staged_zip.read_bytes(), zip_sha)
-                        if (
-                            str(zip_mf.get("version") or "") != latest_ver
-                            or str(zip_mf.get("tree_sha256") or "") != tree_sha
-                        ):
-                            raise ValueError("发布中心技能包内部版本或目录树摘要与 build-manifest.json 不一致")
-
-                        try:
-                            installed_info = codex_generic_deploy.install(
-                                staged_zip,
-                                zip_sha,
-                                eff_codex_root,
-                                exe_sha256=exe_sha,
-                                sync_desktop=False,
-                                forbid_downgrade=True,
-                                _already_locked=True,
-                            )
-                        except codex_generic_deploy.DeploymentError as dep_exc:
-                            raise ValueError(str(dep_exc)) from dep_exc
-                    finally:
-                        for ap in added_paths:
-                            if ap in sys.path:
-                                sys.path.remove(ap)
+                        installed_info = codex_generic_deploy.install(
+                            staged_zip,
+                            zip_sha,
+                            eff_codex_root,
+                            exe_sha256=exe_sha,
+                            sync_desktop=False,
+                            forbid_downgrade=True,
+                            _already_locked=True,
+                        )
+                    except codex_generic_deploy.DeploymentError as dep_exc:
+                        raise ValueError(str(dep_exc)) from dep_exc
                     bak_str = installed_info.get("backup") if isinstance(installed_info, dict) else None
                     installed_backup = Path(str(bak_str)) if bak_str else None
                     skill_upgraded = True
@@ -1769,25 +1877,29 @@ def upgrade_to_latest(
                     local_tree = _installed_tree_sha(eff_codex_root, latest_ver, strict_io=True)
                     if not local_tree or local_tree != verified_act_tree:
                         raise ValueError("本机缓存清单与已验证活动技能 tree_sha256 冲突，拒绝覆盖桌面程序")
-                    existing_pin = _read_pinned_release_manifest(eff_codex_root, latest_ver, strict_io=True)
-                    if existing_pin is not None and existing_pin != parsed:
-                        raise ValueError("发布中心同版本清单摘要与本机固定摘要冲突，拒绝覆盖")
 
+                # Place Desktop EXE BEFORE writing the local pin so failed placement never leaves a trusted pin!
                 had_pin = pin_file.exists()
-                if not _atomic_write_pin(eff_codex_root, latest_ver, staged_mf_bytes):
-                    raise OSError(f"无法写入版本 {latest_ver} 的本机固定摘要")
                 if desk is not None:
+                    upg_prev_desk = _snapshot_desktop_app_files(desk)
                     desk_res = place_versioned_desktop_exe(staged_exe, exe_sha, latest_ver, desk)
+                    desk_placed = True
                 else:
                     desk_res = {"status": "skipped", "reason": "desktop_disabled_or_isolated"}
+                if not _atomic_write_pin(eff_codex_root, latest_ver, staged_mf_bytes):
+                    raise OSError(f"无法写入版本 {latest_ver} 的本机固定摘要")
             except BaseException as orig_exc:
+                restore_errors: list[str] = []
+                if desk_placed and desk is not None:
+                    restore_errors.extend(_revert_desktop_snapshot(desk, latest_ver, upg_prev_desk))
                 if had_pin is False:
                     try:
-                        if pin_file.exists() and not _is_link(pin_file):
+                        if _lstat_if_exists(pin_file) is not None:
+                            if _is_link(pin_file):
+                                raise OSError(f"固定摘要路径异常为符号链接: {pin_file}")
                             pin_file.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                restore_errors: list[str] = []
+                    except OSError as pin_rm_exc:
+                        restore_errors.append(f"残留固定摘要 {pin_file} 清理失败: {pin_rm_exc}")
                 if skill_upgraded:
                     active_dir = eff_codex_root / "skills" / "ts-dev-dispatch"
                     try:
@@ -1836,16 +1948,18 @@ def upgrade_to_latest(
                                     )
                     if not had_rel_ver_dir:
                         try:
-                            if rel_ver_dir.is_dir() and not _is_link(rel_ver_dir):
-                                shutil.rmtree(rel_ver_dir, ignore_errors=True)
-                        except OSError:
-                            pass
+                            if _lstat_if_exists(rel_ver_dir) is not None:
+                                if _is_link(rel_ver_dir):
+                                    raise OSError(f"新版本缓存目录异常为符号链接: {rel_ver_dir}")
+                                shutil.rmtree(rel_ver_dir)
+                        except OSError as rm_rel_exc:
+                            restore_errors.append(f"新版本缓存目录 {rel_ver_dir} 清理失败: {rm_rel_exc}")
                 elif not had_rel_ver_dir:
                     try:
                         if rel_ver_dir.is_dir() and not _is_link(rel_ver_dir) and not any(rel_ver_dir.iterdir()):
                             rel_ver_dir.rmdir()
-                    except OSError:
-                        pass
+                    except OSError as rm_empty_exc:
+                        restore_errors.append(f"空版本缓存目录 {rel_ver_dir} 清理失败: {rm_empty_exc}")
                 if restore_errors:
                     raise OSError(f"{orig_exc}；{'; '.join(restore_errors)}") from orig_exc
                 raise
@@ -2180,6 +2294,88 @@ def _self_test() -> tuple[bool, str]:
                     os.environ.pop(ek, None)
                 else:
                     os.environ[ek] = ev
+
+        # Astra P0 #3: Bundled `codex_generic_deploy.py` next to `desktop_sync.py` MUST win over an
+        # unrelated workspace `parents[7]/tools/codex_generic_deploy.py`, and non-repo paths without
+        # bundled helpers MUST reject `parents[7]/tools`!
+        ws_root = root / "untrusted_ws"
+        poison_tools = ws_root / "tools"
+        poison_tools.mkdir(parents=True)
+        (poison_tools / "codex_generic_deploy.py").write_text(
+            "raise RuntimeError('POISONED_TOOLS_EXECUTED')\n", encoding="utf-8"
+        )
+        (poison_tools / "codex_release_packaging.py").write_text(
+            "raise RuntimeError('POISONED_PKG_EXECUTED')\n", encoding="utf-8"
+        )
+        deep_bundled = ws_root / "a" / "b" / "c" / "d" / "e" / "f" / "g"
+        deep_bundled.mkdir(parents=True)
+        fake_ds_script = deep_bundled / "desktop_sync.py"
+        fake_ds_script.write_text("# stub\n", encoding="utf-8")
+        assert fake_ds_script.parents[7] == ws_root
+        # Without bundled files in non-repo path -> must raise ImportError (never touch `ws_root/tools`!)
+        try:
+            _resolve_trusted_deploy_dir(fake_ds_script)
+            raise AssertionError("should reject untrusted parents[7]/tools")
+        except ImportError:
+            pass
+        # With bundled files -> must select `deep_bundled` (never `ws_root/tools`!)
+        real_trusted = _resolve_trusted_deploy_dir()
+        shutil.copy2(real_trusted / "codex_generic_deploy.py", deep_bundled / "codex_generic_deploy.py")
+        shutil.copy2(real_trusted / "codex_release_packaging.py", deep_bundled / "codex_release_packaging.py")
+        assert _resolve_trusted_deploy_dir(fake_ds_script) == deep_bundled
+        dep_m, _pkg_m = _load_trusted_deploy_modules(fake_ds_script)
+        assert Path(dep_m.__file__).resolve() == (deep_bundled / "codex_generic_deploy.py").resolve()  # type: ignore[arg-type]
+
+        # Astra P1 #6: Failed `place_versioned_desktop_exe` MUST NOT write a new pin to disk, and
+        # post-placement `_atomic_write_pin` failure MUST revert the newly placed Desktop EXE!
+        p16_agents = root / "p16_agents"
+        p16_desk = root / "p16_desk"
+        p16_desk.mkdir()
+        p16_pin = p16_agents / "skill-releases" / "ts-dev-dispatch" / "0.1.0-dev.33" / "build-manifest.json"
+        real_place = place_versioned_desktop_exe
+        globals()["place_versioned_desktop_exe"] = lambda *pa, **pkw: (_ for _ in ()).throw(
+            PermissionError("desktop write denied")
+        )
+        try:
+            try:
+                sync_desktop_for_version(
+                    "0.1.0-dev.33",
+                    pinned_exe_sha256=s33,
+                    expected_tree_sha256="d" * 64,
+                    codex_root=p16_agents,
+                    desktop_dir=p16_desk,
+                    home=fake_home,
+                    hub_dir=hub,
+                )
+                raise AssertionError("should fail when Desktop placement fails")
+            except PermissionError:
+                pass
+        finally:
+            globals()["place_versioned_desktop_exe"] = real_place
+        assert not p16_pin.exists()
+
+        real_write_pin = _atomic_write_pin
+        globals()["_atomic_write_pin"] = lambda *wa, **wkw: (_ for _ in ()).throw(
+            PermissionError("pin write denied after exe")
+        )
+        try:
+            try:
+                sync_desktop_for_version(
+                    "0.1.0-dev.33",
+                    pinned_exe_sha256=s33,
+                    expected_tree_sha256="d" * 64,
+                    codex_root=p16_agents,
+                    desktop_dir=p16_desk,
+                    home=fake_home,
+                    hub_dir=hub,
+                )
+                raise AssertionError("should fail when pin write fails")
+            except PermissionError:
+                pass
+        finally:
+            globals()["_atomic_write_pin"] = real_write_pin
+        assert not (p16_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists()
+        assert not p16_pin.exists()
 
     return True, "SemVer 2.0, offline pin verify, read-only verify, identity check, and no-downgrade passed"
 

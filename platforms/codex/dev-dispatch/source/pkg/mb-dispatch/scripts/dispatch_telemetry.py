@@ -15,6 +15,7 @@ Security & reliability invariants:
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict, deque
 from contextlib import ExitStack
 import datetime as dt
 import hashlib
@@ -41,6 +42,14 @@ DEFAULT_Z_HUB = r"Z:\10_Projects\mb-dispatch-maintenance"
 SYNC_BATCH_BYTES = 128 * 1024
 MAX_SYNC_BATCHES = 32
 TAIL_DEDUP_BYTES = 512 * 1024
+HEAD_FP_BYTES = 4096
+TAIL_FP_BYTES = 65536
+MAX_EVENT_LINE_BYTES = 16 * 1024
+MAX_REMOTE_DEDUP_SCAN_BYTES = 8 * 1024 * 1024
+MAX_DEDUP_EIDS = 32768
+MAX_FILE_SCAN_BYTES = 16 * 1024 * 1024
+MAX_LOADED_EVENTS = 10000
+MAX_SEEN_EIDS = 65536
 REPARSE_POINT = 0x400
 
 ALLOWED_EVENTS = frozenset(
@@ -62,20 +71,27 @@ ALLOWED_ERROR_KINDS = frozenset(
 
 _URL_CRED_RE = re.compile(r"(https?://)[^/\s@]+@")
 _BEARER_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}")
-_SK_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{10,}\b")
+_SK_RE = re.compile(r"(?i)\bsk-[A-Za-z0-9_-]{6,}\b")
 _KV_SECRET_RE = re.compile(
     r"(?i)\b(api[_-]?key|secret|password|passwd|(?:[a-z0-9_-]*[_-])?token|private[_-]?key|authorization)"
     r"(\s*[:=]\s*[\"']?)[A-Za-z0-9_./+=-]{4,}([\"']?)"
 )
 _SAFE_HOST_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _SAFE_PROJ_RE = re.compile(r"[^A-Za-z0-9._/-]+")
-_SAFE_TOKEN_RE = re.compile(r"[^A-Za-z0-9._:@/+-]+")
-_VALID_ID_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:@/+-]{1,80}\Z")
+_SAFE_VERSION_STRIP_RE = re.compile(r"[^0-9A-Za-z._+-]+")
+_VALID_ISO_TS_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})\Z"
+)
+_VALID_MODEL_SLUG_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}(?:/[A-Za-z0-9][A-Za-z0-9._+-]{0,63}){0,3}\Z"
+)
+_VALID_SIMPLE_ID_RE = re.compile(r"^[A-Za-z0-9._+-]{1,48}\Z")
+_VALID_VERSION_TOKEN_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,47}\Z")
 _VALID_ROLE_RE = re.compile(r"^[A-Za-z0-9._+-]{1,24}\Z")
 _VALID_HOST_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}\Z")
 _VALID_PROJ_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?\Z")
-_SAFE_GATE_LABEL_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff._:/+ -]+")
-_VALID_GATE_LABEL_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff._:/+ -]{1,48}\Z")
+_SAFE_GATE_LABEL_RE = re.compile(r"[^A-Za-z0-9\u2460-\u2473\u4e00-\u9fff._+ -]+")
+_VALID_GATE_LABEL_RE = re.compile(r"^[A-Za-z0-9\u2460-\u2473\u4e00-\u9fff._+ -]{1,48}\Z")
 _WIN_ABS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
@@ -181,7 +197,7 @@ def _skill_version() -> str:
                 if isinstance(data, dict):
                     ver = str(data.get("version") or "").strip()
                     if ver:
-                        return _SAFE_TOKEN_RE.sub("", ver)[:48] or "unknown"
+                        return _SAFE_VERSION_STRIP_RE.sub("", ver)[:48] or "unknown"
             except (OSError, ValueError, TypeError):
                 pass
     return "unknown"
@@ -219,12 +235,67 @@ def redact_text(value: object, *, max_len: int = 160) -> str:
     return text
 
 
-def _safe_token(value: object, *, default: str = "", max_len: int = 80) -> str:
-    raw = str(value or "").strip()
-    if not raw:
-        return default
-    cleaned = _SAFE_TOKEN_RE.sub("-", raw).strip("-")[:max_len]
-    return cleaned or default
+def _has_ctrl_chars(val: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in val)
+
+
+def _looks_like_secret_or_url(val: str) -> bool:
+    if not val:
+        return False
+    low = val.lower()
+    if (
+        "://" in low
+        or "@" in val
+        or "//" in val
+        or "\\" in val
+        or "?" in val
+        or "#" in val
+        or "=" in val
+        or ":" in val
+    ):
+        return True
+    if low.startswith("sk-") or "/sk-" in low or "-sk-" in low or "_sk-" in low:
+        return True
+    return bool(_SK_RE.search(val) or _BEARER_RE.search(val) or _KV_SECRET_RE.search(val))
+
+
+def _is_valid_model_slug(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    val = value.strip()
+    if not val or len(val) > 80 or ".." in val or _has_ctrl_chars(val) or _looks_like_secret_or_url(val):
+        return False
+    return bool(_VALID_MODEL_SLUG_RE.fullmatch(val))
+
+
+def _clean_model_slug(value: object, *, default: str = "unknown") -> str:
+    val = str(value or "").strip()
+    return val if _is_valid_model_slug(val) else default
+
+
+def _is_valid_simple_id(value: object, *, max_len: int = 48) -> bool:
+    if not isinstance(value, str):
+        return False
+    val = value.strip()
+    if (
+        not val
+        or len(val) > max_len
+        or ".." in val
+        or _has_ctrl_chars(val)
+        or _looks_like_secret_or_url(val)
+    ):
+        return False
+    return bool(_VALID_SIMPLE_ID_RE.fullmatch(val))
+
+
+def _clean_simple_id(value: object, *, default: str = "", max_len: int = 48) -> str:
+    val = str(value or "").strip()
+    return val if _is_valid_simple_id(val, max_len=max_len) else default
+
+
+def _clean_iso_ts(value: object, *, default: str = "") -> str:
+    val = str(value or "").strip()
+    return val if _VALID_ISO_TS_RE.fullmatch(val) else default
 
 
 _NET_GIT_SCHEME_RE = re.compile(r"^(https?|ssh|git|git\+ssh)://", re.IGNORECASE)
@@ -281,6 +352,8 @@ def _extract_project_slug(raw_str: str, *, is_git_remote: bool = False) -> str:
         or base.startswith(("\\\\", "//", "/", "./", "../", ".\\", "..\\"))
         or "\\" in base
         or "://" in base
+        or "@" in base
+        or ":" in base
         or base.count("/") >= 2
     ):
         return _leaf_repo_name(base)
@@ -312,7 +385,10 @@ def sanitize_project(raw: str | None = None, *, cwd: Path | None = None) -> str:
     cleaned = _SAFE_PROJ_RE.sub("-", candidate).strip("./-")
     if ".." in cleaned:
         cleaned = cleaned.replace("..", "-")
-    return cleaned[:64] or "unknown"
+    cleaned = cleaned[:64]
+    if not cleaned or _looks_like_secret_or_url(cleaned) or not _VALID_PROJ_SLUG_RE.fullmatch(cleaned):
+        return "unknown"
+    return cleaned
 
 
 def classify_error(
@@ -468,23 +544,23 @@ def resolve_hub_dir(cfg: dict | None = None, home: Path | None = None) -> Path |
 
 
 def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dict[str, object]:
-    """Strict per-event field allowlist: no raw error text or arbitrary objects ever persist."""
+    """Strict per-event field allowlist & format enforcement: zero prose, URLs, or secrets ever persist."""
     if event_type == "run_finished":
-        ek = _safe_token(payload.get("error_kind"), default="none", max_len=32)
+        ek = _clean_simple_id(payload.get("error_kind"), default="none", max_len=32)
         if ek not in ALLOWED_ERROR_KINDS:
             ek = "exec_failed"
         return {
-            "track": _safe_token(payload.get("track"), default="gitea", max_len=24),
-            "task_id": _safe_token(payload.get("task_id"), default="", max_len=48),
-            "role": _safe_token(payload.get("role"), default="worker", max_len=24),
-            "tier": _safe_token(payload.get("tier"), default="T1", max_len=8),
-            "dispatch_mode": _safe_token(payload.get("dispatch_mode"), default="unknown", max_len=32),
-            "combo_id": _safe_token(payload.get("combo_id"), default="custom", max_len=48),
-            "provider": _safe_token(payload.get("provider"), default="openai", max_len=32),
-            "sandbox_mode": _safe_token(payload.get("sandbox_mode"), default="workspace-write", max_len=32),
-            "model_requested": _safe_token(payload.get("model_requested"), default="unknown", max_len=80),
-            "model_actual": _safe_token(payload.get("model_actual"), default="unknown", max_len=80),
-            "reasoning": _safe_token(payload.get("reasoning"), default="medium", max_len=16),
+            "track": _clean_simple_id(payload.get("track"), default="gitea", max_len=24),
+            "task_id": _clean_simple_id(payload.get("task_id"), default="", max_len=48),
+            "role": _clean_simple_id(payload.get("role"), default="worker", max_len=24),
+            "tier": _clean_simple_id(payload.get("tier"), default="T1", max_len=16),
+            "dispatch_mode": _clean_simple_id(payload.get("dispatch_mode"), default="unknown", max_len=32),
+            "combo_id": _clean_simple_id(payload.get("combo_id"), default="custom", max_len=48),
+            "provider": _clean_simple_id(payload.get("provider"), default="openai", max_len=32),
+            "sandbox_mode": _clean_simple_id(payload.get("sandbox_mode"), default="workspace-write", max_len=32),
+            "model_requested": _clean_model_slug(payload.get("model_requested"), default="unknown"),
+            "model_actual": _clean_model_slug(payload.get("model_actual"), default="unknown"),
+            "reasoning": _clean_simple_id(payload.get("reasoning"), default="medium", max_len=16),
             "is_resume": bool(payload.get("is_resume", False)),
             "auto_review": bool(payload.get("auto_review", False)),
             "status": "completed" if payload.get("status") == "completed" else "failed",
@@ -497,7 +573,7 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
             "commands_run": max(0, safe_int(payload.get("commands_run"), 0)),
             "commands_failed": max(0, safe_int(payload.get("commands_failed"), 0)),
             "policy_rejections": max(0, safe_int(payload.get("policy_rejections"), 0)),
-            "fallback_from": _safe_token(payload.get("fallback_from"), default="", max_len=80),
+            "fallback_from": _clean_model_slug(payload.get("fallback_from"), default=""),
             "error_kind": ek,
         }
     if event_type == "review_verdict":
@@ -505,15 +581,15 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
         if verdict not in ("ACCEPT", "REWORK"):
             verdict = "INVALID"
         return {
-            "track": _safe_token(payload.get("track"), default="gitea", max_len=24),
-            "task_id": _safe_token(payload.get("task_id"), default="", max_len=48),
-            "tier": _safe_token(payload.get("tier"), default="T1", max_len=8),
-            "dispatch_mode": _safe_token(payload.get("dispatch_mode"), default="unknown", max_len=32),
-            "combo_id": _safe_token(payload.get("combo_id"), default="custom", max_len=48),
+            "track": _clean_simple_id(payload.get("track"), default="gitea", max_len=24),
+            "task_id": _clean_simple_id(payload.get("task_id"), default="", max_len=48),
+            "tier": _clean_simple_id(payload.get("tier"), default="T1", max_len=16),
+            "dispatch_mode": _clean_simple_id(payload.get("dispatch_mode"), default="unknown", max_len=32),
+            "combo_id": _clean_simple_id(payload.get("combo_id"), default="custom", max_len=48),
             "verdict": verdict,
-            "worker_model": _safe_token(payload.get("worker_model"), default="", max_len=80),
-            "worker_role": _safe_token(payload.get("worker_role"), default="worker", max_len=24),
-            "reviewer_model": _safe_token(payload.get("reviewer_model"), default="", max_len=80),
+            "worker_model": _clean_model_slug(payload.get("worker_model"), default=""),
+            "worker_role": _clean_simple_id(payload.get("worker_role"), default="worker", max_len=24),
+            "reviewer_model": _clean_model_slug(payload.get("reviewer_model"), default=""),
             "anchor_count": max(0, safe_int(payload.get("anchor_count"), 0)),
         }
     if event_type == "gate_result":
@@ -521,28 +597,29 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
         for g in (payload.get("red_gates") if isinstance(payload.get("red_gates"), list) else [])[:12]:
             # Keep only gate header label before ':' so file snippets/secrets/Markdown never enter
             head = str(g or "").split(":", 1)[0].strip()
-            head = redact_text(head, max_len=48)
+            if not head or _has_ctrl_chars(head) or _looks_like_secret_or_url(head):
+                continue
             head = _SAFE_GATE_LABEL_RE.sub("-", head).strip(" -")[:48]
-            if head:
+            if head and not _looks_like_secret_or_url(head) and _VALID_GATE_LABEL_RE.fullmatch(head):
                 clean_gates.append(head)
         return {
-            "track": _safe_token(payload.get("track"), default="gitea", max_len=24),
-            "task_id": _safe_token(payload.get("task_id"), default="", max_len=48),
+            "track": _clean_simple_id(payload.get("track"), default="gitea", max_len=24),
+            "task_id": _clean_simple_id(payload.get("task_id"), default="", max_len=48),
             "ok": bool(payload.get("ok", False)),
-            "gate_profile": _safe_token(payload.get("gate_profile"), default="standard", max_len=24),
+            "gate_profile": _clean_simple_id(payload.get("gate_profile"), default="standard", max_len=24),
             "red_gates": clean_gates,
             "waived_count": max(0, safe_int(payload.get("waived_count"), 0)),
         }
     if event_type == "task_closed":
         return {
-            "track": _safe_token(payload.get("track"), default="gitea", max_len=24),
-            "task_id": _safe_token(payload.get("task_id"), default="", max_len=48),
+            "track": _clean_simple_id(payload.get("track"), default="gitea", max_len=24),
+            "task_id": _clean_simple_id(payload.get("task_id"), default="", max_len=48),
             "outcome": "merged" if payload.get("outcome") == "merged" else "rejected",
-            "tier": _safe_token(payload.get("tier"), default="T1", max_len=8),
-            "dispatch_mode": _safe_token(payload.get("dispatch_mode"), default="unknown", max_len=32),
-            "combo_id": _safe_token(payload.get("combo_id"), default="custom", max_len=48),
-            "worker_model": _safe_token(payload.get("worker_model"), default="", max_len=80),
-            "reviewer_model": _safe_token(payload.get("reviewer_model"), default="", max_len=80),
+            "tier": _clean_simple_id(payload.get("tier"), default="T1", max_len=16),
+            "dispatch_mode": _clean_simple_id(payload.get("dispatch_mode"), default="unknown", max_len=32),
+            "combo_id": _clean_simple_id(payload.get("combo_id"), default="custom", max_len=48),
+            "worker_model": _clean_model_slug(payload.get("worker_model"), default=""),
+            "reviewer_model": _clean_model_slug(payload.get("reviewer_model"), default=""),
             "rework_count": max(0, safe_int(payload.get("rework_count"), 0)),
         }
     if event_type == "probe_finished":
@@ -552,13 +629,13 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
             for pr in raw_probes[:12]:
                 if not isinstance(pr, dict):
                     continue
-                ek = _safe_token(pr.get("error_kind"), default="probe_failed", max_len=32)
+                ek = _clean_simple_id(pr.get("error_kind"), default="probe_failed", max_len=32)
                 if ek not in ALLOWED_ERROR_KINDS:
                     ek = "probe_failed"
                 clean_probes.append(
                     {
-                        "model": _safe_token(pr.get("model"), default="unknown", max_len=80),
-                        "effort": _safe_token(pr.get("effort"), default="medium", max_len=16),
+                        "model": _clean_model_slug(pr.get("model"), default="unknown"),
+                        "effort": _clean_simple_id(pr.get("effort"), default="medium", max_len=16),
                         "ok": bool(pr.get("ok", False)),
                         "seconds": round(max(0.0, safe_float(pr.get("seconds"), 0.0)), 2),
                         "error_kind": "none" if pr.get("ok") else ek,
@@ -566,195 +643,449 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
                 )
         return {
             "track": "probe",
-            "dispatch_mode": _safe_token(payload.get("dispatch_mode"), default="unknown", max_len=32),
-            "combo_id": _safe_token(payload.get("combo_id"), default="custom", max_len=48),
+            "dispatch_mode": _clean_simple_id(payload.get("dispatch_mode"), default="unknown", max_len=32),
+            "combo_id": _clean_simple_id(payload.get("combo_id"), default="custom", max_len=48),
             "ok": bool(payload.get("ok", False)),
             "probes": clean_probes,
         }
     raise ValueError(f"不支持的事件类型: {event_type!r}")
 
 
+def _validate_loaded_event_record(item: dict) -> dict | None:
+    """Strictly validate untrusted LAN/local ledger records against field formats before upload or read."""
+    ev_name = item.get("event")
+    if not isinstance(ev_name, str) or ev_name not in ALLOWED_EVENTS:
+        return None
+    if "v" in item and item.get("v") != 1:
+        return None
+    raw_eid = item.get("eid")
+    if raw_eid is not None and raw_eid != "":
+        if not isinstance(raw_eid, str) or not re.fullmatch(r"[0-9a-fA-F]{8,64}", raw_eid):
+            return None
+
+    for k, v in item.items():
+        if not isinstance(k, str) or _has_ctrl_chars(k):
+            return None
+        if isinstance(v, str) and _has_ctrl_chars(v):
+            return None
+
+    raw_ts = item.get("ts")
+    if raw_ts is not None and raw_ts != "":
+        if not isinstance(raw_ts, str) or not _VALID_ISO_TS_RE.fullmatch(raw_ts):
+            return None
+
+    raw_ver = item.get("skill_version")
+    if raw_ver is not None and raw_ver != "":
+        if (
+            not isinstance(raw_ver, str)
+            or _looks_like_secret_or_url(raw_ver)
+            or not _VALID_VERSION_TOKEN_RE.fullmatch(raw_ver)
+        ):
+            return None
+
+    raw_machine = item.get("machine")
+    if raw_machine is not None and raw_machine != "":
+        if (
+            not isinstance(raw_machine, str)
+            or _looks_like_secret_or_url(raw_machine)
+            or not _VALID_HOST_RE.fullmatch(raw_machine)
+        ):
+            return None
+
+    raw_proj = item.get("project")
+    if raw_proj is not None and raw_proj != "":
+        if (
+            not isinstance(raw_proj, str)
+            or len(raw_proj) > 64
+            or ".." in raw_proj
+            or _looks_like_secret_or_url(raw_proj)
+            or not _VALID_PROJ_SLUG_RE.fullmatch(raw_proj)
+        ):
+            return None
+
+    for role_key in ("role", "worker_role"):
+        rv = item.get(role_key)
+        if rv is not None and rv != "":
+            if (
+                not isinstance(rv, str)
+                or _looks_like_secret_or_url(rv)
+                or not _VALID_ROLE_RE.fullmatch(rv)
+            ):
+                return None
+
+    for model_key in (
+        "model_requested",
+        "model_actual",
+        "fallback_from",
+        "worker_model",
+        "reviewer_model",
+    ):
+        mv = item.get(model_key)
+        if mv is not None and mv != "":
+            if not _is_valid_model_slug(mv):
+                return None
+
+    for id_key in (
+        "track",
+        "task_id",
+        "tier",
+        "dispatch_mode",
+        "combo_id",
+        "provider",
+        "sandbox_mode",
+        "reasoning",
+        "gate_profile",
+        "error_kind",
+        "status",
+        "verdict",
+        "outcome",
+    ):
+        tv = item.get(id_key)
+        if tv is not None and tv != "":
+            if not _is_valid_simple_id(tv, max_len=48):
+                return None
+
+    if item.get("error_kind") not in (None, "") and item["error_kind"] not in ALLOWED_ERROR_KINDS:
+        return None
+    if item.get("status") not in (None, "") and item["status"] not in ("completed", "failed"):
+        return None
+    if item.get("verdict") not in (None, "") and str(item["verdict"]).upper() not in (
+        "ACCEPT",
+        "REWORK",
+        "INVALID",
+    ):
+        return None
+    if item.get("outcome") not in (None, "") and item["outcome"] not in ("merged", "rejected"):
+        return None
+
+    if "red_gates" in item and item["red_gates"] is not None:
+        rg = item["red_gates"]
+        if not isinstance(rg, list) or len(rg) > 24:
+            return None
+        for g_entry in rg:
+            if (
+                not isinstance(g_entry, str)
+                or _has_ctrl_chars(g_entry)
+                or _looks_like_secret_or_url(g_entry)
+                or not _VALID_GATE_LABEL_RE.fullmatch(g_entry)
+            ):
+                return None
+
+    if "probes" in item and item["probes"] is not None:
+        prs = item["probes"]
+        if not isinstance(prs, list) or len(prs) > 24:
+            return None
+        for pr_item in prs:
+            if not isinstance(pr_item, dict):
+                return None
+            pm = pr_item.get("model")
+            if pm is not None and pm != "" and not _is_valid_model_slug(pm):
+                return None
+            peff = pr_item.get("effort")
+            if peff is not None and peff != "" and not _is_valid_simple_id(peff, max_len=16):
+                return None
+            pek = pr_item.get("error_kind")
+            if pek is not None and pek != "" and pek not in ALLOWED_ERROR_KINDS:
+                return None
+
+    try:
+        norm = _normalize_event_payload(ev_name, item)
+    except ValueError:
+        return None
+    clean_eid = str(raw_eid).lower() if isinstance(raw_eid, str) and raw_eid else ""
+    clean_ver = (
+        str(raw_ver)
+        if isinstance(raw_ver, str) and raw_ver and _VALID_VERSION_TOKEN_RE.fullmatch(raw_ver)
+        else "unknown"
+    )
+    return {
+        "v": 1,
+        "eid": clean_eid,
+        "ts": _clean_iso_ts(raw_ts, default=""),
+        "epoch": round(max(0.0, safe_float(item.get("epoch"), -1.0)), 3)
+        if item.get("epoch") is not None
+        else -1.0,
+        "event": ev_name,
+        "machine": _SAFE_HOST_RE.sub("-", str(raw_machine or "")).strip("-_")[:48],
+        "skill_version": clean_ver,
+        "project": str(raw_proj) if isinstance(raw_proj, str) and raw_proj else "unknown",
+        **norm,
+    }
+
+
 def _validate_record_for_sync(raw_line: bytes) -> tuple[str, bytes] | None:
-    """Validate and re-serialize a local JSONL line before uploading to LAN hub."""
+    """Strictly validate a local JSONL line against field formats before uploading to LAN hub."""
+    if len(raw_line) > MAX_EVENT_LINE_BYTES:
+        return None
     try:
         obj = json.loads(raw_line.decode("utf-8", errors="strict"))
     except (UnicodeDecodeError, ValueError):
         return None
     if not isinstance(obj, dict) or obj.get("v") != 1:
         return None
-    ev_type = obj.get("event")
     eid = obj.get("eid")
-    if (
-        not isinstance(ev_type, str)
-        or ev_type not in ALLOWED_EVENTS
-        or not isinstance(eid, str)
-        or not re.fullmatch(r"[0-9a-f]{12}", eid)
-    ):
+    if not isinstance(eid, str) or not re.fullmatch(r"[0-9a-f]{12}", eid):
         return None
-    try:
-        norm = _normalize_event_payload(ev_type, obj)
-    except ValueError:
+    validated = _validate_loaded_event_record(obj)
+    if validated is None:
         return None
     rebuilt = {
         "v": 1,
         "eid": eid,
-        "ts": _safe_token(obj.get("ts"), default="", max_len=40),
-        "epoch": round(max(0.0, safe_float(obj.get("epoch"), 0.0)), 3),
-        "event": ev_type,
-        "machine": _SAFE_HOST_RE.sub("-", str(obj.get("machine") or ""))[:48] or "host",
-        "skill_version": _safe_token(obj.get("skill_version"), default="unknown", max_len=48),
-        "project": sanitize_project(str(obj.get("project") or "")),
-        **norm,
+        "ts": validated["ts"],
+        "epoch": round(max(0.0, safe_float(validated.get("epoch"), 0.0)), 3),
+        "event": validated["event"],
+        "machine": validated["machine"] or "host",
+        "skill_version": validated["skill_version"],
+        "project": validated["project"],
+        **{
+            k: v
+            for k, v in validated.items()
+            if k not in ("v", "eid", "ts", "epoch", "event", "machine", "skill_version", "project")
+        },
     }
     return eid, (json.dumps(rebuilt, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-
-
-def _read_tail_eids(hub_file: Path, max_tail_bytes: int | None = TAIL_DEDUP_BYTES) -> set[str]:
-    if not hub_file.is_file() or _is_link_or_reparse(hub_file):
-        return set()
-    try:
-        size = hub_file.stat().st_size
-        if size <= 0:
-            return set()
-        with hub_file.open("rb") as fh:
-            if max_tail_bytes is not None and size > max_tail_bytes:
-                fh.seek(size - max_tail_bytes)
-            tail = fh.read()
-        eids: set[str] = set()
-        for ln in tail.splitlines():
-            try:
-                d = json.loads(ln.decode("utf-8", errors="ignore"))
-                if isinstance(d, dict) and isinstance(d.get("eid"), str):
-                    eids.add(d["eid"])
-            except ValueError:
-                continue
-        return eids
-    except OSError:
-        return set()
 
 
 class _ConcurrentHubReset(RuntimeError):
     pass
 
 
-def _hash_fd_prefix(lf, length: int):
+class _BoundaryTracker:
+    """O(1) bounded (`<= 68 KiB`) prefix boundary fingerprint tracker."""
+
+    __slots__ = ("size", "head", "tail")
+
+    def __init__(self, size: int = 0, head: bytes = b"", tail: bytes = b"") -> None:
+        self.size = size
+        self.head = head[:HEAD_FP_BYTES]
+        self.tail = tail[-TAIL_FP_BYTES:] if tail else b""
+
+    def feed(self, data: bytes) -> None:
+        if not data:
+            return
+        if len(self.head) < HEAD_FP_BYTES:
+            self.head += data[: HEAD_FP_BYTES - len(self.head)]
+        combined = self.tail + data
+        self.tail = combined[-TAIL_FP_BYTES:] if len(combined) > TAIL_FP_BYTES else combined
+        self.size += len(data)
+
+    def head_sha256(self) -> str:
+        return hashlib.sha256(self.head).hexdigest()
+
+    def tail_sha256(self) -> str:
+        return hashlib.sha256(self.tail).hexdigest()
+
+    def matches(self, size: int, head_sha: str, tail_sha: str) -> bool:
+        if self.size != size or len(head_sha) != 64 or len(tail_sha) != 64:
+            return False
+        return self.head_sha256() == head_sha and self.tail_sha256() == tail_sha
+
+
+def _read_fd_boundary(fh, length: int) -> _BoundaryTracker | None:
     if length < 0:
         return None
+    if length == 0:
+        return _BoundaryTracker(0, b"", b"")
     try:
-        lf.seek(0)
-        hasher = hashlib.sha256()
-        rem = length
-        while rem > 0:
-            chunk = lf.read(min(1024 * 1024, rem))
-            if not chunk:
+        if length <= TAIL_FP_BYTES:
+            fh.seek(0)
+            buf = fh.read(length)
+            if len(buf) != length:
                 return None
-            hasher.update(chunk)
-            rem -= len(chunk)
-        return hasher
+            return _BoundaryTracker(length, buf[:HEAD_FP_BYTES], buf)
+        fh.seek(0)
+        hbuf = fh.read(HEAD_FP_BYTES)
+        if len(hbuf) != HEAD_FP_BYTES:
+            return None
+        fh.seek(length - TAIL_FP_BYTES)
+        tbuf = fh.read(TAIL_FP_BYTES)
+        if len(tbuf) != TAIL_FP_BYTES:
+            return None
+        return _BoundaryTracker(length, hbuf, tbuf)
     except OSError:
         return None
 
 
+def _stream_fd_tail_eids(
+    fh, start_pos: int, end_pos: int, *, max_eids: int = MAX_DEDUP_EIDS
+) -> OrderedDict[str, None]:
+    """Stream `[start_pos, end_pos)` in `64 KiB` chunks without buffering oversized lines."""
+    eids: OrderedDict[str, None] = OrderedDict()
+    if end_pos <= start_pos:
+        return eids
+    fh.seek(start_pos)
+    align_first = start_pos > 0
+    rem = end_pos - start_pos
+    buf = bytearray()
+    discarding = False
+
+    def _record_eid_from_line(raw_ln: bytes) -> None:
+        if not raw_ln or len(raw_ln) > MAX_EVENT_LINE_BYTES:
+            return
+        try:
+            d = json.loads(raw_ln.decode("utf-8", errors="ignore"))
+        except ValueError:
+            return
+        if isinstance(d, dict):
+            ev_eid = d.get("eid")
+            if isinstance(ev_eid, str) and re.fullmatch(r"[0-9a-fA-F]{8,64}", ev_eid):
+                k = ev_eid.lower()
+                if k in eids:
+                    eids.move_to_end(k)
+                else:
+                    eids[k] = None
+                    if len(eids) > max_eids:
+                        eids.popitem(last=False)
+
+    while rem > 0:
+        chunk = fh.read(min(65536, rem))
+        if not chunk:
+            break
+        rem -= len(chunk)
+        pos = 0
+        if align_first:
+            nl0 = chunk.find(b"\n")
+            if nl0 < 0:
+                continue
+            pos = nl0 + 1
+            align_first = False
+        while pos < len(chunk):
+            nl = chunk.find(b"\n", pos)
+            if nl < 0:
+                if not discarding:
+                    piece = chunk[pos:]
+                    if len(buf) + len(piece) > MAX_EVENT_LINE_BYTES:
+                        buf.clear()
+                        discarding = True
+                    else:
+                        buf.extend(piece)
+                break
+            if discarding:
+                discarding = False
+                buf.clear()
+            else:
+                piece = chunk[pos:nl]
+                if len(buf) + len(piece) <= MAX_EVENT_LINE_BYTES:
+                    line_bytes = (bytes(buf) + piece) if buf else piece
+                    buf.clear()
+                    _record_eid_from_line(line_bytes.strip())
+                else:
+                    buf.clear()
+            pos = nl + 1
+
+    if buf and not discarding and len(buf) <= MAX_EVENT_LINE_BYTES:
+        _record_eid_from_line(bytes(buf).strip())
+    return eids
+
+
 def _read_verified_hub_state(
-    hub_file: Path, cand_hsize: int, prev_hub_sha: str, prev_full: bool
-):
-    """Read initial hub file via verified fd, returning `(init_size, remote_ok, hub_hasher, tail_eids)`."""
+    hub_file: Path,
+    cand_hsize: int,
+    prev_hub_head_sha: str,
+    prev_hub_tail_sha: str,
+    prev_full: bool,
+) -> tuple[bool, _BoundaryTracker, OrderedDict[str, None]]:
+    """Verify remote boundary in `<= 68 KiB` and stream bounded tail EIDs."""
+    empty_sha = hashlib.sha256(b"").hexdigest()
     if not hub_file.exists() and not hub_file.is_symlink():
-        remote_ok = cand_hsize == 0 and prev_hub_sha == hashlib.sha256(b"").hexdigest()
-        return 0, remote_ok, hashlib.sha256(), set()
+        remote_ok = (
+            cand_hsize == 0
+            and prev_hub_head_sha == empty_sha
+            and prev_hub_tail_sha == empty_sha
+        )
+        return remote_ok, _BoundaryTracker(0, b"", b""), OrderedDict()
 
     fd = open_verified_local_fd(hub_file, os.O_RDONLY)
     with os.fdopen(fd, "rb") as hf:
         init_size = os.fstat(hf.fileno()).st_size
-        hub_hasher = hashlib.sha256()
         remote_ok = False
-        if 0 <= cand_hsize <= init_size and len(prev_hub_sha) == 64:
-            rem_cand = cand_hsize
-            while rem_cand > 0:
-                blk = hf.read(min(1024 * 1024, rem_cand))
-                if not blk:
-                    break
-                hub_hasher.update(blk)
-                rem_cand -= len(blk)
-            if rem_cand == 0 and hub_hasher.hexdigest() == prev_hub_sha:
+        hub_tr: _BoundaryTracker | None = None
+        if 0 <= cand_hsize <= init_size and len(prev_hub_head_sha) == 64 and len(prev_hub_tail_sha) == 64:
+            cand_tr = _read_fd_boundary(hf, cand_hsize)
+            if cand_tr is not None and cand_tr.matches(cand_hsize, prev_hub_head_sha, prev_hub_tail_sha):
                 remote_ok = True
-            rem_tail = init_size - (cand_hsize - rem_cand)
-            while rem_tail > 0:
-                blk = hf.read(min(1024 * 1024, rem_tail))
-                if not blk:
-                    break
-                hub_hasher.update(blk)
-                rem_tail -= len(blk)
-        else:
-            rem_all = init_size
-            while rem_all > 0:
-                blk = hf.read(min(1024 * 1024, rem_all))
-                if not blk:
-                    break
-                hub_hasher.update(blk)
-                rem_all -= len(blk)
+                if init_size == cand_hsize:
+                    hub_tr = cand_tr
+                elif init_size - cand_hsize <= TAIL_FP_BYTES:
+                    hf.seek(cand_hsize)
+                    extra = hf.read(init_size - cand_hsize)
+                    if len(extra) == init_size - cand_hsize:
+                        cand_tr.feed(extra)
+                        hub_tr = cand_tr
 
-        dedup_start = max(0, cand_hsize - TAIL_DEDUP_BYTES) if (remote_ok and not prev_full) else 0
-        eids: set[str] = set()
-        if init_size > dedup_start:
-            hf.seek(dedup_start)
-            tail_bytes = hf.read(init_size - dedup_start)
-            for ln in tail_bytes.splitlines():
-                try:
-                    d = json.loads(ln.decode("utf-8", errors="ignore"))
-                    if isinstance(d, dict) and isinstance(d.get("eid"), str):
-                        eids.add(d["eid"])
-                except ValueError:
-                    continue
-        return init_size, remote_ok, hub_hasher, eids
+        if hub_tr is None:
+            hub_tr = _read_fd_boundary(hf, init_size)
+            if hub_tr is None:
+                raise OSError("无法读取远端统计账本边界摘要")
+
+        scan_window = TAIL_DEDUP_BYTES if (remote_ok and not prev_full) else MAX_REMOTE_DEDUP_SCAN_BYTES
+        dedup_start = max(0, init_size - scan_window)
+        eids = _stream_fd_tail_eids(hf, dedup_start, init_size, max_eids=MAX_DEDUP_EIDS)
+        return remote_ok, hub_tr, eids
 
 
 def _append_verified_hub_file_tracked(
-    hub_file: Path, payload: bytes, expected_size: int, hub_hasher
-) -> int:
-    """Append to remote machine ledger via verified single-link O_APPEND fd while tracking exact written bytes."""
+    hub_file: Path, payload: bytes, expected_tr: _BoundaryTracker
+) -> _BoundaryTracker:
+    """Append to remote machine ledger via verified single-link O_APPEND fd with O(1) boundary check."""
     fd = open_verified_local_fd(hub_file, os.O_CREAT | os.O_RDWR | os.O_APPEND)
     with os.fdopen(fd, "a+b") as hf:
         cur_size = os.fstat(hf.fileno()).st_size
-        if cur_size < expected_size:
+        if cur_size < expected_tr.size:
             raise _ConcurrentHubReset()
-        if expected_size > 0:
-            chk = _hash_fd_prefix(hf, expected_size)
-            if chk is None or chk.hexdigest() != hub_hasher.hexdigest():
+        if expected_tr.size > 0:
+            chk = _read_fd_boundary(hf, expected_tr.size)
+            if chk is None or not chk.matches(
+                expected_tr.size, expected_tr.head_sha256(), expected_tr.tail_sha256()
+            ):
                 raise _ConcurrentHubReset()
-        if cur_size > expected_size:
-            hf.seek(expected_size)
-            extra = hf.read(cur_size - expected_size)
-            if len(extra) != cur_size - expected_size:
-                raise _ConcurrentHubReset()
-            hub_hasher.update(extra)
-            expected_size = cur_size
-        need_nl = False
-        if cur_size > 0:
-            hf.seek(cur_size - 1)
-            need_nl = hf.read(1) != b"\n"
+        if cur_size > expected_tr.size:
+            if cur_size - expected_tr.size <= TAIL_FP_BYTES:
+                hf.seek(expected_tr.size)
+                extra = hf.read(cur_size - expected_tr.size)
+                if len(extra) != cur_size - expected_tr.size:
+                    raise _ConcurrentHubReset()
+                expected_tr.feed(extra)
+            else:
+                refreshed = _read_fd_boundary(hf, cur_size)
+                if refreshed is None:
+                    raise _ConcurrentHubReset()
+                expected_tr = refreshed
+        need_nl = expected_tr.size > 0 and expected_tr.tail[-1:] != b"\n"
         to_write = (b"\n" + payload) if need_nl else payload
         hf.write(to_write)
         hf.flush()
-        hub_hasher.update(to_write)
-        return expected_size + len(to_write)
+        expected_tr.feed(to_write)
+        return expected_tr
 
 
 def _repair_and_append_verified_ledger(ledger: Path, line: bytes) -> None:
-    """Open local ledger via verified single-link fd, repair truncated tail, and append on the same handle."""
+    """Open local ledger via verified single-link fd, repair incomplete tail safely, and append."""
     fd = open_verified_local_fd(ledger, os.O_CREAT | os.O_RDWR)
     with os.fdopen(fd, "r+b") as fh:
         size = os.fstat(fh.fileno()).st_size
         if size > 0:
             fh.seek(size - 1)
             if fh.read(1) != b"\n":
-                scan = min(size, 65536)
-                fh.seek(size - scan)
-                buf = fh.read(scan)
-                nl = buf.rfind(b"\n")
-                new_end = (size - scan + nl + 1) if nl >= 0 else 0
-                fh.truncate(new_end)
-                fh.seek(new_end)
+                found_end = -1
+                pos = size
+                while pos > 0:
+                    step = min(65536, pos)
+                    pos -= step
+                    fh.seek(pos)
+                    buf = fh.read(step)
+                    nl = buf.rfind(b"\n")
+                    if nl >= 0:
+                        found_end = pos + nl + 1
+                        break
+                if found_end >= 0:
+                    fh.truncate(found_end)
+                    fh.seek(found_end)
+                else:
+                    # Zero newlines in entire file: NEVER truncate to 0 — keep file intact & separate with '\n'!
+                    fh.seek(size)
+                    fh.write(b"\n")
             else:
                 fh.seek(size)
         fh.write(line)
@@ -807,7 +1138,7 @@ def sync_to_hub(
     hub_dir: Path | None = None,
     full_resync: bool = False,
 ) -> dict[str, object]:
-    """Stream validated local JSONL records to `<hub>/09_使用统计/machines/<machine>.jsonl` outside append lock."""
+    """Stream validated local JSONL records to `<hub>/09_使用统计/machines/<machine>.jsonl` outside append/config locks."""
     if is_telemetry_disabled():
         return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "telemetry_disabled"}
     eff_home = _codex_home(home)
@@ -839,9 +1170,14 @@ def sync_to_hub(
             res = resolve_hub_dir(cfg, eff_home)
             return res, (None if res is not None else "hub_unconfigured")
 
-        # Acquire sync lock BEFORE resolving hub_dir (shared with codex_runtime.save_config / replace_config)!
-        with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
-            target_hub, hub_err = _current_effective_hub()
+        def _locked_effective_hub() -> tuple[Path | None, str | None]:
+            # Micro-lock (<1 ms local read) shared with save_config / replace_config so UI config saves
+            # never block behind slow SMB uploads while still guaranteeing atomic visibility of `off`!
+            with file_lock(eff_home / "dispatch-telemetry-sync.lock"):
+                return _current_effective_hub()
+
+        with file_lock(eff_home / "dispatch-telemetry-upload.lock"):
+            target_hub, hub_err = _locked_effective_hub()
             if target_hub is None:
                 return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": hub_err or "hub_unconfigured"}
 
@@ -860,7 +1196,7 @@ def sync_to_hub(
 
                 # Re-verify saved Hub setting after acquiring secondary lock before creating dirs or writing!
                 if hub_dir is None:
-                    re_hub, re_err = _current_effective_hub()
+                    re_hub, re_err = _locked_effective_hub()
                     if re_err is not None or re_hub != target_hub:
                         return {
                             "ok": False,
@@ -881,9 +1217,10 @@ def sync_to_hub(
                         full_scan_mode = True
                         checkpoint_valid = False
                         cand_hsize = -1
-                        prev_hub_sha = ""
+                        prev_hub_head = ""
+                        prev_hub_tail = ""
                         prev_full = True
-                        local_hasher = hashlib.sha256()
+                        local_tr = _BoundaryTracker(0, b"", b"")
 
                         if _attempt == 0 and not full_resync and sync_state_file.exists():
                             st_fd = open_verified_local_fd(sync_state_file, os.O_RDONLY)
@@ -893,34 +1230,41 @@ def sync_to_hub(
                                 if isinstance(st, dict) and st.get("hub_file") == str(hub_file):
                                     prev_off = safe_int(st.get("offset"), 0)
                                     c_hsize = safe_int(st.get("hub_size"), -1)
-                                    prev_local_sha = str(st.get("local_prefix_sha256") or "")
-                                    p_hsha = str(st.get("hub_prefix_sha256") or "")
+                                    prev_loc_head = str(st.get("local_head_sha256") or "")
+                                    prev_loc_tail = str(st.get("local_tail_sha256") or "")
+                                    p_hhead = str(st.get("hub_head_sha256") or "")
+                                    p_htail = str(st.get("hub_tail_sha256") or "")
                                     p_full = bool(st.get("full_scan", False))
                                     if (
                                         0 < prev_off <= total_len
                                         and c_hsize >= 0
-                                        and len(prev_local_sha) == 64
-                                        and len(p_hsha) == 64
+                                        and len(prev_loc_head) == 64
+                                        and len(prev_loc_tail) == 64
+                                        and len(p_hhead) == 64
+                                        and len(p_htail) == 64
                                     ):
-                                        loc_h = _hash_fd_prefix(lf, prev_off)
-                                        if loc_h is not None and loc_h.hexdigest() == prev_local_sha:
+                                        loc_chk = _read_fd_boundary(lf, prev_off)
+                                        if loc_chk is not None and loc_chk.matches(
+                                            prev_off, prev_loc_head, prev_loc_tail
+                                        ):
                                             offset = prev_off
-                                            local_hasher = loc_h
+                                            local_tr = loc_chk
                                             cand_hsize = c_hsize
-                                            prev_hub_sha = p_hsha
+                                            prev_hub_head = p_hhead
+                                            prev_hub_tail = p_htail
                                             prev_full = p_full
                             except (OSError, ValueError, TypeError):
                                 offset = 0
 
-                        expected_hub_size, remote_ok, hub_hasher, tail_eids = _read_verified_hub_state(
-                            hub_file, cand_hsize, prev_hub_sha, prev_full
+                        remote_ok, hub_tr, tail_eids = _read_verified_hub_state(
+                            hub_file, cand_hsize, prev_hub_head, prev_hub_tail, prev_full
                         )
                         if offset > 0 and remote_ok:
                             full_scan_mode = prev_full and offset < total_len
                             checkpoint_valid = True
                         else:
                             offset = 0
-                            local_hasher = hashlib.sha256()
+                            local_tr = _BoundaryTracker(0, b"", b"")
                             full_scan_mode = True
                             checkpoint_valid = False
 
@@ -928,16 +1272,41 @@ def sync_to_hub(
                         total_synced = 0
                         aborted_mid_sync = False
                         abort_reason = "hub_changed_or_disabled"
+                        unterminated_tail = False
                         try:
                             for _ in range(MAX_SYNC_BATCHES):
                                 if offset >= total_len:
                                     break
                                 lf.seek(offset)
-                                chunk = lf.read(SYNC_BATCH_BYTES)
+                                chunk = lf.read(min(SYNC_BATCH_BYTES, total_len - offset))
                                 if not chunk:
                                     break
                                 last_nl = chunk.rfind(b"\n")
                                 if last_nl < 0:
+                                    # Oversized (>128 KiB) corrupt line OR unterminated tail:
+                                    # scan forward for the next '\n' so one oversized line never stalls sync!
+                                    scan_pos = offset + len(chunk)
+                                    found_nl_end = -1
+                                    extra_pieces: list[bytes] = []
+                                    while scan_pos < total_len:
+                                        lf.seek(scan_pos)
+                                        more = lf.read(min(65536, total_len - scan_pos))
+                                        if not more:
+                                            break
+                                        nl_idx = more.find(b"\n")
+                                        if nl_idx >= 0:
+                                            extra_pieces.append(more[: nl_idx + 1])
+                                            found_nl_end = scan_pos + nl_idx + 1
+                                            break
+                                        extra_pieces.append(more)
+                                        scan_pos += len(more)
+                                    if found_nl_end >= 0:
+                                        local_tr.feed(chunk)
+                                        for ep in extra_pieces:
+                                            local_tr.feed(ep)
+                                        offset = found_nl_end
+                                        continue
+                                    unterminated_tail = True
                                     break
                                 consumed = last_nl + 1
                                 out_buf = bytearray()
@@ -949,22 +1318,25 @@ def sync_to_hub(
                                         continue
                                     eid, clean_bytes = validated
                                     if eid in tail_eids:
+                                        tail_eids.move_to_end(eid)
                                         continue
-                                    tail_eids.add(eid)
+                                    tail_eids[eid] = None
+                                    if len(tail_eids) > MAX_DEDUP_EIDS:
+                                        tail_eids.popitem(last=False)
                                     out_buf.extend(clean_bytes)
 
                                 if out_buf:
                                     if hub_dir is None:
-                                        re_hub2, re_err2 = _current_effective_hub()
+                                        re_hub2, re_err2 = _locked_effective_hub()
                                         if re_err2 is not None or re_hub2 != target_hub:
                                             aborted_mid_sync = True
                                             abort_reason = re_err2 or "hub_changed_or_disabled"
                                             break
-                                    expected_hub_size = _append_verified_hub_file_tracked(
-                                        hub_file, bytes(out_buf), expected_hub_size, hub_hasher
+                                    hub_tr = _append_verified_hub_file_tracked(
+                                        hub_file, bytes(out_buf), hub_tr
                                     )
                                     total_synced += len(out_buf)
-                                local_hasher.update(chunk[:consumed])
+                                local_tr.feed(chunk[:consumed])
                                 offset += consumed
                         except _ConcurrentHubReset:
                             if _attempt == 0:
@@ -982,9 +1354,11 @@ def sync_to_hub(
                                 {
                                     "hub_file": str(hub_file),
                                     "offset": offset,
-                                    "local_prefix_sha256": local_hasher.hexdigest(),
-                                    "hub_size": expected_hub_size,
-                                    "hub_prefix_sha256": hub_hasher.hexdigest(),
+                                    "local_head_sha256": local_tr.head_sha256(),
+                                    "local_tail_sha256": local_tr.tail_sha256(),
+                                    "hub_size": hub_tr.size,
+                                    "hub_head_sha256": hub_tr.head_sha256(),
+                                    "hub_tail_sha256": hub_tr.tail_sha256(),
                                     "full_scan": still_catching_up,
                                     "updated_at": round(time.time(), 3),
                                 },
@@ -995,6 +1369,13 @@ def sync_to_hub(
                                 "synced_bytes": total_synced,
                                 "hub_file": None,
                                 "reason": abort_reason,
+                            }
+                        if unterminated_tail:
+                            return {
+                                "ok": False,
+                                "synced_bytes": total_synced,
+                                "hub_file": str(hub_file) if total_synced > 0 else None,
+                                "reason": "unterminated_tail",
                             }
                         return {"ok": True, "synced_bytes": total_synced, "hub_file": str(hub_file)}
                     return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "concurrent_hub_reset"}
@@ -1022,7 +1403,7 @@ def record_event(
     norm = _normalize_event_payload(event_type, payload)
     proj = sanitize_project(str(payload.get("project") or ""), cwd=cwd)
     eid = (
-        hashlib.sha256(eid_seed.encode("utf-8")).hexdigest()[:12]
+        hashlib.sha256(f"{proj}|{event_type}|{eid_seed}".encode("utf-8")).hexdigest()[:12]
         if eid_seed
         else secrets.token_hex(6)
     )
@@ -1052,155 +1433,104 @@ def record_event(
     return record
 
 
-def _has_ctrl_chars(val: str) -> bool:
-    return any(ord(ch) < 32 or ord(ch) == 127 for ch in val)
-
-
-def _validate_loaded_event_record(item: dict) -> dict | None:
-    """Strictly validate untrusted LAN/local ledger records at the read boundary before aggregation."""
-    ev_name = item.get("event")
-    if not isinstance(ev_name, str) or ev_name not in ALLOWED_EVENTS:
-        return None
-    if "v" in item and item.get("v") != 1:
-        return None
-    raw_eid = item.get("eid")
-    if raw_eid is not None and raw_eid != "":
-        if not isinstance(raw_eid, str) or not re.fullmatch(r"[0-9a-fA-F]{8,64}", raw_eid):
-            return None
-
-    for k, v in item.items():
-        if not isinstance(k, str) or _has_ctrl_chars(k):
-            return None
-        if isinstance(v, str) and _has_ctrl_chars(v):
-            return None
-
-    raw_machine = item.get("machine")
-    if raw_machine is not None and raw_machine != "":
-        if not isinstance(raw_machine, str) or not _VALID_HOST_RE.fullmatch(raw_machine):
-            return None
-
-    raw_proj = item.get("project")
-    if raw_proj is not None and raw_proj != "":
-        if (
-            not isinstance(raw_proj, str)
-            or len(raw_proj) > 64
-            or ".." in raw_proj
-            or not _VALID_PROJ_SLUG_RE.fullmatch(raw_proj)
-        ):
-            return None
-
-    for role_key in ("role", "worker_role"):
-        rv = item.get(role_key)
-        if rv is not None and rv != "":
-            if not isinstance(rv, str) or not _VALID_ROLE_RE.fullmatch(rv):
-                return None
-
-    for tok_key in (
-        "ts",
-        "skill_version",
-        "track",
-        "task_id",
-        "tier",
-        "dispatch_mode",
-        "combo_id",
-        "provider",
-        "sandbox_mode",
-        "model_requested",
-        "model_actual",
-        "reasoning",
-        "fallback_from",
-        "worker_model",
-        "reviewer_model",
-        "gate_profile",
-        "error_kind",
-        "status",
-        "verdict",
-        "outcome",
-    ):
-        tv = item.get(tok_key)
-        if tv is not None and tv != "":
-            if not isinstance(tv, str) or not _VALID_ID_TOKEN_RE.fullmatch(tv):
-                return None
-
-    if "red_gates" in item and item["red_gates"] is not None:
-        rg = item["red_gates"]
-        if not isinstance(rg, list) or len(rg) > 24:
-            return None
-        for g_entry in rg:
-            if (
-                not isinstance(g_entry, str)
-                or _has_ctrl_chars(g_entry)
-                or not _VALID_GATE_LABEL_RE.fullmatch(g_entry)
-            ):
-                return None
-
-    if "probes" in item and item["probes"] is not None:
-        prs = item["probes"]
-        if not isinstance(prs, list) or len(prs) > 24:
-            return None
-        for pr_item in prs:
-            if not isinstance(pr_item, dict):
-                return None
-            for pk in ("model", "effort", "error_kind"):
-                pv = pr_item.get(pk)
-                if pv is not None and pv != "":
-                    if (
-                        not isinstance(pv, str)
-                        or _has_ctrl_chars(pv)
-                        or not _VALID_ID_TOKEN_RE.fullmatch(pv)
-                    ):
-                        return None
-
-    try:
-        norm = _normalize_event_payload(ev_name, item)
-    except ValueError:
-        return None
-    clean_eid = str(raw_eid).lower() if isinstance(raw_eid, str) and raw_eid else ""
-    return {
-        "v": 1,
-        "eid": clean_eid,
-        "ts": _safe_token(item.get("ts"), default="", max_len=40),
-        "epoch": round(max(0.0, safe_float(item.get("epoch"), -1.0)), 3)
-        if item.get("epoch") is not None
-        else -1.0,
-        "event": ev_name,
-        "machine": _SAFE_HOST_RE.sub("-", str(raw_machine or "")).strip("-_")[:48],
-        "skill_version": _safe_token(item.get("skill_version"), default="unknown", max_len=48),
-        "project": str(raw_proj) if isinstance(raw_proj, str) and raw_proj else "unknown",
-        **norm,
-    }
-
-
-def _iter_jsonl(path: Path):
+def _iter_jsonl(
+    path: Path,
+    *,
+    cutoff_epoch: float = 0.0,
+    max_scan_bytes: int | None = MAX_FILE_SCAN_BYTES,
+):
+    """Stream validated JSONL records in `64 KiB` binary chunks, discarding lines `> 16 KiB`."""
     if _is_link_or_reparse(path):
         return
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for raw in fh:
-                raw = raw.strip()
-                if not raw:
-                    continue
+        with path.open("rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if size <= 0:
+                return
+            align_first = False
+            if max_scan_bytes is not None and max_scan_bytes > 0 and size > max_scan_bytes:
+                fh.seek(size - max_scan_bytes)
+                align_first = True
+
+            buf = bytearray()
+            discarding = False
+
+            def _parse_and_filter(raw_bytes: bytes) -> dict | None:
+                raw_bytes = raw_bytes.strip()
+                if not raw_bytes or len(raw_bytes) > MAX_EVENT_LINE_BYTES:
+                    return None
                 try:
-                    item = json.loads(raw)
-                except ValueError:
-                    continue
-                if isinstance(item, dict):
-                    validated = _validate_loaded_event_record(item)
-                    if validated is not None:
-                        yield validated
+                    item = json.loads(raw_bytes.decode("utf-8", errors="strict"))
+                except (UnicodeDecodeError, ValueError):
+                    return None
+                if not isinstance(item, dict):
+                    return None
+                if cutoff_epoch > 0.0 and item.get("epoch") is not None:
+                    ep = safe_float(item.get("epoch"), -1.0)
+                    if ep >= 0.0 and ep < cutoff_epoch:
+                        return None
+                validated = _validate_loaded_event_record(item)
+                if validated is None:
+                    return None
+                if cutoff_epoch > 0.0:
+                    vep = safe_float(validated.get("epoch"), -1.0)
+                    if vep >= 0.0 and vep < cutoff_epoch:
+                        return None
+                return validated
+
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                pos = 0
+                if align_first:
+                    nl0 = chunk.find(b"\n")
+                    if nl0 < 0:
+                        continue
+                    pos = nl0 + 1
+                    align_first = False
+                while pos < len(chunk):
+                    nl = chunk.find(b"\n", pos)
+                    if nl < 0:
+                        if not discarding:
+                            piece = chunk[pos:]
+                            if len(buf) + len(piece) > MAX_EVENT_LINE_BYTES:
+                                buf.clear()
+                                discarding = True
+                            else:
+                                buf.extend(piece)
+                        break
+                    if discarding:
+                        discarding = False
+                        buf.clear()
+                    else:
+                        piece = chunk[pos:nl]
+                        if len(buf) + len(piece) <= MAX_EVENT_LINE_BYTES:
+                            line_b = (bytes(buf) + piece) if buf else piece
+                            buf.clear()
+                            rec = _parse_and_filter(line_b)
+                            if rec is not None:
+                                yield rec
+                        else:
+                            buf.clear()
+                    pos = nl + 1
+
+            if buf and not discarding and len(buf) <= MAX_EVENT_LINE_BYTES:
+                rec_tail = _parse_and_filter(bytes(buf))
+                if rec_tail is not None:
+                    yield rec_tail
     except OSError:
         return
 
 
-def load_events(
+def _discover_ledger_files(
     *,
-    scope: str = "lan",
-    days: int = 30,
-    home: Path | None = None,
-    cfg: dict | None = None,
-    hub_dir: Path | None = None,
-) -> tuple[list[dict], dict[str, object]]:
-    """Read-only event loader across LAN hub + local ledger (never mutates remote shares)."""
+    scope: str,
+    days: int,
+    home: Path | None,
+    cfg: dict | None,
+    hub_dir: Path | None,
+) -> tuple[list[Path], dict[str, object], float]:
     eff_home = _codex_home(home)
     target_hub = hub_dir if hub_dir is not None else resolve_hub_dir(cfg, eff_home)
     hub_connected = False
@@ -1225,32 +1555,53 @@ def load_events(
         files.append(local_file)
 
     cutoff = (time.time() - days * 86400.0) if days > 0 else 0.0
-    seen_eids: set[str] = set()
-    events: list[dict] = []
-    for fpath in files:
-        for ev in _iter_jsonl(fpath):
-            eid = str(ev.get("eid") or "")
-            if not eid:
-                eid = hashlib.sha256(
-                    json.dumps(ev, sort_keys=True, ensure_ascii=False).encode("utf-8")
-                ).hexdigest()[:12]
-            if eid in seen_eids:
-                continue
-            epoch = safe_float(ev.get("epoch"), -1.0)
-            if epoch >= 0.0 and cutoff and epoch < cutoff:
-                continue
-            seen_eids.add(eid)
-            events.append(ev)
-
-    events.sort(key=lambda x: safe_float(x.get("epoch"), 0.0))
     eff_scope = "lan" if (scope == "lan" and hub_connected) else "local"
-    meta = {
+    meta: dict[str, object] = {
         "scope_requested": scope,
         "scope_effective": eff_scope,
         "hub_dir": str(target_hub / TELEMETRY_SUBDIR) if target_hub is not None else None,
         "hub_connected": hub_connected,
         "days": days,
     }
+    return files, meta, cutoff
+
+
+def _stream_deduped_events(files: list[Path], cutoff: float):
+    seen_eids: OrderedDict[str, None] = OrderedDict()
+    for fpath in files:
+        for ev in _iter_jsonl(fpath, cutoff_epoch=cutoff, max_scan_bytes=MAX_FILE_SCAN_BYTES):
+            eid = str(ev.get("eid") or "")
+            if not eid:
+                eid = hashlib.sha256(
+                    json.dumps(ev, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                ).hexdigest()[:12]
+            if eid in seen_eids:
+                seen_eids.move_to_end(eid)
+                continue
+            seen_eids[eid] = None
+            if len(seen_eids) > MAX_SEEN_EIDS:
+                seen_eids.popitem(last=False)
+            yield ev
+
+
+def load_events(
+    *,
+    scope: str = "lan",
+    days: int = 30,
+    home: Path | None = None,
+    cfg: dict | None = None,
+    hub_dir: Path | None = None,
+    max_events: int = MAX_LOADED_EVENTS,
+) -> tuple[list[dict], dict[str, object]]:
+    """Bounded read-only event loader across LAN hub + local ledger (never mutates remote shares)."""
+    files, meta, cutoff = _discover_ledger_files(
+        scope=scope, days=days, home=home, cfg=cfg, hub_dir=hub_dir
+    )
+    cap = max(1, int(max_events))
+    window: deque[dict] = deque(maxlen=cap)
+    for ev in _stream_deduped_events(files, cutoff):
+        window.append(ev)
+    events = sorted(window, key=lambda x: safe_float(x.get("epoch"), 0.0))
     return events, meta
 
 
@@ -1262,33 +1613,47 @@ def summarize_telemetry(
     cfg: dict | None = None,
     hub_dir: Path | None = None,
 ) -> dict[str, object]:
-    events, meta = load_events(scope=scope, days=days, home=home, cfg=cfg, hub_dir=hub_dir)
+    """Stream and aggregate telemetry in strictly bounded O(1) memory without retaining all events."""
+    files, meta, cutoff = _discover_ledger_files(
+        scope=scope, days=days, home=home, cfg=cfg, hub_dir=hub_dir
+    )
     machines: set[str] = set()
     projects: set[str] = set()
 
+    event_count = 0
     runs = 0
     completed_runs = 0
     failed_runs = 0
-    durations: list[float] = []
+    dur_sum = 0.0
+    dur_count = 0
     total_in_tok = 0
     total_out_tok = 0
     merged_tasks = 0
     accept_reviews = 0
     rework_reviews = 0
     first_pass_merges = 0
-    first_review_by_task: dict[tuple[str, str, str], str] = {}
+    first_review_by_task: OrderedDict[tuple[str, str, str], tuple[float, int, str]] = OrderedDict()
 
     model_buckets: dict[tuple[str, str], dict] = {}
     combo_buckets: dict[tuple[str, str], dict] = {}
+    combo_outcomes: dict[tuple[str, str], list[int]] = {}
     gate_fails: dict[str, int] = {}
-    recent_failures: list[dict] = []
+    recent_failures_top: list[tuple[float, int, dict]] = []
 
-    for ev in events:
+    def _record_recent_failure(ev_ep: float, seq_no: int, item_dict: dict) -> None:
+        recent_failures_top.append((ev_ep, seq_no, item_dict))
+        if len(recent_failures_top) > 20:
+            recent_failures_top.sort(key=lambda t: (t[0], t[1]))
+            del recent_failures_top[:-10]
+
+    for seq, ev in enumerate(_stream_deduped_events(files, cutoff)):
+        event_count += 1
+        ev_ep = safe_float(ev.get("epoch"), 0.0)
         m_name = str(ev.get("machine") or "")
-        if m_name:
+        if m_name and len(machines) < 4096:
             machines.add(m_name)
         p_name = str(ev.get("project") or "")
-        if p_name and p_name != "unknown":
+        if p_name and p_name != "unknown" and len(projects) < 4096:
             projects.add(p_name)
 
         kind = ev.get("event")
@@ -1301,7 +1666,8 @@ def summarize_telemetry(
                 failed_runs += 1
             dur = safe_float(ev.get("duration_sec"), 0.0)
             if dur > 0:
-                durations.append(dur)
+                dur_sum += dur
+                dur_count += 1
             in_t = max(0, safe_int(ev.get("input_tokens"), 0))
             out_t = max(0, safe_int(ev.get("output_tokens"), 0))
             total_in_tok += in_t
@@ -1309,57 +1675,63 @@ def summarize_telemetry(
 
             model = str(ev.get("model_actual") or ev.get("model_requested") or "unknown")
             role = str(ev.get("role") or "worker")
-            mb = model_buckets.setdefault(
-                (model, role),
-                {
-                    "model": model,
-                    "role": role,
-                    "runs": 0,
-                    "ok_count": 0,
-                    "sec_sum": 0.0,
-                    "out_tok_sum": 0,
-                    "accept_count": 0,
-                    "rework_count": 0,
-                    "error_429_402": 0,
-                    "sandbox_blocks": 0,
-                    "fallbacks": 0,
-                },
-            )
-            mb["runs"] += 1
-            if ok:
-                mb["ok_count"] += 1
-            mb["sec_sum"] += dur
-            mb["out_tok_sum"] += out_t
-            err_kind = str(ev.get("error_kind") or "none")
-            if err_kind in ("rate_limit_429", "quota_402", "capacity"):
-                mb["error_429_402"] += 1
-            if err_kind == "sandbox_blocked" or safe_int(ev.get("policy_rejections"), 0) > 0:
-                mb["sandbox_blocks"] += 1
-            if ev.get("fallback_from"):
-                mb["fallbacks"] += 1
+            if (model, role) in model_buckets or len(model_buckets) < 1024:
+                mb = model_buckets.setdefault(
+                    (model, role),
+                    {
+                        "model": model,
+                        "role": role,
+                        "runs": 0,
+                        "ok_count": 0,
+                        "sec_sum": 0.0,
+                        "out_tok_sum": 0,
+                        "accept_count": 0,
+                        "rework_count": 0,
+                        "error_429_402": 0,
+                        "sandbox_blocks": 0,
+                        "fallbacks": 0,
+                    },
+                )
+                mb["runs"] += 1
+                if ok:
+                    mb["ok_count"] += 1
+                mb["sec_sum"] += dur
+                mb["out_tok_sum"] += out_t
+                err_kind = str(ev.get("error_kind") or "none")
+                if err_kind in ("rate_limit_429", "quota_402", "capacity"):
+                    mb["error_429_402"] += 1
+                if err_kind == "sandbox_blocked" or safe_int(ev.get("policy_rejections"), 0) > 0:
+                    mb["sandbox_blocks"] += 1
+                if ev.get("fallback_from"):
+                    mb["fallbacks"] += 1
+            else:
+                err_kind = str(ev.get("error_kind") or "none")
 
             d_mode = str(ev.get("dispatch_mode") or "unknown")
             c_id = str(ev.get("combo_id") or "custom")
-            cb = combo_buckets.setdefault(
-                (d_mode, c_id),
-                {
-                    "dispatch_mode": d_mode,
-                    "combo_id": c_id,
-                    "runs": 0,
-                    "ok_count": 0,
-                    "sec_sum": 0.0,
-                    "merged_count": 0,
-                    "accept_count": 0,
-                    "rework_count": 0,
-                },
-            )
-            cb["runs"] += 1
-            if ok:
-                cb["ok_count"] += 1
-            cb["sec_sum"] += dur
+            if (d_mode, c_id) in combo_buckets or len(combo_buckets) < 512:
+                cb = combo_buckets.setdefault(
+                    (d_mode, c_id),
+                    {
+                        "dispatch_mode": d_mode,
+                        "combo_id": c_id,
+                        "runs": 0,
+                        "ok_count": 0,
+                        "sec_sum": 0.0,
+                        "merged_count": 0,
+                        "accept_count": 0,
+                        "rework_count": 0,
+                    },
+                )
+                cb["runs"] += 1
+                if ok:
+                    cb["ok_count"] += 1
+                cb["sec_sum"] += dur
 
             if not ok or err_kind != "none":
-                recent_failures.append(
+                _record_recent_failure(
+                    ev_ep,
+                    seq,
                     {
                         "ts": str(ev.get("ts") or ""),
                         "machine": m_name,
@@ -1369,7 +1741,7 @@ def summarize_telemetry(
                         "model": model,
                         "sandbox_mode": str(ev.get("sandbox_mode") or ""),
                         "error_kind": err_kind,
-                    }
+                    },
                 )
 
         elif kind == "review_verdict":
@@ -1381,12 +1753,21 @@ def summarize_telemetry(
             tid = str(ev.get("task_id") or "")
             task_scope = m_name if str(ev.get("track") or "") == "local_card" else ""
             if verdict in ("ACCEPT", "REWORK") and tid:
-                first_review_by_task.setdefault((task_scope, p_name, tid), verdict)
+                tkey = (task_scope, p_name, tid)
+                prev_rv = first_review_by_task.get(tkey)
+                if prev_rv is None:
+                    first_review_by_task[tkey] = (ev_ep, seq, verdict)
+                    if len(first_review_by_task) > 16384:
+                        first_review_by_task.popitem(last=False)
+                elif (ev_ep, seq) < (prev_rv[0], prev_rv[1]):
+                    first_review_by_task[tkey] = (ev_ep, seq, verdict)
             if verdict == "ACCEPT":
                 accept_reviews += 1
             elif verdict == "REWORK":
                 rework_reviews += 1
-                recent_failures.append(
+                _record_recent_failure(
+                    ev_ep,
+                    seq,
                     {
                         "ts": str(ev.get("ts") or ""),
                         "machine": m_name,
@@ -1396,9 +1777,9 @@ def summarize_telemetry(
                         "model": w_model or str(ev.get("reviewer_model") or ""),
                         "sandbox_mode": "",
                         "error_kind": "rework_verdict",
-                    }
+                    },
                 )
-            if w_model:
+            if w_model and ((w_model, w_role) in model_buckets or len(model_buckets) < 1024):
                 mb_rev = model_buckets.setdefault(
                     (w_model, w_role),
                     {
@@ -1419,18 +1800,19 @@ def summarize_telemetry(
                     mb_rev["accept_count"] += 1
                 elif verdict == "REWORK":
                     mb_rev["rework_count"] += 1
-            if d_mode and c_id and (d_mode, c_id) in combo_buckets:
+            if d_mode and c_id and ((d_mode, c_id) in combo_outcomes or len(combo_outcomes) < 512):
+                oc = combo_outcomes.setdefault((d_mode, c_id), [0, 0, 0])
                 if verdict == "ACCEPT":
-                    combo_buckets[(d_mode, c_id)]["accept_count"] += 1
+                    oc[0] += 1
                 elif verdict == "REWORK":
-                    combo_buckets[(d_mode, c_id)]["rework_count"] += 1
+                    oc[1] += 1
 
         elif kind == "gate_result":
             rg_list = ev.get("red_gates")
             if isinstance(rg_list, list):
                 for rg in rg_list:
                     gname = str(rg).split(":", 1)[0].strip()[:60]
-                    if gname:
+                    if gname and (gname in gate_fails or len(gate_fails) < 512):
                         gate_fails[gname] = gate_fails.get(gname, 0) + 1
 
         elif kind == "task_closed":
@@ -1440,15 +1822,17 @@ def summarize_telemetry(
                     first_pass_merges += 1
                 d_mode = str(ev.get("dispatch_mode") or "")
                 c_id = str(ev.get("combo_id") or "")
-                if d_mode and c_id and (d_mode, c_id) in combo_buckets:
-                    combo_buckets[(d_mode, c_id)]["merged_count"] += 1
+                if d_mode and c_id and ((d_mode, c_id) in combo_outcomes or len(combo_outcomes) < 512):
+                    combo_outcomes.setdefault((d_mode, c_id), [0, 0, 0])[2] += 1
 
         elif kind == "probe_finished":
             pr_list = ev.get("probes")
             if isinstance(pr_list, list):
                 for pr in pr_list:
                     if isinstance(pr, dict) and not pr.get("ok"):
-                        recent_failures.append(
+                        _record_recent_failure(
+                            ev_ep,
+                            seq,
                             {
                                 "ts": str(ev.get("ts") or ""),
                                 "machine": m_name,
@@ -1458,8 +1842,17 @@ def summarize_telemetry(
                                 "model": str(pr.get("model") or ""),
                                 "sandbox_mode": "read-only",
                                 "error_kind": str(pr.get("error_kind") or "probe_failed"),
-                            }
+                            },
                         )
+
+    for ckey, counts in combo_outcomes.items():
+        if ckey in combo_buckets:
+            combo_buckets[ckey]["accept_count"] += counts[0]
+            combo_buckets[ckey]["rework_count"] += counts[1]
+            combo_buckets[ckey]["merged_count"] += counts[2]
+
+    recent_failures_top.sort(key=lambda t: (t[0], t[1]))
+    recent_failures = [t[2] for t in recent_failures_top[-10:][::-1]]
 
     by_model = []
     for mb in model_buckets.values():
@@ -1559,7 +1952,7 @@ def summarize_telemetry(
             )
 
     reviewed_tasks = len(first_review_by_task)
-    first_pass_tasks = sum(1 for v in first_review_by_task.values() if v == "ACCEPT")
+    first_pass_tasks = sum(1 for _, _, v in first_review_by_task.values() if v == "ACCEPT")
     rev_sum = accept_reviews + rework_reviews
     if reviewed_tasks > 0:
         pass_rate = round(first_pass_tasks * 100.0 / reviewed_tasks, 1)
@@ -1568,12 +1961,14 @@ def summarize_telemetry(
     else:
         pass_rate = None
     round_rate = round(accept_reviews * 100.0 / rev_sum, 1) if rev_sum else None
-    avg_dur = round(sum(durations) / len(durations), 1) if durations else None
+    avg_dur = round(dur_sum / dur_count, 1) if dur_count else None
 
     return {
+        "ok": True,
+        "error": None,
         **meta,
         "totals": {
-            "events": len(events),
+            "events": event_count,
             "runs": runs,
             "completed_runs": completed_runs,
             "failed_runs": failed_runs,
@@ -1596,7 +1991,7 @@ def summarize_telemetry(
         "by_combo": by_combo,
         "gate_hotspots": gate_hotspots,
         "pain_points": pain_points,
-        "recent_failures": recent_failures[-10:][::-1],
+        "recent_failures": recent_failures,
     }
 
 
@@ -2223,6 +2618,113 @@ def _self_test() -> tuple[bool, str]:
             )
             synth_md = format_markdown_digest(synth_sum)
             assert [ln for ln in synth_md.splitlines() if ln.startswith("#")] == headings
+
+            # Astra P0 #1: >65,536 unterminated tail bytes MUST NOT erase earlier complete event,
+            # and a single complete event missing trailing '\n' MUST NOT be truncated to byte 0!
+            home_tr = root / "home_tail_repair"
+            home_tr.mkdir()
+            ev_keep_1 = record_event("run_finished", {"task_id": "KEEP-1"}, home=home_tr, sync=False)
+            assert ev_keep_1 is not None
+            keep_1_bytes = (home_tr / LOCAL_LEDGER_NAME).read_bytes()
+            (home_tr / LOCAL_LEDGER_NAME).write_bytes(keep_1_bytes + (b"X" * 70000))
+            ev_keep_2 = record_event("run_finished", {"task_id": "KEEP-2"}, home=home_tr, sync=False)
+            assert ev_keep_2 is not None
+            repaired_txt = (home_tr / LOCAL_LEDGER_NAME).read_text(encoding="utf-8")
+            assert "KEEP-1" in repaired_txt and "KEEP-2" in repaired_txt and ("X" * 64) not in repaired_txt
+
+            home_nonl = root / "home_no_newline"
+            home_nonl.mkdir()
+            (home_nonl / LOCAL_LEDGER_NAME).write_bytes(keep_1_bytes.rstrip(b"\n"))
+            ev_keep_3 = record_event("run_finished", {"task_id": "KEEP-3"}, home=home_nonl, sync=False)
+            assert ev_keep_3 is not None
+            nonl_txt = (home_nonl / LOCAL_LEDGER_NAME).read_text(encoding="utf-8")
+            assert "KEEP-1" in nonl_txt and "KEEP-3" in nonl_txt
+
+            # Astra P0 #2: Credential-bearing URL / secret token in `model_actual` MUST be blocked at
+            # ALL THREE boundaries (write -> 'unknown', upload -> None, read -> None)!
+            home_cred = root / "home_cred_guard"
+            home_cred.mkdir()
+            hub_cred = root / "hub_cred_guard"
+            ev_cred_w = record_event(
+                "run_finished",
+                {
+                    "task_id": "CRED-W",
+                    "model_actual": "https://alice:s3cret@host.invalid/model",
+                    "model_requested": "sk-liveSecretKey999",
+                },
+                home=home_cred,
+                sync=False,
+            )
+            assert ev_cred_w is not None
+            assert ev_cred_w["model_actual"] == "unknown" and ev_cred_w["model_requested"] == "unknown"
+            cred_local_txt = (home_cred / LOCAL_LEDGER_NAME).read_text(encoding="utf-8")
+            assert "alice" not in cred_local_txt and "s3cret" not in cred_local_txt and "sk-live" not in cred_local_txt
+            poison_cred_line = (
+                json.dumps(
+                    {
+                        "v": 1,
+                        "eid": "cc0000000001",
+                        "ts": "2026-11-30T09:00:00+08:00",
+                        "epoch": time.time(),
+                        "event": "run_finished",
+                        "machine": "cred-node",
+                        "skill_version": "0.1.0-dev.33",
+                        "project": "org/clean",
+                        "task_id": "CRED-RAW",
+                        "role": "worker",
+                        "model_actual": "https://alice:s3cret@host.invalid/model",
+                        "status": "completed",
+                        "exit_code": 0,
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+            assert _validate_record_for_sync(poison_cred_line) is None
+            assert _validate_loaded_event_record(json.loads(poison_cred_line.decode("utf-8"))) is None
+            with (home_cred / LOCAL_LEDGER_NAME).open("ab") as cfh:
+                cfh.write(poison_cred_line)
+            scred = sync_to_hub(home=home_cred, hub_dir=hub_cred)
+            assert scred["ok"] is True
+            cred_hub_txt = Path(str(scred["hub_file"])).read_text(encoding="utf-8")
+            assert "s3cret" not in cred_hub_txt and "CRED-RAW" not in cred_hub_txt and "CRED-W" in cred_hub_txt
+
+            # Astra P1 #2 & P0 #4: >128 KiB oversized corrupt line MUST be skipped past so subsequent
+            # valid events upload cleanly, while an unterminated >128 KiB tail at EOF returns ok=False!
+            home_over = root / "home_oversized"
+            home_over.mkdir()
+            hub_over = root / "hub_oversized"
+            valid_after = _mk_ev("bb0000000001", "AFTER-OVERSIZED")
+            (home_over / LOCAL_LEDGER_NAME).write_bytes((b"Z" * 150000) + b"\n" + valid_after)
+            sover = sync_to_hub(home=home_over, hub_dir=hub_over)
+            assert sover["ok"] is True and sover["synced_bytes"] > 0
+            assert b"AFTER-OVERSIZED" in Path(str(sover["hub_file"])).read_bytes()
+            sum_over = summarize_telemetry(scope="local", days=30, home=home_over, hub_dir=hub_over)
+            assert sum_over["ok"] is True and sum_over["totals"]["runs"] == 1
+            with (home_over / LOCAL_LEDGER_NAME).open("ab") as ofh:
+                ofh.write(b"U" * 150000)
+            sunterm = sync_to_hub(home=home_over, hub_dir=hub_over)
+            assert sunterm["ok"] is False and sunterm["reason"] == "unterminated_tail"
+
+            # Astra P1 #4: Identical `eid_seed` across two different `project` slugs MUST yield distinct `eid`s!
+            home_p14 = root / "home_p14"
+            home_p14.mkdir()
+            rv_a = record_event(
+                "review_verdict",
+                {"project": "org/repo-a", "track": "gitea", "task_id": "99", "verdict": "ACCEPT"},
+                home=home_p14,
+                sync=False,
+                eid_seed="verdict|gitea|99|accept-99",
+            )
+            rv_b = record_event(
+                "review_verdict",
+                {"project": "org/repo-b", "track": "gitea", "task_id": "99", "verdict": "ACCEPT"},
+                home=home_p14,
+                sync=False,
+                eid_seed="verdict|gitea|99|accept-99",
+            )
+            assert rv_a is not None and rv_b is not None and rv_a["eid"] != rv_b["eid"]
+            sum_p14 = summarize_telemetry(scope="local", days=30, home=home_p14)
+            assert sum_p14["totals"]["accept_reviews"] == 2
         finally:
             for k, v in old_env.items():
                 if v is None:

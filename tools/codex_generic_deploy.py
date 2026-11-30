@@ -899,7 +899,7 @@ def _install_unlocked(
     sync_desktop: bool = True,
     require_desktop: bool = False,
     desktop_dir: Path | None = None,
-    forbid_downgrade: bool = False,
+    forbid_downgrade: bool = True,
 ) -> dict[str, object]:
     skills = codex_root / "skills"
     release_root = codex_root / "skill-releases"
@@ -1036,8 +1036,8 @@ def _install_unlocked(
             try:
                 if _lstat_if_exists(release) is not None:
                     _remove_directory(release, store)
-            except BaseException:  # noqa: BLE001
-                pass
+            except BaseException as rel_exc:  # noqa: BLE001
+                comp_errors.append(f"release cache cleanup failed ({release}): {rel_exc}")
         else:
             try:
                 rel_pin = release / "build-manifest.json"
@@ -1047,8 +1047,8 @@ def _install_unlocked(
                         rel_pin.unlink(missing_ok=True)
                 elif _lstat_if_exists(release) is not None:
                     _atomic_write_verified(rel_pin, existing_pin_bytes)
-            except BaseException:  # noqa: BLE001
-                pass
+            except BaseException as pin_exc:  # noqa: BLE001
+                comp_errors.append(f"release pin restore failed ({release / 'build-manifest.json'}): {pin_exc}")
         if comp_errors:
             raise DeploymentError(f"{post_exc}; {'; '.join(comp_errors)}") from post_exc
         raise
@@ -1075,7 +1075,7 @@ def install(
     sync_desktop: bool = True,
     require_desktop: bool = False,
     desktop_dir: Path | None = None,
-    forbid_downgrade: bool = False,
+    forbid_downgrade: bool = True,
     _already_locked: bool = False,
 ) -> dict[str, object]:
     codex_root = codex_root.resolve()
@@ -1271,6 +1271,7 @@ def main(argv: list[str] | None = None) -> int:
                 sync_desktop=not args.no_desktop,
                 require_desktop=explicit_desktop,
                 desktop_dir=args.desktop_dir,
+                forbid_downgrade=True,
             )
         else:
             result = rollback(

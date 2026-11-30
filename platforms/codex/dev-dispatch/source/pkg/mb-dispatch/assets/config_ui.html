@@ -303,18 +303,21 @@ function renderTelemetry(tele) {
   const t = tele.totals;
   const reqScope = tele.scope_requested || teleScope;
   const isLan = tele.scope_effective === 'lan';
+  const teleErr = (tele.ok === false || tele.error) ? String(tele.error || '统计账本读取失败') : '';
   $('tele-lan').classList.toggle('qactive', reqScope === 'lan');
   $('tele-local').classList.toggle('qactive', reqScope === 'local');
-  $('tele-hub-meta').textContent = isLan
-    ? ('当前展示：全局域网集中汇总（目录：' + (tele.hub_dir || '-') + ' · 近 ' + (tele.days || 30) + ' 天）')
-    : ('当前展示：仅本机使用账本' + (reqScope === 'lan' && !tele.hub_connected ? '（局域网汇总目录暂未连接，已自动回退本机）' : '') + ' · 近 ' + (tele.days || 30) + ' 天');
+  $('tele-hub-meta').textContent = teleErr
+    ? ('⚠ 统计账本读取失败：' + teleErr)
+    : (isLan
+        ? ('当前展示：全局域网集中汇总（目录：' + (tele.hub_dir || '-') + ' · 近 ' + (tele.days || 30) + ' 天）')
+        : ('当前展示：仅本机使用账本' + (reqScope === 'lan' && !tele.hub_connected ? '（局域网汇总目录暂未连接，已自动回退本机）' : '') + ' · 近 ' + (tele.days || 30) + ' 天'));
   const kpis = $('tele-kpis');
   kpis.replaceChildren();
   [
-    ['覆盖范围', t.machines_count + ' 台电脑 · ' + t.projects_count + ' 个项目', '累计采集 ' + t.events + ' 条脱敏事件'],
-    ['累计执行与成功率', t.runs + ' 次运行', t.ok_rate !== null ? ('执行成功率 ' + t.ok_rate + '%') : '暂无运行记录'],
-    ['独立盲审一次通过率', t.review_accept_rate !== null ? (t.review_accept_rate + '%') : '待统计', 'ACCEPT ' + t.accept_reviews + ' 单 / REWORK ' + t.rework_reviews + ' 单'],
-    ['平均耗时与合入单数', t.avg_duration_sec !== null ? (t.avg_duration_sec + 's') : '-', '已安全合入 ' + t.merged_tasks + ' 单']
+    ['覆盖范围', teleErr ? '读取失败' : (t.machines_count + ' 台电脑 · ' + t.projects_count + ' 个项目'), teleErr ? '未能加载账本数据' : ('累计采集 ' + t.events + ' 条脱敏事件')],
+    ['累计执行与成功率', teleErr ? '-' : (t.runs + ' 次运行'), teleErr ? '状态未知' : (t.ok_rate !== null ? ('执行成功率 ' + t.ok_rate + '%') : '暂无运行记录')],
+    ['独立盲审一次通过率', teleErr ? '-' : (t.review_accept_rate !== null ? (t.review_accept_rate + '%') : '待统计'), teleErr ? '状态未知' : ('ACCEPT ' + t.accept_reviews + ' 单 / REWORK ' + t.rework_reviews + ' 单')],
+    ['平均耗时与合入单数', teleErr ? '-' : (t.avg_duration_sec !== null ? (t.avg_duration_sec + 's') : '-'), teleErr ? '状态未知' : ('已安全合入 ' + t.merged_tasks + ' 单')]
   ].forEach(([lbl, val, sub]) => {
     const c = document.createElement('div'); c.className = 'tkpi';
     const s = document.createElement('span'); s.textContent = lbl;
@@ -323,18 +326,27 @@ function renderTelemetry(tele) {
     c.append(s, st, sm); kpis.append(c);
   });
   const pains = $('tele-pains');
+  pains.textContent = '';
   pains.replaceChildren();
   const plist = tele.pain_points || [];
-  pains.className = 'pain-list' + (plist.length ? '' : ' ok');
-  if (!plist.length) {
-    pains.textContent = '✅ AI 复盘诊断：当前暂无异常痛点，各模型通道与门禁运行健康。';
+  if (teleErr) {
+    pains.className = 'pain-list';
+    const d = document.createElement('div'); d.className = 'pain-item';
+    const b = document.createElement('strong'); b.textContent = '⚠ [统计读取异常] 暂无法评估模型通道与门禁健康状态（' + teleErr + '） ';
+    const sp = document.createElement('span'); sp.textContent = '→ 建议：检查本机账本或中央共享目录连接与权限后点击“刷新统计”。';
+    d.append(b, sp); pains.append(d);
   } else {
-    plist.forEach(p => {
-      const d = document.createElement('div'); d.className = 'pain-item';
-      const b = document.createElement('strong'); b.textContent = '⚠ [' + p.target + '] ' + p.summary + ' ';
-      const sp = document.createElement('span'); sp.textContent = '→ 建议：' + p.recommendation;
-      d.append(b, sp); pains.append(d);
-    });
+    pains.className = 'pain-list' + (plist.length ? '' : ' ok');
+    if (!plist.length) {
+      pains.textContent = '✅ AI 复盘诊断：当前暂无异常痛点，各模型通道与门禁运行健康。';
+    } else {
+      plist.forEach(p => {
+        const d = document.createElement('div'); d.className = 'pain-item';
+        const b = document.createElement('strong'); b.textContent = '⚠ [' + p.target + '] ' + p.summary + ' ';
+        const sp = document.createElement('span'); sp.textContent = '→ 建议：' + p.recommendation;
+        d.append(b, sp); pains.append(d);
+      });
+    }
   }
   const tbody = $('tele-models');
   tbody.replaceChildren();

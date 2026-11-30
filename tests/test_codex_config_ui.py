@@ -66,8 +66,9 @@ class CodexConfigUiTests(unittest.TestCase):
         self.temp.cleanup()
 
     def get_json(self, path):
+        sep = "&" if "?" in path else "?"
         with urllib.request.urlopen(
-            f"{self.base}{path}?token=test-token", timeout=3
+            f"{self.base}{path}{sep}token=test-token", timeout=3
         ) as response:
             return json.load(response)
 
@@ -786,6 +787,18 @@ class CodexConfigUiTests(unittest.TestCase):
                 err_payload = json.loads(c_bak_msg.exception.read().decode("utf-8"))
                 self.assertIn(".ts-dev-dispatch.backup", err_payload["error"])
 
+            # Astra P1 #8: Summarization error in `/api/telemetry` MUST redact secrets, return `ok=False`,
+            # and render an explicit warning in `#tele-pains` (NEVER green healthy message)!
+            with mock.patch.object(
+                self.ui.dispatch_telemetry,
+                "summarize_telemetry",
+                side_effect=RuntimeError("Bearer sk-secret9999999999 共享目录读取超时"),
+            ):
+                tele_err_resp = self.get_json("/api/telemetry?scope=lan")
+            self.assertFalse(tele_err_resp["ok"])
+            self.assertIn("共享目录读取超时", tele_err_resp["error"])
+            self.assertNotIn("sk-secret9999999999", tele_err_resp["error"])
+
             # R17 #3: Starting from saved `hub_dir="off"`, clicking `#recommended` ("还原推荐配置") -> `#apply` ("应用")
             # MUST preserve `hub_dir="off"` on disk so subsequent `sync_to_hub()` writes ZERO bytes to default Hub!
             off_cfg = self.factory(fast_model="gpt-6-astra", hub_dir="off")
@@ -816,13 +829,14 @@ function makeEl(id = '') {
     classList: { toggle() {}, add() {}, remove() {} },
     append(...items) { children.push(...items); },
     appendChild(c) { children.push(c); return c; },
-    replaceChildren(...items) { children.length = 0; children.push(...items); },
+    replaceChildren(...items) { el.textContent = ''; children.length = 0; children.push(...items); },
     setAttribute(k, v) { el[k] = v; },
     addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
     querySelectorAll() { return []; },
     click() { for (const fn of (listeners['click'] || [])) fn({ preventDefault() {} }); },
     _listeners: listeners,
     get options() { return children; },
+    get _children() { return children; },
   };
   return el;
 }
@@ -864,6 +878,24 @@ globalThis.fetch = (url, opts) => {
   await new Promise(res => setTimeout(res, 60));
   clearTimeout(timer);
   if (!r || !r.ok) throw new Error('apply HTTP failed');
+  renderTelemetry({
+    ok: false,
+    error: '共享目录读取超时',
+    scope_requested: 'lan',
+    scope_effective: 'local',
+    totals: {
+      events: 0, runs: 0, ok_rate: null, review_accept_rate: null,
+      accept_reviews: 0, rework_reviews: 0, avg_duration_sec: null,
+      merged_tasks: 0, machines_count: 0, projects_count: 0
+    },
+    pain_points: []
+  });
+  const painsEl = document.getElementById('tele-pains');
+  const collectTxt = (node) => (node.textContent || '') + (node._children || []).map(collectTxt).join(' ');
+  const painsTxt = collectTxt(painsEl);
+  if (painsEl.className.includes('ok') || painsTxt.includes('运行健康') || !painsTxt.includes('共享目录读取超时')) {
+    throw new Error('tele error rendered as healthy: class=' + painsEl.className + ' txt=' + painsTxt);
+  }
   process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });
 """

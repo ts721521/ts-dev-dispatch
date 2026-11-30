@@ -200,10 +200,8 @@ def install_bundled_skill() -> dict:
     sha256 = str(info.get("sha256") or "")
     if not sha256:
         raise ValueError("内置技能包缺少完整性校验摘要")
-    added_paths = desktop_sync._ensure_deploy_import_paths()
+    codex_generic_deploy, _ = desktop_sync._load_trusted_deploy_modules()
     try:
-        import codex_generic_deploy
-
         return codex_generic_deploy.install(
             archive,
             sha256,
@@ -213,10 +211,6 @@ def install_bundled_skill() -> dict:
         )
     except codex_generic_deploy.DeploymentError as exc:
         raise ValueError(str(exc)) from exc
-    finally:
-        for ap in added_paths:
-            if ap in sys.path:
-                sys.path.remove(ap)
 
 
 def builtin_profiles() -> list[dict]:
@@ -394,21 +388,23 @@ def _safe_desktop_status(installed_version: str | None, config: dict) -> dict:
             "hub_latest_version": None,
             "skill_update_available": False,
             "can_sync_or_upgrade": False,
-            "error": str(exc)[:120],
+            "error": dispatch_telemetry.redact_text(exc, max_len=120) or "桌面状态检查失败",
         }
 
 
-def _safe_telemetry_summary(scope: str, config: dict) -> dict:
+def _safe_telemetry_summary(scope: str, config: dict, *, days: int = 30) -> dict:
     eff_scope = scope if scope in ("lan", "local") else "lan"
     try:
-        return dispatch_telemetry.summarize_telemetry(scope=eff_scope, days=30, cfg=config)
+        return dispatch_telemetry.summarize_telemetry(scope=eff_scope, days=days, cfg=config)
     except Exception as exc:  # noqa: BLE001
+        err_msg = dispatch_telemetry.redact_text(exc, max_len=120) or "统计账本读取失败"
         return {
+            "ok": False,
             "scope_requested": eff_scope,
             "scope_effective": "local",
             "hub_dir": None,
             "hub_connected": False,
-            "days": 30,
+            "days": days,
             "totals": {
                 "events": 0,
                 "runs": 0,
@@ -420,6 +416,7 @@ def _safe_telemetry_summary(scope: str, config: dict) -> dict:
                 "accept_reviews": 0,
                 "rework_reviews": 0,
                 "review_accept_rate": None,
+                "review_round_accept_rate": None,
                 "avg_duration_sec": None,
                 "total_input_tokens": 0,
                 "total_output_tokens": 0,
@@ -433,7 +430,7 @@ def _safe_telemetry_summary(scope: str, config: dict) -> dict:
             "gate_hotspots": [],
             "pain_points": [],
             "recent_failures": [],
-            "error": str(exc)[:120],
+            "error": err_msg,
         }
 
 
@@ -644,11 +641,14 @@ class ConfigHandler(BaseHTTPRequestHandler):
                     days = 30
                 with self.server.config_lock:
                     cfg = codex_runtime.load_config()
-                self._json(dispatch_telemetry.summarize_telemetry(scope=scope, days=days, cfg=cfg))
+                self._json(_safe_telemetry_summary(scope, cfg, days=days))
             else:
                 self._json({"error": "页面不存在"}, HTTPStatus.NOT_FOUND)
         except (OSError, ValueError, RuntimeError) as exc:
-            self._json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            self._json(
+                {"error": dispatch_telemetry.redact_text(exc, max_len=200) or "请求处理失败"},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
 
     def do_POST(self) -> None:
         path = urllib.parse.urlsplit(self.path).path

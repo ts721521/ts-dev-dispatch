@@ -1493,6 +1493,7 @@ def run_worker(
                 },
                 cfg=None,
                 cwd=cwd,
+                sync=False,
             )
             if role == "reviewer" and rc == 0 and completed:
                 m_rev = re.match(r"^(.+)-review(?:-[ab])?\Z", str(runs_key))
@@ -1534,10 +1535,12 @@ def run_worker(
                             },
                             cfg=None,
                             cwd=cwd,
+                            sync=False,
                             eid_seed=f"verdict|{track}|{base_cid}|{rev_anchor}",
                         )
         except Exception:  # noqa: BLE001
             pass
+        # Launch automatic review handoff BEFORE any LAN telemetry sync so a slow SMB share never delays dispatch!
         if rc == 0 and completed and role != "reviewer" and handoff_script and handoff_target:
             try:
                 handoff_log = runs_path.parent / "auto-handoff.log"
@@ -1553,6 +1556,12 @@ def run_worker(
                     )
             except OSError as exc:
                 log.write(f"[auto-handoff-warn] {exc}\n")
+        try:
+            import dispatch_telemetry as _dt_sync
+
+            _dt_sync.sync_to_hub(cfg=None)
+        except Exception:  # noqa: BLE001
+            pass
         return rc if rc != 0 else (0 if completed else 1)
 
 

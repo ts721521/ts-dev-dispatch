@@ -1101,7 +1101,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
                         raise PermissionError("transient AV lock reading anyinit.py")
                     return real_rv_single(path_p)
 
-                deploy.install(u_zip, str(meta33["sha256"]), both_healthy_agents, sync_desktop=False)
+                deploy.rollback(both_healthy_agents, "0.1.0-dev.33", sync_desktop=False)
                 deploy.install(zip34, str(meta34["sha256"]), both_healthy_agents, sync_desktop=False)
                 with patch.object(deploy, "_read_verified_single_file", side_effect=_perm_once_reading_active_anyinit):
                     with self.assertRaises(deploy.DeploymentError):
@@ -1120,7 +1120,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertEqual(kept_34_perm_mf["tree_sha256"], meta34["tree_sha256"])
 
                 # Missing file in `.34` + intact `.33` `.backup` -> failed rollback restores intact `.33`!
-                deploy.install(u_zip, str(meta33["sha256"]), both_healthy_agents, sync_desktop=False)
+                deploy.rollback(both_healthy_agents, "0.1.0-dev.33", sync_desktop=False)
                 deploy.install(zip34, str(meta34["sha256"]), both_healthy_agents, sync_desktop=False)
                 (both_healthy_agents / "skills/ts-dev-dispatch/SKILL.md").unlink()
                 with self.assertRaises(deploy.DeploymentError):
@@ -1905,7 +1905,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
                                 r15_3_agents / "skills/ts-dev-dispatch",
                                 expected_version="0.1.0-dev.33",
                                 allow_pin=False,
-                                ignore_pycache=False,
+                                ignore_pycache=True,
                             )["tree_sha256"],
                             meta33["tree_sha256"],
                         )
@@ -2525,8 +2525,8 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 (sim_def_z / "08_正式发布/v0.1.0-dev.32/build-manifest.json").write_bytes(
                     (v32_dir / "build-manifest.json").read_bytes()
                 )
-                deploy.install(u_zip, str(meta33["sha256"]), sim_def_agents, sync_desktop=False)
                 deploy.install(v32_zip, str(meta32["sha256"]), sim_def_agents, sync_desktop=False)
+                deploy.install(u_zip, str(meta33["sha256"]), sim_def_agents, sync_desktop=False)
                 deploy.install(zip34, str(meta34["sha256"]), sim_def_agents, sync_desktop=False)
                 (sim_def_agents / "skill-releases/ts-dev-dispatch/0.1.0-dev.32/build-manifest.json").write_bytes(
                     (v32_dir / "build-manifest.json").read_bytes()
@@ -2702,6 +2702,32 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertIn(str(home / "dispatch.json"), cli_rb_json["error"])
                 self.assertIn(str(home / "dispatch.pre-rollback.json"), cli_rb_json["error"])
                 (home / "dispatch.pre-rollback.json").unlink(missing_ok=True)
+
+                # Astra P1 #1: `install --execute` CLI MUST reject downgrading active `.34` to `.32`!
+                buf_down = io.StringIO()
+                with contextlib.redirect_stdout(buf_down):
+                    rc_down = deploy.main(
+                        [
+                            "install",
+                            "--archive",
+                            str(v32_zip),
+                            "--sha",
+                            str(meta32["sha256"]),
+                            "--codex-root",
+                            str(skills_root),
+                            "--no-desktop",
+                            "--execute",
+                        ]
+                    )
+                self.assertEqual(rc_down, 2)
+                cli_down_json = json.loads(buf_down.getvalue())
+                self.assertFalse(cli_down_json["ok"])
+                self.assertIn("0.1.0-dev.34", cli_down_json["error"])
+                self.assertIn("0.1.0-dev.32", cli_down_json["error"])
+                self.assertEqual(
+                    json.loads((skills_root / "skills/ts-dev-dispatch/RELEASE.json").read_text(encoding="utf-8"))["version"],
+                    "0.1.0-dev.34",
+                )
 
                 cli_agents = temporary / "cli_install_agents"
                 cli_desk = temporary / "cli_install_desk"
