@@ -209,13 +209,24 @@ def run_desktop(
                     # Honor a 1.5s reload grace period after `/api/close` even with 0 active mutations.
                     if close_active and now_ts - req_close_ts < 1.5:
                         continue
-                    # Never interrupt a fast local-only install/placement transaction mid-flight.
-                    if _pending_mutations(server) > 0:
+                    # Close mutation admission atomically under activity_lock so no staging thread can enter
+                    # a local install/placement after we decide to shut down.
+                    act_lock = getattr(server, "activity_lock", None)
+                    if act_lock is not None:
+                        with act_lock:
+                            if getattr(server, "active_mutations", 0) > 0:
+                                continue
+                            server.closing = True
+                    elif _pending_mutations(server) > 0:
                         continue
                     server.shutdown()
                     break
             finally:
                 if server is not None:
+                    act_lock = getattr(server, "activity_lock", None)
+                    if act_lock is not None:
+                        with act_lock:
+                            server.closing = True
                     while _pending_mutations(server) > 0:
                         time.sleep(0.05)
                     server.server_close()

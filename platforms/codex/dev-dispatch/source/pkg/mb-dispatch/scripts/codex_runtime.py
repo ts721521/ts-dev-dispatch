@@ -1654,6 +1654,11 @@ def run_worker(
                     m_rev = re.match(r"^(.+)-review(?:-[ab])?\Z", str(runs_key))
                     if m_rev:
                         base_cid = m_rev.group(1)
+                        def _extract_unquoted_report(raw_txt: str) -> str:
+                            unq = "\n".join(ln for ln in raw_txt.splitlines() if not ln.lstrip().startswith(">"))
+                            mh = re.search(r"(?m)^\s*###\s+T3\s+预审报告\b", unq)
+                            return unq[mh.start():] if mh else unq
+
                         rep_txt = ""
                         exp_diff = str(run_entry.get("diff_sha256") or "").strip().lower()
                         if track == "local_card":
@@ -1669,15 +1674,15 @@ def run_worker(
                                             head_b = rfh.read(16384)
                                             rfh.seek(max(16384, rsize - 49152))
                                             rbytes = head_b + b"\n" + rfh.read(49152)
-                                        rep_txt = rbytes.decode("utf-8", errors="replace")
+                                        cand_body = _extract_unquoted_report(rbytes.decode("utf-8", errors="replace"))
                                         # Guard against reading a stale previous-round `<card>-review.md` if
-                                        # this round's diff_sha256 is known and missing from the file on disk.
-                                        if exp_diff and exp_diff not in rep_txt.lower():
-                                            rep_txt = ""
+                                        # this round's diff_sha256 is known and missing from the unquoted report.
+                                        if not exp_diff or exp_diff in cand_body.lower():
+                                            rep_txt = cand_body
                         if not rep_txt and last_agent_text:
-                            cand_txt = last_agent_text[-65536:]
-                            if not exp_diff or exp_diff in cand_txt.lower():
-                                rep_txt = cand_txt
+                            cand_body = _extract_unquoted_report(last_agent_text[-65536:])
+                            if not exp_diff or exp_diff in cand_body.lower():
+                                rep_txt = cand_body
                         verdicts = re.findall(r"建议[：:]\s*\*{0,2}(ACCEPT|REWORK)", rep_txt, re.IGNORECASE)
                         if verdicts:
                             verdict_u = verdicts[-1].upper()

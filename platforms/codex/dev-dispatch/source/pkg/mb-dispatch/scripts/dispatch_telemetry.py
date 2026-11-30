@@ -50,7 +50,7 @@ MAX_SAFE_INT = 10**12
 MAX_SAFE_FLOAT = 10**12
 
 ALLOWED_EVENTS = frozenset(
-    {"run_finished", "review_verdict", "gate_result", "task_closed", "probe_finished"}
+    {"run_finished", "review_verdict", "gate_result", "task_closed", "probe_finished", "coverage_gap"}
 )
 ALLOWED_PROVIDERS = frozenset({"auto", "magpie", "openai", "custom"})
 ALLOWED_ROLES = frozenset({"worker", "complex", "reviewer", "coordinator"})
@@ -760,6 +760,8 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
             "ok": bool(payload.get("ok", False)),
             "probes": clean_probes,
         }
+    if event_type == "coverage_gap":
+        return {"dropped_lines": max(1, safe_int(payload.get("dropped_lines"), 1))}
     return {}
 
 
@@ -800,15 +802,22 @@ _EVENT_KEYS: dict[str, frozenset[str]] = {
             "dispatch_mode", "combo_id", "provider", "ok", "probes",
         }
     ),
+    "coverage_gap": frozenset(
+        {
+            "v", "eid", "ts", "epoch", "event", "machine", "skill_version", "project",
+            "dropped_lines",
+        }
+    ),
 }
 
 _COMMON_REQUIRED_KEYS = frozenset({"v", "eid", "ts", "epoch", "event", "machine", "skill_version", "project"})
 _REQUIRED_EVENT_KEYS: dict[str, frozenset[str]] = {
     "run_finished": _COMMON_REQUIRED_KEYS | {"status", "exit_code", "role", "model_actual"},
-    "review_verdict": _COMMON_REQUIRED_KEYS | {"verdict"},
+    "review_verdict": _COMMON_REQUIRED_KEYS | {"verdict", "task_id"},
     "gate_result": _COMMON_REQUIRED_KEYS | {"ok", "red_gates"},
     "task_closed": _COMMON_REQUIRED_KEYS | {"outcome"},
     "probe_finished": _COMMON_REQUIRED_KEYS | {"ok", "probes"},
+    "coverage_gap": _COMMON_REQUIRED_KEYS | {"dropped_lines"},
 }
 
 
@@ -925,6 +934,8 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
         tid = item["task_id"]
         if not isinstance(tid, str):
             return None
+        if ev_name == "review_verdict" and not tid.strip():
+            return None
         if tid and (
             len(tid) > 32
             or _has_ctrl_chars(tid)
@@ -932,6 +943,10 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
             or _SENSITIVE_WORD_RE.search(tid)
             or not _VALID_TASK_ID_RE.fullmatch(tid)
         ):
+            return None
+    if "dropped_lines" in item:
+        dl = item["dropped_lines"]
+        if isinstance(dl, bool) or not isinstance(dl, int) or dl < 1 or dl > MAX_SAFE_INT:
             return None
     if "verdict" in item:
         if not isinstance(item["verdict"], str) or item["verdict"] not in ("ACCEPT", "REWORK", "UNKNOWN"):
@@ -1368,6 +1383,7 @@ def sync_to_hub(
                 batch_start_offset = offset
                 lf.seek(offset)
                 read_bytes = 0
+                dropped_in_batch = 0
                 while offset < total_len:
                     raw_ln = lf.readline(MAX_EVENT_LINE_BYTES + 1)
                     if not raw_ln:
@@ -1382,6 +1398,7 @@ def sync_to_hub(
                     offset += len(raw_ln)
                     read_bytes += len(raw_ln)
                     if not raw_ln.endswith(b"\n") and offset < total_len:
+                        dropped_in_batch += 1
                         # Skip oversized line tail while strictly charging batch byte budget!
                         while offset < total_len and read_bytes < MAX_SYNC_BATCH_BYTES:
                             extra = lf.readline(MAX_EVENT_LINE_BYTES + 1)
@@ -1395,15 +1412,43 @@ def sync_to_hub(
                             catchup_pending = offset < total_len
                             break
                         continue
+                    if not raw_ln.strip():
+                        if read_bytes >= MAX_SYNC_BATCH_BYTES:
+                            catchup_pending = offset < total_len
+                            break
+                        continue
                     validated = _validate_record_for_sync(raw_ln)
                     if validated is not None:
                         eid_k, norm_b = validated
                         if eid_k not in batch_seen:
                             batch_seen.add(eid_k)
                             candidates.append((eid_k, norm_b))
+                    else:
+                        dropped_in_batch += 1
                     if read_bytes >= MAX_SYNC_BATCH_BYTES:
                         catchup_pending = offset < total_len
                         break
+                if dropped_in_batch > 0:
+                    now_gap = datetime.now(timezone.utc)
+                    gap_mach = machine_id(eff_home)
+                    gap_eid = hashlib.sha256(
+                        f"coverage_gap|{gap_mach}|{batch_start_offset}|{offset}|{dropped_in_batch}".encode("utf-8")
+                    ).hexdigest()[:12]
+                    gap_rec = {
+                        "v": 1,
+                        "eid": gap_eid,
+                        "ts": now_gap.isoformat(timespec="seconds"),
+                        "epoch": round(now_gap.timestamp(), 3),
+                        "event": "coverage_gap",
+                        "machine": gap_mach,
+                        "skill_version": _skill_version(),
+                        "project": "unknown",
+                        "dropped_lines": dropped_in_batch,
+                    }
+                    gap_line = (json.dumps(gap_rec, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+                    if gap_eid not in batch_seen:
+                        batch_seen.add(gap_eid)
+                        candidates.append((gap_eid, gap_line))
                 _, local_prefix_sha = _file_prefix_fingerprint_fh(lf, offset)
 
             batch = bytearray()
@@ -1844,6 +1889,11 @@ def summarize_telemetry(
             min_start_off=start_off_arg,
         ):
             ev_ep = safe_float(ev.get("epoch"), -1.0)
+            if ev.get("event") == "coverage_gap":
+                scan_stats["malformed_lines"] = scan_stats.get("malformed_lines", 0) + max(
+                    1, safe_int(ev.get("dropped_lines"), 1)
+                )
+                continue
             if cutoff > 0.0 and ev_ep < cutoff:
                 if ev.get("event") == "review_verdict":
                     p_verd = str(ev.get("verdict") or "").upper()
@@ -1928,23 +1978,25 @@ def summarize_telemetry(
                         accept_reviews += 1
                     else:
                         rework_reviews += 1
-                    tkey = (
-                        f"{ev.get('machine')}|{ev.get('project')}|{ev.get('track')}|{ev.get('task_id')}"
-                        if ev.get("track") == "local_card"
-                        else f"{ev.get('project')}|{ev.get('track')}|{ev.get('task_id')}"
-                    )
-                    ev_ep = safe_float(ev.get("epoch"), 0.0)
-                    # A task passes first-pass review only if it has ZERO REWORK verdicts (across any seat or prior round).
-                    if tkey in first_review_by_task:
-                        prev_ep, prev_v = first_review_by_task[tkey]
-                        if verdict == "REWORK" or prev_v == "REWORK":
-                            first_review_by_task[tkey] = (min(ev_ep, prev_ep), "REWORK")
-                        elif ev_ep < prev_ep:
+                    tid_s = str(ev.get("task_id") or "").strip()
+                    if tid_s:
+                        tkey = (
+                            f"{ev.get('machine')}|{ev.get('project')}|{ev.get('track')}|{tid_s}"
+                            if ev.get("track") == "local_card"
+                            else f"{ev.get('project')}|{ev.get('track')}|{tid_s}"
+                        )
+                        ev_ep = safe_float(ev.get("epoch"), 0.0)
+                        # A task passes first-pass review only if it has ZERO REWORK verdicts (across any seat or prior round).
+                        if tkey in first_review_by_task:
+                            prev_ep, prev_v = first_review_by_task[tkey]
+                            if verdict == "REWORK" or prev_v == "REWORK":
+                                first_review_by_task[tkey] = (min(ev_ep, prev_ep), "REWORK")
+                            elif ev_ep < prev_ep:
+                                first_review_by_task[tkey] = (ev_ep, verdict)
+                        elif len(first_review_by_task) < MAX_FIRST_REVIEW_TASKS:
                             first_review_by_task[tkey] = (ev_ep, verdict)
-                    elif len(first_review_by_task) < MAX_FIRST_REVIEW_TASKS:
-                        first_review_by_task[tkey] = (ev_ep, verdict)
-                    else:
-                        task_capped = True
+                        else:
+                            task_capped = True
                     wm = str(ev.get("worker_model") or "")
                     wr = str(ev.get("worker_role") or "worker")
                     if wm:

@@ -308,15 +308,26 @@ def _publish_release(
             else:
                 _remove_directory(prior_backup, skills)
         return previous
-    except BaseException:
-        if published and current.exists():
-            _remove_directory(current, skills)
-        if previous is not None and previous.exists():
-            os.replace(previous, current)
-        if prior_backup is not None and prior_backup.exists() and not backup.exists():
-            os.replace(prior_backup, backup)
-        if staging.exists():
-            _remove_directory(staging, skills)
+    except BaseException as orig_exc:
+        if published:
+            _restore_active_skill_after_failure(
+                skills,
+                current,
+                previous,
+                backup,
+                [prior_backup] if prior_backup is not None else [],
+                orig_exc,
+            )
+        else:
+            if previous is not None and _lstat_if_exists(previous) is not None and _lstat_if_exists(current) is None:
+                os.replace(previous, current)
+            if prior_backup is not None and _lstat_if_exists(prior_backup) is not None and _lstat_if_exists(backup) is None:
+                os.replace(prior_backup, backup)
+        if _lstat_if_exists(staging) is not None:
+            try:
+                _remove_directory(staging, skills)
+            except (DeploymentError, OSError):
+                pass
         raise
 
 

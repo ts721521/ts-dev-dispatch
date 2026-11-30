@@ -803,6 +803,8 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 def _local_mutation_guard():
                     if act_lock is not None:
                         with act_lock:
+                            if getattr(self.server, "closing", False):
+                                raise RuntimeError("配置窗口正在关闭，已拒绝开始新的本机修改操作")
                             self.server.active_mutations = getattr(self.server, "active_mutations", 0) + 1
                     try:
                         yield
@@ -824,6 +826,8 @@ class ConfigHandler(BaseHTTPRequestHandler):
             is_cfg_mut = path in ("/api/delete", "/api/install-skill", "/api/apply", "/api/profiles")
             if is_cfg_mut and act_lock is not None:
                 with act_lock:
+                    if getattr(self.server, "closing", False):
+                        raise RuntimeError("配置窗口正在关闭，已拒绝开始新的本机修改操作")
                     self.server.active_mutations = getattr(self.server, "active_mutations", 0) + 1
             try:
                 with self.server.config_lock:

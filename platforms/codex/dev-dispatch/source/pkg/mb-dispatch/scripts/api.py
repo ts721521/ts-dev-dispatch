@@ -259,16 +259,18 @@ def cmd_comment(num: str, text: str, body_file: str | None = None) -> None:
                     dsha = diff_shas[-1].lower()
                     _runs_c = _crt_c._read_runs(RUNS_JSON) if RUNS_JSON.is_file() else {}
                     _w_c = _runs_c.get(str(num), {})
+                    _w_diff_c = str(_w_c.get("diff_sha256") or "").strip().lower()
                     _r_c = {}
-                    for _rk_c in (
-                        _w_c.get("review_keys")
-                        if isinstance(_w_c.get("review_keys"), list) and _w_c.get("review_keys")
-                        else [f"{num}-review", f"{num}-review-a", f"{num}-review-b"]
-                    ):
-                        _cand_c = _runs_c.get(str(_rk_c))
-                        if isinstance(_cand_c, dict) and str(_cand_c.get("diff_sha256") or "").strip().lower() == dsha:
-                            _r_c = _cand_c
-                            break
+                    if not _w_diff_c or dsha == _w_diff_c:
+                        for _rk_c in (
+                            _w_c.get("review_keys")
+                            if isinstance(_w_c.get("review_keys"), list) and _w_c.get("review_keys")
+                            else [f"{num}-review", f"{num}-review-a", f"{num}-review-b"]
+                        ):
+                            _cand_c = _runs_c.get(str(_rk_c))
+                            if isinstance(_cand_c, dict) and str(_cand_c.get("diff_sha256") or "").strip().lower() == dsha:
+                                _r_c = _cand_c
+                                break
                     # Only record when the report's diff_sha256 is bound to an active/current review seat!
                     if _r_c:
                         _mode_c = str(_w_c.get("dispatchMode") or _dm_c.load_mode().get("mode") or "flash-all")
