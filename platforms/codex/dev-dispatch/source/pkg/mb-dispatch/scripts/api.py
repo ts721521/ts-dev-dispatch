@@ -833,7 +833,10 @@ def cmd_accept(num: str, head: str, title: str, body: str,
                         "track": "gitea",
                         "task_id": str(num),
                         "ok": ok_gate,
-                        "gate_profile": "strict" if meta.get("chain") == "全链" else "standard",
+                        "gate_profile": str(
+                            meta.get("gate_profile")
+                            or ("strict" if meta.get("chain") == "全链" else "standard")
+                        ),
                         "red_gates": list(red_list),
                         "waived_count": waived_cnt,
                     },

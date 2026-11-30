@@ -374,6 +374,7 @@ def _attach_deferred_external_state(base: dict, *, tele_scope: str = "lan") -> d
     }
     base["telemetry"] = {
         "ok": True,
+        "loading": True,
         "scope_requested": tele_scope,
         "scope_effective": "local",
         "hub_dir": None,
@@ -445,7 +446,10 @@ def _safe_desktop_status(installed_version: str | None, config: dict) -> dict:
 def _safe_telemetry_summary(scope: str, config: dict, *, days: int = 30) -> dict:
     eff_scope = scope if scope in ("lan", "local") else "lan"
     try:
-        return dispatch_telemetry.summarize_telemetry(scope=eff_scope, days=days, cfg=config)
+        eff_home, _, _ = desktop_sync._resolve_sync_roots(None, codex_skills_root())
+        return dispatch_telemetry.summarize_telemetry(
+            scope=eff_scope, days=days, home=eff_home, cfg=config
+        )
     except Exception as exc:  # noqa: BLE001
         err_msg = dispatch_telemetry.redact_text(exc, max_len=120) or "统计账本读取失败"
         return {

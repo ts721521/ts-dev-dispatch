@@ -173,12 +173,9 @@ def build_green_app(
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    zip_path = output_dir / f"ts-dev-dispatch-{version}.zip"
+    zip_name = f"ts-dev-dispatch-{version}.zip"
+    zip_path = output_dir / zip_name
     builder = _load_builder(repo)
-    archive_meta = builder.build(
-        repo, zip_path, version=version, source_commit=source_commit
-    )
-
     exe_name = "TS-Dispatch-Config.exe" if os.name == "nt" else "TS-Dispatch-Config"
     exe_output = output_dir / exe_name
     python_exe = pyinstaller_python or sys.executable
@@ -186,9 +183,13 @@ def build_green_app(
 
     with tempfile.TemporaryDirectory(prefix="ts-config-app-build-", dir=output_dir) as raw_tmp:
         tmp = Path(raw_tmp)
+        staged_zip = tmp / zip_name
+        archive_meta = builder.build(
+            repo, staged_zip, version=version, source_commit=source_commit
+        )
         stage_dir = tmp / "stage"
         entry = stage_app_bundle(
-            repo, stage_dir, zip_path, archive_meta, source_commit=source_commit
+            repo, stage_dir, staged_zip, archive_meta, source_commit=source_commit
         )
         dist_dir = tmp / "dist"
         work_dir = tmp / "work"
@@ -247,7 +248,6 @@ def build_green_app(
         built_exe = dist_dir / exe_name
         if not built_exe.is_file():
             raise RuntimeError(f"expected built executable missing: {built_exe}")
-        shutil.copy2(built_exe, exe_output)
 
         smoke_home = tmp / "smoke-codex-home"
         smoke_skills = tmp / "smoke-agents-root"
@@ -261,7 +261,7 @@ def build_green_app(
             "TS_DISPATCH_TELEMETRY": "off",
         }
         smoke = subprocess.run(
-            [str(exe_output), "--self-check"],
+            [str(built_exe), "--self-check"],
             env=smoke_env,
             capture_output=True,
             text=True,
@@ -279,7 +279,7 @@ def build_green_app(
 
         if (stage_dir / "desktop_sync.py").is_file():
             inst_smoke = subprocess.run(
-                [str(exe_output), "--install-skill"],
+                [str(built_exe), "--install-skill"],
                 env=smoke_env,
                 capture_output=True,
                 text=True,
@@ -297,34 +297,41 @@ def build_green_app(
             ).is_file():
                 raise RuntimeError(f"unexpected --install-skill payload: {inst_payload}")
 
-    exe_sha = _sha256(exe_output)
-    zip_sha = str(archive_meta["sha256"])
-    manifest = {
-        "version": version,
-        "source_commit": source_commit,
-        "skill_archive": {
-            "path": str(zip_path),
-            "sha256": zip_sha,
-            "tree_sha256": archive_meta["tree_sha256"],
-            "size": zip_path.stat().st_size,
-        },
-        "config_app": {
-            "path": str(exe_output),
-            "sha256": exe_sha,
-            "size": exe_output.stat().st_size,
-            "self_check": smoke_report,
-        },
-    }
-    (output_dir / "build-manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    (output_dir / f"{zip_path.name}.sha256").write_text(
-        f"{zip_sha}  {zip_path.name}\n", encoding="utf-8"
-    )
-    (output_dir / f"{exe_output.name}.sha256").write_text(
-        f"{exe_sha}  {exe_output.name}\n", encoding="utf-8"
-    )
+        exe_sha = _sha256(built_exe)
+        zip_sha = str(archive_meta["sha256"])
+        exe_size = built_exe.stat().st_size
+        zip_size = staged_zip.stat().st_size
+        manifest = {
+            "version": version,
+            "source_commit": source_commit,
+            "skill_archive": {
+                "path": str(zip_path),
+                "sha256": zip_sha,
+                "tree_sha256": archive_meta["tree_sha256"],
+                "size": zip_size,
+            },
+            "config_app": {
+                "path": str(exe_output),
+                "sha256": exe_sha,
+                "size": exe_size,
+                "self_check": smoke_report,
+            },
+        }
+        staged_mf = tmp / "build-manifest.json"
+        staged_mf.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        staged_zip_sha = tmp / f"{zip_name}.sha256"
+        staged_zip_sha.write_text(f"{zip_sha}  {zip_name}\n", encoding="utf-8")
+        staged_exe_sha = tmp / f"{exe_name}.sha256"
+        staged_exe_sha.write_text(f"{exe_sha}  {exe_name}\n", encoding="utf-8")
+
+        os.replace(staged_zip, zip_path)
+        os.replace(built_exe, exe_output)
+        os.replace(staged_zip_sha, output_dir / f"{zip_name}.sha256")
+        os.replace(staged_exe_sha, output_dir / f"{exe_name}.sha256")
+        os.replace(staged_mf, output_dir / "build-manifest.json")
     return manifest
 
 

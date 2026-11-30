@@ -112,11 +112,21 @@ def _remove_directory(path: Path, parent: Path) -> None:
     shutil.rmtree(path)
 
 
-def _check_payload(root: Path) -> None:
+def _check_payload(root: Path, *, expected_version: str | None = None) -> None:
     if not (root / "SKILL.md").is_file():
         raise DeploymentError("router descriptor missing")
     if not (root / "pkg/mb-dispatch/WORKFLOW.md").is_file():
         raise DeploymentError("contained workflow missing")
+    rel_file = root / "RELEASE.json"
+    if expected_version is not None and rel_file.is_file():
+        try:
+            rel_obj = json.loads(rel_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise DeploymentError("payload RELEASE.json unreadable") from exc
+        if not isinstance(rel_obj, dict) or (
+            "version" in rel_obj and str(rel_obj.get("version") or "").strip() != expected_version
+        ):
+            raise DeploymentError("payload RELEASE.json version conflicts with archive manifest")
     for relative in (
         "anyinit.py",
         "pkg/mb-dispatch/scripts/dispatch_mode.py",
@@ -133,6 +143,26 @@ def _check_payload(root: Path) -> None:
         opt_path = root / optional_rel
         if opt_path.is_file():
             compile(opt_path.read_text(encoding="utf-8"), str(opt_path), "exec")
+
+
+def _read_bounded_archive_bytes(archive: Path, max_bytes: int | None = None) -> bytes:
+    limit = max_bytes if max_bytes is not None else packaging.DEFAULT_LIMITS.max_archive_size
+    _reject_link(archive)
+    with archive.open("rb") as afh:
+        st_a = os.fstat(afh.fileno())
+        if st_a.st_size > limit:
+            raise DeploymentError("archive exceeds maximum allowed size")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            blk = afh.read(1024 * 1024)
+            if not blk:
+                break
+            total += len(blk)
+            if total > limit:
+                raise DeploymentError("archive exceeds maximum allowed size")
+            chunks.append(blk)
+    return b"".join(chunks)
 
 
 def _manifest_from_release(root: Path) -> dict[str, object]:
@@ -992,7 +1022,7 @@ def _install_unlocked(
         _reject_link(path)
     store.mkdir(parents=True, exist_ok=True)
     _reject_link(store)
-    raw = archive.read_bytes()
+    raw = _read_bounded_archive_bytes(archive)
     archive_sha = hashlib.sha256(raw).hexdigest()
     manifest, _ = packaging.audit_zip(raw, sha256)
     if manifest["platform"] != "codex" or manifest["variant"] != "generic":
@@ -1041,7 +1071,7 @@ def _install_unlocked(
         raw, sha256, store, _name_factory=lambda: extract_name
     )
     try:
-        _check_payload(extracted)
+        _check_payload(extracted, expected_version=version)
         if existing_pin_bytes is not None:
             _atomic_write_verified(extracted / "build-manifest.json", existing_pin_bytes)
         if release.exists():

@@ -880,8 +880,10 @@ def find_verified_exe_source(
     return None
 
 
-def _stream_verified_backup_file(src_path: Path, backup_dir: Path) -> tuple[Path, str]:
-    """Stream `src_path` via verified single-link fd in `1 MiB` chunks to a disk backup, returning `(bak_path, sha256)`."""
+def _stream_verified_backup_file(
+    src_path: Path, backup_dir: Path
+) -> tuple[Path, str, tuple[int, int]]:
+    """Stream `src_path` via verified single-link fd in `1 MiB` chunks to a disk backup, returning `(bak_path, sha256, dev_ino)`."""
     fd = open_verified_local_fd(src_path, os.O_RDONLY)
     hasher = hashlib.sha256()
     bname = ""
@@ -890,12 +892,14 @@ def _stream_verified_backup_file(src_path: Path, backup_dir: Path) -> tuple[Path
             mode="wb", dir=backup_dir, prefix=f".bak-{src_path.name}.", suffix=".tmp", delete=False
         ) as bfh:
             bname = bfh.name
+            fst = os.fstat(sfh.fileno())
+            dev_ino = (fst.st_dev, fst.st_ino)
             for chunk in iter(lambda: sfh.read(1024 * 1024), b""):
                 bfh.write(chunk)
                 hasher.update(chunk)
             bfh.flush()
             os.fsync(bfh.fileno())
-        return Path(bname), hasher.hexdigest()
+        return Path(bname), hasher.hexdigest(), dev_ino
     except BaseException:
         if bname:
             try:
@@ -903,6 +907,67 @@ def _stream_verified_backup_file(src_path: Path, backup_dir: Path) -> tuple[Path
             except OSError:
                 pass
         raise
+
+
+def _restore_retired_exclusively(
+    old_path: Path, backup_file: Path, retired_tmp: Path | None = None
+) -> str | None:
+    """Restore retired `old_path` WITHOUT ever overwriting a file concurrently created at `old_path`."""
+    if retired_tmp is not None and retired_tmp.exists() and not _is_link(retired_tmp):
+        try:
+            os.link(retired_tmp, old_path)
+            retired_tmp.unlink(missing_ok=True)
+            return None
+        except FileExistsError:
+            return "目标路径已被其他进程新建占用，已保留新文件未覆盖"
+        except OSError:
+            pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    try:
+        rfd = os.open(str(old_path), flags, 0o600)
+    except FileExistsError:
+        return "目标路径已被其他进程新建占用，已保留新文件未覆盖"
+    except OSError as exc:
+        return str(exc)
+    try:
+        with os.fdopen(rfd, "wb") as rf, backup_file.open("rb") as bfh:
+            for chunk in iter(lambda: bfh.read(1024 * 1024), b""):
+                rf.write(chunk)
+            rf.flush()
+            os.fsync(rf.fileno())
+        if retired_tmp is not None:
+            try:
+                retired_tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return None
+    except OSError as exc:
+        try:
+            old_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return str(exc)
+
+
+def _copy_bounded_file(src_path: Path, dst_path: Path, *, max_bytes: int) -> str:
+    """Stream-copy `src_path -> dst_path` enforcing `max_bytes` BEFORE and DURING copy, returning sha256."""
+    dispatch_telemetry.reject_reparse_chain(src_path)
+    hasher = hashlib.sha256()
+    total = 0
+    with src_path.open("rb") as sfh:
+        st_s = os.fstat(sfh.fileno())
+        if st_s.st_size > max_bytes:
+            raise ValueError(f"文件体积超出安全上限 ({max_bytes} bytes): {src_path.name}")
+        with dst_path.open("wb") as dfh:
+            for chunk in iter(lambda: sfh.read(1024 * 1024), b""):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"文件体积超出安全上限 ({max_bytes} bytes): {src_path.name}")
+                dfh.write(chunk)
+                hasher.update(chunk)
+            dfh.flush()
+            os.fsync(dfh.fileno())
+    return hasher.hexdigest()
 
 
 def _restore_or_unlink_target_from_file(target: Path, backup_file: Path | None) -> str | None:
@@ -1002,7 +1067,7 @@ def place_versioned_desktop_exe(
                 or not stat.S_ISREG(st_tgt_init.st_mode)
             ):
                 raise ValueError("桌面目标路径不能是符号链接或非常规文件")
-            target_bak_file, existing_sha = _stream_verified_backup_file(target, rb_dir)
+            target_bak_file, existing_sha, _ = _stream_verified_backup_file(target, rb_dir)
         else:
             existing_sha = ""
 
@@ -1067,7 +1132,7 @@ def place_versioned_desktop_exe(
 
         target_key = version_order_key(ver)
         removed: list[str] = []
-        removed_backups: list[tuple[Path, Path]] = []
+        removed_backups: list[tuple[Path, Path, Path | None]] = []
         deferred: list[str] = []
 
         def _revert_desktop_changes() -> list[str]:
@@ -1100,8 +1165,13 @@ def place_versioned_desktop_exe(
                             failures.append(f"原桌面文件 {target} 恢复失败（{err_tgt}；可用恢复来源：{src_hint}）")
                         else:
                             failures.append(f"未完成投放的桌面文件 {target} 回退清理失败（{err_tgt}）")
-            for old_path, old_bak_file in reversed(removed_backups):
-                err_old = _restore_or_unlink_target_from_file(old_path, old_bak_file)
+            for old_path, old_bak_file, ret_tmp in reversed(removed_backups):
+                err_old = _restore_retired_exclusively(old_path, old_bak_file, ret_tmp)
+                if ret_tmp is not None:
+                    try:
+                        ret_tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 if err_old is not None:
                     src_hint = _stage_desktop_salvage_from_file(old_path.name, old_bak_file, desktop_dir)
                     failures.append(f"已删除桌面程序 {old_path} 补偿恢复失败（{err_old}；可用恢复来源：{src_hint}）")
@@ -1141,19 +1211,44 @@ def place_versioned_desktop_exe(
                     or not stat.S_ISREG(st_item.st_mode)
                 ):
                     continue
-                # NEVER delete `item` without first persisting a verified disk backup in `rb_dir`!
+                # NEVER retire `item` without first persisting a verified disk backup AND verifying file identity!
                 try:
-                    item_bak_file, _ = _stream_verified_backup_file(item, rb_dir)
+                    item_bak_file, _, item_dev_ino = _stream_verified_backup_file(item, rb_dir)
                 except (OSError, ValueError) as exc:
                     if allow_downgrade and is_newer:
                         raise type(exc)(f"无法核验或备份高版本桌面程序 {item.name}: {exc}") from exc
                     deferred.append(item.name)
                     continue
+                ret_tmp: Path | None = None
                 try:
+                    ret_tmp = desktop_dir / f".retired-{item.name}.{os.getpid()}.{len(removed_backups)}.tmp"
+                    ret_tmp.unlink(missing_ok=True)
+                    os.link(item, ret_tmp)
+                    st_ret = ret_tmp.lstat()
+                    if (
+                        stat.S_ISLNK(st_ret.st_mode)
+                        or (getattr(st_ret, "st_file_attributes", 0) & 0x400)
+                        or st_ret.st_nlink != 2
+                        or (
+                            item_dev_ino[1]
+                            and st_ret.st_ino
+                            and (st_ret.st_dev, st_ret.st_ino) != item_dev_ino
+                        )
+                    ):
+                        # `item` was replaced concurrently after backup — remove only our temp link and keep `item`!
+                        ret_tmp.unlink(missing_ok=True)
+                        ret_tmp = None
+                        item_bak_file.unlink(missing_ok=True)
+                        if allow_downgrade and is_newer:
+                            raise ValueError(f"高版本桌面程序 {item.name} 在备份后被其他进程替换，已中止回滚")
+                        deferred.append(item.name)
+                        continue
                     item.unlink()
                     removed.append(item.name)
-                    removed_backups.append((item, item_bak_file))
+                    removed_backups.append((item, item_bak_file, ret_tmp))
                 except PermissionError as exc:
+                    if ret_tmp is not None:
+                        ret_tmp.unlink(missing_ok=True)
                     item_bak_file.unlink(missing_ok=True)
                     if allow_downgrade and is_newer:
                         raise PermissionError(
@@ -1161,6 +1256,8 @@ def place_versioned_desktop_exe(
                         ) from exc
                     deferred.append(item.name)
                 except OSError as exc:
+                    if ret_tmp is not None:
+                        ret_tmp.unlink(missing_ok=True)
                     item_bak_file.unlink(missing_ok=True)
                     if allow_downgrade and is_newer:
                         raise OSError(f"无法移除高版本桌面程序 {item.name}: {exc}") from exc
@@ -1168,6 +1265,12 @@ def place_versioned_desktop_exe(
 
             if post_place_hook is not None:
                 post_place_hook()
+            for _, _, ret_done in removed_backups:
+                if ret_done is not None:
+                    try:
+                        ret_done.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         except BaseException as cleanup_exc:
             rev_failures = _revert_desktop_changes()
             if rev_failures:
@@ -1743,7 +1846,7 @@ def verify_desktop_only(
         releases = discover_hub_releases(cfg=cfg, home=eff_home, hub_dir=hub_dir)
         latest_hub = releases[0] if releases else None
         hub_newer = bool(
-            latest_hub and version_sort_key(str(latest_hub["version"])) > version_sort_key(inst_ver)
+            latest_hub and version_order_key(str(latest_hub["version"])) > version_order_key(inst_ver)
         )
         if not matched:
             return {
@@ -1893,8 +1996,7 @@ def upgrade_to_latest(
                 raise ValueError("发布中心技能包摘要已变化，请先刷新界面确认后再升级")
 
             staged_exe = stage / "TS-Dispatch-Config.exe"
-            shutil.copy2(Path(latest["exe_path"]), staged_exe)  # type: ignore[arg-type]
-            if _sha256_file(staged_exe) != exe_sha:
+            if _copy_bounded_file(Path(latest["exe_path"]), staged_exe, max_bytes=256 * 1024 * 1024) != exe_sha:  # type: ignore[arg-type]
                 raise ValueError(f"发布中心 {latest_ver} 配置程序本地副本 SHA-256 校验失败")
 
             same_exact_version = inst_ver == latest_ver
@@ -1928,12 +2030,13 @@ def upgrade_to_latest(
                     if not isinstance(zip_src, Path) or not zip_src.is_file():
                         raise ValueError(f"发布中心 {latest_ver} 缺少技能包 ts-dev-dispatch-{latest_ver}.zip")
                     staged_zip = stage / f"ts-dev-dispatch-{latest_ver}.zip"
-                    shutil.copy2(zip_src, staged_zip)
-                    if _sha256_file(staged_zip) != zip_sha:
+                    codex_generic_deploy, packaging = _load_trusted_deploy_modules()
+                    max_zip_sz = packaging.DEFAULT_LIMITS.max_archive_size
+                    if _copy_bounded_file(zip_src, staged_zip, max_bytes=max_zip_sz) != zip_sha:
                         raise ValueError(f"发布中心 {latest_ver} 技能包本地副本 SHA-256 校验失败")
 
-                    codex_generic_deploy, packaging = _load_trusted_deploy_modules()
-                    zip_mf, _ = packaging.audit_zip(staged_zip.read_bytes(), zip_sha)
+                    zip_raw = codex_generic_deploy._read_bounded_archive_bytes(staged_zip, max_zip_sz)
+                    zip_mf, _ = packaging.audit_zip(zip_raw, zip_sha)
                     if (
                         str(zip_mf.get("version") or "") != latest_ver
                         or str(zip_mf.get("tree_sha256") or "") != tree_sha
@@ -2203,15 +2306,15 @@ def _self_test() -> tuple[bool, str]:
         # If `.34` was already deleted when `.35` blocks downgrade AND restoring `.34` onto Desktop ALSO fails,
         # `place_versioned_desktop_exe` MUST raise `OSError` listing missing `.34` EXE + salvage recovery source!
         (desk / "TS-Dispatch-Config-v0.1.0-dev.35.exe").write_bytes(b"MZ-v35-locked")
-        real_os_replace = os.replace
+        real_restore_excl = globals()["_restore_retired_exclusively"]
 
-        def _deny_restore_34(src_r, dst_r, *ra, **rkw):
-            if Path(dst_r).name == "TS-Dispatch-Config-v0.1.0-dev.34.exe":
-                raise PermissionError("desktop ACL blocked restore of v34")
-            return real_os_replace(src_r, dst_r, *ra, **rkw)
+        def _deny_restore_34(old_p: Path, bak_p: Path, ret_p: Path | None = None) -> str | None:
+            if old_p.name == "TS-Dispatch-Config-v0.1.0-dev.34.exe":
+                return "desktop ACL blocked restore of v34"
+            return real_restore_excl(old_p, bak_p, ret_p)
 
         Path.unlink = _unlink_34_ok_35_locked  # type: ignore[method-assign]
-        os.replace = _deny_restore_34  # type: ignore[assignment]
+        globals()["_restore_retired_exclusively"] = _deny_restore_34
         try:
             try:
                 place_versioned_desktop_exe(src32_exe, s32, "0.1.0-dev.32", desk, allow_downgrade=True)
@@ -2223,7 +2326,7 @@ def _self_test() -> tuple[bool, str]:
                 assert "08_正式发布/v0.1.0-dev.34/TS-Dispatch-Config.exe" in err_txt
         finally:
             Path.unlink = real_unlink  # type: ignore[method-assign]
-            os.replace = real_os_replace  # type: ignore[assignment]
+            globals()["_restore_retired_exclusively"] = real_restore_excl
         salvage_files = list((root / ".ts-dispatch-salvage").glob("salvage-*0.1.0-dev.34*.exe")) + list(
             (fake_home / "desktop-salvage").glob("salvage-*0.1.0-dev.34*.exe")
         )
@@ -2498,6 +2601,27 @@ def _self_test() -> tuple[bool, str]:
             pass
         assert old_31.is_file() and old_31.read_bytes() == b"OLD-V31-BYTES"
         assert not (p2_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists()
+
+        # Pass #5 P0 #2: If another process recreates retired `old_31` BEFORE `post_place_hook` fails,
+        # rollback MUST preserve the recreated file untouched (never overwriting it) and salvage `old_31` backup!
+        def _recreate_old31_then_fail() -> None:
+            old_31.write_bytes(b"CONCURRENT-RECREATED-V31")
+            raise PermissionError("pin write denied after concurrent recreate")
+
+        try:
+            place_versioned_desktop_exe(
+                rel33 / "TS-Dispatch-Config.exe",
+                s33,
+                "0.1.0-dev.33",
+                p2_desk,
+                post_place_hook=_recreate_old31_then_fail,
+            )
+            raise AssertionError("expected hook failure with recreated old_31")
+        except OSError as rec_err:
+            assert "可用恢复来源" in str(rec_err)
+        assert old_31.read_bytes() == b"CONCURRENT-RECREATED-V31"
+        old_31.write_bytes(b"OLD-V31-BYTES")
+        assert version_order_key("0.1.0-dev.33+b2") > version_order_key("0.1.0-dev.33+b1")
 
         real_open_fd = globals()["open_verified_local_fd"]
         try:

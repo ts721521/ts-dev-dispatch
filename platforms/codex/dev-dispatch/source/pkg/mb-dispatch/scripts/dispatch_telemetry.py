@@ -81,6 +81,20 @@ ALLOWED_ERROR_KINDS = frozenset(
 _URL_CRED_RE = re.compile(r"(https?://)[^/\s@]+@")
 _BEARER_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}")
 _SK_RE = re.compile(r"(?i)\bsk-[A-Za-z0-9_-]{6,}\b")
+_TOKEN_PREFIX_RE = re.compile(
+    r"(?i)(?:^|[^a-z0-9])("
+    r"sk-[A-Za-z0-9_-]{6,}"
+    r"|gh[pousr]_[A-Za-z0-9_]{8,}"
+    r"|github_pat_[A-Za-z0-9_]{10,}"
+    r"|glpat-[A-Za-z0-9_-]{8,}"
+    r"|xox[baprs]-[A-Za-z0-9-]{8,}"
+    r"|akia[0-9a-z]{16}"
+    r"|aiza[0-9a-z_-]{20,}"
+    r"|eyj[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r")"
+)
+MAX_DISCOVERED_MACHINES = 512
+MAX_CHECKPOINT_BYTES = 256 * 1024
 _KV_SECRET_RE = re.compile(
     r"(?i)\b(api[_-]?key|secret|password|passwd|(?:[a-z0-9_-]*[_-])?token|private[_-]?key|authorization)"
     r"(\s*[:=]\s*[\"']?)[A-Za-z0-9_./+=-]{4,}([\"']?)"
@@ -182,7 +196,18 @@ def _codex_home(home: Path | None = None) -> Path:
     if home is not None:
         return home
     configured = os.environ.get("CODEX_HOME")
-    return Path(configured).expanduser() if configured else Path.home() / ".codex"
+    if configured:
+        return Path(configured).expanduser()
+    skills_env = os.environ.get("CODEX_SKILLS_ROOT")
+    if skills_env:
+        try:
+            s_root = Path(skills_env).expanduser().resolve()
+            def_agents = (Path.home() / ".agents").resolve()
+            if os.path.normcase(str(s_root)) != os.path.normcase(str(def_agents)):
+                return s_root / ".codex-isolated"
+        except OSError:
+            return Path(skills_env).expanduser() / ".codex-isolated"
+    return Path.home() / ".codex"
 
 
 def _is_default_codex_home(home: Path) -> bool:
@@ -243,6 +268,7 @@ def redact_text(value: object, *, max_len: int = 160) -> str:
     text = _URL_CRED_RE.sub(r"\1***@", text)
     text = _BEARER_RE.sub(r"\1 [REDACTED]", text)
     text = _SK_RE.sub("sk-[REDACTED]", text)
+    text = _TOKEN_PREFIX_RE.sub("[REDACTED]", text)
     text = _KV_SECRET_RE.sub(r"\1\2[REDACTED]\3", text)
     text = " ".join(text.split())
     if len(text) > max_len:
@@ -271,6 +297,16 @@ def _looks_like_secret_or_url(val: str) -> bool:
         return True
     if low.startswith("sk-") or "/sk-" in low or "-sk-" in low or "_sk-" in low:
         return True
+    if _TOKEN_PREFIX_RE.search(val):
+        return True
+    for seg in val.split("/"):
+        if (
+            len(seg) >= 28
+            and any(c.isupper() for c in seg)
+            and any(c.islower() for c in seg)
+            and any(c.isdigit() for c in seg)
+        ):
+            return True
     return bool(_SK_RE.search(val) or _BEARER_RE.search(val) or _KV_SECRET_RE.search(val))
 
 
@@ -868,13 +904,28 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
         if isinstance(raw_ver, str) and raw_ver and _VALID_VERSION_TOKEN_RE.fullmatch(raw_ver)
         else "unknown"
     )
+    clean_ts = _clean_iso_ts(raw_ts, default="")
+    eff_epoch = -1.0
+    if item.get("epoch") is not None:
+        cand_ep = safe_float(item.get("epoch"), -1.0)
+        if cand_ep >= 0.0:
+            eff_epoch = round(cand_ep, 3)
+    if eff_epoch < 0.0 and clean_ts:
+        try:
+            iso_norm = clean_ts[:-1] + "+00:00" if clean_ts.endswith("Z") else clean_ts
+            parsed_ep = dt.datetime.fromisoformat(iso_norm).timestamp()
+            if parsed_ep >= 0.0:
+                eff_epoch = round(parsed_ep, 3)
+        except (ValueError, OSError, OverflowError):
+            pass
+    if eff_epoch < 0.0:
+        # Reject timeless records lacking both valid `epoch >= 0` and valid ISO `ts`
+        return None
     return {
         "v": 1,
         "eid": clean_eid,
-        "ts": _clean_iso_ts(raw_ts, default=""),
-        "epoch": round(max(0.0, safe_float(item.get("epoch"), -1.0)), 3)
-        if item.get("epoch") is not None
-        else -1.0,
+        "ts": clean_ts,
+        "epoch": eff_epoch,
         "event": ev_name,
         "machine": _SAFE_HOST_RE.sub("-", str(raw_machine or "")).strip("-_")[:48],
         "skill_version": clean_ver,
@@ -1213,38 +1264,36 @@ def _append_verified_hub_file_tracked(
 
 
 def _repair_and_append_verified_ledger(ledger: Path, line: bytes) -> None:
-    """Open local ledger via verified single-link fd, repair incomplete tail safely, and append."""
+    """Open local ledger via verified single-link fd, repair incomplete tail in O(1) (`<= 256 KiB`), and append."""
     fd = open_verified_local_fd(ledger, os.O_CREAT | os.O_RDWR)
     with os.fdopen(fd, "r+b") as fh:
         size = os.fstat(fh.fileno()).st_size
         if size > 0:
             fh.seek(size - 1)
             if fh.read(1) != b"\n":
-                found_end = -1
-                pos = size
-                while pos > 0:
-                    step = min(65536, pos)
-                    pos -= step
-                    fh.seek(pos)
-                    buf = fh.read(step)
-                    nl = buf.rfind(b"\n")
-                    if nl >= 0:
-                        found_end = pos + nl + 1
-                        break
-                tail_start = max(0, found_end)
-                keep_tail = False
-                if size - tail_start <= MAX_EVENT_LINE_BYTES:
-                    fh.seek(tail_start)
-                    tail_frag = fh.read(size - tail_start).strip()
-                    if _validate_record_for_sync(tail_frag) is not None:
-                        keep_tail = True
-                if keep_tail or found_end < 0:
-                    # Complete valid event lacking final '\n', OR single-line file without '\n': keep intact!
+                # Bound tail scan to `256 KiB` (`O(1)` read) so append lock never blocks on multi-MiB files!
+                probe_start = max(0, size - (256 * 1024))
+                fh.seek(probe_start)
+                tail_win = fh.read(size - probe_start)
+                nl = tail_win.rfind(b"\n")
+                if nl >= 0:
+                    found_end = probe_start + nl + 1
+                    tail_len = len(tail_win) - (nl + 1)
+                    keep_valid = False
+                    if tail_len <= MAX_EVENT_LINE_BYTES:
+                        tail_frag = tail_win[nl + 1 :].strip()
+                        if _validate_record_for_sync(tail_frag) is not None:
+                            keep_valid = True
+                    if keep_valid:
+                        fh.seek(size)
+                        fh.write(b"\n")
+                    else:
+                        fh.truncate(found_end)
+                        fh.seek(found_end)
+                else:
+                    # Either whole file <= 256 KiB with zero newlines OR > 256 KiB tail: separate with '\n' in O(1)!
                     fh.seek(size)
                     fh.write(b"\n")
-                else:
-                    fh.truncate(found_end)
-                    fh.seek(found_end)
             else:
                 fh.seek(size)
         fh.write(line)
@@ -1390,7 +1439,9 @@ def sync_to_hub(
                             st_fd = open_verified_local_fd(sync_state_file, os.O_RDONLY)
                             try:
                                 with os.fdopen(st_fd, "rb") as sf:
-                                    st = json.loads(sf.read().decode("utf-8"))
+                                    if os.fstat(sf.fileno()).st_size > MAX_CHECKPOINT_BYTES:
+                                        raise ValueError("sync checkpoint exceeds 256 KiB limit")
+                                    st = json.loads(sf.read(MAX_CHECKPOINT_BYTES + 1).decode("utf-8"))
                                 if isinstance(st, dict) and st.get("hub_file") == str(hub_file):
                                     prev_off = safe_int(st.get("offset"), 0)
                                     c_hsize = safe_int(st.get("hub_size"), -1)
@@ -1776,7 +1827,7 @@ def _iter_jsonl(
                     return None
                 if cutoff_epoch > 0.0:
                     vep = safe_float(validated.get("epoch"), -1.0)
-                    if vep >= 0.0 and vep < cutoff_epoch:
+                    if vep < cutoff_epoch:
                         return None
                 return validated
 
@@ -1838,6 +1889,7 @@ def _discover_ledger_files(
     eff_home = _codex_home(home)
     target_hub = hub_dir if hub_dir is not None else resolve_hub_dir(cfg, eff_home)
     hub_connected = False
+    dir_capped = False
     files: list[Path] = []
     other_hub_files: list[Path] = []
     own_mid_name = f"{machine_id(eff_home)}.jsonl".lower()
@@ -1850,19 +1902,38 @@ def _discover_ledger_files(
             reject_reparse_chain(machines_dir)
             if machines_dir.is_dir():
                 hub_connected = True
-                for p in sorted(machines_dir.glob("*.jsonl")):
-                    if _is_link_or_reparse(p):
-                        continue
+                own_cand = machines_dir / f"{machine_id(eff_home)}.jsonl"
+                if own_cand.name.lower() == own_mid_name and not _is_link_or_reparse(own_cand):
                     try:
-                        st_p = p.lstat()
+                        st_own = own_cand.lstat()
+                        if stat.S_ISREG(st_own.st_mode) and st_own.st_nlink <= 1:
+                            files.append(own_cand)
                     except OSError:
-                        continue
-                    if not stat.S_ISREG(st_p.st_mode) or st_p.st_nlink > 1:
-                        continue
-                    if p.name.lower() == own_mid_name:
-                        files.append(p)
-                    else:
+                        pass
+                scanned_entries = 0
+                with os.scandir(machines_dir) as it:
+                    for dent in it:
+                        scanned_entries += 1
+                        if scanned_entries > 4096:
+                            dir_capped = True
+                            break
+                        dname = dent.name
+                        if not dname.lower().endswith(".jsonl") or dname.lower() == own_mid_name:
+                            continue
+                        p = Path(dent.path)
+                        if _is_link_or_reparse(p):
+                            continue
+                        try:
+                            st_p = dent.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if not stat.S_ISREG(st_p.st_mode) or st_p.st_nlink > 1:
+                            continue
+                        if len(other_hub_files) >= MAX_DISCOVERED_MACHINES:
+                            dir_capped = True
+                            break
                         other_hub_files.append(p)
+                other_hub_files.sort(key=lambda x: x.name.lower())
             elif target_hub.is_dir():
                 hub_connected = True
         except (OSError, ValueError):
@@ -1893,6 +1964,7 @@ def _discover_ledger_files(
         "hub_dir": str(target_hub / TELEMETRY_SUBDIR) if target_hub is not None else None,
         "hub_connected": hub_connected,
         "days": days,
+        "partial_coverage": dir_capped,
     }
     return files, meta, cutoff
 
@@ -1954,7 +2026,7 @@ def load_events(
         files, cutoff, max_total_scan_bytes=max_total_scan_bytes, scan_stats=scan_stats
     ):
         window.append(ev)
-    meta["partial_coverage"] = scan_stats["truncated_files"] > 0
+    meta["partial_coverage"] = bool(meta.get("partial_coverage") or scan_stats["truncated_files"] > 0)
     meta["truncated_files"] = scan_stats["truncated_files"]
     events = sorted(window, key=lambda x: safe_float(x.get("epoch"), 0.0))
     return events, meta
@@ -2334,7 +2406,7 @@ def summarize_telemetry(
     round_rate = round(accept_reviews * 100.0 / rev_sum, 1) if rev_sum else None
     avg_dur = round(dur_sum / dur_count, 1) if dur_count else None
 
-    meta["partial_coverage"] = scan_stats["truncated_files"] > 0
+    meta["partial_coverage"] = bool(meta.get("partial_coverage") or scan_stats["truncated_files"] > 0)
     meta["truncated_files"] = scan_stats["truncated_files"]
 
     return {
@@ -3320,6 +3392,30 @@ def _self_test() -> tuple[bool, str]:
                 htfh.write(huge_tok_line)
             sum_p4 = summarize_telemetry(scope="local", days=0, home=home_p4)
             assert sum_p4["ok"] is True and sum_p4["totals"]["runs"] == 2
+
+            # Astra Pass #5 regressions:
+            # 1) PAT/token-shaped model slugs (`mac/ghp_...`, `github_pat_...`) never survive normalization or sync!
+            ev_pat = record_event(
+                "run_finished",
+                {"task_id": "PAT-CHK", "model_actual": "mac/ghp_1234567890abcdefABCDEF"},
+                home=home_p4,
+                sync=False,
+            )
+            assert ev_pat is not None and ev_pat["model_actual"] == "unknown"
+            assert _validate_record_for_sync(
+                b'{"v":1,"eid":"112233445566","ts":"2026-11-30T10:00:00Z","epoch":1796032800.0,'
+                b'"event":"run_finished","machine":"pc","skill_version":"0.1.0-dev.33",'
+                b'"project":"org/p","model_actual":"mac/ghp_1234567890abcdef"}\n'
+            ) is None
+            # 2) Undated records lacking both valid `epoch` and `ts` are rejected and never pollute time windows!
+            undated_line = (
+                b'{"v":1,"eid":"998877665544","event":"task_closed","machine":"pc-p4",'
+                b'"skill_version":"0.1.0-dev.33","project":"org/p4","outcome":"merged"}\n'
+            )
+            with (home_p4 / LOCAL_LEDGER_NAME).open("ab") as ufh:
+                ufh.write(undated_line)
+            sum_p5 = summarize_telemetry(scope="local", days=1, home=home_p4)
+            assert sum_p5["totals"]["merged_tasks"] == 0
         finally:
             for k, v in old_env.items():
                 if v is None:

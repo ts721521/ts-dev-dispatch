@@ -136,6 +136,18 @@ def build(repo: Path, output: Path, *, version: str, source_commit: str) -> dict
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         _verify_staged_source(repo, staged, source_commit)
+        rel_json = staged / "RELEASE.json"
+        if rel_json.is_file():
+            try:
+                rel_meta = json.loads(rel_json.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                raise BuildError("committed RELEASE.json is invalid JSON") from exc
+            if isinstance(rel_meta, dict) and "version" in rel_meta:
+                if str(rel_meta.get("version") or "").strip() != version:
+                    raise BuildError(
+                        f"committed RELEASE.json version {rel_meta.get('version')!r} "
+                        f"does not match requested version {version!r}"
+                    )
         if "pkg/mb-dispatch/scripts/desktop_sync.py" in committed_files:
             for relative, content in _committed_bundled_tools(repo, source_commit).items():
                 target = staged / relative

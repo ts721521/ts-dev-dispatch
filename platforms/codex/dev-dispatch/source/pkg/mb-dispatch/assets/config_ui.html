@@ -303,22 +303,25 @@ function renderTelemetry(tele) {
   const t = tele.totals;
   const reqScope = tele.scope_requested || teleScope;
   const isLan = tele.scope_effective === 'lan';
-  const teleErr = (tele.ok === false || tele.error) ? String(tele.error || '统计账本读取失败') : '';
+  const teleLoading = !!tele.loading;
+  const teleErr = (!teleLoading && (tele.ok === false || tele.error)) ? String(tele.error || '统计账本读取失败') : '';
   $('tele-lan').classList.toggle('qactive', reqScope === 'lan');
   $('tele-local').classList.toggle('qactive', reqScope === 'local');
   const partNote = tele.partial_coverage ? '（⚠ 账本超大已按安全窗口扫描，当前为近期部分样本）' : '';
-  $('tele-hub-meta').textContent = teleErr
-    ? ('⚠ 统计账本读取失败：' + teleErr)
-    : ((isLan
-        ? ('当前展示：全局域网集中汇总（目录：' + (tele.hub_dir || '-') + ' · 近 ' + (tele.days || 30) + ' 天）')
-        : ('当前展示：仅本机使用账本' + (reqScope === 'lan' && !tele.hub_connected ? '（局域网汇总目录暂未连接，已自动回退本机）' : '') + ' · 近 ' + (tele.days || 30) + ' 天')) + partNote);
+  $('tele-hub-meta').textContent = teleLoading
+    ? '⏳ 正在后台加载使用统计与复盘数据…'
+    : (teleErr
+        ? ('⚠ 统计账本读取失败：' + teleErr)
+        : ((isLan
+            ? ('当前展示：全局域网集中汇总（目录：' + (tele.hub_dir || '-') + ' · 近 ' + (tele.days || 30) + ' 天）')
+            : ('当前展示：仅本机使用账本' + (reqScope === 'lan' && !tele.hub_connected ? '（局域网汇总目录暂未连接，已自动回退本机）' : '') + ' · 近 ' + (tele.days || 30) + ' 天')) + partNote));
   const kpis = $('tele-kpis');
   kpis.replaceChildren();
   [
-    ['覆盖范围', teleErr ? '读取失败' : (t.machines_count + ' 台电脑 · ' + t.projects_count + ' 个项目'), teleErr ? '未能加载账本数据' : ('累计采集 ' + t.events + ' 条脱敏事件')],
-    ['累计执行与成功率', teleErr ? '-' : (t.runs + ' 次运行'), teleErr ? '状态未知' : (t.ok_rate !== null ? ('执行成功率 ' + t.ok_rate + '%') : '暂无运行记录')],
-    ['独立盲审一次通过率', teleErr ? '-' : (t.review_accept_rate !== null ? (t.review_accept_rate + '%') : '待统计'), teleErr ? '状态未知' : ('ACCEPT ' + t.accept_reviews + ' 单 / REWORK ' + t.rework_reviews + ' 单')],
-    ['平均耗时与合入单数', teleErr ? '-' : (t.avg_duration_sec !== null ? (t.avg_duration_sec + 's') : '-'), teleErr ? '状态未知' : ('已安全合入 ' + t.merged_tasks + ' 单')]
+    ['覆盖范围', teleLoading ? '加载中…' : (teleErr ? '读取失败' : (t.machines_count + ' 台电脑 · ' + t.projects_count + ' 个项目')), teleLoading ? '正在连接账本' : (teleErr ? '未能加载账本数据' : ('累计采集 ' + t.events + ' 条脱敏事件'))],
+    ['累计执行与成功率', (teleLoading || teleErr) ? '-' : (t.runs + ' 次运行'), teleLoading ? '加载中' : (teleErr ? '状态未知' : (t.ok_rate !== null ? ('执行成功率 ' + t.ok_rate + '%') : '暂无运行记录'))],
+    ['独立盲审一次通过率', (teleLoading || teleErr) ? '-' : (t.review_accept_rate !== null ? (t.review_accept_rate + '%') : '待统计'), teleLoading ? '加载中' : (teleErr ? '状态未知' : ('ACCEPT ' + t.accept_reviews + ' 单 / REWORK ' + t.rework_reviews + ' 单'))],
+    ['平均耗时与合入单数', (teleLoading || teleErr) ? '-' : (t.avg_duration_sec !== null ? (t.avg_duration_sec + 's') : '-'), teleLoading ? '加载中' : (teleErr ? '状态未知' : ('已安全合入 ' + t.merged_tasks + ' 单'))]
   ].forEach(([lbl, val, sub]) => {
     const c = document.createElement('div'); c.className = 'tkpi';
     const s = document.createElement('span'); s.textContent = lbl;
@@ -330,7 +333,10 @@ function renderTelemetry(tele) {
   pains.textContent = '';
   pains.replaceChildren();
   const plist = tele.pain_points || [];
-  if (teleErr) {
+  if (teleLoading) {
+    pains.className = 'pain-list';
+    pains.textContent = '⏳ 正在连接并读取使用统计账本，请稍候…';
+  } else if (teleErr) {
     pains.className = 'pain-list';
     const d = document.createElement('div'); d.className = 'pain-item';
     const b = document.createElement('strong'); b.textContent = '⚠ [统计读取异常] 暂无法评估模型通道与门禁健康状态（' + teleErr + '） ';
@@ -727,9 +733,9 @@ $('personal').addEventListener('change',()=>{if($('personal').value)choose($('pe
 window.addEventListener('beforeunload',event=>{if([...drafts.values()].some(d=>d.dirty)){event.preventDefault();event.returnValue='';}});
 renderState();createControls();choose(state.active.id);
 if(state.deferred_external&&token){
+  const markInitFail=(msg)=>{state.deferred_external=false;state.telemetry={...(state.telemetry||{}),loading:false,ok:false,error:msg||'统计状态加载失败'};renderTelemetry(state.telemetry);};
   fetch('/api/state?tele_scope='+encodeURIComponent(teleScope)+'&token='+encodeURIComponent(token))
-    .then(r=>r.ok?r.json():null)
-    .then(s=>{if(s){state.desktop_sync=s.desktop_sync;state.telemetry=s.telemetry;state.deferred_external=false;renderSkillBar();renderTelemetry(state.telemetry);}})
-    .catch(()=>{});
+    .then(async r=>{const s=await r.json().catch(()=>null);if(!r.ok||!s)throw new Error((s&&s.error)||('HTTP '+r.status));state.desktop_sync=s.desktop_sync;state.telemetry=s.telemetry;state.deferred_external=false;renderSkillBar();renderTelemetry(state.telemetry);})
+    .catch(e=>markInitFail(e&&e.message?e.message:'统计状态加载失败'));
 }
 </script></body></html>
