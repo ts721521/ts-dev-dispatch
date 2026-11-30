@@ -988,10 +988,17 @@ def _is_valid_hub_setting(val: str) -> bool:
 
 
 def _read_effective_hub_dir(home: Path, target: Path | None = None) -> tuple[str | None, bool]:
-    """Return `(effective_hub_dir, from_legacy_dispatch_json)` across `dispatch-hub.json` and legacy `dispatch.json`."""
+    """Return `(effective_hub_dir, from_legacy_dispatch_json)` matching telemetry field precedence."""
     hpath = hub_config_path(home)
     if hpath.exists() or hpath.is_symlink():
-        return _normalize_hub_val(_read_hub_dir_file(home, fail_closed_on_error=True)), False
+        try:
+            raw_hub = json.loads(hpath.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return "off", False
+        if not isinstance(raw_hub, dict):
+            return "off", False
+        if "hub_dir" in raw_hub:
+            return _normalize_hub_val(_read_hub_dir_file(home, fail_closed_on_error=True)), False
     cfg_t = target or (home / "dispatch.json")
     try:
         raw = json.loads(cfg_t.read_text(encoding="utf-8"))

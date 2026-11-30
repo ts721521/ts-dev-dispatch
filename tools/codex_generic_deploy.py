@@ -6,7 +6,8 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
-import importlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -400,8 +401,22 @@ def _run_desktop_sync(
         sys.path.insert(0, scripts_dir)
         added = True
     saved_mods = {m: sys.modules.pop(m, None) for m in ("dispatch_lock", "dispatch_telemetry", "desktop_sync")}
+    prev_dont_write = sys.dont_write_bytecode
     try:
-        mod = importlib.import_module("desktop_sync")
+        # Load helper modules directly from verified `.py` source files (never from unhashed `__pycache__/*.pyc`).
+        sys.dont_write_bytecode = True
+        for mod_name in ("dispatch_lock", "dispatch_telemetry", "desktop_sync"):
+            mod_path = script.parent / f"{mod_name}.py"
+            if not mod_path.is_file():
+                continue
+            loader = importlib.machinery.SourceFileLoader(mod_name, str(mod_path))
+            spec = importlib.util.spec_from_loader(mod_name, loader)
+            if spec is None or spec.loader is None:
+                raise DeploymentError(f"cannot load verified helper module: {mod_name}")
+            loaded = importlib.util.module_from_spec(spec)
+            sys.modules[mod_name] = loaded
+            spec.loader.exec_module(loaded)
+        mod = sys.modules["desktop_sync"]
         if retire_newer_only:
             return mod.retire_newer_desktop_exes(
                 version,
@@ -421,6 +436,7 @@ def _run_desktop_sync(
             _already_deploy_locked=True,
         )
     finally:
+        sys.dont_write_bytecode = prev_dont_write
         for m, prev in saved_mods.items():
             if prev is None:
                 sys.modules.pop(m, None)
@@ -450,8 +466,13 @@ def _installed_version_if_any(codex_root: Path, *, strict: bool = False) -> str 
         except (DeploymentError, OSError, ValueError):
             saw_error = True
             continue
-    if strict and saw_error:
-        raise DeploymentError("active installation version metadata is unreadable; pass --allow-downgrade to override")
+    # Fail closed if an existing managed installation is missing both MANIFEST.json and RELEASE.json,
+    # while still permitting first-time adoption of a non-skill placeholder directory (backed up to .backup).
+    store_dir = codex_root / "skill-releases" / SKILL_NAME
+    has_cached_release = store_dir.is_dir() and any(store_dir.iterdir())
+    managed_present = (active / "SKILL.md").is_file() or (active / "pkg").is_dir() or has_cached_release
+    if strict and (saw_error or managed_present):
+        raise DeploymentError("active installation version metadata is missing or unreadable; pass --allow-downgrade to override")
     return None
 
 

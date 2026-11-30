@@ -51,6 +51,7 @@ MAX_SAFE_FLOAT = 10**12
 ALLOWED_EVENTS = frozenset(
     {"run_finished", "review_verdict", "gate_result", "task_closed", "probe_finished"}
 )
+ALLOWED_PROVIDERS = frozenset({"auto", "magpie", "openai", "custom"})
 ALLOWED_ERROR_KINDS = frozenset(
     {
         "none",
@@ -631,7 +632,11 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
             "tier": _clean_simple_id(payload.get("tier"), default="T1", max_len=12),
             "dispatch_mode": _clean_simple_id(payload.get("dispatch_mode"), default="flash-all", max_len=24),
             "combo_id": _clean_simple_id(payload.get("combo_id"), default="custom", max_len=48),
-            "provider": _clean_simple_id(payload.get("provider"), default="auto", max_len=24),
+            "provider": (
+                str(payload.get("provider") or "auto").strip().lower()
+                if str(payload.get("provider") or "auto").strip().lower() in ALLOWED_PROVIDERS
+                else "custom"
+            ),
             "sandbox_mode": _clean_simple_id(payload.get("sandbox_mode"), default="workspace-write", max_len=32),
             "model_requested": _clean_model_slug(payload.get("model_requested")),
             "model_actual": _clean_model_slug(payload.get("model_actual") or payload.get("model_requested")),
@@ -721,7 +726,11 @@ def _normalize_event_payload(event_type: str, payload: dict[str, object]) -> dic
         return {
             "dispatch_mode": _clean_simple_id(payload.get("dispatch_mode"), default="flash-all", max_len=24),
             "combo_id": _clean_simple_id(payload.get("combo_id"), default="custom", max_len=48),
-            "provider": _clean_simple_id(payload.get("provider"), default="auto", max_len=24),
+            "provider": (
+                str(payload.get("provider") or "auto").strip().lower()
+                if str(payload.get("provider") or "auto").strip().lower() in ALLOWED_PROVIDERS
+                else "custom"
+            ),
             "ok": bool(payload.get("ok", False)),
             "probes": clean_probes,
         }
@@ -867,7 +876,6 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
         ("tier", False, 12),
         ("dispatch_mode", False, 24),
         ("combo_id", False, 48),
-        ("provider", False, 24),
         ("sandbox_mode", False, 32),
         ("reasoning", False, 16),
         ("status", False, 24),
@@ -876,6 +884,9 @@ def _validate_loaded_event_record(item: dict) -> dict | None:
         ("outcome", False, 24),
     ):
         if sk in item and not _is_valid_simple_token(item[sk], allow_empty=allow_emp, max_len=mlen):
+            return None
+    if "provider" in item:
+        if not isinstance(item["provider"], str) or item["provider"] not in ALLOWED_PROVIDERS:
             return None
     if "task_id" in item:
         tid = item["task_id"]
@@ -1335,6 +1346,14 @@ def sync_to_hub(
                                 "hub_file": str(hub_file),
                                 "reason": re_err2 or "hub_changed_or_disabled",
                             }
+                    pre_sz, pre_tail = _hub_file_fingerprint(hub_file)
+                    if (pre_sz, pre_tail) != (hub_sz, hub_tail):
+                        return {
+                            "ok": False,
+                            "synced_bytes": 0,
+                            "hub_file": str(hub_file),
+                            "reason": "hub_rotated_before_append",
+                        }
                     prefix_nl = _ensure_newline_prefix(hub_file)
                     hfd = open_verified_local_fd(hub_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
                     try:

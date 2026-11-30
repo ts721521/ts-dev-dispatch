@@ -284,6 +284,9 @@ def _version_compare_key(version: str) -> tuple:
 
 def _detect_installed_version(codex_root: Path, *, strict_io: bool = False) -> str | None:
     skill_dir = codex_root / "skills" / "ts-dev-dispatch"
+    if _lstat_if_exists(skill_dir) is None:
+        return None
+    last_err: Exception | None = None
     for fname in ("MANIFEST.json", "RELEASE.json"):
         p = skill_dir / fname
         try:
@@ -293,10 +296,12 @@ def _detect_installed_version(codex_root: Path, *, strict_io: bool = False) -> s
             ver = str(data.get("version") or "").strip()
             if ver:
                 return _validate_installed_version(ver)
-        except (OSError, ValueError):
-            if strict_io:
-                raise
-            return None
+            last_err = ValueError(f"版本字段缺失: {p}")
+        except (OSError, ValueError) as exc:
+            last_err = exc
+            continue
+    if strict_io and last_err is not None:
+        raise last_err
     return None
 
 
@@ -591,6 +596,7 @@ def find_verified_exe_source(
     expected_tree_sha256: str | None = None,
     archive_path: Path | None = None,
     codex_root: Path | None = None,
+    desktop_dir: Path | None = None,
     hub_dir: Path | None = None,
     cfg: dict | None = None,
     home: Path | None = None,
@@ -607,6 +613,10 @@ def find_verified_exe_source(
         self_exe = Path(sys.executable)
         if self_exe.is_file() and not _is_link(self_exe):
             candidates.append((self_exe, exp))
+    if desktop_dir is not None and exp is not None:
+        desk_exe = desktop_dir / desktop_exe_name(ver)
+        if desk_exe.is_file() and not _is_link(desk_exe):
+            candidates.append((desk_exe, exp))
     if codex_root is not None and exp is not None:
         cached = _exe_cache_dir(codex_root) / f"{exp}.exe"
         if cached.is_file() and not _is_link(cached):
@@ -703,11 +713,25 @@ def place_versioned_desktop_exe(
             if _lstat_if_exists(target) is None or _sha256_file(target) != exp_sha:
                 raise OSError(f"桌面目标文件 {target.name} 在校验期间被移除或修改")
         else:
-            with tempfile.NamedTemporaryFile(
-                mode="wb", dir=desktop_dir, prefix=f".{target_name}.", suffix=".tmp", delete=False
-            ) as tf:
-                tmp_path = Path(tf.name)
-            actual_sha = _copy_bounded_file(source_exe, tmp_path, max_bytes=MAX_EXE_BYTES)
+            dispatch_telemetry.reject_reparse_chain(source_exe)
+            hasher = hashlib.sha256()
+            total_b = 0
+            with source_exe.open("rb") as sfh:
+                if os.fstat(sfh.fileno()).st_size > MAX_EXE_BYTES:
+                    raise ValueError(f"文件体积超出安全上限 ({MAX_EXE_BYTES} bytes): {source_exe.name}")
+                with tempfile.NamedTemporaryFile(
+                    mode="wb", dir=desktop_dir, prefix=f".{target_name}.", suffix=".tmp", delete=False
+                ) as tf:
+                    tmp_path = Path(tf.name)
+                    for chunk in iter(lambda: sfh.read(1024 * 1024), b""):
+                        total_b += len(chunk)
+                        if total_b > MAX_EXE_BYTES:
+                            raise ValueError(f"文件体积超出安全上限 ({MAX_EXE_BYTES} bytes): {source_exe.name}")
+                        tf.write(chunk)
+                        hasher.update(chunk)
+                    tf.flush()
+                    os.fsync(tf.fileno())
+            actual_sha = hasher.hexdigest()
             if actual_sha != exp_sha:
                 raise ValueError("源配置程序 SHA-256 校验失败，拒绝投放桌面")
             if _is_link(target):
@@ -995,6 +1019,7 @@ def sync_desktop_for_version(
         expected_tree_sha256=expected_tree_sha256,
         archive_path=archive_path,
         codex_root=eff_root,
+        desktop_dir=desk,
         hub_dir=hub_dir,
         cfg=cfg,
         home=eff_home,
@@ -1176,6 +1201,8 @@ def place_for_active_skill(
             hub_dir=hub_dir,
             _already_deploy_locked=True,
         )
+        if desktop_dir is not None and dres.get("status") == "skipped":
+            raise ValueError(f"指定的桌面目录不可用: {desktop_dir}")
         return {
             "ok": dres.get("status") in ("updated", "up_to_date", "skipped"),
             "version": inst_ver,
@@ -1230,6 +1257,8 @@ def upgrade_to_latest(
                 raise ValueError("发布中心桌面程序 SHA-256 校验失败")
 
             desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
+            if desktop_dir is not None and desk is None:
+                raise ValueError(f"指定的桌面目录不可用: {desktop_dir}")
             try:
                 inst_res = codex_generic_deploy.install(
                     stg_zip,

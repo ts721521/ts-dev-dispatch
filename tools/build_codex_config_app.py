@@ -127,9 +127,16 @@ def _publish_release_artifacts(
 
         completed: list[tuple[Path, Path | None]] = []
         try:
+            # Remove any existing `build-manifest.json` before replacing binaries so an abrupt crash
+            # mid-republication never leaves an old manifest advertising stale hashes for new binaries.
+            for _src, dst, bak in prepared:
+                if dst.name == "build-manifest.json" and bak is not None and dst.exists():
+                    dst.unlink()
+                    completed.append((dst, bak))
             for src, dst, bak in prepared:
                 os.replace(src, dst)
-                completed.append((dst, bak))
+                if not any(c_dst == dst for c_dst, _ in completed):
+                    completed.append((dst, bak))
         except BaseException as pub_exc:
             rb_errs: list[str] = []
             for dst, bak in reversed(completed):
