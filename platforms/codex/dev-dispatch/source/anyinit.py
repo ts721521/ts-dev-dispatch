@@ -218,7 +218,9 @@ class _EnsureLock:
 
 
 def _resolve_anyinit_home() -> tuple[Path, Path | None, bool]:
-    """Return `(eff_home, eff_codex_root, is_user_install)` respecting isolated `CODEX_SKILLS_ROOT`."""
+    """Return `(eff_home, eff_codex_root, is_user_install)` using the same `CODEX_HOME` rule as runtime/UI."""
+    configured = os.environ.get("CODEX_HOME")
+    eff_home = Path(configured).expanduser() if configured else (Path.home() / ".codex")
     is_user_install = False
     try:
         skills_base = Path(os.environ.get("CODEX_SKILLS_ROOT") or (Path.home() / ".agents")) / "skills"
@@ -227,22 +229,7 @@ def _resolve_anyinit_home() -> tuple[Path, Path | None, bool]:
         )
     except OSError:
         is_user_install = False
-    if not is_user_install:
-        configured = os.environ.get("CODEX_HOME")
-        return (Path(configured).expanduser() if configured else Path.home() / ".codex"), None, False
-    scripts_src = PKG / "mb-dispatch" / "scripts"
-    added = False
-    if str(scripts_src) not in sys.path:
-        sys.path.insert(0, str(scripts_src))
-        added = True
-    try:
-        import desktop_sync as _ds
-
-        eff_home, eff_codex_root, _ = _ds._resolve_sync_roots(None, SKILL_DIR.parents[1])
-        return eff_home, eff_codex_root, True
-    finally:
-        if added and str(scripts_src) in sys.path:
-            sys.path.remove(str(scripts_src))
+    return eff_home, (SKILL_DIR.parents[1] if is_user_install else None), is_user_install
 
 
 def _sync_desktop_and_hub() -> None:

@@ -562,54 +562,28 @@ def _handle_desktop_sync_action(data: dict, cfg: dict) -> dict:
 
 
 def _save_configuration(changes: dict, mode: str, profile_id: str = "current") -> None:
-    """Atomically save config + mode under `dispatch-telemetry-sync.lock`, never clobbering newer external writes."""
+    """Atomically save config, hub setting, and mode under `dispatch-telemetry-sync.lock`."""
     cfg_path = codex_runtime.config_path()
+    hub_path = codex_runtime.hub_config_path(cfg_path.parent)
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     with codex_runtime.file_lock(cfg_path.parent / "dispatch-telemetry-sync.lock"):
-        previous = {}
-        for path in (cfg_path, dispatch_mode.MODE_FILE):
+        previous: dict[Path, bytes | None] = {}
+        for path in (cfg_path, hub_path, dispatch_mode.MODE_FILE):
             try:
                 previous[path] = path.read_bytes()
             except FileNotFoundError:
                 previous[path] = None
-        written_cfg_bytes: bytes | None = None
-        written_mode_bytes: bytes | None = None
         try:
-            _, written_cfg_bytes = codex_runtime._replace_config_with_bytes(
-                changes, path=cfg_path, _already_locked=True, _clean_pre_rollback=False
-            )
-            saved_mode_cfg = dispatch_mode.set_mode(mode, note="profile:" + profile_id)
-            written_mode_bytes = json.dumps(saved_mode_cfg, ensure_ascii=False, indent=1).encode("utf-8")
-            pre_rb = cfg_path.parent / "dispatch.pre-rollback.json"
-            try:
-                os.lstat(pre_rb)
-            except FileNotFoundError:
-                pass
-            else:
-                pre_rb.unlink()
+            codex_runtime.replace_config(changes, path=cfg_path, _already_locked=True)
+            dispatch_mode.set_mode(mode, note="profile:" + profile_id)
         except (OSError, ValueError) as exc:
             failures = []
             for path, data in previous.items():
                 temporary = None
                 try:
-                    # Only revert `dispatch.json` or `dispatch-mode.json` when THIS call actually committed
-                    # its exact bytes AND no external writer superseded it afterwards!
-                    if path == cfg_path:
-                        if (
-                            written_cfg_bytes is None
-                            or not cfg_path.exists()
-                            or cfg_path.read_bytes() != written_cfg_bytes
-                        ):
-                            continue
-                    elif (
-                        written_mode_bytes is None
-                        or not dispatch_mode.MODE_FILE.exists()
-                        or dispatch_mode.MODE_FILE.read_bytes().replace(b"\r\n", b"\n") != written_mode_bytes
-                    ):
-                        continue
                     if data is None:
                         path.unlink(missing_ok=True)
-                    elif not path.exists() or path.read_bytes() != data:
+                    else:
                         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
                             temporary = stream.name
                             stream.write(data)

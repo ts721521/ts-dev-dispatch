@@ -946,102 +946,32 @@ def role_prompt(
     return prompt if prompt.strip() else DEFAULT_ROLE_PROMPTS[role]
 
 
-def _inherit_pre_rollback_hub_dir(target: Path, raw: dict, home: Path) -> dict:
-    """Inherit rolled-back `hub_dir` from `dispatch.pre-rollback.json` when `dispatch.json` lacks `hub_dir`."""
-    if target.name != "dispatch.json" or "hub_dir" in raw:
-        return raw
-    pre_rb = target.parent / "dispatch.pre-rollback.json"
+def hub_config_path(home: Path | None = None) -> Path:
+    return (home if home is not None else codex_home()) / "dispatch-hub.json"
+
+
+def _read_hub_dir_file(home: Path) -> str | None:
+    """Read optional machine-level `hub_dir` from `dispatch-hub.json` (keeps `dispatch.json` v32-compatible)."""
+    hpath = hub_config_path(home)
     try:
-        st_rb = os.lstat(pre_rb)
+        raw = json.loads(hpath.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return raw
-    except OSError as exc:
-        raise ConfigError(f"无法读取回滚备份配置 {pre_rb}: {exc}") from exc
-    import stat as _stat
-
-    if (
-        _stat.S_ISLNK(st_rb.st_mode)
-        or not _stat.S_ISREG(st_rb.st_mode)
-        or (getattr(st_rb, "st_file_attributes", 0) & 0x400)
-        or getattr(st_rb, "st_nlink", 1) > 1
-    ):
-        raise ConfigError(f"回滚备份配置不是安全的单硬链普通文件: {pre_rb}")
-    try:
-        bak_raw = json.loads(pre_rb.read_text(encoding="utf-8"))
+        return None
     except (OSError, UnicodeDecodeError, ValueError) as exc:
-        raise ConfigError(f"无法读取或解析回滚备份配置 {pre_rb}: {exc}") from exc
-    if not isinstance(bak_raw, dict):
-        raise ConfigError(f"回滚备份配置必须是 JSON 对象: {pre_rb}")
-    if "hub_dir" not in bak_raw:
-        return raw
-    hd = bak_raw["hub_dir"]
-    validate_config({"hub_dir": hd}, home=home)
-    merged = dict(raw)
-    merged["hub_dir"] = hd
-    return merged
+        raise ConfigError(f"无法读取或解析共享中心配置 {hpath}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError(f"共享中心配置必须是 JSON 对象: {hpath}")
+    val = raw.get("hub_dir")
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise ConfigError(f"共享中心配置 hub_dir 必须是字符串: {hpath}")
+    return val.strip() or None
 
 
-def _load_config_snapshot(target: Path, home: Path) -> object:
-    for _ in range(4):
-        try:
-            b1: bytes | None = target.read_bytes()
-        except FileNotFoundError:
-            b1 = None
-        except OSError as exc:
-            raise ConfigError(f"无法读取 Codex 派单配置 {target}: {exc}") from exc
-
-        if b1 is None:
-            merged: object = _inherit_pre_rollback_hub_dir(target, {}, home)
-        else:
-            try:
-                raw = json.loads(b1.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError) as exc:
-                raise ConfigError(f"Codex 派单配置 JSON 损坏 {target}: {exc}") from exc
-            merged = _inherit_pre_rollback_hub_dir(target, raw, home) if isinstance(raw, dict) else raw
-
-        try:
-            b2: bytes | None = target.read_bytes()
-        except FileNotFoundError:
-            b2 = None
-        except OSError:
-            b2 = b1
-        if b1 == b2:
-            return merged
-    return merged
-
-
-def load_config(path: Path | None = None, *, _already_locked: bool = False) -> dict:
-    target = path or config_path()
-    home = target.parent if path is not None else codex_home()
-    raw = _load_config_snapshot(target, home)
-    return validate_config(raw, migrate=True, home=home)
-
-
-def _atomic_write_config(
-    target: Path, cfg: dict, *, clean_pre_rollback: bool = True
-) -> bytes:
+def _atomic_write_json(target: Path, data: dict) -> bytes:
     target.parent.mkdir(parents=True, exist_ok=True)
-    pre_rb = (target.parent / "dispatch.pre-rollback.json") if target.name == "dispatch.json" else None
-    need_clean_rb = False
-    if clean_pre_rollback and pre_rb is not None:
-        try:
-            os.lstat(pre_rb)
-            need_clean_rb = True
-        except FileNotFoundError:
-            need_clean_rb = False
-    prev_target_bytes: bytes | None = None
-    if need_clean_rb:
-        try:
-            st_tgt = os.lstat(target)
-        except FileNotFoundError:
-            prev_target_bytes = None
-        else:
-            import stat as _stat
-
-            if _stat.S_ISLNK(st_tgt.st_mode) or (getattr(st_tgt, "st_file_attributes", 0) & 0x400):
-                raise OSError(f"目标配置文件不能是符号链接或重解析点: {target}")
-            prev_target_bytes = target.read_bytes()
-    payload = (json.dumps(cfg, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     tmp_name = ""
     try:
         with tempfile.NamedTemporaryFile(
@@ -1057,34 +987,6 @@ def _atomic_write_config(
             os.fsync(tf.fileno())
         os.replace(tmp_name, target)
         tmp_name = ""
-        if need_clean_rb and pre_rb is not None:
-            try:
-                pre_rb.unlink()
-            except OSError as unlk_exc:
-                rname = ""
-                try:
-                    if prev_target_bytes is None:
-                        target.unlink(missing_ok=True)
-                    else:
-                        with tempfile.NamedTemporaryFile(
-                            mode="wb", dir=target.parent, prefix=f".{target.name}.rev.", suffix=".tmp", delete=False
-                        ) as rf:
-                            rname = rf.name
-                            rf.write(prev_target_bytes)
-                            rf.flush()
-                            os.fsync(rf.fileno())
-                        os.replace(rname, target)
-                        rname = ""
-                except OSError as rev_exc:
-                    if rname:
-                        try:
-                            Path(rname).unlink(missing_ok=True)
-                        except OSError:
-                            pass
-                    raise OSError(
-                        f"清理回滚备份 {pre_rb} 失败（{unlk_exc}），且恢复原配置文件 {target} 也失败（{rev_exc}；新配置可能已写入生效）"
-                    ) from unlk_exc
-                raise
         return payload
     finally:
         if tmp_name:
@@ -1092,6 +994,45 @@ def _atomic_write_config(
                 Path(tmp_name).unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def _write_hub_dir_file(home: Path, hub_val: str | None) -> None:
+    hpath = hub_config_path(home)
+    cleaned = str(hub_val or "").strip()
+    if not cleaned or cleaned.lower() == "auto":
+        hpath.unlink(missing_ok=True)
+        return
+    _atomic_write_json(hpath, {"hub_dir": cleaned})
+
+
+def load_config(path: Path | None = None, *, _already_locked: bool = False) -> dict:
+    target = path or config_path()
+    home = target.parent if path is not None else codex_home()
+    try:
+        raw: object = json.loads(target.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raw = {}
+    except OSError as exc:
+        raise ConfigError(f"无法读取 Codex 派单配置 {target}: {exc}") from exc
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ConfigError(f"Codex 派单配置 JSON 损坏 {target}: {exc}") from exc
+    if isinstance(raw, dict) and target.name == "dispatch.json":
+        hub_val = _read_hub_dir_file(home)
+        if hub_val is not None:
+            raw = {**raw, "hub_dir": hub_val}
+    return validate_config(raw, migrate=True, home=home)
+
+
+def _persist_split_config(target: Path, home: Path, cfg: dict) -> dict:
+    """Persist core settings in `dispatch.json` (v32-compatible) and `hub_dir` in `dispatch-hub.json`."""
+    disk_cfg = dict(cfg)
+    hub_val = disk_cfg.pop("hub_dir", None)
+    if target.name == "dispatch.json":
+        _write_hub_dir_file(home, hub_val if isinstance(hub_val, str) else None)
+    elif hub_val is not None:
+        disk_cfg["hub_dir"] = hub_val
+    _atomic_write_json(target, disk_cfg)
+    return cfg
 
 
 def save_config(changes: dict, path: Path | None = None) -> dict:
@@ -1110,35 +1051,22 @@ def save_config(changes: dict, path: Path | None = None) -> dict:
         if "hub_dir" in changes and str(changes.get("hub_dir") or "").strip().lower() in ("", "auto"):
             cfg.pop("hub_dir", None)
         cfg = validate_config(cfg, home=home)
-        _atomic_write_config(target, cfg, clean_pre_rollback=True)
-        return cfg
-
-
-def _replace_config_with_bytes(
-    config: dict,
-    path: Path | None = None,
-    *,
-    _already_locked: bool = False,
-    _clean_pre_rollback: bool = True,
-) -> tuple[dict, bytes]:
-    target = path or config_path()
-    home = target.parent if path is not None else codex_home()
-    home.mkdir(parents=True, exist_ok=True)
-    if _already_locked:
-        cfg = validate_config(config, home=home)
-        written = _atomic_write_config(target, cfg, clean_pre_rollback=_clean_pre_rollback)
-        return cfg, written
-    with file_lock(home / "dispatch-telemetry-sync.lock"):
-        cfg = validate_config(config, home=home)
-        written = _atomic_write_config(target, cfg, clean_pre_rollback=_clean_pre_rollback)
-        return cfg, written
+        return _persist_split_config(target, home, cfg)
 
 
 def replace_config(
     config: dict, path: Path | None = None, *, _already_locked: bool = False
 ) -> dict:
     """Atomically replace full saved configuration under telemetry sync lock."""
-    return _replace_config_with_bytes(config, path=path, _already_locked=_already_locked)[0]
+    target = path or config_path()
+    home = target.parent if path is not None else codex_home()
+    home.mkdir(parents=True, exist_ok=True)
+    if _already_locked:
+        cfg = validate_config(config, home=home)
+        return _persist_split_config(target, home, cfg)
+    with file_lock(home / "dispatch-telemetry-sync.lock"):
+        cfg = validate_config(config, home=home)
+        return _persist_split_config(target, home, cfg)
 
 
 def role_route(
