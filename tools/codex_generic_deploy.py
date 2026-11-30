@@ -470,10 +470,11 @@ def _verify_release_pins(
     tree_sha256: str,
     *,
     archive_sha256: str | None = None,
-) -> None:
-    """Verify any locally pinned `build-manifest.json` for `version` before caching, publishing, or running helpers."""
+) -> str | None:
+    """Verify locally pinned `build-manifest.json` files for `version` before caching, publishing, or running helpers."""
     expected_tree = tree_sha256.strip().lower()
     expected_zip = archive_sha256.strip().lower() if archive_sha256 else None
+    seen_exe_sha: str | None = None
     for store_name in (SKILL_NAME, PREVIOUS_SKILL_NAME):
         pin_path = codex_root / "skill-releases" / store_name / version / "build-manifest.json"
         if _lstat_if_exists(pin_path) is None:
@@ -484,6 +485,19 @@ def _verify_release_pins(
             raise DeploymentError(f"corrupt build-manifest.json in {pin_path.parent}: {exc}") from exc
         if not isinstance(pin_obj, dict) or str(pin_obj.get("version") or "").strip() != version:
             raise DeploymentError(f"pinned build-manifest.json version mismatch: {pin_path}")
+        cfg_app = pin_obj.get("config_app")
+        if cfg_app is not None:
+            if not isinstance(cfg_app, dict):
+                raise DeploymentError(f"invalid config_app in pinned build-manifest.json: {pin_path}")
+            pin_exe = str(cfg_app.get("sha256") or "").strip().lower()
+            if pin_exe:
+                if not SHA256_HEX_RE.fullmatch(pin_exe):
+                    raise DeploymentError(f"invalid config_app.sha256 in pinned build-manifest.json: {pin_path}")
+                if seen_exe_sha is not None and seen_exe_sha != pin_exe:
+                    raise DeploymentError(
+                        f"conflicting pinned config_app.sha256 across release stores for v{version}"
+                    )
+                seen_exe_sha = pin_exe
         sa = pin_obj.get("skill_archive")
         if sa is not None:
             if not isinstance(sa, dict):
@@ -498,6 +512,7 @@ def _verify_release_pins(
                 raise DeploymentError(
                     f"release tree_sha256 conflicts with pinned build-manifest.json ({pin_path})"
                 )
+    return seen_exe_sha
 
 
 def _installed_version_if_any(codex_root: Path, *, strict: bool = False) -> str | None:
@@ -509,7 +524,8 @@ def _installed_version_if_any(codex_root: Path, *, strict: bool = False) -> str 
         saw_error = False
         found_for_dir: str | None = None
         is_previous_name = name == PREVIOUS_SKILL_NAME
-        for fname in (packaging.MANIFEST_NAME, "RELEASE.json"):
+        meta_files = (packaging.MANIFEST_NAME,) if is_previous_name else (packaging.MANIFEST_NAME, "RELEASE.json")
+        for fname in meta_files:
             fp = active / fname
             if _lstat_if_exists(fp) is None:
                 continue
@@ -642,12 +658,30 @@ def _install_unlocked(
                 os.replace(release, old_pin_dir)
                 try:
                     os.replace(extracted, release)
+                    replaced_pin_only = True
                 except BaseException:
                     if not release.exists() and old_pin_dir.exists():
                         os.replace(old_pin_dir, release)
                     raise
-                _remove_directory(old_pin_dir, store)
-                replaced_pin_only = True
+                try:
+                    _remove_directory(old_pin_dir, store)
+                except BaseException:
+                    if _lstat_if_exists(old_pin_dir) is not None and _lstat_if_exists(release) is not None:
+                        failed_rel = store / f".{version}.failedrel.{os.getpid()}"
+                        if _lstat_if_exists(failed_rel) is not None:
+                            _remove_directory(failed_rel, store)
+                        os.replace(release, failed_rel)
+                        try:
+                            os.replace(old_pin_dir, release)
+                        except BaseException:
+                            if _lstat_if_exists(release) is None and _lstat_if_exists(failed_rel) is not None:
+                                os.replace(failed_rel, release)
+                            raise
+                        try:
+                            _remove_directory(failed_rel, store)
+                        except (DeploymentError, OSError):
+                            pass
+                    raise
             else:
                 os.replace(extracted, release)
                 created_new_release = was_absent
@@ -805,7 +839,7 @@ def rollback(
         manifest = _verify_release_tree(release, expected_version=version, allow_pin=True, ignore_pycache=True)
         if manifest.get("platform") != "codex" or manifest.get("variant") != "generic":
             raise DeploymentError("rollback release has the wrong platform")
-        _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
+        pinned_exe_sha = _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
 
         skills_dir = codex_root / "skills"
         active_skill = skills_dir / SKILL_NAME
@@ -829,6 +863,7 @@ def rollback(
                         archive=None,
                         codex_root=codex_root,
                         desktop_dir=desktop_dir,
+                        pinned_exe_sha256=pinned_exe_sha,
                         expected_tree_sha256=str(manifest["tree_sha256"]),
                         allow_downgrade=True,
                         require_pinned=True,

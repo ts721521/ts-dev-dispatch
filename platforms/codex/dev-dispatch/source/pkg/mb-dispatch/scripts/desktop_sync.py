@@ -31,6 +31,7 @@ SEMVER_RE = re.compile(
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}\Z")
 REPARSE_POINT = 0x400
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+MAX_PIN_MANIFEST_BYTES = 256 * 1024
 MAX_EXE_BYTES = 256 * 1024 * 1024
 MAX_ZIP_BYTES = 64 * 1024 * 1024
 
@@ -405,8 +406,13 @@ def load_pinned_release_manifest(
     codex_root: Path, version: str, *, strict_io: bool = False
 ) -> dict | None:
     ver = validate_version(version)
+    pref_dir = _release_dir_for_pin(codex_root, ver)
+    candidates = [pref_dir / "build-manifest.json"]
     for store_name in ("ts-dev-dispatch", "dev-dispatch"):
-        p = codex_root / "skill-releases" / store_name / ver / "build-manifest.json"
+        cand = codex_root / "skill-releases" / store_name / ver / "build-manifest.json"
+        if cand not in candidates:
+            candidates.append(cand)
+    for p in candidates:
         try:
             st = _lstat_if_exists(p)
         except OSError as exc:
@@ -416,7 +422,7 @@ def load_pinned_release_manifest(
         if st is None:
             continue
         try:
-            mf = _read_json_bounded(p)
+            mf = _read_json_bounded(p, max_bytes=MAX_PIN_MANIFEST_BYTES)
             if str(mf.get("version") or "").strip() != ver:
                 if strict_io:
                     raise ValueError(f"本机固定摘要文件版本不匹配: {p}")
@@ -741,10 +747,17 @@ def find_verified_exe_source(
     return None
 
 
-def _known_pinned_exe_shas(codex_root: Path | None, *, max_version: str | None = None) -> set[str]:
+def _known_pinned_exe_shas(
+    codex_root: Path | None,
+    *,
+    max_version: str | None = None,
+    extra_target_sha: str | None = None,
+) -> set[str]:
     """Return SHA-256 digests of pinned releases <= `max_version` (excluding any hash pinned by a newer version)."""
     older_or_eq: set[str] = set()
     newer: set[str] = set()
+    if extra_target_sha and SHA256_HEX_RE.fullmatch(extra_target_sha.strip().lower()):
+        older_or_eq.add(extra_target_sha.strip().lower())
     if codex_root is None:
         return older_or_eq
     max_key = version_order_key(validate_version(max_version)) if max_version else None
@@ -758,7 +771,7 @@ def _known_pinned_exe_shas(codex_root: Path | None, *, max_version: str | None =
                 if not mf_p.is_file() or _is_link(mf_p):
                     continue
                 try:
-                    mf = _read_json_bounded(mf_p)
+                    mf = _read_json_bounded(mf_p, max_bytes=MAX_PIN_MANIFEST_BYTES)
                     cfg_app = mf.get("config_app")
                     if not isinstance(cfg_app, dict):
                         continue
@@ -913,7 +926,7 @@ def place_versioned_desktop_exe(
             raise
 
         # Post-commit best-effort retirement of older/known-managed unversioned EXEs
-        allowed_unver = set(managed_unversioned_shas or ()) | {exp_sha}
+        allowed_unver = set(managed_unversioned_shas) if managed_unversioned_shas is not None else {exp_sha}
         try:
             items = sorted(desktop_dir.iterdir(), key=lambda p: p.name.casefold())
         except OSError:
@@ -1156,7 +1169,7 @@ def sync_desktop_for_version(
         )
         _cache_verified_exe_for_rollback(eff_root, src_path, actual_sha)
 
-    managed_shas = _known_pinned_exe_shas(eff_root, max_version=ver)
+    managed_shas = _known_pinned_exe_shas(eff_root, max_version=ver, extra_target_sha=actual_sha)
     lock_path = desk / ".ts-dispatch-desktop.lock"
     with file_lock(lock_path):
         return place_versioned_desktop_exe(

@@ -1327,6 +1327,23 @@ def update_run(path: Path, key: str, updates: dict, *, replace: bool = False) ->
                     pass
 
 
+def _classify_nonjson_error_hint(low: str) -> str:
+    """Classify plain-text child failure output into a fixed telemetry error_kind without retaining raw text."""
+    if any(k in low for k in ("429", "rate limit", "too many requests")):
+        return "rate_limit_429"
+    if any(k in low for k in ("402", "insufficient_quota", "quota", "billing")):
+        return "quota_402"
+    if any(k in low for k in ("at capacity", "overloaded", "503")):
+        return "capacity"
+    if any(k in low for k in ("401", "403", "unauthorized", "invalid api key", "authentication")):
+        return "auth"
+    if any(k in low for k in ("timed out", "timeout")):
+        return "timeout"
+    if any(k in low for k in ("connection refused", "connection reset", "econn", "name or service not known")):
+        return "network"
+    return ""
+
+
 def run_worker(
     *, prompt_file: Path, log_path: Path, runs_path: Path, runs_key: str,
     cwd: Path, model: str, reasoning: str, resume: str | None = None,
@@ -1366,6 +1383,7 @@ def run_worker(
     policy_rejections = 0
     attempt_model = model
     attempt_effort = reasoning
+    nonjson_error_kind = ""
     last_agent_text = ""
     with log_path.open("w", encoding="utf-8") as log:
         try:
@@ -1381,6 +1399,7 @@ def run_worker(
                 policy_rejections = 0
                 commands_run = 0
                 commands_failed = 0
+                nonjson_error_kind = ""
                 last_agent_text = ""
                 attempt_effort = align_effort(attempt_model, reasoning, explicit=False)
                 command = build_command(attempt_model, attempt_effort, resume, provider=eff_provider)
@@ -1410,6 +1429,10 @@ def run_worker(
                             if line.strip() == CAPACITY_ERROR:
                                 error = CAPACITY_ERROR
                                 capacity_error = True
+                            elif not nonjson_error_kind:
+                                cand_ek = _classify_nonjson_error_hint(low_nonjson)
+                                if cand_ek:
+                                    nonjson_error_kind = cand_ek
                             continue
                         if not isinstance(event, dict):
                             continue
@@ -1561,6 +1584,8 @@ def run_worker(
                     exit_code=rc,
                     completed=completed,
                 )
+                if err_kind in ("no_turn_completed", "exec_failed") and nonjson_error_kind:
+                    err_kind = nonjson_error_kind
                 fb_err_kind = (
                     dispatch_telemetry.classify_error(
                         fallback_reason,

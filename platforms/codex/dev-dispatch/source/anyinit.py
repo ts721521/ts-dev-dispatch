@@ -232,7 +232,7 @@ def _resolve_anyinit_home() -> tuple[Path, Path | None, bool]:
     return eff_home, (SKILL_DIR.parents[1] if is_user_install else None), is_user_install
 
 
-def _sync_desktop_and_hub() -> None:
+def _run_desktop_and_hub_sync_impl() -> None:
     """Sync telemetry & restore pinned Desktop `TS-Dispatch-Config-v<ver>.exe` for user installs."""
     eff_home, eff_codex_root, is_user_install = _resolve_anyinit_home()
     if not is_user_install:
@@ -280,6 +280,24 @@ def _sync_desktop_and_hub() -> None:
     finally:
         if added and str(scripts_src) in sys.path:
             sys.path.remove(str(scripts_src))
+
+
+def _sync_desktop_and_hub() -> None:
+    """Spawn detached background sync so a stalled LAN share never blocks local dispatch startup."""
+    _eff_home, _eff_codex_root, is_user_install = _resolve_anyinit_home()
+    if not is_user_install:
+        return
+    try:
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--bg-sync-hub"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------- 现场落位（幂等；硬错即拒） ----------
@@ -653,7 +671,11 @@ def main() -> int:
     ap.add_argument("--kill-workers", action="store_true",
                     help="stop 时连在跑工人会话一起杀（默认不杀——丢进度，确认才用）")
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--bg-sync-hub", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.bg_sync_hub:
+        _run_desktop_and_hub_sync_impl()
+        return 0
     if args.self_test:
         print("== anyinit.py 离线自检 ==")
         good, score = self_test()

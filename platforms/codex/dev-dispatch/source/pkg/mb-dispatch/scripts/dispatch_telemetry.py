@@ -2085,7 +2085,8 @@ def atomic_write_export_json(output_path: Path, summary: dict[str, object]) -> N
         except OSError:
             pass
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = (json.dumps(summary, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    export_obj = {k: v for k, v in summary.items() if k != "hub_dir"}
+    payload = (json.dumps(export_obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     tmp_name = ""
     try:
         with tempfile.NamedTemporaryFile(

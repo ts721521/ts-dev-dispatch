@@ -493,6 +493,26 @@ def review_local(
     return {**plan, "pid": proc.pid}
 
 
+def _spawn_background_telemetry_sync() -> None:
+    try:
+        import dispatch_telemetry as _dt
+
+        if _dt.is_telemetry_disabled():
+            return
+        tele_script = Path(__file__).with_name("dispatch_telemetry.py")
+        if tele_script.is_file():
+            subprocess.Popen(
+                [sys.executable, str(tele_script), "sync"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def auto_handoff_local(
     card_id: str, *, repo_override: Path | None = None, workers_override: Path | None = None,
 ) -> dict:
@@ -537,12 +557,7 @@ def auto_handoff_local(
         card["auto_reviewed_head"] = head_sha
         _save_card(cards_dir, card)
         rev = review_local(cid, repo_override=repo, workers_override=workers)
-    try:
-        import dispatch_telemetry as _dt_post
-
-        _dt_post.sync_to_hub()
-    except Exception:  # noqa: BLE001
-        pass
+    _spawn_background_telemetry_sync()
     return {"triggered": True, "precheck_ok": ok_gates, "review": rev}
 
 
@@ -667,6 +682,7 @@ def accept_local(
         )
     except Exception:  # noqa: BLE001
         pass
+    _spawn_background_telemetry_sync()
     return {"card_id": cid, "status": "merged", "merged_commit": merged_head, "cleaned": cleaned}
 
 
