@@ -1336,18 +1336,37 @@ def self_check() -> dict:
     try:
         base = f"http://127.0.0.1:{server.server_port}"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(f"{base}/health?token=selfcheck-token", timeout=3) as resp:
+        with opener.open(f"{base}/health?token=selfcheck-token", timeout=5) as resp:
             health = json.loads(resp.read().decode("utf-8"))
-        with opener.open(f"{base}/api/state?token=selfcheck-token", timeout=3) as resp:
+        with opener.open(
+            f"{base}/api/state?token=selfcheck-token&tele_scope=local", timeout=10
+        ) as resp:
             st = json.loads(resp.read().decode("utf-8"))
-        with opener.open(f"{base}/?token=selfcheck-token", timeout=3) as resp:
+        with opener.open(f"{base}/?token=selfcheck-token", timeout=10) as resp:
             html = resp.read().decode("utf-8")
-        if health != {"app": "codex-dev-dispatch"} or "选择适合这次工作的方案" not in html:
+        prev_req = urllib.request.Request(
+            f"{base}/api/preview?token=selfcheck-token",
+            data=json.dumps(
+                {"mode": st["active"]["mode"], "config": st["active"]["config"]}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with opener.open(prev_req, timeout=10) as resp:
+            prev = json.loads(resp.read().decode("utf-8"))
+        rows = prev.get("rows") if isinstance(prev, dict) else None
+        if (
+            health != {"app": "codex-dev-dispatch"}
+            or "选择适合这次工作的方案" not in html
+            or not isinstance(rows, list)
+            or not rows
+        ):
             raise RuntimeError("self-check response mismatch")
         return {
             "ok": True,
             "version": st.get("version"),
             "models_count": len(st.get("models", [])),
+            "preview_rows": len(rows),
             "effective_provider": st.get("channel", {}).get("effective_provider"),
             "skill_install": st.get("skill_install"),
         }

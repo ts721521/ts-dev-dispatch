@@ -33,6 +33,11 @@ For cleanup or refactoring:
 
 Prefer deletion and existing utilities over new abstractions or dependencies.
 
+## Fast iteration workflow
+
+- Prefer the local SSD Python venv (`C:\MBStage\_cache\pyinstaller-venv\Scripts\python.exe`) over SMB-hosted `python` on `\\192.168.3.4\...` for all tests, CI scripts, and builds.
+- Iterate locally in seconds before starting review or packaging: run targeted `unittest` modules, run read-only `config_ui.py --self-check` against the real host `~/.codex` (which also verifies `/api/preview`), and when changing UI/UX let the user preview directly via `config_ui.py --desktop` before running a single final independent review, PR (`tools/gitea_pr_flow.py submit`), and on-demand PyInstaller build.
+
 <!-- WORKTREE-CLEANUP:START -->
 ## Merged worktree cleanup
 
