@@ -1170,18 +1170,27 @@ class ConfigHandler(BaseHTTPRequestHandler):
 
                                 def _atomic_write_snapshot(target_p: Path, payload_b: bytes) -> None:
                                     target_p.parent.mkdir(parents=True, exist_ok=True)
-                                    with tempfile.NamedTemporaryFile(
-                                        "wb",
-                                        dir=target_p.parent,
-                                        prefix=f".{target_p.name}.",
-                                        suffix=".tmp",
-                                        delete=False,
-                                    ) as tmp_f:
-                                        tmp_f.write(payload_b)
-                                        tmp_f.flush()
-                                        os.fsync(tmp_f.fileno())
-                                        tmp_name = tmp_f.name
-                                    os.replace(tmp_name, target_p)
+                                    tmp_name: str | None = None
+                                    try:
+                                        with tempfile.NamedTemporaryFile(
+                                            "wb",
+                                            dir=target_p.parent,
+                                            prefix=f".{target_p.name}.",
+                                            suffix=".tmp",
+                                            delete=False,
+                                        ) as tmp_f:
+                                            tmp_name = tmp_f.name
+                                            tmp_f.write(payload_b)
+                                            tmp_f.flush()
+                                            os.fsync(tmp_f.fileno())
+                                        os.replace(tmp_name, target_p)
+                                        tmp_name = None
+                                    finally:
+                                        if tmp_name and os.path.exists(tmp_name):
+                                            try:
+                                                os.unlink(tmp_name)
+                                            except OSError:
+                                                pass
 
                                 try:
                                     if should_connect_magpie:
@@ -1207,7 +1216,8 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                         profile_id,
                                         preserve_hub_dir=not hub_explicit,
                                     )
-                                except Exception:
+                                except Exception as exc:
+                                    restore_failures: list[str] = []
                                     for snap_p, prev_bytes in codex_snapshot.items():
                                         try:
                                             if prev_bytes is None:
@@ -1215,7 +1225,11 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                             else:
                                                 _atomic_write_snapshot(snap_p, prev_bytes)
                                         except OSError:
-                                            pass
+                                            restore_failures.append(snap_p.name)
+                                    if restore_failures:
+                                        raise OSError(
+                                            f"{exc}；Codex/Magpie 原路由配置恢复未完成：{', '.join(restore_failures)}，请检查文件权限"
+                                        ) from exc
                                     raise
                                 base_st_after = _local_state(
                                     force_cli_refresh=bool(auto_connected and auto_connected.get("ok")),
