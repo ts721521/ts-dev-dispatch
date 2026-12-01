@@ -1030,7 +1030,14 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 pr = self.runtime.probe_magpie_cli(force_refresh=True)
                 self.assertFalse(pr["probe_ok"])
                 self.assertTrue(bool(pr["probe_error"]))
-                self.assertNotIn(str(fail_exe.resolve()), self.runtime._MAGPIE_CLI_CACHE)
+                # Failure backoff cache must stop repeated offline probe amplification without force_refresh
+                with mock.patch.object(
+                    self.runtime.subprocess,
+                    "run",
+                    side_effect=AssertionError("cached offline failure must not re-spawn magpie"),
+                ):
+                    pr2 = self.runtime.probe_magpie_cli(force_refresh=False)
+                self.assertFalse(pr2["probe_ok"])
                 sr = self.runtime.sync_magpie_catalog(home=home)
                 self.assertFalse(sr["ok"])
                 self.assertTrue(bool(sr["sync_warning"]))

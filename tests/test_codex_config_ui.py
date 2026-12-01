@@ -1290,15 +1290,7 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
         st_deleted = self.get_json("/api/state")
         self.assertFalse(any(p["id"] == pid for p in st_deleted["profiles"]))
 
-        # P1-2 & P1-3: Single-model Apply passes single_model to Connect AND refreshes stale magpie-models.json!
-        (home / "config.toml").write_text(
-            'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
-            encoding="utf-8",
-        )
-        (home / "magpie-models.json").write_text(
-            json.dumps({"models": [{"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"}]}),
-            encoding="utf-8",
-        )
+        # Unconnected single-model Apply connects Codex using single_model
         with mock.patch.dict(os.environ, {"MDD_MAGPIE_EXE": str(wrapper.resolve())}):
             self.ui.codex_runtime._clear_magpie_cli_cache()
             req_apply = urllib.request.Request(
@@ -1320,6 +1312,24 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
                 ap = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(ap["magpie_connected"]["target_model"], "anthropic/claude-opus-5-5")
             self.assertEqual(ap["state"]["active"]["config"]["single_model"], "anthropic/claude-opus-5-5")
+
+            # Already-wired stale-catalog Apply refreshes magpie-models.json while preserving config.toml byte-for-byte
+            pinned_toml = (
+                'model_provider = "magpie"\n'
+                'model = "kimi/k3.1-pro"\n'
+                'model_catalog_json = "magpie-models.json"\n'
+                '# keep-my-comment\n'
+            )
+            (home / "config.toml").write_text(pinned_toml, encoding="utf-8")
+            (home / "magpie-models.json").write_text(
+                json.dumps({"models": [{"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            self.ui.codex_runtime._clear_magpie_cli_cache()
+            with urllib.request.urlopen(req_apply, timeout=20) as resp:
+                ap_refresh = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(ap_refresh["state"]["active"]["config"]["single_model"], "anthropic/claude-opus-5-5")
+            self.assertEqual((home / "config.toml").read_text(encoding="utf-8"), pinned_toml)
 
             # All-OpenAI flash-everything Apply must NEVER trigger connect_or_sync_magpie
             with mock.patch.object(

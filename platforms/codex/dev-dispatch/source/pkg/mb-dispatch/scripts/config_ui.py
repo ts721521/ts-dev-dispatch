@@ -304,9 +304,15 @@ def _local_state(*, include_magpie_cli: bool | None = None, force_cli_refresh: b
         if include_magpie_cli is None
         else include_magpie_cli
     )
+    cli_probe = (
+        codex_runtime.probe_magpie_cli(force_refresh=force_cli_refresh)
+        if use_cli
+        else {"installed": False, "gateway_url": "", "codex_connected": False, "codex_model": "", "models": {}}
+    )
+    cli_models = cli_probe["models"]
     raw_cat = codex_runtime.catalog_model_map(
         include_magpie_cli=use_cli,
-        force_refresh=force_cli_refresh,
+        cli_models=cli_models,
     )
     disk_cat = codex_runtime.catalog_model_map(include_magpie_cli=False)
     config = codex_runtime.load_config(strict_models=False)
@@ -329,7 +335,7 @@ def _local_state(*, include_magpie_cli: bool | None = None, force_cli_refresh: b
     )
     model_catalog = codex_runtime.available_model_catalog(
         include_magpie_cli=use_cli,
-        force_refresh=False,
+        cli_models=cli_models,
     )
     models = [item["id"] for item in model_catalog]
     toml_info = codex_runtime.read_codex_toml_routing()
@@ -337,11 +343,6 @@ def _local_state(*, include_magpie_cli: bool | None = None, force_cli_refresh: b
     explicit_prov = config.get("provider", "auto")
     cat_path, cat_kind = codex_runtime.resolve_catalog_path(
         provider=explicit_prov if explicit_prov != "auto" else None
-    )
-    cli_probe = (
-        codex_runtime.probe_magpie_cli(force_refresh=False)
-        if use_cli
-        else {"installed": False, "gateway_url": "", "codex_connected": False, "codex_model": "", "models": {}}
     )
     magpie_codex_connected = bool(
         (toml_info["model_provider"] == "magpie" or toml_info["local_gateway"])
@@ -1022,7 +1023,8 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                 cat_now, _ = codex_runtime.resolve_catalog_path(provider="magpie")
                                 codex_snapshot: dict[Path, bytes | None] = {}
                                 should_connect_magpie = False
-                                pref_model = ""
+                                preserve_existing_toml = False
+                                pref_model: str | None = None
                                 if (
                                     config.get("provider", "auto") in ("auto", "magpie")
                                     and effective_magpie
@@ -1040,31 +1042,53 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                     )
                                     if (not already_wired) or needs_catalog_sync:
                                         should_connect_magpie = True
-                                        pref_slot = (
-                                            config["single_model"]
-                                            if mode == "single-model"
-                                            else (
-                                                config["fast_model"]
-                                                if mode == "flash-everything"
-                                                else config["standard_model"]
+                                        if already_wired:
+                                            preserve_existing_toml = True
+                                            pref_model = str(toml_now.get("model") or "").strip() or None
+                                        else:
+                                            pref_slot = (
+                                                config["single_model"]
+                                                if mode == "single-model"
+                                                else (
+                                                    config["fast_model"]
+                                                    if mode == "flash-everything"
+                                                    else config["standard_model"]
+                                                )
                                             )
-                                        )
-                                        pref_model = (
-                                            pref_slot
-                                            if codex_runtime._is_magpie_slug(pref_slot)
-                                            else effective_magpie[0]
-                                        )
+                                            pref_model = (
+                                                pref_slot
+                                                if codex_runtime._is_magpie_slug(pref_slot)
+                                                else effective_magpie[0]
+                                            )
                                         for snap_p in {toml_path, cat_now}:
                                             try:
                                                 codex_snapshot[snap_p] = snap_p.read_bytes()
                                             except FileNotFoundError:
                                                 codex_snapshot[snap_p] = None
+
+                                def _atomic_write_snapshot(target_p: Path, payload_b: bytes) -> None:
+                                    target_p.parent.mkdir(parents=True, exist_ok=True)
+                                    with tempfile.NamedTemporaryFile(
+                                        "wb",
+                                        dir=target_p.parent,
+                                        prefix=f".{target_p.name}.",
+                                        suffix=".tmp",
+                                        delete=False,
+                                    ) as tmp_f:
+                                        tmp_f.write(payload_b)
+                                        tmp_f.flush()
+                                        os.fsync(tmp_f.fileno())
+                                        tmp_name = tmp_f.name
+                                    os.replace(tmp_name, target_p)
+
                                 try:
                                     if should_connect_magpie:
                                         auto_connected = codex_runtime.connect_or_sync_magpie(
                                             preferred_model=pref_model,
                                             sync_remote=False,
                                         )
+                                        if preserve_existing_toml and codex_snapshot.get(toml_path) is not None:
+                                            _atomic_write_snapshot(toml_path, codex_snapshot[toml_path])
                                     config = codex_runtime.validate_config(
                                         data.get("config"), include_magpie_cli=False, strict_models=True
                                     )
@@ -1080,19 +1104,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                             if prev_bytes is None:
                                                 snap_p.unlink(missing_ok=True)
                                             else:
-                                                snap_p.parent.mkdir(parents=True, exist_ok=True)
-                                                with tempfile.NamedTemporaryFile(
-                                                    "wb",
-                                                    dir=snap_p.parent,
-                                                    prefix=f".{snap_p.name}.",
-                                                    suffix=".tmp",
-                                                    delete=False,
-                                                ) as tmp_f:
-                                                    tmp_f.write(prev_bytes)
-                                                    tmp_f.flush()
-                                                    os.fsync(tmp_f.fileno())
-                                                    tmp_name = tmp_f.name
-                                                os.replace(tmp_name, snap_p)
+                                                _atomic_write_snapshot(snap_p, prev_bytes)
                                         except OSError:
                                             pass
                                     raise

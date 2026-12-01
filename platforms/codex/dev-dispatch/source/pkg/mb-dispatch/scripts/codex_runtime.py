@@ -75,6 +75,7 @@ _MAGPIE_LINE_RE = re.compile(r"^\s+(?P<id>[A-Za-z0-9][A-Za-z0-9._:@/+-]*/[A-Za-z
 _MAGPIE_GW_LINE_RE = re.compile(r"^\s*(https?://[^\s]+/v1)\s*$")
 _MAGPIE_CLI_CACHE: dict[str, tuple[float, dict]] = {}
 _MAGPIE_CLI_CACHE_TTL = 15.0
+_MAGPIE_CLI_FAIL_TTL = 5.0
 _MAGPIE_CLI_LOCK = threading.Lock()
 _RUN_LOCKS: dict[str, threading.Lock] = {}
 
@@ -199,6 +200,7 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
     empty = {
         "model_provider": "openai",
         "model_catalog_json": "",
+        "model": "",
         "local_gateway": False,
         "gateway_url": "",
     }
@@ -210,6 +212,7 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
         return empty
     provider = "openai"
     catalog_json = ""
+    default_model = ""
     local_gateway = False
     gateway_url = ""
     if tomllib is not None:
@@ -221,6 +224,14 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
             raw_cat = parsed.get("model_catalog_json")
             if isinstance(raw_cat, str) and raw_cat.strip():
                 catalog_json = raw_cat.strip()
+            raw_model = parsed.get("model")
+            if (
+                isinstance(raw_model, str)
+                and raw_model.strip()
+                and ".." not in raw_model
+                and _SAFE_MODEL_RE.fullmatch(raw_model.strip())
+            ):
+                default_model = raw_model.strip()
             raw_oai_url = parsed.get("openai_base_url")
             if isinstance(raw_oai_url, str) and raw_oai_url.strip():
                 if _is_gateway_url(raw_oai_url):
@@ -240,6 +251,7 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
             return {
                 "model_provider": provider,
                 "model_catalog_json": catalog_json,
+                "model": default_model,
                 "local_gateway": local_gateway,
                 "gateway_url": gateway_url,
             }
@@ -269,6 +281,9 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
             v_cat = _toml_str(stripped, "model_catalog_json")
             if v_cat:
                 catalog_json = v_cat
+            v_mod = _toml_str(stripped, "model")
+            if v_mod and ".." not in v_mod and _SAFE_MODEL_RE.fullmatch(v_mod):
+                default_model = v_mod
             v_url = _toml_str(stripped, "openai_base_url")
             if v_url and _is_gateway_url(v_url):
                 local_gateway = True
@@ -286,6 +301,7 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
     return {
         "model_provider": provider,
         "model_catalog_json": catalog_json,
+        "model": default_model,
         "local_gateway": local_gateway,
         "gateway_url": gateway_url,
     }
@@ -1058,9 +1074,11 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
     if not force_refresh:
         with _MAGPIE_CLI_LOCK:
             cached = _MAGPIE_CLI_CACHE.get(exe)
-            if cached and (now - cached[0]) < _MAGPIE_CLI_CACHE_TTL:
-                if not include_codex_status or cached[1].get("_has_codex_status"):
-                    return {**cached[1], "models": dict(cached[1]["models"])}
+            if cached:
+                ttl = _MAGPIE_CLI_CACHE_TTL if cached[1].get("probe_ok") else _MAGPIE_CLI_FAIL_TTL
+                if (now - cached[0]) < ttl:
+                    if not include_codex_status or cached[1].get("_has_codex_status"):
+                        return {**cached[1], "models": dict(cached[1]["models"])}
     cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     entries: dict[str, dict] = {}
     gateway_url = ""
@@ -1134,9 +1152,8 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
         "probe_error": probe_error,
         "_has_codex_status": include_codex_status,
     }
-    if probe_ok:
-        with _MAGPIE_CLI_LOCK:
-            _MAGPIE_CLI_CACHE[exe] = (time.monotonic(), {**result, "models": dict(entries)})
+    with _MAGPIE_CLI_LOCK:
+        _MAGPIE_CLI_CACHE[exe] = (time.monotonic(), {**result, "models": dict(entries)})
     return result
 
 
@@ -1291,6 +1308,7 @@ def catalog_model_map(
     *,
     include_magpie_cli: bool = False,
     force_refresh: bool = False,
+    cli_models: dict[str, dict] | None = None,
 ) -> dict[str, dict]:
     """Return discovered models from active Codex / Magpie catalogs (provider-isolated)."""
     base = home or codex_home()
@@ -1312,7 +1330,8 @@ def catalog_model_map(
     for path in candidates:
         merged.update(_parse_catalog_file(path))
     if include_magpie_cli:
-        for slug, info in discover_magpie_cli_models(force_refresh=force_refresh).items():
+        live_cli = cli_models if cli_models is not None else discover_magpie_cli_models(force_refresh=force_refresh)
+        for slug, info in live_cli.items():
             merged.setdefault(slug, info)
     return merged
 
@@ -1322,11 +1341,17 @@ def available_model_catalog(
     *,
     include_magpie_cli: bool = False,
     force_refresh: bool = False,
+    cli_models: dict[str, dict] | None = None,
 ) -> list[dict]:
     """Ordered model metadata list for UI pickers (real discovered Magpie models first)."""
     base = home or codex_home()
     active_prov = resolve_provider(None, base)
-    discovered = catalog_model_map(base, include_magpie_cli=include_magpie_cli, force_refresh=force_refresh)
+    discovered = catalog_model_map(
+        base,
+        include_magpie_cli=include_magpie_cli,
+        force_refresh=force_refresh,
+        cli_models=cli_models,
+    )
     ordered: dict[str, dict] = {}
 
     def add_preset(slug: str, label: str, prov: str) -> None:
