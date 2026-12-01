@@ -1,5 +1,11 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.35 — 2026-12-01
+
+- Fix `TS-Dispatch-Config` (`config_ui.html`) personal profile saving UX in default Wizard mode: surface inline **`💾 存为我的方案`** (`#wiz-save-btn` + `#quick-save-open`), inline `#save-box` (`#quick-save-name` with auto-deduped default name, `#quick-save-and-apply`, `#quick-save-only`), Update/Copy/Delete controls in `#personal-bar`, and a fixed bottom-right floating **`#toast`** so save/apply feedback is immediately visible regardless of scroll position.
+- Surface high-frequency runtime controls directly in Wizard Step 3 (`#wiz-sandbox-mode`, `#wiz-auto-review`, `#wiz-gate-profile`, per-role `.route-effort-sel` reasoning selectors) two-way synced with Advanced `#editor`, plus a 3-way LAN Hub switch (`auto` / `custom` / `off`) in both Advanced Mode and the Telemetry tab, and fix `renderQuickScenes` so clicking a quick-scene pill no longer mutates a previously selected personal profile's cached draft.
+- Fix user-selected Issue #79 `P2` items: distinguish custom non-standard T3 model (`P2-19`: `"· 已自定义 T3 模型"` / `"自定义 T3"`) from T3-direct (`"· 已开 T3 直派主力"`), and track `draft._t3AutoHigh` in `setT3Direct` (`P2-20`) so disabling T3-direct preserves manually configured `complex.reasoning === 'high'`.
+
 ## Codex ts-dev-dispatch 0.1.0-dev.34 — 2026-12-01
 
 - Redesign `TS-Dispatch-Config` (`config_ui.html`) UX around a calm **3-step Wizard mode** by default (`① 选分工打法 → ② 选上场模型组合 + T3 直派开关 → ③ 核对变更 · 实测 · 应用生效`), with a one-click toggle to **Advanced mode** (`🛠️ 高级模式（全部展开）`) and a dedicated top-level **`📊 使用统计与 AI 复盘` tab** so telemetry never bisects configuration steps.
