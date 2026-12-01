@@ -325,20 +325,6 @@ function isExactT3Direct(cfg) {
 function isCustomT3Model(cfg) {
   return isT3DirectEnabled(cfg) && !isExactT3Direct(cfg);
 }
-function preferredHighEffort(model) {
-  const entry = catalogMap().get(model);
-  const effs = entry && Array.isArray(entry.efforts) ? entry.efforts : [];
-  if (!effs.length || effs.includes('high')) return 'high';
-  const order = state.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
-  const hiIdx = order.indexOf('high');
-  for (let i = hiIdx + 1; i < order.length; i++) {
-    if (effs.includes(order[i])) return order[i];
-  }
-  for (let i = hiIdx - 1; i >= 0; i--) {
-    if (effs.includes(order[i])) return order[i];
-  }
-  return effs[effs.length - 1] || 'high';
-}
 function setT3Direct(enabled) {
   if (!draft) return;
   draft.config.modes = draft.config.modes || {};
@@ -346,18 +332,10 @@ function setT3Direct(enabled) {
   const comp = {...(fa.complex || {})};
   if (enabled) {
     comp.model = draft.config.standard_model;
-    if (!comp.reasoning || comp.reasoning === 'auto' || draft._t3AutoHigh) {
-      comp.reasoning = preferredHighEffort(comp.model);
-      draft._t3AutoHigh = true;
-    } else {
-      draft._t3AutoHigh = false;
-    }
     fa.complex = comp;
     draft.config.modes['flash-all'] = fa;
   } else {
     delete comp.model;
-    if (draft._t3AutoHigh) delete comp.reasoning;
-    draft._t3AutoHigh = false;
     if (Object.keys(comp).length) fa.complex = comp;
     else delete fa.complex;
     if (Object.keys(fa).length) draft.config.modes['flash-all'] = fa;
@@ -442,8 +420,6 @@ function applyCombo(combo) {
   if (!draft) return;
   preferredComboId = combo.id === 'magpie-triangle-t3main' ? 'magpie-triangle' : combo.id;
   const keepT3 = draft.mode === 'flash-all' && isExactT3Direct(draft.config);
-  const prevCompReason = (((draft.config.modes || {})['flash-all'] || {}).complex || {}).reasoning || '';
-  const prevManualReason = !!prevCompReason && prevCompReason !== 'auto' && !draft._t3AutoHigh;
   draft.config.fast_model = combo.fast_model;
   draft.config.standard_model = combo.standard_model;
   draft.config.strong_model = combo.strong_model;
@@ -457,7 +433,6 @@ function applyCombo(combo) {
     for (const [r, rule] of Object.entries(curRoles)) {
       const cleaned = {...rule};
       delete cleaned.model;
-      if (m === 'flash-all' && r === 'complex' && draft._t3AutoHigh) delete cleaned.reasoning;
       if (Object.keys(cleaned).length) nextRoles[r] = cleaned;
     }
     const ov = (combo.mode_overrides && combo.mode_overrides[m]) || {};
@@ -468,13 +443,8 @@ function applyCombo(combo) {
     else delete draft.config.modes[m];
   }
   const comboSetsComplex = !!((((combo.mode_overrides || {})['flash-all'] || {}).complex || {}).model);
-  if (comboSetsComplex) {
-    const ovCompReason = (((combo.mode_overrides || {})['flash-all'] || {}).complex || {}).reasoning || '';
-    draft._t3AutoHigh = !prevManualReason && !!ovCompReason;
-  } else if (keepT3 && draft.mode === 'flash-all') {
+  if (!comboSetsComplex && keepT3 && draft.mode === 'flash-all') {
     setT3Direct(true);
-  } else {
-    draft._t3AutoHigh = false;
   }
   draft.dirty = true;
   fill();
@@ -932,7 +902,6 @@ function createControls() {
   $('single-reasoning').addEventListener('change',()=>{
     if($('single-reasoning').value==='mixed')return;
     Object.keys(state.roles).forEach(role=>$(role+'-reasoning').value=$('single-reasoning').value);
-    if(draft)draft._t3AutoHigh=false;
     collect();draft.dirty=true;message('统一思考强度已应用到四个派单角色；仍可在下方逐个微调。');schedulePreview();
   });
   function clearModeModelOverrides(cfg) {
@@ -942,13 +911,11 @@ function createControls() {
       for (const [r, rule] of Object.entries(roles || {})) {
         const cleaned = {...rule};
         delete cleaned.model;
-        if (m === 'flash-all' && r === 'complex' && draft && draft._t3AutoHigh) delete cleaned.reasoning;
         if (Object.keys(cleaned).length) next[r] = cleaned;
       }
       if (Object.keys(next).length) cfg.modes[m] = next;
       else delete cfg.modes[m];
     }
-    if (draft) draft._t3AutoHigh = false;
   }
   $('preset-magpie').addEventListener('click',()=>{
     const p = (state.presets && state.presets.magpie) || {fast_model:'mac/group/coding-fast',standard_model:'mac/group/coding-main',strong_model:'mac/group/coding-deep',single_model:'mac/group/coding-main'};
@@ -1005,7 +972,6 @@ function createControls() {
       pendingHubMode=pendingHubDir.toLowerCase()==='off'?'off':'custom';
       if($('hub-mode'))$('hub-mode').value=pendingHubMode;
     }
-    if(el.id==='complex-reasoning'&&draft)draft._t3AutoHigh=false;
     const quietInput=el.id==='name'||el.id==='hub-dir'||el.tagName==='TEXTAREA';
     onDraftControlChanged(quietInput?null:'修改已保留在页面草稿中；可以保存为方案，也可以直接应用。');
   }));
@@ -1073,9 +1039,7 @@ function choose(id, opts={}) {
   if(!drafts.has(id)){
     const copy=clone(p);
     delete copy.config.hub_dir;
-    const initCompReason = ((((copy.config.modes || {})['flash-all'] || {}).complex || {}).reasoning) || '';
-    const autoHigh = copy.mode === 'flash-all' && isExactT3Direct(copy.config) && initCompReason === preferredHighEffort(copy.config.standard_model);
-    drafts.set(id,{...copy,editName:p.name+(p.builtin?'（自定义）':''),dirty:false,_t3AutoHigh:autoHigh});
+    drafts.set(id,{...copy,editName:p.name+(p.builtin?'（自定义）':''),dirty:false});
   }
   draft=drafts.get(id); fill();
   if(!opts||!opts.silent) message(draft.dirty?'已恢复这个方案尚未保存的草稿。':'已选中方案，点击应用才改变后续派单。', false, opts);
@@ -1226,7 +1190,6 @@ function renderPreview(rows){
     esel.value=curRuleEffort;
     esel.addEventListener('change',()=>{
       if($(role+'-reasoning'))$(role+'-reasoning').value=esel.value;
-      if(role==='complex'&&draft)draft._t3AutoHigh=false;
       onDraftControlChanged('已调整「'+label+'」思考强度，点上方“应用此方案”后生效。');
     });
     erow.append(elab,esel);
@@ -1400,7 +1363,7 @@ async function saveProfileDraft({nameOverride, applyAfter=false, asNew=false}={}
   delete saveCfg.hub_dir;
   const result=await api('/api/profiles',{id:targetId,name:chosenName,mode:draft.mode,config:saveCfg});
   const old=selected;state=result.state;drafts.delete(old);
-  drafts.set(result.profile.id,{...clone(result.profile),editName:result.profile.name,dirty:false,_t3AutoHigh:!!draft._t3AutoHigh});
+  drafts.set(result.profile.id,{...clone(result.profile),editName:result.profile.name,dirty:false});
   closeSaveBox();
   renderState();choose(result.profile.id,{silent:true});
   if(applyAfter){
@@ -1434,7 +1397,7 @@ $('recommended').addEventListener('click',()=>{
     if(Object.prototype.hasOwnProperty.call(draft.config,k)) rec[k]=draft.config[k];
     else delete rec[k];
   }
-  draft.config=rec;draft._t3AutoHigh=false;draft.dirty=true;fill();schedulePreview();
+  draft.config=rec;draft.dirty=true;fill();schedulePreview();
   message('已还原此方案的完整推荐模型、思考强度和提示词，点击应用才生效。');
 });
 $('factory').addEventListener('click',()=>{drafts.delete('builtin:tier');choose('builtin:tier',{silent:true});message('已载入 A 出厂默认方案，点击应用才生效；个人方案库保留。');});

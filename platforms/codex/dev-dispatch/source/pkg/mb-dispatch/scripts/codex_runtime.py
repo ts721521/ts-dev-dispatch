@@ -547,7 +547,7 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
             "strong_model": tri_strong,
             "single_model": tri_std,
             "mode_overrides": {
-                "flash-all": {"complex": {"model": tri_std, "reasoning": effort_for(tri_std, "high")}},
+                "flash-all": {"complex": {"model": tri_std}},
                 "single-model": {"reviewer": {"model": tri_strong, "reasoning": effort_for(tri_strong, "high")}},
             },
         },
@@ -921,7 +921,6 @@ def apply_combo_to_config(
         else:
             modes.pop(m_key, None)
     cfg["modes"] = modes
-    cfg = reconcile_config_efforts(cfg, home=home)
     return validate_config(cfg, home=home)
 
 
@@ -2176,6 +2175,8 @@ def role_route(
         slot = "fast_model"
     override = cfg.get("modes", {}).get(mode, {}).get(role, {})
     override_model = override.get("model", "auto")
+    if mode == "flash-all" and role == "complex" and override_model != "auto":
+        effort = "high"
     if mode == "single-model":
         model = cfg["single_model"] if (role != "reviewer" or override_model == "auto") else override_model
     else:

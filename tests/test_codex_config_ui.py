@@ -1073,7 +1073,6 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
   choose('builtin:flash-all');
   clearTimeout(timer);
   draft.config.modes = {'flash-all': {complex: {reasoning: 'high'}}};
-  draft._t3AutoHigh = false;
   fill();
   document.getElementById('t3-direct-toggle').checked = true;
   document.getElementById('t3-direct-toggle').dispatch('change');
@@ -1129,8 +1128,8 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
   clearTimeout(timer);
   assert(!draft.config.provider, 'R12: magpie-triangle combo must clear provider back to auto');
 
-  // R13 P1: Preserving T3-direct across a combo switch must recalculate tracked automatic effort
-  // for a low/medium-only model, while still preserving genuinely user-selected effort.
+  // R13/R14 P1: Automatic T3-direct keeps reasoning implicit (auto, resolved to high/medium in role_route)
+  // so switching to a medium-only combo stays valid, while saved manual 'high' survives profile reload + toggle/combo switch.
   state.model_catalog.push({id: 'vendor/medium-only', label: 'Medium Only', provider: 'magpie', efforts: ['low', 'medium']});
   state.models.push('vendor/medium-only');
   drafts.delete('builtin:flash-all');
@@ -1139,7 +1138,7 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
   document.getElementById('t3-direct-toggle').checked = true;
   document.getElementById('t3-direct-toggle').dispatch('change');
   clearTimeout(timer);
-  assert(draft._t3AutoHigh === true && draft.config.modes['flash-all'].complex.reasoning === 'high', 'R13 setup: T3 direct should auto-assign high');
+  assert(!draft.config.modes['flash-all'].complex.reasoning, 'R14: auto T3-direct must not inject synthetic explicit reasoning');
   const medCombo = {
     id: 'synthetic-medium',
     name: 'Medium Combo',
@@ -1151,16 +1150,42 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
   };
   applyCombo(medCombo);
   clearTimeout(timer);
-  assert(draft.config.modes['flash-all'].complex.model === 'vendor/medium-only', 'R13: T3 direct model should follow new standard_model');
-  assert(draft.config.modes['flash-all'].complex.reasoning === 'medium', 'R13: tracked auto T3 effort must recalculate to medium for low/medium-only model, got ' + draft.config.modes['flash-all'].complex.reasoning);
-  assert(draft._t3AutoHigh === true, 'R13: recalculated T3 effort must remain tracked as auto');
-  // Manual effort must be preserved across combo switches
-  draft.config.modes['flash-all'].complex.reasoning = 'low';
-  draft._t3AutoHigh = false;
-  applyCombo(magCombo);
+  assert(draft.config.modes['flash-all'].complex.model === 'vendor/medium-only', 'R14: T3 direct model should follow new standard_model');
+  assert(!draft.config.modes['flash-all'].complex.reasoning, 'R14: auto T3 effort must remain implicit across combo switch');
+
+  // R14 Bullet 1 reload test: save manual high + T3-direct profile, clear drafts, reload via choose(), then toggle off & switch combo
+  const manualProfRes = await api('/api/profiles', {
+    name: 'R14 Manual T3 High',
+    mode: 'flash-all',
+    config: {
+      fast_model: magCombo.fast_model,
+      standard_model: magCombo.standard_model,
+      strong_model: magCombo.strong_model,
+      single_model: magCombo.single_model,
+      modes: {'flash-all': {complex: {model: magCombo.standard_model, reasoning: 'high'}}},
+    },
+  });
+  state = manualProfRes.state;
+  const manualPid = manualProfRes.profile.id;
+  drafts.clear();
+  choose(manualPid, {silent: true});
   clearTimeout(timer);
-  assert(draft.config.modes['flash-all'].complex.reasoning === 'low', 'R13: manual T3 effort must be preserved across combo switches');
-  assert(draft._t3AutoHigh === false, 'R13: manual T3 effort must not be marked auto');
+  document.getElementById('t3-direct-toggle').checked = false;
+  document.getElementById('t3-direct-toggle').dispatch('change');
+  clearTimeout(timer);
+  assert(
+    draft.config.modes['flash-all'] && draft.config.modes['flash-all'].complex && draft.config.modes['flash-all'].complex.reasoning === 'high',
+    'R14 reload: disabling T3 direct after reloading saved profile must preserve manual high'
+  );
+  document.getElementById('t3-direct-toggle').checked = true;
+  document.getElementById('t3-direct-toggle').dispatch('change');
+  applyCombo(medCombo);
+  clearTimeout(timer);
+  assert(
+    draft.config.modes['flash-all'].complex.reasoning === 'high',
+    'R14 reload: combo switch after reload must not overwrite manual high to medium'
+  );
+  await api('/api/delete', {id: manualPid});
   process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });
 """

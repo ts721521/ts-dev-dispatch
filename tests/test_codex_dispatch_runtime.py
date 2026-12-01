@@ -1091,9 +1091,9 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             )
             cat_narrow = self.runtime.catalog_model_map(home=home, provider="magpie")
             combos_narrow = {c["id"]: c for c in self.runtime.build_model_combos(home=home, catalog=cat_narrow)}
-            self.assertEqual(
-                combos_narrow["magpie-triangle-t3main"]["mode_overrides"]["flash-all"]["complex"]["reasoning"],
-                "medium",
+            self.assertNotIn(
+                "reasoning",
+                combos_narrow["magpie-triangle-t3main"]["mode_overrides"]["flash-all"]["complex"],
             )
             valid_narrow = self.runtime.validate_config(
                 {
@@ -1106,7 +1106,31 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 },
                 home=home,
             )
-            self.assertEqual(valid_narrow["modes"]["flash-all"]["complex"]["reasoning"], "medium")
+            self.assertEqual(valid_narrow["modes"]["flash-all"]["complex"]["reasoning"], "auto")
+            self.assertEqual(
+                self.runtime.role_route("complex", "flash-all", "T3", config=valid_narrow, home=home),
+                ("auto/gemini-4-argon", 120, "medium"),
+            )
+            # R14 Bullet 2: CLI apply_combo_to_config succeeds cleanly for automatic T3-direct on medium-only models,
+            # and fails closed (never silently mutating high -> medium) when an incompatible manual reasoning is present.
+            cli_t3 = self.runtime.apply_combo_to_config("magpie-triangle-t3main", home=home)
+            self.assertEqual(
+                self.runtime.role_route("complex", "flash-all", "T3", config=cli_t3, home=home),
+                ("auto/gemini-4-argon", 120, "medium"),
+            )
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.apply_combo_to_config(
+                    "magpie-triangle",
+                    base_config={
+                        "provider": "magpie",
+                        "fast_model": "auto/gemini-4-argon",
+                        "standard_model": "auto/gemini-4-argon",
+                        "strong_model": "auto/gpt-6.1-terra",
+                        "single_model": "auto/gemini-4-argon",
+                        "modes": {"flash-all": {"complex": {"reasoning": "high"}}},
+                    },
+                    home=home,
+                )
             with self.assertRaises(self.runtime.ConfigError):
                 self.runtime.validate_config(
                     {
