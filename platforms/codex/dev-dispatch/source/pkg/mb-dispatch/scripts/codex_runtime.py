@@ -217,7 +217,7 @@ def resolve_provider(config: dict | None = None, home: Path | None = None) -> st
 
 
 def is_magpie_active(home: Path | None = None, provider: str | None = None) -> bool:
-    """Detect Magpie in custom-provider, gateway-URL, catalog, or live local CLI mode."""
+    """Detect whether Codex is actively routed to Magpie (provider, gateway URL, or Codex catalog)."""
     if provider == "openai":
         return False
     base = home or codex_home()
@@ -229,8 +229,6 @@ def is_magpie_active(home: Path | None = None, provider: str | None = None) -> b
         return True
     cache_entries = _parse_catalog_file(base / "models_cache.json")
     if any(_is_magpie_slug(slug) for slug in cache_entries):
-        return True
-    if should_auto_probe_magpie_cli(base) and discover_magpie_cli_models():
         return True
     return False
 
@@ -1010,6 +1008,44 @@ def discover_magpie_cli_models(*, force_refresh: bool = False) -> dict[str, dict
     return probe_magpie_cli(force_refresh=force_refresh)["models"]
 
 
+def sync_magpie_catalog(*, home: Path | None = None) -> dict:
+    """Refresh Magpie remote catalog (`magpie sync` + probe) without modifying Codex `config.toml`."""
+    exe = find_magpie_exe()
+    if not exe:
+        return {"ok": False, "installed": False, "models_count": 0, "sync_warning": ""}
+    base = home or codex_home()
+    child_env = os.environ.copy()
+    if home is not None:
+        child_env["CODEX_HOME"] = str(base)
+    cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    sync_warning = ""
+    try:
+        cp_sync = subprocess.run(
+            [exe, "sync"],
+            env=child_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=25,
+            creationflags=cflags,
+        )
+        if cp_sync.returncode != 0:
+            sync_warning = (cp_sync.stderr or cp_sync.stdout or f"exit {cp_sync.returncode}").strip()[:160]
+    except (OSError, subprocess.SubprocessError) as exc:
+        sync_warning = str(exc)[:160]
+    _clear_magpie_cli_cache()
+    probe = probe_magpie_cli(force_refresh=True)
+    return {
+        "ok": True,
+        "installed": True,
+        "exe": exe,
+        "models_count": len(probe["models"]),
+        "gateway_url": probe["gateway_url"],
+        "sync_warning": sync_warning,
+    }
+
+
 def connect_or_sync_magpie(
     *,
     preferred_model: str | None = None,
@@ -1147,7 +1183,9 @@ def available_model_catalog(
             "efforts": info.get("efforts") or list(EFFORTS),
         }
 
-    if is_magpie_active(base):
+    magpie_routed = is_magpie_active(base)
+    has_discovered_magpie = any(_is_magpie_slug(slug) for slug in discovered)
+    if magpie_routed or has_discovered_magpie:
         if discovered:
             inferred = infer_magpie_slot_models(discovered)
             for k in ("fast_model", "standard_model", "strong_model"):
@@ -1167,6 +1205,10 @@ def available_model_catalog(
                     add_discovered(slug, info, "magpie")
             for slug, info in discovered.items():
                 add_discovered(slug, info, active_prov)
+            if not magpie_routed:
+                for m in MODELS:
+                    if m not in ordered:
+                        add_preset(m, OPENAI_LABELS[m], "openai")
         else:
             for m in MAGPIE_MODELS:
                 add_preset(m, MAGPIE_LABELS[m], "magpie")

@@ -923,15 +923,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                         elif path == "/api/refresh-models":
                             sync_info = None
                             if codex_runtime.should_auto_probe_magpie_cli() and codex_runtime.find_magpie_exe():
-                                toml_now = codex_runtime.read_codex_toml_routing()
-                                cat_now, _ = codex_runtime.resolve_catalog_path(provider="magpie")
-                                if toml_now["model_provider"] == "magpie" or toml_now["local_gateway"] or cat_now.is_file():
-                                    try:
-                                        sync_info = codex_runtime.connect_or_sync_magpie(sync_remote=True)
-                                    except codex_runtime.ConfigError:
-                                        codex_runtime.probe_magpie_cli(force_refresh=True)
-                                else:
-                                    codex_runtime.probe_magpie_cli(force_refresh=True)
+                                sync_info = codex_runtime.sync_magpie_catalog()
                             base_st_after = _local_state(
                                 include_magpie_cli=True,
                                 force_cli_refresh=True,

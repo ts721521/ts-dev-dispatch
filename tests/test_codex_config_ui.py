@@ -1170,16 +1170,36 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
                 st = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(st["channel"]["magpie_cli_installed"])
             self.assertFalse(st["channel"]["magpie_codex_connected"])
+            # P1-1: Unconnected Magpie CLI must NOT mark Codex as routed to Magpie or inject Magpie slugs into defaults.
+            self.assertFalse(st["channel"]["magpie_active"])
+            self.assertEqual(
+                self.ui.codex_runtime.validate_config({})["standard_model"],
+                self.ui.codex_runtime.default_slot_models("openai")["standard_model"],
+            )
             self.assertEqual(st["channel"]["discovered_count"], 3)
             self.assertEqual(st["channel"]["magpie_gateway_url"], "http://127.0.0.1:3425/v1")
-            self.assertEqual(
-                set(st["models"]),
-                {"deepseek/deepseek-v4.1-flash", "kimi/k3.1-pro", "anthropic/claude-opus-5-5"},
+            self.assertTrue(
+                {"deepseek/deepseek-v4.1-flash", "kimi/k3.1-pro", "anthropic/claude-opus-5-5"}.issubset(
+                    set(st["models"])
+                )
             )
             self.assertNotIn("mac/group/coding-fast", st["models"])
             self.assertEqual(st["presets"]["magpie"]["fast_model"], "deepseek/deepseek-v4.1-flash")
             self.assertEqual(st["presets"]["magpie"]["standard_model"], "kimi/k3.1-pro")
             self.assertEqual(st["presets"]["magpie"]["strong_model"], "anthropic/claude-opus-5-5")
+
+            # P1-2: Refreshing models (even if stale magpie-models.json exists) MUST NOT silently write config.toml.
+            (home / "magpie-models.json").write_text(json.dumps({"models": []}), encoding="utf-8")
+            req_ref = urllib.request.Request(
+                f"{self.base}/api/refresh-models?token=test-token",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_ref, timeout=20) as resp:
+                ref = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(ref["magpie_sync"]["ok"])
+            self.assertFalse((home / "config.toml").exists())
 
             req = urllib.request.Request(
                 f"{self.base}/api/connect-magpie?token=test-token",
@@ -1191,9 +1211,24 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
                 conn = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(conn["connected"]["ok"])
             self.assertEqual(conn["connected"]["target_model"], "kimi/k3.1-pro")
+            self.assertTrue(conn["state"]["channel"]["magpie_active"])
             self.assertTrue(conn["state"]["channel"]["magpie_codex_connected"])
+            self.assertEqual(
+                set(conn["state"]["models"]),
+                {"deepseek/deepseek-v4.1-flash", "kimi/k3.1-pro", "anthropic/claude-opus-5-5"},
+            )
+            self.assertEqual(self.ui.codex_runtime.validate_config({})["standard_model"], "kimi/k3.1-pro")
             self.assertTrue((home / "config.toml").is_file())
             self.assertTrue((home / "magpie-models.json").is_file())
+
+            # P1-2: Refreshing after connect also MUST preserve user's config.toml untouched.
+            (home / "config.toml").write_text(
+                'model_provider = "magpie"\nmodel = "custom-pinned"\nmodel_catalog_json = "magpie-models.json"\n',
+                encoding="utf-8",
+            )
+            with urllib.request.urlopen(req_ref, timeout=20) as resp:
+                _ref2 = json.loads(resp.read().decode("utf-8"))
+            self.assertIn('model = "custom-pinned"', (home / "config.toml").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
