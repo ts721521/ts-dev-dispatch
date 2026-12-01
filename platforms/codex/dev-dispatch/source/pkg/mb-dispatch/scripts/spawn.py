@@ -1078,16 +1078,23 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
     escalate = repeated_rework_escalate or (
         explicit_escalate and mode_cfg["mode"] != "single-model"
     )
+    resolved_prov = None
+    if AGENT_CLI == "codex":
+        codex_cfg = codex_runtime.load_config()
+        resolved_prov = provider_override or codex_runtime.resolve_provider(codex_cfg)
+        if not codex_runtime._SAFE_PROVIDER_RE.fullmatch(resolved_prov):
+            print(f"[REFUSE] 非法 Codex provider 标识: {resolved_prov!r}")
+            raise SystemExit(2)
     model, turns, routed_thought = worker_route(tier, mode_cfg["mode"], escalate)
     if AGENT_CLI == "codex" and thought is None:
         thought = routed_thought
     if recovery:
-        model = codex_runtime.validate_model(prev["model"])
+        model = codex_runtime.validate_model(prev["model"], provider=resolved_prov)
     elif model_override and mode_cfg["mode"] == "single-model":
         print(f"[MODE] D 单模型固定为 {model}；忽略 --model {model_override}")
     elif model_override:
         # 在创建工作树/启动进程之前拒绝非 GPT-6 Codex 覆盖，避免留下半成品现场。
-        model = codex_runtime.validate_model(model_override) \
+        model = codex_runtime.validate_model(model_override, provider=resolved_prov) \
             if AGENT_CLI == "codex" else model_override
     if AGENT_CLI == "codex":
         model_check.require_models(codex_runtime.codex_home(), model)
@@ -1100,11 +1107,6 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
     v2cfg = load_v2_providers() if AGENT_CLI == "zcode" else {}
     model_fell_back = False
     if AGENT_CLI == "codex":
-        codex_cfg = codex_runtime.load_config()
-        resolved_prov = provider_override or codex_runtime.resolve_provider(codex_cfg)
-        if not codex_runtime._SAFE_PROVIDER_RE.fullmatch(resolved_prov):
-            print(f"[REFUSE] 非法 Codex provider 标识: {resolved_prov!r}")
-            raise SystemExit(2)
         provider, via_fallback = resolved_prov, False
     elif AGENT_CLI == "zcode":
         try:
@@ -1509,7 +1511,8 @@ def _cmd_review_locked(num: int, dry: bool, provider_override: str | None,
     if thought_override not in (None, "auto", *THOUGHT_LEVELS):
         raise codex_runtime.ConfigError(f"非法 --thought 值：{thought_override!r}")
     if AGENT_CLI == "codex" and model_override is not None:
-        model_override = codex_runtime.validate_model(model_override)
+        rev_prov = provider_override or codex_runtime.resolve_provider(codex_runtime.load_config())
+        model_override = codex_runtime.validate_model(model_override, provider=rev_prov)
     if dual and (AGENT_CLI != "codex" or model_override is not None
                  or thought_override not in (None, "auto", "high")):
         raise codex_runtime.ConfigError("--dual 仅支持 Codex 的 strong/standard high 双席；不能指定 --model 或其他深度")
@@ -2145,6 +2148,7 @@ def _single_model_routes_match_config(cfg: dict) -> bool:
         selected = roles.get(role, {}).get("reasoning", "auto")
         return default if selected == "auto" else selected
 
+    prov = codex_runtime.resolve_provider(cfg)
     model = cfg["single_model"]
     rev_model = (
         model if roles.get("reviewer", {}).get("model", "auto") == "auto"
@@ -2152,13 +2156,13 @@ def _single_model_routes_match_config(cfg: dict) -> bool:
     )
     return (
         worker_route("T0", "single-model") == (
-            model, 60, codex_runtime.align_effort(model, effort("worker", "low"), explicit=roles.get("worker", {}).get("reasoning", "auto") != "auto")
+            model, 60, codex_runtime.align_effort(model, effort("worker", "low"), explicit=roles.get("worker", {}).get("reasoning", "auto") != "auto", provider=prov)
         )
         and worker_route("T3", "single-model") == (
-            model, 120, codex_runtime.align_effort(model, effort("complex", "high"), explicit=roles.get("complex", {}).get("reasoning", "auto") != "auto")
+            model, 120, codex_runtime.align_effort(model, effort("complex", "high"), explicit=roles.get("complex", {}).get("reasoning", "auto") != "auto", provider=prov)
         )
         and worker_route("T3", "single-model", escalate=True) == (
-            model, 120, codex_runtime.align_effort(model, effort("complex", "high"), explicit=roles.get("complex", {}).get("reasoning", "auto") != "auto")
+            model, 120, codex_runtime.align_effort(model, effort("complex", "high"), explicit=roles.get("complex", {}).get("reasoning", "auto") != "auto", provider=prov)
         )
         and all(review_route("single-model", tier) == (
             rev_model,
@@ -2167,6 +2171,7 @@ def _single_model_routes_match_config(cfg: dict) -> bool:
                 rev_model,
                 effort("reviewer", "high" if tier in ("T2", "T3") else "medium"),
                 explicit=roles.get("reviewer", {}).get("reasoning", "auto") != "auto",
+                provider=prov,
             ),
         ) for tier, turns in (("T0", 60), ("T1", 100), ("T2", 160), ("T3", 120)))
         and flash_all_escalate("single-model", True, 2) is False

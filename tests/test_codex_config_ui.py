@@ -1732,6 +1732,88 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             self.assertEqual(cat_oai.name, "models_cache.json")
             self.assertEqual(kind_oai, "openai")
 
+            # R17 P1 #2: Custom model_catalog_json + CLI-only model in an inactive slot (strong_model while
+            # mode=flash-everything) must still trigger catalog refresh, update custom-magpie.json, preserve
+            # config.toml byte-for-byte, and clean up stray magpie-models.json.
+            custom_toml = (
+                'model_provider = "magpie"\n'
+                'model_catalog_json = "custom-magpie.json"\n'
+                'model = "kimi/k3.1-pro"\n'
+                '# keep-custom-catalog-comment\n'
+            )
+            (home / "config.toml").write_text(custom_toml, encoding="utf-8")
+            (home / "magpie-models.json").unlink(missing_ok=True)
+            (home / "custom-magpie.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"},
+                        {"slug": "kimi/k3.1-pro", "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            self.ui.codex_runtime._clear_magpie_cli_cache()
+            ap_custom_cat = self.post_json(
+                "/api/apply",
+                {
+                    "id": "current",
+                    "mode": "flash-everything",
+                    "config": {
+                        "fast_model": "deepseek/deepseek-v4.1-flash",
+                        "standard_model": "kimi/k3.1-pro",
+                        "strong_model": "anthropic/claude-opus-5-5",
+                        "single_model": "kimi/k3.1-pro",
+                    },
+                },
+                timeout=20,
+            )
+            self.assertEqual(
+                ap_custom_cat["state"]["active"]["config"]["strong_model"],
+                "anthropic/claude-opus-5-5",
+            )
+            self.assertEqual((home / "config.toml").read_text(encoding="utf-8"), custom_toml)
+            self.assertFalse((home / "magpie-models.json").exists())
+            refreshed_custom = json.loads((home / "custom-magpie.json").read_text(encoding="utf-8"))
+            self.assertIn(
+                "anthropic/claude-opus-5-5",
+                [m["slug"] for m in refreshed_custom.get("models", [])],
+            )
+
+            # R17 P0: Post-save _local_state() failure during /api/apply must roll back dispatch.json,
+            # dispatch-mode.json, dispatch-hub.json, AND config.toml byte-for-byte.
+            (home / "dispatch-hub.json").write_text(
+                json.dumps({"hub_dir": "off"}, ensure_ascii=False), encoding="utf-8"
+            )
+            orig_dispatch = (home / "dispatch.json").read_bytes()
+            orig_mode = self.ui.dispatch_mode.MODE_FILE.read_bytes()
+            orig_hub = (home / "dispatch-hub.json").read_bytes()
+            orig_toml = (home / "config.toml").read_bytes()
+            with mock.patch.object(self.ui, "_local_state", side_effect=RuntimeError("post-save boom")):
+                with self.assertRaises(urllib.error.HTTPError) as post_err:
+                    self.post_json(
+                        "/api/apply",
+                        {
+                            "id": "current",
+                            "mode": "tier",
+                            "hub_dir_edited": True,
+                            "config": {
+                                "provider": "openai",
+                                "fast_model": "gpt-6-luna",
+                                "standard_model": "gpt-6.1-sol",
+                                "strong_model": "gpt-6-astra",
+                                "single_model": "gpt-6.1-sol",
+                                "hub_dir": "",
+                            },
+                        },
+                        timeout=20,
+                    )
+                self.assertEqual(post_err.exception.code, 400)
+                post_err.exception.close()
+            self.assertEqual((home / "dispatch.json").read_bytes(), orig_dispatch)
+            self.assertEqual(self.ui.dispatch_mode.MODE_FILE.read_bytes(), orig_mode)
+            self.assertEqual((home / "dispatch-hub.json").read_bytes(), orig_hub)
+            self.assertEqual((home / "config.toml").read_bytes(), orig_toml)
+
         # Offline dynamic Magpie override (MDD_MAGPIE_EXE unset, config.toml & magpie-models.json absent)
         # must STILL be cleared to auto when applying provider=openai while preserving reasoning & prompt!
         (home / "config.toml").unlink(missing_ok=True)

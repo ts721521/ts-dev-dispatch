@@ -750,6 +750,7 @@ def probe_scheme_models(
     if mode not in MODES:
         raise ConfigError(f"不支持的模式: {mode!r}")
 
+    eff_prov = resolve_provider(cfg, home)
     targets: dict[tuple[str, str], list[str]] = {}
     for role, tier, label in (
         ("coordinator", "T1", "协调"),
@@ -757,15 +758,15 @@ def probe_scheme_models(
         ("complex", "T3", "复杂攻坚"),
         ("reviewer", "T1", "独立盲审"),
     ):
-        model, _, effort = role_route(role, mode, tier, config=cfg)
+        model, _, effort = role_route(role, mode, tier, config=cfg, home=home)
         targets.setdefault((model, effort), []).append(label)
 
     def _ping(item: tuple[tuple[str, str], list[str]]) -> dict:
         (model, effort), roles = item
         t0 = time.monotonic()
         try:
-            eff_aligned = align_effort(model, effort, explicit=False, home=home)
-            base_cmd = build_command(model, eff_aligned)
+            eff_aligned = align_effort(model, effort, explicit=False, home=home, provider=eff_prov)
+            base_cmd = build_command(model, eff_aligned, provider=eff_prov)
             if "--sandbox" in base_cmd:
                 base_cmd[base_cmd.index("--sandbox") + 1] = "read-only"
             cmd = [base_cmd[0], "exec", "-c", "mcp_servers={}", *base_cmd[2:]]
@@ -1089,7 +1090,12 @@ def _clear_magpie_cli_cache() -> None:
         _MAGPIE_CLI_CACHE.clear()
 
 
-def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool = False) -> dict:
+def probe_magpie_cli(
+    *,
+    force_refresh: bool = False,
+    include_codex_status: bool = False,
+    home: Path | None = None,
+) -> dict:
     """Read live models and gateway URL from local Magpie CLI (optionally checking `magpie codex`)."""
     exe = find_magpie_exe()
     if not exe:
@@ -1101,15 +1107,18 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
             "codex_connected": False,
             "codex_model": "",
         }
+    base = home or codex_home()
+    cache_key = f"{exe}\0{base}"
     now = time.monotonic()
     if not force_refresh:
         with _MAGPIE_CLI_LOCK:
-            cached = _MAGPIE_CLI_CACHE.get(exe)
+            cached = _MAGPIE_CLI_CACHE.get(cache_key)
             if cached:
                 ttl = _MAGPIE_CLI_CACHE_TTL if cached[1].get("probe_ok") else _MAGPIE_CLI_FAIL_TTL
                 if (now - cached[0]) < ttl:
                     if not include_codex_status or cached[1].get("_has_codex_status"):
                         return {**cached[1], "models": dict(cached[1]["models"])}
+    child_env = {**os.environ, "CODEX_HOME": str(base)}
     cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     entries: dict[str, dict] = {}
     gateway_url = ""
@@ -1118,6 +1127,7 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
     try:
         cp = subprocess.run(
             [exe, "models", "codex"],
+            env=child_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1156,6 +1166,7 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
         try:
             cp_c = subprocess.run(
                 [exe, "codex"],
+                env=child_env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -1184,7 +1195,7 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
         "_has_codex_status": include_codex_status,
     }
     with _MAGPIE_CLI_LOCK:
-        _MAGPIE_CLI_CACHE[exe] = (time.monotonic(), {**result, "models": dict(entries)})
+        _MAGPIE_CLI_CACHE[cache_key] = (time.monotonic(), {**result, "models": dict(entries)})
     return result
 
 
@@ -1199,9 +1210,7 @@ def sync_magpie_catalog(*, home: Path | None = None) -> dict:
     if not exe:
         return {"ok": False, "installed": False, "models_count": 0, "sync_warning": "", "probe_error": ""}
     base = home or codex_home()
-    child_env = os.environ.copy()
-    if home is not None:
-        child_env["CODEX_HOME"] = str(base)
+    child_env = {**os.environ, "CODEX_HOME": str(base)}
     cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     sync_ok = False
     sync_warning = ""
@@ -1224,7 +1233,7 @@ def sync_magpie_catalog(*, home: Path | None = None) -> dict:
     except (OSError, subprocess.SubprocessError) as exc:
         sync_warning = str(exc).strip()[:160] or type(exc).__name__
     _clear_magpie_cli_cache()
-    probe = probe_magpie_cli(force_refresh=True)
+    probe = probe_magpie_cli(force_refresh=True, home=base)
     probe_error = str(probe.get("probe_error") or "")
     return {
         "ok": bool(sync_ok and probe.get("probe_ok")),
@@ -1309,9 +1318,7 @@ def connect_or_sync_magpie(
     if not exe:
         raise ConfigError("本机未检测到 Magpie 程序（请先安装并打开 Magpie，或确认已在 PATH 中）")
     base = home or codex_home()
-    child_env = os.environ.copy()
-    if home is not None:
-        child_env["CODEX_HOME"] = str(base)
+    child_env = {**os.environ, "CODEX_HOME": str(base)}
     cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
     sync_warning = ""
@@ -1333,7 +1340,7 @@ def connect_or_sync_magpie(
         except (OSError, subprocess.SubprocessError) as exc:
             sync_warning = str(exc).strip()[:160] or type(exc).__name__
 
-    probe = probe_magpie_cli(force_refresh=True, include_codex_status=True)
+    probe = probe_magpie_cli(force_refresh=True, include_codex_status=True, home=base)
     live_models = probe["models"]
     if not live_models:
         raise ConfigError("Magpie 当前暂无可供 Codex 使用的模型，请先在 Magpie 中添加供应商或登录账号")
@@ -1387,7 +1394,7 @@ def connect_or_sync_magpie(
         raise
 
     _clear_magpie_cli_cache()
-    after = probe_magpie_cli(force_refresh=True)
+    after = probe_magpie_cli(force_refresh=True, home=base)
     return {
         "ok": True,
         "exe": exe,
@@ -2497,12 +2504,12 @@ def run_worker(
     if fallback_model == "none":
         resolved_fallback = ""
     elif fallback_model:
-        resolved_fallback = validate_model(fallback_model)
+        resolved_fallback = validate_model(fallback_model, provider=eff_provider)
     elif eff_provider != "openai" or _is_magpie_slug(model):
         # Magpie routing groups already pool and fallback across upstream accounts.
         resolved_fallback = ""
     else:
-        resolved_fallback = validate_model(cfg["standard_model"])
+        resolved_fallback = validate_model(cfg["standard_model"], provider=eff_provider)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     thread_id = resume
     prompt_text = prompt_file.read_text(encoding="utf-8")
@@ -2540,7 +2547,9 @@ def run_worker(
                 commands_failed = 0
                 nonjson_error_kind = ""
                 last_agent_text = ""
-                attempt_effort = align_effort(attempt_model, reasoning, explicit=False)
+                attempt_effort = align_effort(
+                    attempt_model, reasoning, explicit=False, provider=eff_provider
+                )
                 command = build_command(attempt_model, attempt_effort, resume, provider=eff_provider)
                 with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as prompt_stream:
                     prompt_stream.write(attempt_prompt)
@@ -2881,11 +2890,18 @@ def run_worker(
         return rc if rc != 0 else (0 if completed else 1)
 
 
+def _cli_default_provider() -> str | None:
+    try:
+        return resolve_provider(load_config())
+    except ConfigError:
+        return None
+
+
 def _model_arg(value: str) -> str:
     if value == "auto":
         return value
     try:
-        return validate_model(value)
+        return validate_model(value, provider=_cli_default_provider())
     except ConfigError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
@@ -2894,7 +2910,7 @@ def _fallback_arg(value: str) -> str:
     if value == "none":
         return value
     try:
-        return validate_model(value)
+        return validate_model(value, strict_models=False)
     except ConfigError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 

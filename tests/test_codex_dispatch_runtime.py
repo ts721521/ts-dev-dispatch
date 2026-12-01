@@ -1282,6 +1282,71 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 )
             )
 
+            # R17 P1 #1: On a Magpie-wired host whose magpie-models.json has ONLY Magpie slugs,
+            # saving openai-native (provider="openai") must allow run_worker() and CLI `run --fallback-model`
+            # to validate OpenAI fallback models against provider="openai" without rejecting gpt-6.1-sol.
+            (home / "magpie-models.json").write_text(
+                json.dumps({"models": [{"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            (home / "models_cache.json").unlink(missing_ok=True)
+            (home / "dispatch.json").unlink(missing_ok=True)
+            prompt_f = root / "prompt.txt"
+            prompt_f.write_text("hello", encoding="utf-8")
+            runs_f = root / "runs.json"
+            runs_f.write_text(
+                json.dumps({"t-oai": {"status": "running", "pid": 101}, "t-oai-cli": {"status": "running", "pid": 102}}),
+                encoding="utf-8",
+            )
+            log_f = root / "run.log"
+            seen_cmds: list[list[str]] = []
+
+            def _fake_oai_popen(cmd, **_kw):
+                seen_cmds.append(list(cmd))
+                return FakeProcess([
+                    json.dumps({"type": "thread.started", "thread_id": "thr-oai"}) + "\n",
+                    json.dumps({"type": "turn.completed"}) + "\n",
+                ])
+
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}), mock.patch.object(
+                self.runtime, "codex_executable", return_value="codex"
+            ), mock.patch("sys.stdout"):
+                self.assertEqual(self.runtime.main(["config", "set", "--combo", "openai-native"]), 0)
+                rc1 = self.runtime.run_worker(
+                    prompt_file=prompt_f,
+                    log_path=log_f,
+                    runs_path=runs_f,
+                    runs_key="t-oai",
+                    cwd=root,
+                    model="gpt-6-luna",
+                    reasoning="medium",
+                    fallback_model=None,
+                    popen=_fake_oai_popen,
+                )
+                self.assertEqual(rc1, 0)
+                orig_run_worker = self.runtime.run_worker
+                with mock.patch.object(
+                    self.runtime,
+                    "run_worker",
+                    side_effect=lambda **kw: orig_run_worker(**kw, popen=_fake_oai_popen),
+                ):
+                    rc2 = self.runtime.main([
+                        "run",
+                        "--prompt-file", str(prompt_f),
+                        "--log", str(log_f),
+                        "--runs", str(runs_f),
+                        "--runs-key", "t-oai-cli",
+                        "--cwd", str(root),
+                        "--model", "gpt-6-luna",
+                        "--reasoning", "medium",
+                        "--provider", "openai",
+                        "--fallback-model", "gpt-6.1-sol",
+                    ])
+                self.assertEqual(rc2, 0)
+            self.assertEqual(len(seen_cmds), 2)
+            self.assertIn('model_provider="openai"', seen_cmds[0])
+            self.assertIn('model_provider="openai"', seen_cmds[1])
+
 
 if __name__ == "__main__":
     unittest.main()

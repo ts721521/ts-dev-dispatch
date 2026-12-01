@@ -266,16 +266,16 @@ def spawn_local(
     cid = card["id"]
     mode = dispatch_mode.load_mode()["mode"]
     cfg = codex_runtime.load_config()
+    provider = codex_runtime.resolve_provider(cfg)
     role = "complex" if card["tier"] == "T3" else "worker"
     use_esc = escalate and mode != "single-model"
     model, turns, effort = codex_runtime.role_route(role, mode, card["tier"], use_esc, cfg)
     if model_override and mode != "single-model":
-        model = codex_runtime.validate_model(model_override)
+        model = codex_runtime.validate_model(model_override, provider=provider)
     if thought_override and thought_override != "auto":
-        effort = codex_runtime.align_effort(model, thought_override, explicit=True)
+        effort = codex_runtime.align_effort(model, thought_override, explicit=True, provider=provider)
     model_check.require_models(codex_runtime.codex_home(), model)
 
-    provider = codex_runtime.resolve_provider(cfg)
     use_auto_review = codex_runtime.auto_review_enabled(cfg) if auto_review is None else bool(auto_review)
     workdir = prepare_local_worktree(repo, workers, card["branch"], card["base_sha"]) if not dry_run else (workers / card["branch"].replace("/", "-"))
     receipt_path = cards_dir / f"{cid}-receipt.md"
@@ -392,13 +392,13 @@ def review_local(
     diff_sha = hashlib.sha256(raw_diff).hexdigest()
     mode = dispatch_mode.load_mode()["mode"]
     cfg = codex_runtime.load_config()
+    provider = codex_runtime.resolve_provider(cfg)
     model, turns, effort = codex_runtime.role_route("reviewer", mode, card["tier"], False, cfg)
     if model_override:
-        model = codex_runtime.validate_model(model_override)
+        model = codex_runtime.validate_model(model_override, provider=provider)
     if thought_override and thought_override != "auto":
-        effort = codex_runtime.align_effort(model, thought_override, explicit=True)
+        effort = codex_runtime.align_effort(model, thought_override, explicit=True, provider=provider)
     model_check.require_models(codex_runtime.codex_home(), model)
-    provider = codex_runtime.resolve_provider(cfg)
 
     rev_dir = workers / f"review-{cid.lower()}"
     if not dry_run:
