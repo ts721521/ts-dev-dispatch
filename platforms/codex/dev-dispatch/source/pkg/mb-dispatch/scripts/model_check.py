@@ -45,9 +45,13 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
         models_raw = cache.get("models") if isinstance(cache, dict) else None
         if not isinstance(models_raw, list):
             raise ValueError("models 字段必须是列表")
-        if catalog_kind == "openai" and any(
-            isinstance(m, dict) and str(m.get("slug", "")).startswith("mac/")
-            for m in models_raw
+        if (
+            (config or {}).get("provider") != "openai"
+            and catalog_kind == "openai"
+            and any(
+                isinstance(m, dict) and runtime._is_magpie_slug(m.get("slug"))
+                for m in models_raw
+            )
         ):
             catalog_kind = "magpie"
             result["catalog_kind"] = "magpie"
@@ -80,15 +84,7 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
             result["unreviewed_models"] = []
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
         if catalog_kind == "magpie":
-            cli_entries = runtime.discover_magpie_cli_models()
-            if cli_entries:
-                visible = set(cli_entries)
-                result["catalog"] = "magpie models codex"
-                result["visible_models"] = sorted(visible)
-                result["unreviewed_models"] = []
-                notes.append("未找到 magpie-models.json，已从本机 Magpie CLI 读取实时目录")
-            else:
-                warnings.append(f"无法核对 Magpie 模型目录（请确认 Magpie 已启动并连接 Codex）：{exc}")
+            warnings.append(f"无法核对 Magpie 模型目录（请确认 Magpie 已启动并连接 Codex）：{exc}")
         else:
             warnings.append(f"无法核对 Codex 模型目录：{exc}")
 
@@ -102,7 +98,13 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
             for rule in roles.values() if rule["model"] != "auto"
         )
         if visible is not None and selected - visible:
-            warnings.append("配置型号未出现在可见目录：" + ", ".join(sorted(selected - visible)))
+            missing = sorted(selected - visible)
+            extra_hint = (
+                "（如 Magpie 已新增该型号，请在配置中心点击“一键对接本机 Magpie 到 Codex”或运行 magpie codex 更新 magpie-models.json）"
+                if catalog_kind == "magpie"
+                else ""
+            )
+            warnings.append("配置型号未出现在可见目录：" + ", ".join(missing) + extra_hint)
         if "gpt-6-sol" in selected:
             notes.append("仍配置旧 gpt-6-sol；核对是否明确固定，否则迁移标准档到 gpt-6.1-sol")
     result["status"] = "needs-review" if warnings else "local-catalog-checked"

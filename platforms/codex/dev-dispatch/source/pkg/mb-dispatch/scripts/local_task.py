@@ -265,17 +265,17 @@ def spawn_local(
     card = _load_card(cards_dir, card_id)
     cid = card["id"]
     mode = dispatch_mode.load_mode()["mode"]
-    cfg = codex_runtime.load_config()
+    cfg = codex_runtime.load_config(strict_models=False)
+    provider = codex_runtime.resolve_provider(cfg)
     role = "complex" if card["tier"] == "T3" else "worker"
     use_esc = escalate and mode != "single-model"
     model, turns, effort = codex_runtime.role_route(role, mode, card["tier"], use_esc, cfg)
     if model_override and mode != "single-model":
-        model = codex_runtime.validate_model(model_override)
+        model = codex_runtime.validate_model(model_override, provider=provider)
     if thought_override and thought_override != "auto":
-        effort = codex_runtime.align_effort(model, thought_override, explicit=True)
+        effort = codex_runtime.align_effort(model, thought_override, explicit=True, provider=provider)
     model_check.require_models(codex_runtime.codex_home(), model)
 
-    provider = codex_runtime.resolve_provider(cfg)
     use_auto_review = codex_runtime.auto_review_enabled(cfg) if auto_review is None else bool(auto_review)
     workdir = prepare_local_worktree(repo, workers, card["branch"], card["base_sha"]) if not dry_run else (workers / card["branch"].replace("/", "-"))
     receipt_path = cards_dir / f"{cid}-receipt.md"
@@ -311,7 +311,7 @@ def spawn_local(
     prompt_file = cards_dir / f".prompt-{cid}.txt"
     log_path = workdir / "session.log"
     prompt_file.write_text(prompt, encoding="utf-8")
-    fallback_model = cfg["standard_model"] if (provider == "openai" and not model.startswith("mac/")) else "none"
+    fallback_model = cfg["standard_model"] if (provider == "openai" and not codex_runtime._is_magpie_slug(model)) else "none"
     prev_runs = codex_runtime._read_runs(runs_path) if runs_path.is_file() else {}
     prev_entry = prev_runs.get(cid, {})
     resume = prev_entry.get("sessionId") if (rework_file and prev_entry.get("provider") == provider) else None
@@ -391,14 +391,14 @@ def review_local(
     raw_diff = _git_bytes(repo, "diff", f"{base_sha}..{head_sha}")
     diff_sha = hashlib.sha256(raw_diff).hexdigest()
     mode = dispatch_mode.load_mode()["mode"]
-    cfg = codex_runtime.load_config()
+    cfg = codex_runtime.load_config(strict_models=False)
+    provider = codex_runtime.resolve_provider(cfg)
     model, turns, effort = codex_runtime.role_route("reviewer", mode, card["tier"], False, cfg)
     if model_override:
-        model = codex_runtime.validate_model(model_override)
+        model = codex_runtime.validate_model(model_override, provider=provider)
     if thought_override and thought_override != "auto":
-        effort = codex_runtime.align_effort(model, thought_override, explicit=True)
+        effort = codex_runtime.align_effort(model, thought_override, explicit=True, provider=provider)
     model_check.require_models(codex_runtime.codex_home(), model)
-    provider = codex_runtime.resolve_provider(cfg)
 
     rev_dir = workers / f"review-{cid.lower()}"
     if not dry_run:
@@ -452,7 +452,7 @@ def review_local(
     except OSError as exc:
         raise RuntimeError(f"无法清理旧审查报告 {report_path}，拒绝启动复审：{exc}") from exc
     prompt_file.write_text(prompt, encoding="utf-8")
-    fallback_model = cfg["standard_model"] if (provider == "openai" and not model.startswith("mac/")) else "none"
+    fallback_model = cfg["standard_model"] if (provider == "openai" and not codex_runtime._is_magpie_slug(model)) else "none"
     matched_rev_combo = codex_runtime.match_active_combo(cfg, mode)
     rev_combo_id = str(
         card.get("combo_id")

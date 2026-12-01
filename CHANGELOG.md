@@ -1,5 +1,10 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.36 — 2026-12-01
+
+- Replace hardcoded `mac/...` Magpie model assumptions with universal live Magpie discovery and dynamic slot/combo inference (`codex_runtime.py`, `model_check.py`, `huddata.py`, `local_task.py`): automatically read live models from `magpie models codex` + `magpie-models.json` + LAN gateway `config.toml` on any client machine (supporting standalone `group/*`, vendor `deepseek/*` / `claude/*` / `auto/*`, and arbitrary remote node prefixes `<node>/*`), infer real `fast`/`standard`/`strong` slots from the client's actual discovered catalog, remove phantom hardcoded `mac/group/*` dropdown entries when a real catalog is present, and sort available combos first.
+- Add sanctioned one-click Magpie ↔ Codex connection and sync (`connect_or_sync_magpie` via official `magpie sync` + `magpie codex <model>`, exposed as `POST /api/connect-magpie` and `#connect-magpie` in `TS-Dispatch-Config`, plus automatic Codex wiring on `POST /api/apply` when a fresh client has Magpie installed locally) without reading or copying any API credentials.
+
 ## Codex ts-dev-dispatch 0.1.0-dev.35 — 2026-12-01
 
 - Fix `TS-Dispatch-Config` (`config_ui.html`) personal profile saving UX in default Wizard mode: surface inline **`💾 存为我的方案`** (`#wiz-save-btn` + `#quick-save-open`), inline `#save-box` (`#quick-save-name` with auto-deduped default name, `#quick-save-and-apply`, `#quick-save-only`), Update/Copy/Delete controls in `#personal-bar`, and a fixed bottom-right floating **`#toast`** so save/apply feedback is immediately visible regardless of scroll position.

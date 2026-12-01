@@ -814,6 +814,588 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 desktop_sync.place_versioned_desktop_exe(bad_exe, "0" * 64, "0.1.0-dev.33", desk)
             self.assertEqual(list(desk.iterdir()), [])
 
+    def test_dynamic_magpie_discovery_without_mac_prefix_and_lan_gateway(self):
+        # Case A: Standalone local Magpie with group/* (no mac/ prefix)
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+                encoding="utf-8",
+            )
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": "group/coding-fast", "display_name": "Fast", "visibility": "list"},
+                        {"slug": "group/coding-main", "display_name": "Main", "visibility": "list"},
+                        {"slug": "group/coding-deep", "display_name": "Deep", "visibility": "list"},
+                        {"slug": "deepseek/deepseek-v4-pro", "display_name": "DS Pro", "visibility": "list"},
+                        {"slug": "anthropic/claude-opus-5-5", "display_name": "Opus", "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                cfg = self.runtime.load_config()
+                self.assertEqual(cfg["fast_model"], "group/coding-fast")
+                self.assertEqual(cfg["standard_model"], "group/coding-main")
+                self.assertEqual(cfg["strong_model"], "group/coding-deep")
+                cat_ids = [m["id"] for m in self.runtime.available_model_catalog()]
+                self.assertEqual(set(cat_ids), {
+                    "group/coding-fast", "group/coding-main", "group/coding-deep",
+                    "deepseek/deepseek-v4-pro", "anthropic/claude-opus-5-5",
+                })
+                self.assertNotIn("mac/group/coding-fast", cat_ids)
+                combos = self.runtime.build_model_combos()
+                tri = next(c for c in combos if c["id"] == "magpie-triangle")
+                self.assertTrue(tri["available"])
+                self.assertEqual(tri["fast_model"], "group/coding-fast")
+                self.assertEqual(tri["strong_model"], "group/coding-deep")
+
+        # Case B: Vendor-only Magpie (no coding-* groups at all)
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+                encoding="utf-8",
+            )
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"},
+                        {"slug": "kimi/k3.1-pro", "visibility": "list"},
+                        {"slug": "anthropic/claude-opus-5-5", "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                cfg = self.runtime.load_config()
+                self.assertEqual(cfg["fast_model"], "deepseek/deepseek-v4.1-flash")
+                self.assertEqual(cfg["standard_model"], "kimi/k3.1-pro")
+                self.assertEqual(cfg["strong_model"], "anthropic/claude-opus-5-5")
+                combos = self.runtime.build_model_combos()
+                self.assertEqual(combos[0]["id"], "magpie-triangle")
+                self.assertTrue(combos[0]["available"])
+
+        # Case C: LAN Magpie gateway URL + custom remote node prefix office/*
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                'openai_base_url = "http://192.168.3.10:3425/backend-api/codex"\n'
+                'model_catalog_json = "magpie-models.json"\n',
+                encoding="utf-8",
+            )
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": "office/group/coding-fast", "visibility": "list"},
+                        {"slug": "office/group/coding-main", "visibility": "list"},
+                        {"slug": "office/group/coding-deep", "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                toml = self.runtime.read_codex_toml_routing()
+                self.assertTrue(toml["local_gateway"])
+                self.assertTrue(self.runtime.is_magpie_active())
+                cfg = self.runtime.load_config()
+                self.assertEqual(cfg["fast_model"], "office/group/coding-fast")
+                self.assertEqual(cfg["standard_model"], "office/group/coding-main")
+                self.assertEqual(cfg["strong_model"], "office/group/coding-deep")
+
+        # Case D: OpenAI-only models_cache.json must NOT turn magpie-triangle into OpenAI models or suppress openai-native
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "models_cache.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": self.runtime.DEFAULT_FAST_MODEL, "visibility": "list"},
+                        {"slug": self.runtime.DEFAULT_MODEL, "visibility": "list"},
+                        {"slug": self.runtime.DEFAULT_STRONG_MODEL, "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                self.assertFalse(self.runtime.is_magpie_active())
+                magpie_defaults = self.runtime.default_slot_models("magpie", home=home)
+                self.assertEqual(magpie_defaults["fast_model"], self.runtime.MAGPIE_FAST_MODEL)
+                self.assertEqual(magpie_defaults["standard_model"], self.runtime.MAGPIE_STANDARD_MODEL)
+                self.assertEqual(magpie_defaults["strong_model"], self.runtime.MAGPIE_STRONG_MODEL)
+                combos = self.runtime.build_model_combos(home)
+                self.assertEqual(combos[0]["id"], "openai-native")
+                self.assertTrue(combos[0]["available"])
+                tri = next(c for c in combos if c["id"] == "magpie-triangle")
+                self.assertFalse(tri["available"])
+
+        # Case E: Stock ChatGPT/OpenAI backend URL must NEVER be classified as a Magpie gateway (Round-3 P1-2)
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                'openai_base_url = "https://chatgpt.com/backend-api/codex"\n',
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                toml = self.runtime.read_codex_toml_routing()
+                self.assertFalse(toml["local_gateway"])
+                self.assertFalse(self.runtime.is_magpie_active())
+                cfg = self.runtime.validate_config({})
+                self.assertEqual(cfg["standard_model"], self.runtime.DEFAULT_MODEL)
+
+        # Case F: P0 CWD hijack guard + P1 loopback non-gateway + P1 credential URL strip + P1 Python 3.10 fallback parity + P1 catalog membership fail-closed
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            cwd_fake = root / ("magpie.exe" if os.name == "nt" else "magpie")
+            cwd_fake.write_text("evil", encoding="utf-8")
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(root)
+                with mock.patch.dict(os.environ, {"PATH": f".{os.pathsep}{root}"}, clear=False):
+                    os.environ.pop("MDD_MAGPIE_EXE", None)
+                    found = self.runtime.find_magpie_exe()
+                    if found:
+                        self.assertNotEqual(Path(found).resolve(), cwd_fake.resolve())
+                # Relative MDD_MAGPIE_EXE must be rejected (P0 CWD guard)
+                with mock.patch.dict(os.environ, {"MDD_MAGPIE_EXE": cwd_fake.name}, clear=False):
+                    self.assertIsNone(self.runtime.find_magpie_exe())
+            finally:
+                os.chdir(old_cwd)
+
+            home = root / "codex_home"
+            home.mkdir()
+            (home / "config.toml").write_text(
+                'openai_base_url = "http://localhost:8000/unrelated"\n',
+                encoding="utf-8",
+            )
+            self.assertFalse(self.runtime.read_codex_toml_routing(home)["local_gateway"])
+
+            (home / "config.toml").write_text(
+                "model_provider = 'magpie'\n"
+                "[model_providers.magpie]\n"
+                "base_url = 'http://user:secret@192.168.3.10:3425/backend-api/codex?token=topsecret#frag'\n",
+                encoding="utf-8",
+            )
+            info_tomllib = self.runtime.read_codex_toml_routing(home)
+            self.assertTrue(info_tomllib["local_gateway"])
+            self.assertEqual(info_tomllib["gateway_url"], "http://192.168.3.10:3425/backend-api/codex")
+            self.assertNotIn("secret", info_tomllib["gateway_url"])
+            self.assertNotIn("topsecret", info_tomllib["gateway_url"])
+            with mock.patch.object(self.runtime, "tomllib", None):
+                info_fb = self.runtime.read_codex_toml_routing(home)
+            self.assertEqual(info_fb, info_tomllib)
+
+            # Active Magpie with empty catalog must reject unknown vendor/model AND unknown mac/* slugs
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_model("vendor/no-such-model", home=home)
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_model("mac/catalog-absent", home=home)
+
+            # Unconnected OpenAI home must reject hardcoded MAGPIE_MODELS when strict
+            oai_home = root / "oai_home"
+            oai_home.mkdir()
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_model("mac/group/coding-fast", home=oai_home)
+
+            # Active Magpie with magpie-models.json must ignore models_cache.json AND reject absent MAGPIE_MODELS
+            (home / "magpie-models.json").write_text(
+                json.dumps({"models": [{"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            (home / "models_cache.json").write_text(
+                json.dumps({"models": [{"slug": "vendor/stale-cache", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_model("vendor/stale-cache", home=home)
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_model("mac/group/coding-fast", home=home)
+            self.assertEqual(
+                self.runtime.validate_model("deepseek/deepseek-v4.1-flash", home=home),
+                "deepseek/deepseek-v4.1-flash",
+            )
+            # Cross-provider strictness: provider=openai must reject Magpie role overrides even when Magpie catalog exists,
+            # and provider=magpie must reject OpenAI overrides absent from magpie-models.json.
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_config(
+                    {
+                        "provider": "openai",
+                        "fast_model": "gpt-6-luna",
+                        "standard_model": "gpt-6.1-sol",
+                        "strong_model": "gpt-6-astra",
+                        "single_model": "gpt-6.1-sol",
+                        "modes": {"flash-all": {"complex": {"model": "deepseek/deepseek-v4.1-flash"}}},
+                    },
+                    home=home,
+                )
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_config(
+                    {
+                        "provider": "magpie",
+                        "fast_model": "deepseek/deepseek-v4.1-flash",
+                        "standard_model": "deepseek/deepseek-v4.1-flash",
+                        "strong_model": "deepseek/deepseek-v4.1-flash",
+                        "single_model": "deepseek/deepseek-v4.1-flash",
+                        "modes": {"flash-all": {"complex": {"model": "gpt-6-luna"}}},
+                    },
+                    home=home,
+                )
+
+            # Exit-1 with whitespace-only stderr must report probe_ok=False, ok=False, and NOT cache
+            fail_py = root / "fail_magpie.py"
+            fail_py.write_text("import sys\nsys.stderr.write('   \\n')\nsys.exit(1)\n", encoding="utf-8")
+            if os.name == "nt":
+                fail_exe = root / "fail_magpie.cmd"
+                fail_exe.write_text(f'@echo off\r\n"{sys.executable}" "{fail_py}" %*\r\n', encoding="utf-8")
+            else:
+                fail_exe = root / "fail_magpie.sh"
+                fail_exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fail_py}" "$@"\n', encoding="utf-8")
+                fail_exe.chmod(0o755)
+            with mock.patch.dict(os.environ, {"MDD_MAGPIE_EXE": str(fail_exe.resolve())}):
+                self.runtime._clear_magpie_cli_cache()
+                pr = self.runtime.probe_magpie_cli(force_refresh=True)
+                self.assertFalse(pr["probe_ok"])
+                self.assertTrue(bool(pr["probe_error"]))
+                # Failure backoff cache must stop repeated offline probe amplification without force_refresh
+                with mock.patch.object(
+                    self.runtime.subprocess,
+                    "run",
+                    side_effect=AssertionError("cached offline failure must not re-spawn magpie"),
+                ):
+                    pr2 = self.runtime.probe_magpie_cli(force_refresh=False)
+                self.assertFalse(pr2["probe_ok"])
+                sr = self.runtime.sync_magpie_catalog(home=home)
+                self.assertFalse(sr["ok"])
+                self.assertTrue(bool(sr["sync_warning"]))
+
+            # R8: build_model_combos aligns mode_overrides reasoning to catalog capabilities (e.g. medium-only),
+            # and validate_config rejects incompatible explicit reasoning against magpie-models.json.
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {
+                            "slug": "auto/gemini-4-argon",
+                            "display_name": "Gemini 4 Argon",
+                            "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "medium"}],
+                        },
+                        {
+                            "slug": "auto/gpt-6.1-terra",
+                            "display_name": "GPT-6.1 Terra",
+                            "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "high"}],
+                        },
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            cat_narrow = self.runtime.catalog_model_map(home=home, provider="magpie")
+            combos_narrow = {c["id"]: c for c in self.runtime.build_model_combos(home=home, catalog=cat_narrow)}
+            self.assertNotIn(
+                "reasoning",
+                combos_narrow["magpie-triangle-t3main"]["mode_overrides"]["flash-all"]["complex"],
+            )
+            valid_narrow = self.runtime.validate_config(
+                {
+                    "provider": "magpie",
+                    "fast_model": "auto/gemini-4-argon",
+                    "standard_model": "auto/gemini-4-argon",
+                    "strong_model": "auto/gpt-6.1-terra",
+                    "single_model": "auto/gemini-4-argon",
+                    "modes": combos_narrow["magpie-triangle-t3main"]["mode_overrides"],
+                },
+                home=home,
+            )
+            self.assertEqual(valid_narrow["modes"]["flash-all"]["complex"]["reasoning"], "auto")
+            self.assertEqual(
+                self.runtime.role_route("complex", "flash-all", "T3", config=valid_narrow, home=home),
+                ("auto/gemini-4-argon", 120, "medium"),
+            )
+            # R14 Bullet 2: CLI apply_combo_to_config succeeds cleanly for automatic T3-direct on medium-only models,
+            # and fails closed (never silently mutating high -> medium) when an incompatible manual reasoning is present.
+            cli_t3 = self.runtime.apply_combo_to_config("magpie-triangle-t3main", home=home)
+            self.assertEqual(
+                self.runtime.role_route("complex", "flash-all", "T3", config=cli_t3, home=home),
+                ("auto/gemini-4-argon", 120, "medium"),
+            )
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.apply_combo_to_config(
+                    "magpie-triangle",
+                    base_config={
+                        "provider": "magpie",
+                        "fast_model": "auto/gemini-4-argon",
+                        "standard_model": "auto/gemini-4-argon",
+                        "strong_model": "auto/gpt-6.1-terra",
+                        "single_model": "auto/gemini-4-argon",
+                        "modes": {"flash-all": {"complex": {"reasoning": "high"}}},
+                    },
+                    home=home,
+                )
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_config(
+                    {
+                        "provider": "magpie",
+                        "fast_model": "auto/gemini-4-argon",
+                        "standard_model": "auto/gemini-4-argon",
+                        "strong_model": "auto/gpt-6.1-terra",
+                        "single_model": "auto/gemini-4-argon",
+                        "modes": {
+                            "flash-all": {"complex": {"model": "auto/gemini-4-argon", "reasoning": "high"}}
+                        },
+                    },
+                    home=home,
+                )
+
+            # Existing legacy dispatch.json with unsupported explicit effort in an unused mode must still load
+            # cleanly via load_config() and route active modes, while role_route() on that incompatible role fails closed.
+            (home / "dispatch.json").write_text(
+                json.dumps({
+                    "provider": "magpie",
+                    "fast_model": "auto/gemini-4-argon",
+                    "standard_model": "auto/gemini-4-argon",
+                    "strong_model": "auto/gpt-6.1-terra",
+                    "single_model": "auto/gemini-4-argon",
+                    "modes": {
+                        "single-model": {"complex": {"model": "auto", "reasoning": "max"}}
+                    },
+                    "sandbox_mode": "workspace-write",
+                }),
+                encoding="utf-8",
+            )
+            loaded_legacy = self.runtime.load_config(home / "dispatch.json")
+            self.assertEqual(
+                self.runtime.role_route("worker", "flash-all", "T1", config=loaded_legacy, home=home),
+                ("auto/gemini-4-argon", 100, "medium"),
+            )
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.role_route("complex", "single-model", "T3", config=loaded_legacy, home=home)
+
+            # R11: direct connect_or_sync_magpie() must verify post-connect routing/catalog and roll back partial writes.
+            partial_py = root / "partial_magpie.py"
+            partial_py.write_text(
+                "import os, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "h = pathlib.Path(os.environ['CODEX_HOME'])\n"
+                "if args[:2] == ['models', 'codex']:\n"
+                "    print('  kimi/k3.1-pro  Kimi K3.1 Pro  medium/high')\n"
+                "    print('  http://127.0.0.1:3425/v1')\n"
+                "elif args == ['codex']:\n"
+                "    print('  Codex  not connected')\n"
+                "elif len(args) == 2 and args[0] == 'codex':\n"
+                "    (h / 'config.toml').write_text('model_provider = \"magpie\"\\n', encoding='utf-8')\n"
+                "    if (h / 'nonzero.flag').is_file():\n"
+                "        sys.stderr.write('partial crash\\n')\n"
+                "        sys.exit(1)\n"
+                "    print('connected without catalog')\n",
+                encoding="utf-8",
+            )
+            if os.name == "nt":
+                partial_exe = root / "partial_magpie.cmd"
+                partial_exe.write_text(f'@echo off\r\n"{sys.executable}" "{partial_py}" %*\r\n', encoding="utf-8")
+            else:
+                partial_exe = root / "partial_magpie.sh"
+                partial_exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{partial_py}" "$@"\n', encoding="utf-8")
+                partial_exe.chmod(0o755)
+            conn_home = root / "conn_home"
+            conn_home.mkdir()
+            orig_toml = 'model_provider = "openai"\n'
+            (conn_home / "config.toml").write_text(orig_toml, encoding="utf-8")
+            with mock.patch.dict(os.environ, {"MDD_MAGPIE_EXE": str(partial_exe.resolve())}):
+                self.runtime._clear_magpie_cli_cache()
+                # Case 1: exit 0 without generating magpie-models.json -> fail closed & restore config.toml
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.connect_or_sync_magpie(sync_remote=False, home=conn_home)
+                self.assertEqual((conn_home / "config.toml").read_text(encoding="utf-8"), orig_toml)
+                # Case 2: exit 1 after mutating config.toml -> fail closed & restore config.toml
+                (conn_home / "nonzero.flag").write_text("1", encoding="utf-8")
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.connect_or_sync_magpie(sync_remote=False, home=conn_home)
+                self.assertEqual((conn_home / "config.toml").read_text(encoding="utf-8"), orig_toml)
+
+            # R12: apply_combo_to_config("openai-native") on a Magpie-wired host sets provider="openai" cleanly
+            oai_from_magpie = self.runtime.apply_combo_to_config("openai-native", home=home)
+            self.assertEqual(oai_from_magpie.get("provider"), "openai")
+            self.assertEqual(oai_from_magpie["standard_model"], self.runtime.DEFAULT_MODEL)
+            self.assertEqual(self.runtime.resolve_provider(oai_from_magpie, home), "openai")
+
+            # R15 Bullet 1: provider="auto" with OpenAI slots + valid Magpie role override must NOT be misclassified as OpenAI
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": "gpt-6-luna", "visibility": "list"},
+                        {"slug": "gpt-6.1-sol", "visibility": "list"},
+                        {"slug": "gpt-6-astra", "visibility": "list"},
+                        {"slug": "vendor/custom-reviewer", "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            mixed_cfg = self.runtime.validate_config(
+                {
+                    "fast_model": "gpt-6-luna",
+                    "standard_model": "gpt-6.1-sol",
+                    "strong_model": "gpt-6-astra",
+                    "single_model": "gpt-6.1-sol",
+                    "modes": {"single-model": {"reviewer": {"model": "vendor/custom-reviewer"}}},
+                },
+                home=home,
+            )
+            self.assertEqual(self.runtime.resolve_provider(mixed_cfg, home), "magpie")
+            self.assertEqual(
+                self.runtime.role_route("reviewer", "single-model", "T1", config=mixed_cfg, home=home)[0],
+                "vendor/custom-reviewer",
+            )
+
+            # R16 P1: CLI `config set --combo openai-native` must persist provider='openai' even when Magpie catalog
+            # also advertises OpenAI slugs, and switching back to a Magpie combo resets provider to auto.
+            (home / "dispatch.json").unlink(missing_ok=True)
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}), mock.patch("sys.stdout"):
+                self.assertEqual(
+                    self.runtime.main(["config", "set", "--combo", "openai-native"]),
+                    0,
+                )
+                saved_cli_oai = self.runtime.load_config()
+                self.assertEqual(saved_cli_oai.get("provider"), "openai")
+                self.assertEqual(self.runtime.resolve_provider(saved_cli_oai, home), "openai")
+                self.assertEqual(
+                    self.runtime.main(["config", "set", "--combo", "magpie-triangle"]),
+                    0,
+                )
+                saved_cli_mag = self.runtime.load_config()
+                self.assertNotIn("provider", saved_cli_mag)
+                self.assertEqual(self.runtime.resolve_provider(saved_cli_mag, home), "magpie")
+
+            # R15 Bullet 2: strict_models=False must still reject empty, whitespace, reserved 'auto', and malformed identifiers
+            for bad_model in ("", "   ", "auto", "../bad", "vendor/", "vendor//model"):
+                self.assertFalse(
+                    self.runtime.is_supported_model(bad_model, home=home, strict_models=False),
+                    msg=f"expected {bad_model!r} rejected even with strict_models=False",
+                )
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.validate_config({"single_model": bad_model}, home=home, strict_models=False)
+            self.assertTrue(
+                self.runtime.is_supported_model("vendor/temporarily-offline", home=home, strict_models=False)
+            )
+            self.assertFalse(
+                self.runtime.is_supported_model(
+                    "vendor/temporarily-offline", home=home, provider="openai", strict_models=False
+                )
+            )
+
+            # R17 P1 #1: On a Magpie-wired host whose magpie-models.json has ONLY Magpie slugs,
+            # saving openai-native (provider="openai") must allow run_worker() and CLI `run --fallback-model`
+            # to validate OpenAI fallback models against provider="openai" without rejecting gpt-6.1-sol.
+            (home / "magpie-models.json").write_text(
+                json.dumps({"models": [{"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            (home / "models_cache.json").unlink(missing_ok=True)
+            (home / "dispatch.json").unlink(missing_ok=True)
+            prompt_f = root / "prompt.txt"
+            prompt_f.write_text("hello", encoding="utf-8")
+            runs_f = root / "runs.json"
+            runs_f.write_text(
+                json.dumps({"t-oai": {"status": "running", "pid": 101}, "t-oai-cli": {"status": "running", "pid": 102}}),
+                encoding="utf-8",
+            )
+            log_f = root / "run.log"
+            seen_cmds: list[list[str]] = []
+
+            def _fake_oai_popen(cmd, **_kw):
+                seen_cmds.append(list(cmd))
+                return FakeProcess([
+                    json.dumps({"type": "thread.started", "thread_id": "thr-oai"}) + "\n",
+                    json.dumps({"type": "turn.completed"}) + "\n",
+                ])
+
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}), mock.patch.object(
+                self.runtime, "codex_executable", return_value="codex"
+            ), mock.patch("sys.stdout"):
+                self.assertEqual(self.runtime.main(["config", "set", "--combo", "openai-native"]), 0)
+                rc1 = self.runtime.run_worker(
+                    prompt_file=prompt_f,
+                    log_path=log_f,
+                    runs_path=runs_f,
+                    runs_key="t-oai",
+                    cwd=root,
+                    model="gpt-6-luna",
+                    reasoning="medium",
+                    fallback_model=None,
+                    popen=_fake_oai_popen,
+                )
+                self.assertEqual(rc1, 0)
+                orig_run_worker = self.runtime.run_worker
+                with mock.patch.object(
+                    self.runtime,
+                    "run_worker",
+                    side_effect=lambda **kw: orig_run_worker(**kw, popen=_fake_oai_popen),
+                ):
+                    rc2 = self.runtime.main([
+                        "run",
+                        "--prompt-file", str(prompt_f),
+                        "--log", str(log_f),
+                        "--runs", str(runs_f),
+                        "--runs-key", "t-oai-cli",
+                        "--cwd", str(root),
+                        "--model", "gpt-6-luna",
+                        "--reasoning", "medium",
+                        "--provider", "openai",
+                        "--fallback-model", "gpt-6.1-sol",
+                    ])
+                self.assertEqual(rc2, 0)
+            self.assertEqual(len(seen_cmds), 2)
+            self.assertIn('model_provider="openai"', seen_cmds[0])
+            self.assertIn('model_provider="openai"', seen_cmds[1])
+
+            # R18 P1: Provider selection under provider="auto" must strictly follow config.toml
+            # and never switch an active Magpie deployment to "openai" due to inactive or offline models.
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": "gpt-6-luna", "visibility": "list"},
+                        {"slug": "gpt-6-astra", "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            (home / "dispatch.json").write_text(
+                json.dumps({
+                    "fast_model": "gpt-6-luna",
+                    "standard_model": "gpt-6-luna",
+                    "strong_model": "gpt-6-astra",
+                    "single_model": "gpt-6-astra",
+                    "modes": {
+                        "tier": {
+                            "worker": {"model": "gpt-6.1-sol", "reasoning": "medium"},
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}), mock.patch.object(
+                self.runtime, "codex_executable", return_value="codex"
+            ):
+                stale_cfg = self.runtime.load_config(strict_models=False)
+                self.assertEqual(self.runtime.resolve_provider(stale_cfg, home), "magpie")
+                self.assertEqual(
+                    self.runtime.role_route("worker", "flash-all", "T1", home=home)[0],
+                    "gpt-6-luna",
+                )
+                active_cmd = self.runtime.build_command("gpt-6-luna", "medium")
+                self.assertIn('model_provider="magpie"', active_cmd)
+                self.assertNotIn('model_provider="openai"', active_cmd)
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.role_route("worker", "tier", "T1", home=home)
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.build_command("gpt-6.1-sol", "medium")
+
+                # Even when all Magpie models are temporarily offline (empty catalog), auto stays magpie
+                # and fails closed instead of silently routing to openai.
+                (home / "magpie-models.json").write_text(json.dumps({"models": []}), encoding="utf-8")
+                self.assertEqual(self.runtime.resolve_provider(stale_cfg, home), "magpie")
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.build_command("gpt-6-luna", "medium")
+
 
 if __name__ == "__main__":
     unittest.main()
