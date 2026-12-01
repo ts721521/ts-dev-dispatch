@@ -1431,6 +1431,40 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             )
             (home / "models_cache.json").unlink(missing_ok=True)
 
+        # Offline dynamic Magpie override (MDD_MAGPIE_EXE unset, config.toml & magpie-models.json absent)
+        # must STILL be cleared to auto when applying provider=openai while preserving reasoning & prompt!
+        (home / "config.toml").unlink(missing_ok=True)
+        (home / "magpie-models.json").unlink(missing_ok=True)
+        self.ui.codex_runtime._clear_magpie_cli_cache()
+        ap_offline_oai = self.post_json(
+            "/api/apply",
+            {
+                "id": "current",
+                "mode": "tier",
+                "config": {
+                    "provider": "openai",
+                    "fast_model": "gpt-6-luna",
+                    "standard_model": "gpt-6.1-sol",
+                    "strong_model": "gpt-6-astra",
+                    "single_model": "gpt-6.1-sol",
+                    "modes": {
+                        "flash-all": {
+                            "complex": {
+                                "model": "kimi/k3.1-pro",
+                                "reasoning": "high",
+                                "prompt": "keep prompt",
+                            },
+                        }
+                    },
+                },
+            },
+        )
+        self.assertEqual(ap_offline_oai["state"]["active"]["config"]["provider"], "openai")
+        saved_offline_oai = self.ui.codex_runtime.load_config()
+        self.assertEqual(saved_offline_oai["modes"]["flash-all"]["complex"]["model"], "auto")
+        self.assertEqual(saved_offline_oai["modes"]["flash-all"]["complex"]["reasoning"], "high")
+        self.assertEqual(saved_offline_oai["modes"]["flash-all"]["complex"]["prompt"], "keep prompt")
+
 
 if __name__ == "__main__":
     unittest.main()

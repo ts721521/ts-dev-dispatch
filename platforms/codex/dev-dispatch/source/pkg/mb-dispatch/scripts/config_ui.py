@@ -578,27 +578,25 @@ def _clean_channel_switch_overrides(raw_cfg: object, *, include_magpie_cli: bool
             rm = rule.get("model")
             drop_model = False
             if isinstance(rm, str) and rm and rm != "auto":
-                if to_openai and codex_runtime._is_magpie_slug(rm):
-                    if (
-                        rm in codex_runtime.MAGPIE_MODELS
-                        or codex_runtime.is_supported_model(rm, provider=None, include_magpie_cli=include_magpie_cli)
-                        or codex_runtime.is_supported_model(rm, provider="magpie", include_magpie_cli=include_magpie_cli)
-                    ):
-                        drop_model = True
-                elif to_magpie and rm in (*codex_runtime.MODELS, *codex_runtime.LEGACY_MODELS):
+                rm_s = rm.strip()
+                if (
+                    to_openai
+                    and codex_runtime._is_magpie_slug(rm_s)
+                    and ".." not in rm_s
+                    and codex_runtime._SAFE_MODEL_RE.fullmatch(rm_s)
+                ):
+                    drop_model = True
+                elif to_magpie and rm_s in (*codex_runtime.MODELS, *codex_runtime.LEGACY_MODELS):
                     if not (
-                        codex_runtime.is_supported_model(rm, provider=None, include_magpie_cli=include_magpie_cli)
-                        or codex_runtime.is_supported_model(rm, provider="magpie", include_magpie_cli=include_magpie_cli)
+                        codex_runtime.is_supported_model(rm_s, provider=None, include_magpie_cli=include_magpie_cli)
+                        or codex_runtime.is_supported_model(rm_s, provider="magpie", include_magpie_cli=include_magpie_cli)
                     ):
                         drop_model = True
             if drop_model:
                 changed = True
                 new_rule = dict(rule)
                 new_rule["model"] = "auto"
-                if (
-                    new_rule.get("reasoning", "auto") != "auto"
-                    or (isinstance(new_rule.get("prompt"), str) and new_rule["prompt"].strip())
-                ):
+                if new_rule.get("reasoning", "auto") != "auto" or "prompt" in new_rule:
                     cleaned_roles[role_k] = new_rule
             else:
                 cleaned_roles[role_k] = rule
@@ -1028,12 +1026,8 @@ class ConfigHandler(BaseHTTPRequestHandler):
                             mode = data.get("mode")
                             if mode not in codex_runtime.MODES:
                                 raise ValueError("请选择 A/B/C/D 调度方式")
-                            raw_cfg_in = (
-                                _clean_channel_switch_overrides(
-                                    data.get("config"), include_magpie_cli=use_cli
-                                )
-                                if path in ("/api/apply", "/api/profiles")
-                                else data.get("config")
+                            raw_cfg_in = _clean_channel_switch_overrides(
+                                data.get("config"), include_magpie_cli=use_cli
                             )
                             config = codex_runtime.validate_config(
                                 raw_cfg_in,
