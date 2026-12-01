@@ -1030,14 +1030,21 @@ class ConfigHandler(BaseHTTPRequestHandler):
                             base_st_after = _local_state()
                             result = {}
                         elif path == "/api/connect-magpie":
-                            conn = codex_runtime.connect_or_sync_magpie(
-                                preferred_model=data.get("model"),
-                                sync_remote=bool(data.get("sync", True)),
-                            )
-                            base_st_after = _local_state(
-                                include_magpie_cli=True,
-                                force_cli_refresh=True,
-                            )
+                            conn_snap = codex_runtime.snapshot_codex_routing()
+                            try:
+                                conn = codex_runtime.connect_or_sync_magpie(
+                                    preferred_model=data.get("model"),
+                                    sync_remote=bool(data.get("sync", True)),
+                                )
+                                codex_runtime.track_post_connect_catalog(conn_snap)
+                                base_st_after = _local_state(
+                                    include_magpie_cli=True,
+                                    force_cli_refresh=True,
+                                )
+                            except Exception as exc:
+                                codex_runtime.track_post_connect_catalog(conn_snap)
+                                codex_runtime.restore_codex_routing(conn_snap, exc)
+                                raise
                             result = {"connected": conn}
                         elif path == "/api/refresh-models":
                             sync_info = None
@@ -1162,40 +1169,9 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                         preserve_existing_toml = True
                                         pref_model = str(toml_now.get("model") or "").strip() or None
                                     if should_connect_magpie:
-                                        for snap_p in {toml_path, cat_now, default_magpie_cat}:
-                                            try:
-                                                codex_snapshot[snap_p] = snap_p.read_bytes()
-                                            except FileNotFoundError:
-                                                codex_snapshot[snap_p] = None
-
-                                def _atomic_write_snapshot(
-                                    target_p: Path,
-                                    payload_b: bytes,
-                                    cleanup_failures: list[str] | None = None,
-                                ) -> None:
-                                    target_p.parent.mkdir(parents=True, exist_ok=True)
-                                    tmp_name: str | None = None
-                                    try:
-                                        with tempfile.NamedTemporaryFile(
-                                            "wb",
-                                            dir=target_p.parent,
-                                            prefix=f".{target_p.name}.",
-                                            suffix=".tmp",
-                                            delete=False,
-                                        ) as tmp_f:
-                                            tmp_name = tmp_f.name
-                                            tmp_f.write(payload_b)
-                                            tmp_f.flush()
-                                            os.fsync(tmp_f.fileno())
-                                        os.replace(tmp_name, target_p)
-                                        tmp_name = None
-                                    finally:
-                                        if tmp_name and os.path.exists(tmp_name):
-                                            try:
-                                                os.unlink(tmp_name)
-                                            except OSError:
-                                                if cleanup_failures is not None:
-                                                    cleanup_failures.append(target_p.name + "（临时文件）")
+                                        codex_snapshot = codex_runtime.snapshot_codex_routing(
+                                            provider=explicit_prov if explicit_prov != "auto" else None
+                                        )
 
                                 pre_cleanup_failures: list[str] = []
                                 try:
@@ -1204,9 +1180,12 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                             preferred_model=pref_model,
                                             sync_remote=False,
                                         )
+                                        codex_runtime.track_post_connect_catalog(codex_snapshot)
                                         if preserve_existing_toml and codex_snapshot.get(toml_path) is not None:
-                                            _atomic_write_snapshot(
-                                                toml_path, codex_snapshot[toml_path], pre_cleanup_failures
+                                            codex_runtime._atomic_write_bytes(
+                                                toml_path,
+                                                codex_snapshot[toml_path],
+                                                cleanup_failures=pre_cleanup_failures,
                                             )
                                         raw_cfg_post = codex_runtime.reconcile_config_efforts(
                                             raw_cfg_in, include_magpie_cli=False
@@ -1225,21 +1204,11 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                         preserve_hub_dir=not hub_explicit,
                                     )
                                 except Exception as exc:
-                                    restore_failures: list[str] = list(pre_cleanup_failures)
-                                    for snap_p, prev_bytes in sorted(codex_snapshot.items(), key=lambda kv: str(kv[0])):
-                                        snap_tmp_failures: list[str] = []
-                                        try:
-                                            if prev_bytes is None:
-                                                snap_p.unlink(missing_ok=True)
-                                            else:
-                                                _atomic_write_snapshot(snap_p, prev_bytes, snap_tmp_failures)
-                                        except OSError:
-                                            restore_failures.append(snap_p.name)
-                                        restore_failures.extend(snap_tmp_failures)
-                                    if restore_failures:
-                                        raise OSError(
-                                            f"{exc}；Codex/Magpie 原路由配置恢复未完成：{', '.join(restore_failures)}，请检查文件权限"
-                                        ) from exc
+                                    if should_connect_magpie:
+                                        codex_runtime.track_post_connect_catalog(codex_snapshot)
+                                        codex_runtime.restore_codex_routing(
+                                            codex_snapshot, exc, pre_cleanup_failures
+                                        )
                                     raise
                                 base_st_after = _local_state(
                                     force_cli_refresh=bool(auto_connected and auto_connected.get("ok")),

@@ -1148,6 +1148,10 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             "        print('  Codex  not connected')\n"
             "elif len(args) == 2 and args[0] == 'codex':\n"
             "    (home / 'config.toml').write_text('model_provider = \"magpie\"\\nmodel_catalog_json = \"magpie-models.json\"\\n', encoding='utf-8')\n"
+            "    if (home / 'empty_catalog.flag').is_file():\n"
+            "        (home / 'magpie-models.json').write_text(json.dumps({'models': []}), encoding='utf-8')\n"
+            "        print('connected empty')\n"
+            "        sys.exit(0)\n"
             "    kimi_effs = [{'effort': 'low'}, {'effort': 'medium'}] if (home / 'narrow_kimi.flag').is_file() else [{'effort': 'medium'}, {'effort': 'high'}]\n"
             "    (home / 'magpie-models.json').write_text(json.dumps({'models': [\n"
             "        {'slug': 'deepseek/deepseek-v4.1-flash', 'display_name': 'DeepSeek Flash', 'visibility': 'list', 'supported_reasoning_levels': [{'effort': 'low'}, {'effort': 'medium'}, {'effort': 'high'}]},\n"
@@ -1487,6 +1491,31 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             self.assertIn("magpie-models.json", rb_body["error"])
             self.assertIn("config.toml（临时文件）", rb_body["error"])
             self.assertIn("magpie-models.json（临时文件）", rb_body["error"])
+            (home / "config.toml").write_text(pinned_toml, encoding="utf-8")
+
+            # R11 P1: /api/connect-magpie must fail closed and roll back config.toml & magpie-models.json
+            # both when `magpie codex` exits 0 with an empty catalog AND when _local_state fails post-connect.
+            (home / "config.toml").unlink(missing_ok=True)
+            (home / "magpie-models.json").unlink(missing_ok=True)
+            (home / "empty_catalog.flag").write_text("1", encoding="utf-8")
+            self.ui.codex_runtime._clear_magpie_cli_cache()
+            with self.assertRaises(urllib.error.HTTPError) as empty_conn_err:
+                self.post_json("/api/connect-magpie", {"sync": False}, timeout=20)
+            self.assertEqual(empty_conn_err.exception.code, 400)
+            empty_conn_err.exception.close()
+            self.assertFalse((home / "config.toml").exists())
+            self.assertFalse((home / "magpie-models.json").exists())
+            (home / "empty_catalog.flag").unlink(missing_ok=True)
+
+            (home / "config.toml").write_text('model_provider = "openai"\n', encoding="utf-8")
+            self.ui.codex_runtime._clear_magpie_cli_cache()
+            with mock.patch.object(self.ui, "_local_state", side_effect=RuntimeError("unreadable profiles")):
+                with self.assertRaises(urllib.error.HTTPError) as state_conn_err:
+                    self.post_json("/api/connect-magpie", {"sync": False}, timeout=20)
+                self.assertEqual(state_conn_err.exception.code, 400)
+                state_conn_err.exception.close()
+            self.assertEqual((home / "config.toml").read_text(encoding="utf-8"), 'model_provider = "openai"\n')
+            self.assertFalse((home / "magpie-models.json").exists())
             (home / "config.toml").write_text(pinned_toml, encoding="utf-8")
 
             # Proxy-mode (openai_base_url + models_cache.json) Apply must recognize active models_cache.json,

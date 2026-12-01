@@ -1223,6 +1223,67 @@ def sync_magpie_catalog(*, home: Path | None = None) -> dict:
     }
 
 
+def snapshot_codex_routing(
+    home: Path | None = None,
+    provider: str | None = None,
+) -> dict[Path, bytes | None]:
+    """Snapshot Codex routing and Magpie catalog files before a mutating connect/apply."""
+    base = home or codex_home()
+    cat_now, _ = resolve_catalog_path(base, provider)
+    tracked = {
+        base / "config.toml",
+        cat_now,
+        base / "magpie-models.json",
+        base / "magpie-desktop-models.json",
+    }
+    snap: dict[Path, bytes | None] = {}
+    for p in tracked:
+        try:
+            snap[p] = p.read_bytes()
+        except FileNotFoundError:
+            snap[p] = None
+    return snap
+
+
+def track_post_connect_catalog(
+    snap: dict[Path, bytes | None],
+    home: Path | None = None,
+) -> None:
+    """Record any newly created catalog file inside Codex home so rollback removes it too."""
+    base = home or codex_home()
+    toml_after = read_codex_toml_routing(base)
+    eff_prov = str(toml_after["model_provider"]) if toml_after["model_provider"] != "openai" else None
+    cat_after, _ = resolve_catalog_path(base, eff_prov)
+    try:
+        if cat_after not in snap and cat_after.resolve().parent == base.resolve():
+            snap[cat_after] = None
+    except OSError:
+        pass
+
+
+def restore_codex_routing(
+    snap: dict[Path, bytes | None],
+    exc: BaseException,
+    pre_cleanup_failures: list[str] | None = None,
+) -> None:
+    """Fail-closed restoration of snapshotted Codex/Magpie routing files."""
+    restore_failures: list[str] = list(pre_cleanup_failures or ())
+    for snap_p, prev_bytes in sorted(snap.items(), key=lambda kv: str(kv[0])):
+        snap_tmp_failures: list[str] = []
+        try:
+            if prev_bytes is None:
+                snap_p.unlink(missing_ok=True)
+            else:
+                _atomic_write_bytes(snap_p, prev_bytes, cleanup_failures=snap_tmp_failures)
+        except OSError:
+            restore_failures.append(snap_p.name)
+        restore_failures.extend(snap_tmp_failures)
+    if restore_failures:
+        raise OSError(
+            f"{exc}；Codex/Magpie 原路由配置恢复未完成：{', '.join(restore_failures)}，请检查文件权限"
+        ) from exc
+
+
 def connect_or_sync_magpie(
     *,
     preferred_model: str | None = None,
@@ -1253,9 +1314,10 @@ def connect_or_sync_magpie(
                 creationflags=cflags,
             )
             if cp_sync.returncode != 0:
-                sync_warning = (cp_sync.stderr or cp_sync.stdout or f"exit {cp_sync.returncode}").strip()[:160]
+                warn_txt = (cp_sync.stderr or "").strip() or (cp_sync.stdout or "").strip() or f"exit {cp_sync.returncode}"
+                sync_warning = warn_txt[:160]
         except (OSError, subprocess.SubprocessError) as exc:
-            sync_warning = str(exc)[:160]
+            sync_warning = str(exc).strip()[:160] or type(exc).__name__
 
     probe = probe_magpie_cli(force_refresh=True, include_codex_status=True)
     live_models = probe["models"]
@@ -1273,34 +1335,55 @@ def connect_or_sync_magpie(
     if not _SAFE_MODEL_RE.fullmatch(target_model) or ".." in target_model:
         raise ConfigError(f"非法 Magpie 模型标识: {target_model!r}")
 
+    conn_snap = snapshot_codex_routing(base)
     try:
-        cp_conn = subprocess.run(
-            [exe, "codex", target_model],
-            env=child_env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-            creationflags=cflags,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ConfigError(f"调用 Magpie 对接 Codex 失败：{exc}") from exc
-    if cp_conn.returncode != 0:
-        detail = (cp_conn.stderr or cp_conn.stdout or f"exit {cp_conn.returncode}").strip()[:200]
-        raise ConfigError(f"Magpie 对接 Codex 失败：{detail}")
+        try:
+            cp_conn = subprocess.run(
+                [exe, "codex", target_model],
+                env=child_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                creationflags=cflags,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ConfigError(f"调用 Magpie 对接 Codex 失败：{exc}") from exc
+        if cp_conn.returncode != 0:
+            detail = (cp_conn.stderr or "").strip() or (cp_conn.stdout or "").strip() or f"exit {cp_conn.returncode}"
+            raise ConfigError(f"Magpie 对接 Codex 失败：{detail[:200]}")
+
+        after_toml = read_codex_toml_routing(base)
+        routed_ok = bool(after_toml["model_provider"] == "magpie" or after_toml["local_gateway"])
+        if not routed_ok:
+            raise ConfigError("Magpie 对接后未在 config.toml 检测到有效的 Magpie 网关路由配置")
+        eff_prov = str(after_toml["model_provider"]) if after_toml["model_provider"] != "openai" else None
+        cat_path, _ = resolve_catalog_path(base, eff_prov)
+        if not cat_path.is_file():
+            raise ConfigError(f"Magpie 对接后未生成模型目录文件：{cat_path.name}")
+        disk_models = _parse_catalog_file(cat_path)
+        if not disk_models or target_model not in disk_models:
+            raise ConfigError(
+                f"Magpie 对接后生成的模型目录为空或缺少目标模型 {target_model!r}：{cat_path.name}"
+            )
+    except Exception as exc:
+        track_post_connect_catalog(conn_snap, base)
+        restore_codex_routing(conn_snap, exc)
+        raise
 
     _clear_magpie_cli_cache()
     after = probe_magpie_cli(force_refresh=True)
-    cat_path, _ = resolve_catalog_path(base, "magpie")
     return {
         "ok": True,
         "exe": exe,
         "target_model": target_model,
-        "models_count": len(after["models"] or live_models),
-        "gateway_url": after["gateway_url"] or probe["gateway_url"],
+        "models_count": len(disk_models),
+        "gateway_url": _sanitize_gateway_url(
+            after["gateway_url"] or str(after_toml.get("gateway_url") or "") or probe["gateway_url"]
+        ),
         "catalog_path": str(cat_path),
-        "catalog_exists": cat_path.is_file(),
+        "catalog_exists": True,
         "connected": True,
         "sync_warning": sync_warning,
     }
@@ -1859,7 +1942,12 @@ def _read_effective_hub_dir(home: Path, target: Path | None = None) -> tuple[str
     return None, False
 
 
-def _atomic_write_bytes(target: Path, payload: bytes) -> bytes:
+def _atomic_write_bytes(
+    target: Path,
+    payload: bytes,
+    *,
+    cleanup_failures: list[str] | None = None,
+) -> bytes:
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_name = ""
     try:
@@ -1878,11 +1966,12 @@ def _atomic_write_bytes(target: Path, payload: bytes) -> bytes:
         tmp_name = ""
         return payload
     finally:
-        if tmp_name:
+        if tmp_name and os.path.exists(tmp_name):
             try:
-                Path(tmp_name).unlink(missing_ok=True)
+                os.unlink(tmp_name)
             except OSError:
-                pass
+                if cleanup_failures is not None:
+                    cleanup_failures.append(target.name + "（临时文件）")
 
 
 def _atomic_write_json(target: Path, data: dict) -> bytes:

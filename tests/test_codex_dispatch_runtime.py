@@ -1146,6 +1146,48 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             with self.assertRaises(self.runtime.ConfigError):
                 self.runtime.role_route("complex", "single-model", "T3", config=loaded_legacy, home=home)
 
+            # R11: direct connect_or_sync_magpie() must verify post-connect routing/catalog and roll back partial writes.
+            partial_py = root / "partial_magpie.py"
+            partial_py.write_text(
+                "import os, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "h = pathlib.Path(os.environ['CODEX_HOME'])\n"
+                "if args[:2] == ['models', 'codex']:\n"
+                "    print('  kimi/k3.1-pro  Kimi K3.1 Pro  medium/high')\n"
+                "    print('  http://127.0.0.1:3425/v1')\n"
+                "elif args == ['codex']:\n"
+                "    print('  Codex  not connected')\n"
+                "elif len(args) == 2 and args[0] == 'codex':\n"
+                "    (h / 'config.toml').write_text('model_provider = \"magpie\"\\n', encoding='utf-8')\n"
+                "    if (h / 'nonzero.flag').is_file():\n"
+                "        sys.stderr.write('partial crash\\n')\n"
+                "        sys.exit(1)\n"
+                "    print('connected without catalog')\n",
+                encoding="utf-8",
+            )
+            if os.name == "nt":
+                partial_exe = root / "partial_magpie.cmd"
+                partial_exe.write_text(f'@echo off\r\n"{sys.executable}" "{partial_py}" %*\r\n', encoding="utf-8")
+            else:
+                partial_exe = root / "partial_magpie.sh"
+                partial_exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{partial_py}" "$@"\n', encoding="utf-8")
+                partial_exe.chmod(0o755)
+            conn_home = root / "conn_home"
+            conn_home.mkdir()
+            orig_toml = 'model_provider = "openai"\n'
+            (conn_home / "config.toml").write_text(orig_toml, encoding="utf-8")
+            with mock.patch.dict(os.environ, {"MDD_MAGPIE_EXE": str(partial_exe.resolve())}):
+                self.runtime._clear_magpie_cli_cache()
+                # Case 1: exit 0 without generating magpie-models.json -> fail closed & restore config.toml
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.connect_or_sync_magpie(sync_remote=False, home=conn_home)
+                self.assertEqual((conn_home / "config.toml").read_text(encoding="utf-8"), orig_toml)
+                # Case 2: exit 1 after mutating config.toml -> fail closed & restore config.toml
+                (conn_home / "nonzero.flag").write_text("1", encoding="utf-8")
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.connect_or_sync_magpie(sync_remote=False, home=conn_home)
+                self.assertEqual((conn_home / "config.toml").read_text(encoding="utf-8"), orig_toml)
+
 
 if __name__ == "__main__":
     unittest.main()
