@@ -956,6 +956,9 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                     found = self.runtime.find_magpie_exe()
                     if found:
                         self.assertNotEqual(Path(found).resolve(), cwd_fake.resolve())
+                # Relative MDD_MAGPIE_EXE must be rejected (P0 CWD guard)
+                with mock.patch.dict(os.environ, {"MDD_MAGPIE_EXE": cwd_fake.name}, clear=False):
+                    self.assertIsNone(self.runtime.find_magpie_exe())
             finally:
                 os.chdir(old_cwd)
 
@@ -968,9 +971,9 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             self.assertFalse(self.runtime.read_codex_toml_routing(home)["local_gateway"])
 
             (home / "config.toml").write_text(
-                'model_provider = "magpie"\n'
-                '[model_providers.magpie]\n'
-                'base_url = "http://user:secret@192.168.3.10:3425/backend-api/codex?token=topsecret#frag"\n',
+                "model_provider = 'magpie'\n"
+                "[model_providers.magpie]\n"
+                "base_url = 'http://user:secret@192.168.3.10:3425/backend-api/codex?token=topsecret#frag'\n",
                 encoding="utf-8",
             )
             info_tomllib = self.runtime.read_codex_toml_routing(home)
@@ -982,9 +985,31 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 info_fb = self.runtime.read_codex_toml_routing(home)
             self.assertEqual(info_fb, info_tomllib)
 
-            # Active Magpie with empty catalog must reject unknown non-catalog vendor/model slugs
+            # Active Magpie with empty catalog must reject unknown vendor/model AND unknown mac/* slugs
             with self.assertRaises(self.runtime.ConfigError):
                 self.runtime.validate_model("vendor/no-such-model", home=home)
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_model("mac/catalog-absent", home=home)
+
+            # Exit-1 with whitespace-only stderr must report probe_ok=False, ok=False, and NOT cache
+            fail_py = root / "fail_magpie.py"
+            fail_py.write_text("import sys\nsys.stderr.write('   \\n')\nsys.exit(1)\n", encoding="utf-8")
+            if os.name == "nt":
+                fail_exe = root / "fail_magpie.cmd"
+                fail_exe.write_text(f'@echo off\r\n"{sys.executable}" "{fail_py}" %*\r\n', encoding="utf-8")
+            else:
+                fail_exe = root / "fail_magpie.sh"
+                fail_exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fail_py}" "$@"\n', encoding="utf-8")
+                fail_exe.chmod(0o755)
+            with mock.patch.dict(os.environ, {"MDD_MAGPIE_EXE": str(fail_exe.resolve())}):
+                self.runtime._clear_magpie_cli_cache()
+                pr = self.runtime.probe_magpie_cli(force_refresh=True)
+                self.assertFalse(pr["probe_ok"])
+                self.assertTrue(bool(pr["probe_error"]))
+                self.assertNotIn(str(fail_exe.resolve()), self.runtime._MAGPIE_CLI_CACHE)
+                sr = self.runtime.sync_magpie_catalog(home=home)
+                self.assertFalse(sr["ok"])
+                self.assertTrue(bool(sr["sync_warning"]))
 
 
 if __name__ == "__main__":

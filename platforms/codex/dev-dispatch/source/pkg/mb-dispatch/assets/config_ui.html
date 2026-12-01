@@ -732,7 +732,12 @@ function renderState() {
     $('channel-pill').textContent = '通道：' + provName;
     $('channel-desc').textContent = '本机 Codex 默认通道：' + (ch.toml_provider || 'openai') + '（目录共 ' + discCount + ' 个模型）；已启动的旧任务保持原配置。';
   }
-  if ($('connect-magpie')) $('connect-magpie').hidden = !(ch.magpie_cli_installed && !ch.magpie_codex_connected);
+  if ($('connect-magpie')) {
+    const cliHasMore = (ch.magpie_cli_models_count || 0) > (ch.catalog_disk_count || 0);
+    const showConn = !!ch.magpie_cli_installed && (!ch.magpie_codex_connected || cliHasMore);
+    $('connect-magpie').hidden = !showConn;
+    $('connect-magpie').textContent = ch.magpie_codex_connected ? '🔗 同步新增 Magpie 模型到 Codex' : '🔗 一键对接本机 Magpie 到 Codex';
+  }
   const gateText = {auto:'智能门禁',standard:'轻量门禁',strict:'全量门禁'}[orch.default_gate_profile || 'auto'] || '智能门禁';
   $('orch-pill').textContent = (orch.auto_review !== false ? '自动送审' : '手动送审') + ' · ' + gateText;
   $('config-path').textContent='配置位置：'+state.config_path + (ch.catalog_path ? ' · 模型目录：' + ch.catalog_path : '');
@@ -1226,11 +1231,21 @@ function refreshExternalAsync(){
 }
 if($('connect-magpie'))$('connect-magpie').addEventListener('click',()=>perform(async()=>{
   collect();
-  const res=await api('/api/connect-magpie',{model:draft&&draft.config?draft.config.standard_model:undefined,sync:true});
-  state=res.state;drafts.clear();renderState();choose(state.active.id,{silent:true});
+  const prefModel = draft && draft.config ? (draft.mode === 'single-model' ? draft.config.single_model : draft.config.standard_model) : undefined;
+  const res=await api('/api/connect-magpie',{model:prefModel,sync:true});
+  const hadDirty = !!(draft && draft.dirty);
+  state=res.state;
+  for (const [k, v] of [...drafts.entries()]) { if (!v || !v.dirty) drafts.delete(k); }
+  renderState();
+  if (hadDirty && draft) {
+    fill(); schedulePreview();
+  } else {
+    const keepId = (selected && (selected === 'current' || state.profiles.some(p => p.id === selected))) ? selected : state.active.id;
+    choose(keepId, {silent: true});
+  }
   if(state.deferred_external)refreshExternalAsync();
   const c=res.connected||{};
-  message('已将本机 Magpie 成功对接到 Codex（默认模型：'+shortModel(c.target_model||'')+'，实时读取 '+(c.models_count||(state.models||[]).length)+' 个可用模型）！');
+  message('已将本机 Magpie 成功对接到 Codex（默认模型：'+shortModel(c.target_model||'')+'，实时读取 '+(c.models_count||(state.models||[]).length)+' 个可用模型）'+(hadDirty?'，当前未保存草稿已保留':'')+'！');
 }));
 $('refresh-models').addEventListener('click',()=>perform(async()=>{
   collect();const result=await api('/api/refresh-models',{});state=result.state;renderState();fill();schedulePreview();

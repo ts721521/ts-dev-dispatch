@@ -1270,12 +1270,56 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             (home / "magpie-models.json").unlink()
             (home / "config.toml").unlink()
         # With MDD_MAGPIE_EXE unset and Magpie offline, UI state & delete must still work cleanly!
+        # Also verify offline active vendor model in dispatch.json does NOT 500 GET /api/state (P1-5).
+        (home / "dispatch.json").write_text(
+            json.dumps({
+                "fast_model": "deepseek/deepseek-v4.1-flash",
+                "standard_model": "kimi/k3.1-pro",
+                "strong_model": "anthropic/claude-opus-5-5",
+                "single_model": "kimi/k3.1-pro",
+                "modes": {},
+                "sandbox_mode": "workspace-write",
+            }),
+            encoding="utf-8",
+        )
         self.ui.codex_runtime._clear_magpie_cli_cache()
         st_offline = self.get_json("/api/state")
+        self.assertEqual(st_offline["active"]["config"]["standard_model"], "kimi/k3.1-pro")
         self.assertTrue(any(p["id"] == pid for p in st_offline["profiles"]))
         self.post_json("/api/delete", {"id": pid})
         st_deleted = self.get_json("/api/state")
         self.assertFalse(any(p["id"] == pid for p in st_deleted["profiles"]))
+
+        # P1-2 & P1-3: Single-model Apply passes single_model to Connect AND refreshes stale magpie-models.json!
+        (home / "config.toml").write_text(
+            'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+            encoding="utf-8",
+        )
+        (home / "magpie-models.json").write_text(
+            json.dumps({"models": [{"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"}]}),
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, {"MDD_MAGPIE_EXE": str(wrapper.resolve())}):
+            self.ui.codex_runtime._clear_magpie_cli_cache()
+            req_apply = urllib.request.Request(
+                f"{self.base}/api/apply?token=test-token",
+                data=json.dumps({
+                    "id": "current",
+                    "mode": "single-model",
+                    "config": {
+                        "fast_model": "deepseek/deepseek-v4.1-flash",
+                        "standard_model": "kimi/k3.1-pro",
+                        "strong_model": "anthropic/claude-opus-5-5",
+                        "single_model": "anthropic/claude-opus-5-5",
+                    },
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_apply, timeout=20) as resp:
+                ap = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(ap["magpie_connected"]["target_model"], "anthropic/claude-opus-5-5")
+            self.assertEqual(ap["state"]["active"]["config"]["single_model"], "anthropic/claude-opus-5-5")
 
 
 if __name__ == "__main__":

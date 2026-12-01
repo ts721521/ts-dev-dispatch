@@ -247,6 +247,13 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
             pass
     section = ""
     provider_base_urls: dict[str, str] = {}
+
+    def _toml_str(line_s: str, key: str) -> str:
+        m = re.match(rf'^{key}\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', line_s)
+        if not m:
+            return ""
+        return (m.group(1) if m.group(1) is not None else (m.group(2) or "")).strip()
+
     for line in raw_text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -256,21 +263,21 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
             section = m_sec.group(1).strip() if m_sec else ""
             continue
         if not section:
-            m_prov = re.match(r'^model_provider\s*=\s*"([^"]+)"', stripped)
-            if m_prov and _SAFE_PROVIDER_RE.fullmatch(m_prov.group(1).strip()):
-                provider = m_prov.group(1).strip()
-            m_cat = re.match(r'^model_catalog_json\s*=\s*"([^"]+)"', stripped)
-            if m_cat and m_cat.group(1).strip():
-                catalog_json = m_cat.group(1).strip()
-            m_url = re.match(r'^openai_base_url\s*=\s*"([^"]+)"', stripped)
-            if m_url and _is_gateway_url(m_url.group(1)):
+            v_prov = _toml_str(stripped, "model_provider")
+            if v_prov and _SAFE_PROVIDER_RE.fullmatch(v_prov):
+                provider = v_prov
+            v_cat = _toml_str(stripped, "model_catalog_json")
+            if v_cat:
+                catalog_json = v_cat
+            v_url = _toml_str(stripped, "openai_base_url")
+            if v_url and _is_gateway_url(v_url):
                 local_gateway = True
-                gateway_url = _sanitize_gateway_url(m_url.group(1))
+                gateway_url = _sanitize_gateway_url(v_url)
         elif section.startswith("model_providers."):
             p_name = section[len("model_providers."):].strip().strip('"').strip("'")
-            m_burl = re.match(r'^base_url\s*=\s*"([^"]+)"', stripped)
-            if p_name and m_burl and m_burl.group(1).strip():
-                provider_base_urls[p_name] = m_burl.group(1).strip()
+            v_burl = _toml_str(stripped, "base_url")
+            if p_name and v_burl:
+                provider_base_urls[p_name] = v_burl
     burl = provider_base_urls.get(provider, "")
     if burl and (_is_gateway_url(burl) or provider != "openai"):
         gateway_url = _sanitize_gateway_url(burl)
@@ -957,7 +964,13 @@ def find_magpie_exe() -> str | None:
         if not cleaned or cleaned.lower() in ("off", "none"):
             return None
         expanded = os.path.expandvars(cleaned)
-        return expanded if Path(expanded).is_file() else None
+        p_env = Path(expanded)
+        if not p_env.is_absolute() or not p_env.is_file():
+            return None
+        try:
+            return str(p_env.resolve())
+        except OSError:
+            return None
     candidates: list[str] = []
     if os.name == "nt":
         local = os.environ.get("LOCALAPPDATA")
@@ -999,7 +1012,16 @@ def find_magpie_exe() -> str | None:
             if cand.is_file():
                 candidates.append(str(cand))
                 break
-    return next((c for c in candidates if c and Path(c).is_file()), None)
+    for cand_str in candidates:
+        if not cand_str:
+            continue
+        p_cand = Path(cand_str)
+        if p_cand.is_absolute() and p_cand.is_file():
+            try:
+                return str(p_cand.resolve())
+            except OSError:
+                continue
+    return None
 
 
 def should_auto_probe_magpie_cli(home: Path | None = None) -> bool:
@@ -1042,6 +1064,7 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
     cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     entries: dict[str, dict] = {}
     gateway_url = ""
+    probe_ok = False
     probe_error = ""
     try:
         cp = subprocess.run(
@@ -1054,6 +1077,7 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
             creationflags=cflags,
         )
         if cp.returncode == 0:
+            probe_ok = True
             for raw_line in (cp.stdout or "").splitlines():
                 gw_m = _MAGPIE_GW_LINE_RE.match(raw_line)
                 if gw_m:
@@ -1072,9 +1096,10 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
                     rest = rest[:em.start()].rstrip()
                 entries[mid] = {"id": mid, "label": rest or mid, "efforts": efforts, "default_effort": None}
         else:
-            probe_error = (cp.stderr or cp.stdout or f"exit {cp.returncode}").strip()[:160]
+            err_txt = (cp.stderr or "").strip() or (cp.stdout or "").strip() or f"exit {cp.returncode}"
+            probe_error = err_txt[:160]
     except (OSError, subprocess.SubprocessError) as exc:
-        probe_error = str(exc)[:160]
+        probe_error = str(exc).strip()[:160] or type(exc).__name__
 
     codex_connected = False
     codex_model = ""
@@ -1105,10 +1130,11 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
         "gateway_url": gateway_url,
         "codex_connected": codex_connected,
         "codex_model": codex_model,
+        "probe_ok": probe_ok,
         "probe_error": probe_error,
         "_has_codex_status": include_codex_status,
     }
-    if not probe_error:
+    if probe_ok:
         with _MAGPIE_CLI_LOCK:
             _MAGPIE_CLI_CACHE[exe] = (time.monotonic(), {**result, "models": dict(entries)})
     return result
@@ -1129,6 +1155,7 @@ def sync_magpie_catalog(*, home: Path | None = None) -> dict:
     if home is not None:
         child_env["CODEX_HOME"] = str(base)
     cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    sync_ok = False
     sync_warning = ""
     try:
         cp_sync = subprocess.run(
@@ -1141,15 +1168,18 @@ def sync_magpie_catalog(*, home: Path | None = None) -> dict:
             timeout=25,
             creationflags=cflags,
         )
-        if cp_sync.returncode != 0:
-            sync_warning = (cp_sync.stderr or cp_sync.stdout or f"exit {cp_sync.returncode}").strip()[:160]
+        if cp_sync.returncode == 0:
+            sync_ok = True
+        else:
+            warn_txt = (cp_sync.stderr or "").strip() or (cp_sync.stdout or "").strip() or f"exit {cp_sync.returncode}"
+            sync_warning = warn_txt[:160]
     except (OSError, subprocess.SubprocessError) as exc:
-        sync_warning = str(exc)[:160]
+        sync_warning = str(exc).strip()[:160] or type(exc).__name__
     _clear_magpie_cli_cache()
     probe = probe_magpie_cli(force_refresh=True)
     probe_error = str(probe.get("probe_error") or "")
     return {
-        "ok": bool(not sync_warning and not probe_error),
+        "ok": bool(sync_ok and probe.get("probe_ok")),
         "installed": True,
         "exe": exe,
         "models_count": len(probe["models"]),
@@ -1350,7 +1380,7 @@ def is_supported_model(
         return False
     if not strict_models:
         return True
-    if value in MODELS or value in MAGPIE_MODELS or value.startswith("mac/"):
+    if value in MODELS or value in MAGPIE_MODELS:
         return True
     if value in catalog_model_map(home, include_magpie_cli=include_magpie_cli):
         return True
@@ -1657,7 +1687,12 @@ def _write_hub_dir_file(home: Path, hub_val: str | None) -> None:
     _atomic_write_json(hpath, {"hub_dir": cleaned})
 
 
-def load_config(path: Path | None = None, *, _already_locked: bool = False) -> dict:
+def load_config(
+    path: Path | None = None,
+    *,
+    _already_locked: bool = False,
+    strict_models: bool = True,
+) -> dict:
     target = path or config_path()
     home = target.parent if path is not None else codex_home()
     try:
@@ -1672,7 +1707,7 @@ def load_config(path: Path | None = None, *, _already_locked: bool = False) -> d
         hub_val = _read_hub_dir_file(home)
         if hub_val is not None:
             raw = {**raw, "hub_dir": hub_val}
-    return validate_config(raw, migrate=True, home=home)
+    return validate_config(raw, migrate=True, home=home, strict_models=strict_models)
 
 
 def _normalize_hub_val(hub_val: object) -> str | None:
@@ -1786,6 +1821,7 @@ def role_route(
     *,
     home: Path | None = None,
     include_magpie_cli: bool = False,
+    strict_models: bool = True,
 ) -> tuple[str, int, str]:
     """Resolve an actual child route, or a recommendation for the main coordinator.
 
@@ -1837,7 +1873,9 @@ def role_route(
     explicit_effort = override.get("reasoning", "auto") != "auto"
     if explicit_effort:
         effort = override["reasoning"]
-    validated_model = validate_model(model, home=home, include_magpie_cli=include_magpie_cli)
+    validated_model = validate_model(
+        model, home=home, include_magpie_cli=include_magpie_cli, strict_models=strict_models
+    )
     effort = align_effort(
         validated_model, effort, explicit=explicit_effort, home=home, include_magpie_cli=include_magpie_cli
     )
