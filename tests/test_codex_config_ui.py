@@ -998,15 +998,15 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
 
   // desktop_app string path must display filename, NEVER undefined
   state.desktop_sync = {
-    installed_version: '0.1.0-dev.35',
+    installed_version: '0.1.0-dev.36',
     desktop_dir: 'C:\\\\Users\\\\admin\\\\Desktop',
-    desktop_app: 'C:\\\\Users\\\\admin\\\\Desktop\\\\TS-Dispatch-Config-v0.1.0-dev.35.exe',
+    desktop_app: 'C:\\\\Users\\\\admin\\\\Desktop\\\\TS-Dispatch-Config-v0.1.0-dev.36.exe',
     desktop_synced: true,
     can_sync_or_upgrade: false,
   };
   renderSkillBar();
   assert(!document.getElementById('skill-detail').textContent.includes('undefined'), 'desktop_app rendered undefined!');
-  assert(document.getElementById('skill-detail').textContent.includes('TS-Dispatch-Config-v0.1.0-dev.35.exe'), 'desktop exe filename missing');
+  assert(document.getElementById('skill-detail').textContent.includes('TS-Dispatch-Config-v0.1.0-dev.36.exe'), 'desktop exe filename missing');
   assert(!document.getElementById('sync-desktop').hidden, 'verify desktop button should stay accessible');
 
   // v35 Wizard Save Only -> stays in wizard Step 3, creates personal profile & shows toast
@@ -1125,6 +1125,75 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             check=False,
         )
         self.assertEqual(cp.returncode, 0, msg=cp.stderr)
+
+    def test_live_magpie_cli_discovery_and_one_click_connect_endpoint(self):
+        home = Path(self.temp.name)
+        fake_py = home / "fake_magpie.py"
+        fake_py.write_text(
+            "import json, os, pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "home = pathlib.Path(os.environ['CODEX_HOME'])\n"
+            "if args[:2] == ['models', 'codex']:\n"
+            "    print('  Routing groups')\n"
+            "    print('  deepseek/deepseek-v4.1-flash  DeepSeek Flash  low/medium/high')\n"
+            "    print('  kimi/k3.1-pro  Kimi K3.1 Pro  medium/high')\n"
+            "    print('  anthropic/claude-opus-5-5  Claude Opus 5.5  high/xhigh')\n"
+            "    print('  http://127.0.0.1:3425/v1')\n"
+            "elif args[:1] == ['sync']:\n"
+            "    print('synced')\n"
+            "elif args == ['codex']:\n"
+            "    if (home / 'config.toml').is_file():\n"
+            "        print('  Codex  kimi/k3.1-pro  ·  effort high  ~/.codex/config.toml')\n"
+            "    else:\n"
+            "        print('  Codex  not connected')\n"
+            "elif len(args) == 2 and args[0] == 'codex':\n"
+            "    (home / 'config.toml').write_text('model_provider = \"magpie\"\\nmodel_catalog_json = \"magpie-models.json\"\\n', encoding='utf-8')\n"
+            "    (home / 'magpie-models.json').write_text(json.dumps({'models': [\n"
+            "        {'slug': 'deepseek/deepseek-v4.1-flash', 'display_name': 'DeepSeek Flash', 'visibility': 'list'},\n"
+            "        {'slug': 'kimi/k3.1-pro', 'display_name': 'Kimi K3.1 Pro', 'visibility': 'list'},\n"
+            "        {'slug': 'anthropic/claude-opus-5-5', 'display_name': 'Claude Opus 5.5', 'visibility': 'list'},\n"
+            "    ]}), encoding='utf-8')\n"
+            "    print('connected', args[1])\n",
+            encoding="utf-8",
+        )
+        if os.name == "nt":
+            wrapper = home / "fake_magpie.cmd"
+            wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{fake_py}" %*\r\n', encoding="utf-8")
+        else:
+            wrapper = home / "fake_magpie.sh"
+            wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_py}" "$@"\n', encoding="utf-8")
+            wrapper.chmod(0o755)
+
+        with mock.patch.dict(os.environ, {"MDD_MAGPIE_EXE": str(wrapper)}):
+            self.ui.codex_runtime._clear_magpie_cli_cache()
+            with urllib.request.urlopen(f"{self.base}/api/state?token=test-token", timeout=15) as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(st["channel"]["magpie_cli_installed"])
+            self.assertFalse(st["channel"]["magpie_codex_connected"])
+            self.assertEqual(st["channel"]["discovered_count"], 3)
+            self.assertEqual(st["channel"]["magpie_gateway_url"], "http://127.0.0.1:3425/v1")
+            self.assertEqual(
+                set(st["models"]),
+                {"deepseek/deepseek-v4.1-flash", "kimi/k3.1-pro", "anthropic/claude-opus-5-5"},
+            )
+            self.assertNotIn("mac/group/coding-fast", st["models"])
+            self.assertEqual(st["presets"]["magpie"]["fast_model"], "deepseek/deepseek-v4.1-flash")
+            self.assertEqual(st["presets"]["magpie"]["standard_model"], "kimi/k3.1-pro")
+            self.assertEqual(st["presets"]["magpie"]["strong_model"], "anthropic/claude-opus-5-5")
+
+            req = urllib.request.Request(
+                f"{self.base}/api/connect-magpie?token=test-token",
+                data=json.dumps({"sync": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                conn = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(conn["connected"]["ok"])
+            self.assertEqual(conn["connected"]["target_model"], "kimi/k3.1-pro")
+            self.assertTrue(conn["state"]["channel"]["magpie_codex_connected"])
+            self.assertTrue((home / "config.toml").is_file())
+            self.assertTrue((home / "magpie-models.json").is_file())
 
 
 if __name__ == "__main__":

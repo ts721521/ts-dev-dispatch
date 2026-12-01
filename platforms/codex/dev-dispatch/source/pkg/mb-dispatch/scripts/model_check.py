@@ -46,7 +46,7 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
         if not isinstance(models_raw, list):
             raise ValueError("models 字段必须是列表")
         if catalog_kind == "openai" and any(
-            isinstance(m, dict) and str(m.get("slug", "")).startswith("mac/")
+            isinstance(m, dict) and runtime._is_magpie_slug(m.get("slug"))
             for m in models_raw
         ):
             catalog_kind = "magpie"
@@ -102,7 +102,13 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
             for rule in roles.values() if rule["model"] != "auto"
         )
         if visible is not None and selected - visible:
-            warnings.append("配置型号未出现在可见目录：" + ", ".join(sorted(selected - visible)))
+            missing = sorted(selected - visible)
+            extra_hint = ""
+            if catalog_kind == "magpie" and runtime.should_auto_probe_magpie_cli(home):
+                cli_live = runtime.discover_magpie_cli_models()
+                if any(m in cli_live for m in missing):
+                    extra_hint = "（本机 Magpie 已有该型号，请点配置中心“同步并对接 Magpie”或运行 magpie codex 更新 magpie-models.json）"
+            warnings.append("配置型号未出现在可见目录：" + ", ".join(missing) + extra_hint)
         if "gpt-6-sol" in selected:
             notes.append("仍配置旧 gpt-6-sol；核对是否明确固定，否则迁移标准档到 gpt-6.1-sol")
     result["status"] = "needs-review" if warnings else "local-catalog-checked"

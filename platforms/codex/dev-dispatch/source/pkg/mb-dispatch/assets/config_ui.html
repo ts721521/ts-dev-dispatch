@@ -128,6 +128,9 @@ summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left
 .tele-hub-bar select{width:auto;min-width:190px;padding:5px 8px;font-size:12px}
 .toast{position:fixed;right:24px;bottom:24px;max-width:440px;padding:12px 16px;border-radius:11px;background:#16356d;color:#fff;font-size:13px;font-weight:500;box-shadow:0 10px 28px rgba(15,23,42,.24);z-index:999;line-height:1.5;border:1px solid rgba(255,255,255,.15)}
 .toast.error{background:#991b1b}
+.combo-card.combo-dim{opacity:.68}
+button.magpie-btn{background:#fff7ed;border-color:#f59e0b;color:#9a3412;font-weight:600}
+button.magpie-btn:hover{background:#ffedd5;border-color:#d97706}
 [hidden]{display:none!important}
 @media(max-width:820px){main{margin-top:16px;padding:0 14px 30px}.cards,.routes,.combos,.pipeline,.active-roles,.stepper,.wiz-runtime-grid{grid-template-columns:1fr}.model-grid,.editor-grid,.role-controls{grid-template-columns:1fr}.tele-kpis{grid-template-columns:1fr 1fr}.selection,.active-top,.skill-bar,.top-nav{align-items:flex-start;flex-direction:column}.selection h2{font-size:17px}h1{font-size:21px}}
 </style></head><body><main>
@@ -150,7 +153,7 @@ summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left
       <div class="active-sub" id="active-pair"></div>
       <p id="channel-desc">已启动的旧任务保持原配置。</p>
     </div>
-    <div class="active-actions"><button class="subtle" id="refresh-models" type="button">刷新本机模型目录</button><button class="subtle" id="current" type="button">还原回当前生效配置</button></div>
+    <div class="active-actions"><button class="subtle magpie-btn" id="connect-magpie" type="button" hidden>🔗 一键对接本机 Magpie 到 Codex</button><button class="subtle" id="refresh-models" type="button">🔄 同步 Magpie / 刷新模型目录</button><button class="subtle" id="current" type="button">还原回当前生效配置</button></div>
   </div>
   <div class="active-roles" id="active-roles"></div>
 </div>
@@ -226,7 +229,7 @@ summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left
 <div class="editor-grid"><label class="field">模型通道 (Provider)<select id="provider"><option value="auto">自动跟随本机 Codex 配置（推荐）</option><option value="magpie">强制使用 Magpie 本地网关 (magpie)</option><option value="openai">强制使用 OpenAI 官方直连 (openai)</option></select></label><label class="field">执行沙箱权限<select id="sandbox-mode"><option value="workspace-write">工作区可写（默认推荐）</option><option value="danger-full-access">完整系统权限（实机编译/外部环境按需开启）</option><option value="read-only">只读模式</option></select></label></div>
 <div class="editor-grid"><label class="field">编排流水线（完工交接）<select id="auto-review"><option value="on">工人交卷后自动跑预检并拉起独立审查（推荐）</option><option value="off">仅执行，由协调员手动触发审查</option></select></label><label class="field">默认收口门禁严格度<select id="gate-profile"><option value="auto">智能分级（普通仓轻量门禁 / 知识库仓全量门禁）</option><option value="standard">通用基础门禁（语法·密扫·合流·指纹，免重型特规）</option><option value="strict">重型全量门禁（强制知识锚与截图取证）</option></select></label></div>
 <div class="editor-grid"><label class="field">局域网集中复盘与发布同步<select id="hub-mode"><option value="auto">自动识别共享中心（推荐）</option><option value="custom">自定义共享目录路径…</option><option value="off">仅本机离线（关闭局域网共享汇总 off）</option></select></label><label class="field" id="hub-dir-field">自定义共享目录路径（UNC 或盘符）<input type="text" id="hub-dir" maxlength="260" placeholder="例如 Z:\10_Projects\mb-dispatch-maintenance" autocomplete="off"></label></div>
-<div class="preset-bar"><span>快速填入推荐模型槽位：</span><button class="subtle" id="preset-magpie" type="button">填入 Magpie 推荐三档 (coding-fast/main/deep)</button><button class="subtle" id="preset-openai" type="button">填入 OpenAI 默认三档 (Luna/Sol/Astra)</button></div>
+<div class="preset-bar"><span>快速填入推荐模型槽位：</span><button class="subtle" id="preset-magpie" type="button">填入本机 Magpie 推荐三档</button><button class="subtle" id="preset-openai" type="button">填入 OpenAI 默认三档 (Luna/Sol/Astra)</button></div>
 <div class="model-grid" id="tiers"></div><div class="editor-grid" id="single-controls" hidden><label class="field">D 模式单模型<select id="single-model"></select></label><label class="field">D 模式统一思考强度<select id="single-reasoning"></select></label><p class="single-note">协调、执行、复杂任务与独立审查默认均使用所选单模型；审查模型仍可单独覆盖。当前主会话的模型和思考强度由 Codex 任务设置决定。</p></div>
 <div id="role-editors"></div><div class="actions"><button id="save" type="button">保存为我的方案</button><small>保存只更新方案库；点击上方“应用此方案”才用于派单。</small></div>
 <div class="toolbar"><button class="link" id="copy" type="button" hidden>另存副本</button><button class="link" id="recommended" type="button">还原此方案的推荐配置</button><button class="link danger" id="delete" type="button" hidden>删除此方案</button></div>
@@ -399,9 +402,10 @@ function catalogMap() {
 }
 function shortModel(model) {
   if (!model) return '-';
-  if (model.startsWith('mac/group/')) return model.replace('mac/group/', '');
-  if (model.startsWith('mac/auto/')) return model.replace('mac/auto/', '');
-  if (model.startsWith('mac/cursor/')) return model.replace('mac/cursor/', '');
+  if (model.includes('/')) {
+    const parts = model.split('/').filter(Boolean);
+    return parts[parts.length - 1] || model;
+  }
   if (model.startsWith('gpt-6')) return model.replace('gpt-6-', '').replace('gpt-6.1-', '6.1-').toUpperCase();
   return model;
 }
@@ -467,11 +471,12 @@ function renderCombos() {
   const t3Exact = draft && draft.mode === 'flash-all' && isExactT3Direct(draft.config);
   const t3Custom = draft && draft.mode === 'flash-all' && isCustomT3Model(draft.config);
   const winner = matchedComboForDraft();
+  const discoveredCount = (state.channel && state.channel.discovered_count) || 0;
   visibleCombos().forEach(combo => {
     const matched = !!(winner && winner.id === combo.id);
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'combo-card' + (matched ? ' active-combo' : '');
+    btn.className = 'combo-card' + (matched ? ' active-combo' : '') + ((!combo.available && discoveredCount > 0) ? ' combo-dim' : '');
     const head = document.createElement('div'); head.className = 'combo-head';
     const title = document.createElement('strong'); title.textContent = combo.name;
     const tag = document.createElement('span');
@@ -484,12 +489,17 @@ function renderCombos() {
     const meta = document.createElement('div'); meta.className = 'combo-meta';
     const st = document.createElement('span');
     st.className = combo.available ? 'combo-ready' : 'combo-wait';
-    st.textContent = combo.available ? '● 本机目录已就绪' : '○ 按需渠道';
+    st.textContent = combo.available ? '● 本机目录已就绪' : (discoveredCount > 0 ? '○ 本机 Magpie 未见此渠道' : '○ 按需渠道');
     const rec = document.createElement('span');
     rec.textContent = '推荐打法：' + (state.modes[combo.recommended_mode] ? state.modes[combo.recommended_mode][0] : 'A/B');
     meta.append(st, rec);
     btn.append(head, slots, reason, meta);
-    btn.addEventListener('click', () => applyCombo(combo));
+    btn.addEventListener('click', () => {
+      applyCombo(combo);
+      if (!combo.available && discoveredCount > 0) {
+        message('提示：该组合包含本机 Magpie 尚未开通的模型，建议优先选标有「● 本机目录已就绪」的组合，或在 Magpie 中开通后再点刷新。', true);
+      }
+    });
     host.append(btn);
   });
 }
@@ -702,10 +712,26 @@ function renderState() {
   const ch = state.channel || {}, orch = state.orchestration || {};
   const isMagpie = ch.effective_provider === 'magpie' || ch.catalog_kind === 'magpie' || ch.magpie_active;
   const provName = isMagpie ? 'Magpie 本地网关' : (ch.effective_provider === 'openai' ? 'OpenAI 官方直连' : (ch.effective_provider || '默认'));
-  $('channel-pill').textContent = '通道：' + provName;
+  const discCount = Number(ch.discovered_count || 0);
+  if (ch.magpie_codex_connected) {
+    $('channel-pill').textContent = '通道：Magpie 已对接 · ' + discCount + ' 个模型';
+    $('channel-desc').textContent = '已对接 Magpie 网关' + (ch.magpie_gateway_url ? ('（' + ch.magpie_gateway_url + '）') : '') + '，已实时读取 ' + discCount + ' 个可用模型；旧任务保持原配置。';
+  } else if (ch.magpie_cli_installed) {
+    $('channel-pill').textContent = '通道：发现本机 Magpie（待对接 Codex）';
+    $('channel-desc').textContent = '已直接读取本机 Magpie 共 ' + discCount + ' 个可用模型，但本机 Codex 尚未接入 Magpie；点右侧「🔗 一键对接本机 Magpie 到 Codex」或直接点「应用此方案」即可自动对接。';
+  } else if (isMagpie) {
+    $('channel-pill').textContent = '通道：Magpie 网关' + (discCount ? (' · ' + discCount + ' 个模型') : '');
+    $('channel-desc').textContent = '本机 Codex 默认通道：' + (ch.toml_provider || 'magpie') + (discCount ? ('（已读取 ' + discCount + ' 个模型）') : '') + '；已启动的旧任务保持原配置。';
+  } else if (!discCount) {
+    $('channel-pill').textContent = '通道：' + provName + '（未发现模型目录）';
+    $('channel-desc').textContent = '尚未检测到本机 Magpie 或 Codex 模型目录：请先在本机安装并打开 Magpie（或用 magpie agent config codex 接入局域网网关），再点右上角「同步 Magpie / 刷新模型目录」。';
+  } else {
+    $('channel-pill').textContent = '通道：' + provName;
+    $('channel-desc').textContent = '本机 Codex 默认通道：' + (ch.toml_provider || 'openai') + '（目录共 ' + discCount + ' 个模型）；已启动的旧任务保持原配置。';
+  }
+  if ($('connect-magpie')) $('connect-magpie').hidden = !(ch.magpie_cli_installed && !ch.magpie_codex_connected);
   const gateText = {auto:'智能门禁',standard:'轻量门禁',strict:'全量门禁'}[orch.default_gate_profile || 'auto'] || '智能门禁';
   $('orch-pill').textContent = (orch.auto_review !== false ? '自动送审' : '手动送审') + ' · ' + gateText;
-  $('channel-desc').textContent = '本机 Codex 默认通道：' + (ch.toml_provider || 'openai') + '；已启动的旧任务保持原配置，此处修改只影响后续新派单。';
   $('config-path').textContent='配置位置：'+state.config_path + (ch.catalog_path ? ' · 模型目录：' + ch.catalog_path : '');
   $('personal').replaceChildren(); option($('personal'),'','选择已保存的方案…');
   state.profiles.filter(p=>!p.builtin).forEach(p=>option($('personal'),p.id,p.name));
@@ -884,7 +910,7 @@ function createControls() {
   $('preset-magpie').addEventListener('click',()=>{
     const p = (state.presets && state.presets.magpie) || {fast_model:'mac/group/coding-fast',standard_model:'mac/group/coding-main',strong_model:'mac/group/coding-deep',single_model:'mac/group/coding-main'};
     Object.assign(draft.config, p); delete draft.config.provider; draft.dirty = true; fill(); schedulePreview();
-    message('已填入 Magpie 推荐三档模型（coding-fast / coding-main / coding-deep），点击“应用此方案”即可生效。');
+    message('已填入本机 Magpie 推荐三档模型（' + shortModel(p.fast_model) + ' / ' + shortModel(p.standard_model) + ' / ' + shortModel(p.strong_model) + '），点击“应用此方案”即可生效。');
   });
   $('preset-openai').addEventListener('click',()=>{
     const p = (state.presets && state.presets.openai) || {fast_model:'gpt-6-luna',standard_model:'gpt-6.1-sol',strong_model:'gpt-6-astra',single_model:'gpt-6.1-sol'};
@@ -1168,9 +1194,9 @@ function renderPreview(rows){
 }
 async function perform(action){
   if(busy)return;busy=true;$('controls').disabled=$('current').disabled=$('refresh-models').disabled=true;
-  ['install-skill','sync-desktop','probe','tele-lan','tele-local','tele-refresh','tele-hub-apply','wiz-save-btn','quick-save-open','quick-save-update','quick-save-copy','quick-delete','quick-save-and-apply','quick-save-only'].forEach(k=>{if($(k))$(k).disabled=true;});
+  ['connect-magpie','install-skill','sync-desktop','probe','tele-lan','tele-local','tele-refresh','tele-hub-apply','wiz-save-btn','quick-save-open','quick-save-update','quick-save-copy','quick-delete','quick-save-and-apply','quick-save-only'].forEach(k=>{if($(k))$(k).disabled=true;});
   try{await action();}catch(error){message('操作失败：'+error.message+'。编辑草稿已保留，可重试。',true);}
-  finally{busy=false;$('controls').disabled=$('current').disabled=$('refresh-models').disabled=false;['install-skill','sync-desktop','probe','tele-lan','tele-local','tele-refresh','tele-hub-apply','wiz-save-btn','quick-save-open','quick-save-update','quick-save-copy','quick-delete','quick-save-and-apply','quick-save-only'].forEach(k=>{if($(k))$(k).disabled=false;});updateModeControls();}
+  finally{busy=false;$('controls').disabled=$('current').disabled=$('refresh-models').disabled=false;['connect-magpie','install-skill','sync-desktop','probe','tele-lan','tele-local','tele-refresh','tele-hub-apply','wiz-save-btn','quick-save-open','quick-save-update','quick-save-copy','quick-delete','quick-save-and-apply','quick-save-only'].forEach(k=>{if($(k))$(k).disabled=false;});updateModeControls();}
 }
 $('probe').addEventListener('click',()=>perform(async()=>{
   collect();
@@ -1195,10 +1221,19 @@ function refreshExternalAsync(){
     .then(async r=>{const s=await r.json().catch(()=>null);if(!r.ok||!s)throw new Error((s&&s.error)||('HTTP '+r.status));if(extSeq===extReqSeq){state.desktop_sync=s.desktop_sync;state.deferred_external=false;renderSkillBar();}if(tSeq===teleReqSeq){state.telemetry=s.telemetry;renderTelemetry(state.telemetry);}})
     .catch(e=>markInitFail(e&&e.message?e.message:'统计状态加载失败'));
 }
+if($('connect-magpie'))$('connect-magpie').addEventListener('click',()=>perform(async()=>{
+  collect();
+  const res=await api('/api/connect-magpie',{model:draft&&draft.config?draft.config.standard_model:undefined,sync:true});
+  state=res.state;drafts.clear();renderState();choose(state.active.id,{silent:true});
+  if(state.deferred_external)refreshExternalAsync();
+  const c=res.connected||{};
+  message('已将本机 Magpie 成功对接到 Codex（默认模型：'+shortModel(c.target_model||'')+'，实时读取 '+(c.models_count||(state.models||[]).length)+' 个可用模型）！');
+}));
 $('refresh-models').addEventListener('click',()=>perform(async()=>{
   collect();const result=await api('/api/refresh-models',{});state=result.state;renderState();fill();schedulePreview();
   if(state.deferred_external)refreshExternalAsync();
-  message('已刷新本机 Codex / Magpie 可用模型目录（共 '+(state.models||[]).length+' 个可选型号）。');
+  const disc=(state.channel&&state.channel.discovered_count)||(state.models||[]).length;
+  message('已同步并刷新本机 Magpie / Codex 模型目录（共 '+disc+' 个实时可用型号）。');
 }));
 $('install-skill').addEventListener('click',()=>perform(async()=>{
   const result=await api('/api/install-skill',{});extReqSeq++;++teleReqSeq;state=result.state;renderState();
@@ -1287,7 +1322,9 @@ async function applyDraftToMachine(applyId=selected, customToast='') {
   if(applyId!=='current')drafts.delete('current');draft.dirty=false;
   renderState();fill();schedulePreview();$('personal').value=personal()?selected:'';
   if(state.deferred_external)refreshExternalAsync();
-  message(customToast || ('已正式生效：'+state.active.mode_label+' ｜ '+state.active.combo_name+'。'+(draft.dirty?'':'当前已启动的旧任务保持原配置。')));
+  const mc=result.magpie_connected;
+  const connNote=(mc&&mc.ok)?' 并已自动将本机 Magpie 对接到 Codex！':((mc&&mc.error)?('（注意：自动对接 Magpie 未完成：'+mc.error+'）'):'');
+  message((customToast || ('已正式生效：'+state.active.mode_label+' ｜ '+state.active.combo_name+'。'+(draft.dirty?'':'当前已启动的旧任务保持原配置。')))+connNote, !!(mc&&mc.error));
 }
 async function saveProfileDraft({nameOverride, applyAfter=false, asNew=false}={}) {
   collect();

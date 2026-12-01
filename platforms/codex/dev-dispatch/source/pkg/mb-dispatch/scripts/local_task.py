@@ -311,7 +311,7 @@ def spawn_local(
     prompt_file = cards_dir / f".prompt-{cid}.txt"
     log_path = workdir / "session.log"
     prompt_file.write_text(prompt, encoding="utf-8")
-    fallback_model = cfg["standard_model"] if (provider == "openai" and not model.startswith("mac/")) else "none"
+    fallback_model = cfg["standard_model"] if (provider == "openai" and not codex_runtime._is_magpie_slug(model)) else "none"
     prev_runs = codex_runtime._read_runs(runs_path) if runs_path.is_file() else {}
     prev_entry = prev_runs.get(cid, {})
     resume = prev_entry.get("sessionId") if (rework_file and prev_entry.get("provider") == provider) else None
@@ -452,7 +452,7 @@ def review_local(
     except OSError as exc:
         raise RuntimeError(f"无法清理旧审查报告 {report_path}，拒绝启动复审：{exc}") from exc
     prompt_file.write_text(prompt, encoding="utf-8")
-    fallback_model = cfg["standard_model"] if (provider == "openai" and not model.startswith("mac/")) else "none"
+    fallback_model = cfg["standard_model"] if (provider == "openai" and not codex_runtime._is_magpie_slug(model)) else "none"
     matched_rev_combo = codex_runtime.match_active_combo(cfg, mode)
     rev_combo_id = str(
         card.get("combo_id")

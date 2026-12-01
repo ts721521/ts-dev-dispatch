@@ -814,6 +814,96 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 desktop_sync.place_versioned_desktop_exe(bad_exe, "0" * 64, "0.1.0-dev.33", desk)
             self.assertEqual(list(desk.iterdir()), [])
 
+    def test_dynamic_magpie_discovery_without_mac_prefix_and_lan_gateway(self):
+        # Case A: Standalone local Magpie with group/* (no mac/ prefix)
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+                encoding="utf-8",
+            )
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": "group/coding-fast", "display_name": "Fast", "visibility": "list"},
+                        {"slug": "group/coding-main", "display_name": "Main", "visibility": "list"},
+                        {"slug": "group/coding-deep", "display_name": "Deep", "visibility": "list"},
+                        {"slug": "deepseek/deepseek-v4-pro", "display_name": "DS Pro", "visibility": "list"},
+                        {"slug": "anthropic/claude-opus-5-5", "display_name": "Opus", "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                cfg = self.runtime.load_config()
+                self.assertEqual(cfg["fast_model"], "group/coding-fast")
+                self.assertEqual(cfg["standard_model"], "group/coding-main")
+                self.assertEqual(cfg["strong_model"], "group/coding-deep")
+                cat_ids = [m["id"] for m in self.runtime.available_model_catalog()]
+                self.assertEqual(set(cat_ids), {
+                    "group/coding-fast", "group/coding-main", "group/coding-deep",
+                    "deepseek/deepseek-v4-pro", "anthropic/claude-opus-5-5",
+                })
+                self.assertNotIn("mac/group/coding-fast", cat_ids)
+                combos = self.runtime.build_model_combos()
+                tri = next(c for c in combos if c["id"] == "magpie-triangle")
+                self.assertTrue(tri["available"])
+                self.assertEqual(tri["fast_model"], "group/coding-fast")
+                self.assertEqual(tri["strong_model"], "group/coding-deep")
+
+        # Case B: Vendor-only Magpie (no coding-* groups at all)
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+                encoding="utf-8",
+            )
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"},
+                        {"slug": "kimi/k3.1-pro", "visibility": "list"},
+                        {"slug": "anthropic/claude-opus-5-5", "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                cfg = self.runtime.load_config()
+                self.assertEqual(cfg["fast_model"], "deepseek/deepseek-v4.1-flash")
+                self.assertEqual(cfg["standard_model"], "kimi/k3.1-pro")
+                self.assertEqual(cfg["strong_model"], "anthropic/claude-opus-5-5")
+                combos = self.runtime.build_model_combos()
+                self.assertEqual(combos[0]["id"], "magpie-triangle")
+                self.assertTrue(combos[0]["available"])
+
+        # Case C: LAN Magpie gateway URL + custom remote node prefix office/*
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                'openai_base_url = "http://192.168.3.10:3425/backend-api/codex"\n'
+                'model_catalog_json = "magpie-models.json"\n',
+                encoding="utf-8",
+            )
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": "office/group/coding-fast", "visibility": "list"},
+                        {"slug": "office/group/coding-main", "visibility": "list"},
+                        {"slug": "office/group/coding-deep", "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                toml = self.runtime.read_codex_toml_routing()
+                self.assertTrue(toml["local_gateway"])
+                self.assertTrue(self.runtime.is_magpie_active())
+                cfg = self.runtime.load_config()
+                self.assertEqual(cfg["fast_model"], "office/group/coding-fast")
+                self.assertEqual(cfg["standard_model"], "office/group/coding-main")
+                self.assertEqual(cfg["strong_model"], "office/group/coding-deep")
+
 
 if __name__ == "__main__":
     unittest.main()

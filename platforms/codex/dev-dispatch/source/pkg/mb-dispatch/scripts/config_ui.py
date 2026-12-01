@@ -294,7 +294,16 @@ def _version_string() -> str:
     return "开发版"
 
 
-def _local_state(*, include_magpie_cli: bool = False) -> dict:
+def _local_state(*, include_magpie_cli: bool | None = None, force_cli_refresh: bool = False) -> dict:
+    use_cli = (
+        codex_runtime.should_auto_probe_magpie_cli()
+        if include_magpie_cli is None
+        else include_magpie_cli
+    )
+    raw_cat = codex_runtime.catalog_model_map(
+        include_magpie_cli=use_cli,
+        force_refresh=force_cli_refresh,
+    )
     config = codex_runtime.load_config()
     saved = dispatch_mode.load_mode()
     profiles = builtin_profiles() + config_profiles.load_profiles()
@@ -311,7 +320,10 @@ def _local_state(*, include_magpie_cli: bool = False) -> dict:
         (p for p in matches if p["id"] == requested),
         matches[0] if matches else None,
     )
-    model_catalog = codex_runtime.available_model_catalog(include_magpie_cli=include_magpie_cli)
+    model_catalog = codex_runtime.available_model_catalog(
+        include_magpie_cli=use_cli,
+        force_refresh=False,
+    )
     models = [item["id"] for item in model_catalog]
     toml_info = codex_runtime.read_codex_toml_routing()
     eff_provider = codex_runtime.resolve_provider(config)
@@ -319,7 +331,16 @@ def _local_state(*, include_magpie_cli: bool = False) -> dict:
     cat_path, cat_kind = codex_runtime.resolve_catalog_path(
         provider=explicit_prov if explicit_prov != "auto" else None
     )
-    combos = codex_runtime.build_model_combos()
+    cli_probe = (
+        codex_runtime.probe_magpie_cli(force_refresh=False)
+        if use_cli
+        else {"installed": False, "gateway_url": "", "codex_connected": False, "codex_model": "", "models": {}}
+    )
+    magpie_codex_connected = bool(
+        (toml_info["model_provider"] == "magpie" or toml_info["local_gateway"])
+        and cat_path.is_file()
+    )
+    combos = codex_runtime.build_model_combos(catalog=raw_cat)
     matched_combo = codex_runtime.match_active_combo(config, saved["mode"], combos=combos)
     active_routes = []
     for role, tier, rlabel in (
@@ -348,7 +369,7 @@ def _local_state(*, include_magpie_cli: bool = False) -> dict:
         "models": models,
         "model_catalog": model_catalog,
         "presets": {
-            "magpie": codex_runtime.default_slot_models("magpie"),
+            "magpie": codex_runtime.default_slot_models("magpie", catalog=raw_cat),
             "openai": codex_runtime.default_slot_models("openai"),
         },
         "combos": combos,
@@ -363,6 +384,11 @@ def _local_state(*, include_magpie_cli: bool = False) -> dict:
             "catalog_kind": cat_kind,
             "catalog_path": str(cat_path),
             "catalog_exists": cat_path.is_file(),
+            "discovered_count": len(raw_cat),
+            "magpie_cli_installed": bool(cli_probe["installed"]),
+            "magpie_cli_models_count": len(cli_probe["models"]),
+            "magpie_codex_connected": magpie_codex_connected,
+            "magpie_gateway_url": str(cli_probe["gateway_url"] or toml_info.get("gateway_url") or ""),
         },
         "orchestration": {
             "auto_review": codex_runtime.auto_review_enabled(config),
@@ -861,7 +887,13 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 self._json({"sync": synced, "state": _attach_external_state(base_st, tele_scope=t_scope)})
                 return
             base_st_after: dict | None = None
-            is_cfg_mut = path in ("/api/delete", "/api/install-skill", "/api/apply", "/api/profiles")
+            is_cfg_mut = path in (
+                "/api/delete",
+                "/api/install-skill",
+                "/api/apply",
+                "/api/profiles",
+                "/api/connect-magpie",
+            )
             if is_cfg_mut and act_lock is not None:
                 with act_lock:
                     if getattr(self.server, "closing", False):
@@ -878,9 +910,33 @@ class ConfigHandler(BaseHTTPRequestHandler):
                             config_profiles.delete_profile(data.get("id"))
                             base_st_after = _local_state()
                             result = {}
+                        elif path == "/api/connect-magpie":
+                            conn = codex_runtime.connect_or_sync_magpie(
+                                preferred_model=data.get("model"),
+                                sync_remote=bool(data.get("sync", True)),
+                            )
+                            base_st_after = _local_state(
+                                include_magpie_cli=True,
+                                force_cli_refresh=True,
+                            )
+                            result = {"connected": conn}
                         elif path == "/api/refresh-models":
-                            base_st_after = _local_state(include_magpie_cli=True)
-                            result = {}
+                            sync_info = None
+                            if codex_runtime.should_auto_probe_magpie_cli() and codex_runtime.find_magpie_exe():
+                                toml_now = codex_runtime.read_codex_toml_routing()
+                                cat_now, _ = codex_runtime.resolve_catalog_path(provider="magpie")
+                                if toml_now["model_provider"] == "magpie" or toml_now["local_gateway"] or cat_now.is_file():
+                                    try:
+                                        sync_info = codex_runtime.connect_or_sync_magpie(sync_remote=True)
+                                    except codex_runtime.ConfigError:
+                                        codex_runtime.probe_magpie_cli(force_refresh=True)
+                                else:
+                                    codex_runtime.probe_magpie_cli(force_refresh=True)
+                            base_st_after = _local_state(
+                                include_magpie_cli=True,
+                                force_cli_refresh=True,
+                            )
+                            result = {"magpie_sync": sync_info} if sync_info else {}
                         elif path == "/api/install-skill":
                             installed = install_bundled_skill()
                             base_st_after = _local_state()
@@ -922,8 +978,30 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                     profile_id,
                                     preserve_hub_dir=not hub_explicit,
                                 )
-                                base_st_after = _local_state()
-                                result = {}
+                                auto_connected = None
+                                chosen_models = [config.get(k, "") for k in codex_runtime.CONFIG_KEYS]
+                                if (
+                                    any(codex_runtime._is_magpie_slug(m) for m in chosen_models)
+                                    and codex_runtime.should_auto_probe_magpie_cli()
+                                    and codex_runtime.find_magpie_exe()
+                                ):
+                                    toml_now = codex_runtime.read_codex_toml_routing()
+                                    cat_now, _ = codex_runtime.resolve_catalog_path(provider="magpie")
+                                    if not (
+                                        (toml_now["model_provider"] == "magpie" or toml_now["local_gateway"])
+                                        and cat_now.is_file()
+                                    ):
+                                        try:
+                                            auto_connected = codex_runtime.connect_or_sync_magpie(
+                                                preferred_model=config["standard_model"],
+                                                sync_remote=False,
+                                            )
+                                        except codex_runtime.ConfigError as exc:
+                                            auto_connected = {"ok": False, "error": str(exc)}
+                                base_st_after = _local_state(
+                                    force_cli_refresh=bool(auto_connected and auto_connected.get("ok")),
+                                )
+                                result = {"magpie_connected": auto_connected} if auto_connected else {}
                         else:
                             self._json({"error": "操作不存在"}, HTTPStatus.NOT_FOUND)
                             return
@@ -934,7 +1012,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                             0, getattr(self.server, "active_mutations", 1) - 1
                         )
             if base_st_after is not None:
-                if path in ("/api/apply", "/api/profiles", "/api/delete", "/api/refresh-models"):
+                if path in ("/api/apply", "/api/profiles", "/api/delete", "/api/refresh-models", "/api/connect-magpie"):
                     result["state"] = _attach_deferred_external_state(base_st_after, tele_scope=t_scope)
                 else:
                     result["state"] = _attach_external_state(base_st_after, tele_scope=t_scope)

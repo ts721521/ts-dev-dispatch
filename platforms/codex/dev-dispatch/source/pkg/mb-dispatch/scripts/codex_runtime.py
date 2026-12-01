@@ -70,6 +70,10 @@ _MAGPIE_EFF_RE = re.compile(
     r"\s{2,}((?:" + "|".join(_MAGPIE_CLI_EFFORTS) + r")(?:/(?:" + "|".join(_MAGPIE_CLI_EFFORTS) + r"))*)$"
 )
 _MAGPIE_LINE_RE = re.compile(r"^\s+(?P<id>[A-Za-z0-9][A-Za-z0-9._:@/+-]*/[A-Za-z0-9._:@/+-]+)\s{2,}(?P<rest>\S.*)$")
+_MAGPIE_GW_LINE_RE = re.compile(r"^\s*(https?://[^\s]+/v1)\s*$")
+_MAGPIE_CLI_CACHE: dict[str, tuple[float, dict]] = {}
+_MAGPIE_CLI_CACHE_TTL = 15.0
+_MAGPIE_CLI_LOCK = threading.Lock()
 _RUN_LOCKS: dict[str, threading.Lock] = {}
 
 DEFAULT_ROLE_PROMPTS = {
@@ -112,25 +116,43 @@ def config_path() -> Path:
     return codex_home() / "dispatch.json"
 
 
-def _is_local_gateway_url(value: object) -> bool:
+def _is_magpie_slug(value: object) -> bool:
+    return isinstance(value, str) and "/" in value
+
+
+def _is_gateway_url(value: object) -> bool:
     if not isinstance(value, str):
         return False
     lowered = value.strip().lower()
-    return "://127.0.0.1" in lowered or "://localhost" in lowered
+    return (
+        "://127.0.0.1" in lowered
+        or "://localhost" in lowered
+        or "/backend-api/codex" in lowered
+    )
+
+
+_is_local_gateway_url = _is_gateway_url
 
 
 def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
     """Read only non-secret routing hints from config.toml."""
     target = (home or codex_home()) / "config.toml"
+    empty = {
+        "model_provider": "openai",
+        "model_catalog_json": "",
+        "local_gateway": False,
+        "gateway_url": "",
+    }
     if not target.is_file():
-        return {"model_provider": "openai", "model_catalog_json": "", "local_gateway": False}
+        return empty
     try:
         raw_text = target.read_text(encoding="utf-8")
     except OSError:
-        return {"model_provider": "openai", "model_catalog_json": "", "local_gateway": False}
+        return empty
     provider = "openai"
     catalog_json = ""
     local_gateway = False
+    gateway_url = ""
     if tomllib is not None:
         try:
             parsed = tomllib.loads(raw_text)
@@ -140,12 +162,27 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
             raw_cat = parsed.get("model_catalog_json")
             if isinstance(raw_cat, str) and raw_cat.strip():
                 catalog_json = raw_cat.strip()
-            local_gateway = _is_local_gateway_url(parsed.get("openai_base_url"))
+            raw_oai_url = parsed.get("openai_base_url")
+            if isinstance(raw_oai_url, str) and raw_oai_url.strip():
+                if _is_gateway_url(raw_oai_url):
+                    local_gateway = True
+                    gateway_url = raw_oai_url.strip()
+            providers_tbl = parsed.get("model_providers")
+            if isinstance(providers_tbl, dict):
+                ptbl = providers_tbl.get(provider)
+                if isinstance(ptbl, dict):
+                    burl = ptbl.get("base_url")
+                    if isinstance(burl, str) and burl.strip():
+                        if _is_gateway_url(burl) or provider != "openai":
+                            gateway_url = burl.strip()
+                            if _is_gateway_url(burl):
+                                local_gateway = True
             del parsed
             return {
                 "model_provider": provider,
                 "model_catalog_json": catalog_json,
                 "local_gateway": local_gateway,
+                "gateway_url": gateway_url,
             }
         except ValueError:
             pass
@@ -160,12 +197,14 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
         if m_cat and m_cat.group(1).strip():
             catalog_json = m_cat.group(1).strip()
         m_url = re.match(r'^openai_base_url\s*=\s*"([^"]+)"', stripped)
-        if m_url and _is_local_gateway_url(m_url.group(1)):
+        if m_url and _is_gateway_url(m_url.group(1)):
             local_gateway = True
+            gateway_url = m_url.group(1).strip()
     return {
         "model_provider": provider,
         "model_catalog_json": catalog_json,
         "local_gateway": local_gateway,
+        "gateway_url": gateway_url,
     }
 
 
@@ -178,7 +217,7 @@ def resolve_provider(config: dict | None = None, home: Path | None = None) -> st
 
 
 def is_magpie_active(home: Path | None = None, provider: str | None = None) -> bool:
-    """Detect Magpie in either custom-provider mode or local openai_base_url proxy mode."""
+    """Detect Magpie in custom-provider, gateway-URL, catalog, or live local CLI mode."""
     if provider == "openai":
         return False
     base = home or codex_home()
@@ -189,55 +228,199 @@ def is_magpie_active(home: Path | None = None, provider: str | None = None) -> b
     if toml_info.get("local_gateway") or toml_info.get("model_catalog_json"):
         return True
     cache_entries = _parse_catalog_file(base / "models_cache.json")
-    return any(slug.startswith("mac/") for slug in cache_entries)
+    if any(_is_magpie_slug(slug) for slug in cache_entries):
+        return True
+    if should_auto_probe_magpie_cli(base) and discover_magpie_cli_models():
+        return True
+    return False
+
+
+def _short_model_slug(slug: str) -> str:
+    parts = [p for p in str(slug or "").split("/") if p]
+    return parts[-1] if parts else str(slug or "")
+
+
+def infer_magpie_slot_models(cat: dict[str, dict] | None) -> dict[str, str]:
+    """Dynamically infer fast/standard/strong/single slots from discovered Magpie models."""
+    if not cat:
+        return {
+            "fast_model": MAGPIE_FAST_MODEL,
+            "standard_model": MAGPIE_STANDARD_MODEL,
+            "strong_model": MAGPIE_STRONG_MODEL,
+            "single_model": MAGPIE_STANDARD_MODEL,
+        }
+    magpie_keys = [k for k in cat if _is_magpie_slug(k)]
+    pool = magpie_keys if magpie_keys else list(cat.keys())
+
+    def _rank_key(slug: str) -> tuple[int, int]:
+        low = slug.lower()
+        if low.startswith("group/"):
+            grp = 0
+        elif "/group/" in low:
+            grp = 1
+        elif low.startswith("auto/"):
+            grp = 2
+        elif "/auto/" in low:
+            grp = 3
+        else:
+            grp = 4
+        return (grp, pool.index(slug))
+
+    def _pick(
+        exact_tails: tuple[str, ...],
+        keywords: tuple[str, ...],
+        *,
+        exclude: tuple[str, ...] = (),
+    ) -> str:
+        # 1. Exact tail match (e.g. group/coding-fast or <node>/group/coding-fast)
+        for tail in exact_tails:
+            t_low = tail.lower()
+            hits = [
+                k for k in pool
+                if k.lower() == t_low or k.lower().endswith("/" + t_low)
+            ]
+            if hits:
+                return min(hits, key=_rank_key)
+        # 2. Keyword match (prefer models not already assigned to another slot)
+        for prefer_unused in (True, False):
+            for kw in keywords:
+                hits = [
+                    k for k in pool
+                    if kw in k.lower() and (not prefer_unused or k not in exclude)
+                ]
+                if hits:
+                    return min(hits, key=_rank_key)
+        # 3. Any remaining real model in catalog
+        for k in pool:
+            if k not in exclude:
+                return k
+        return pool[0]
+
+    fast = _pick(
+        ("group/coding-fast", "coding-fast"),
+        ("flash", "fast", "luna", "composer", "haiku", "mini", "lite"),
+    )
+    strong = _pick(
+        ("group/coding-deep", "coding-deep"),
+        ("opus", "gpt-6.2-astra", "gpt-6-astra", "astra", "deep", "reasoner", "v4-pro", "terra", "pro"),
+        exclude=(fast,),
+    )
+    standard = _pick(
+        ("group/coding-main", "coding-main"),
+        ("sonnet", "gpt-6.2-sol", "gpt-6.1-sol", "v4-pro", "k3.1-pro", "glm-5.4", "argon", "main", "sol", "chat"),
+        exclude=(fast, strong),
+    )
+    return {
+        "fast_model": fast,
+        "standard_model": standard,
+        "strong_model": strong,
+        "single_model": standard,
+    }
+
+
+def _match_catalog_candidate(cat: dict[str, dict], *candidates: str) -> str:
+    """Match candidate model slugs across any Magpie node prefix (local, mac/, office/, etc.)."""
+    if not cat:
+        return candidates[0]
+    cat_keys = list(cat.keys())
+    lower_map = {k.lower(): k for k in cat_keys}
+    for slug in candidates:
+        if slug in cat:
+            return slug
+        if slug.lower() in lower_map:
+            return lower_map[slug.lower()]
+        # Strip author-specific 'mac/' prefix to match local 'group/...', 'auto/...', '<node>/...'
+        stripped = slug[4:] if slug.lower().startswith("mac/") else slug
+        s_low = stripped.lower()
+        if s_low in lower_map:
+            return lower_map[s_low]
+        tail_hits = [k for k in cat_keys if k.lower().endswith("/" + s_low)]
+        if tail_hits:
+            return tail_hits[0]
+        # Leaf match (e.g. 'gpt-6.2-astra' matching 'openai/gpt-6.2-astra' or 'office/auto/gpt-6.2-astra')
+        if "/" in stripped:
+            leaf = stripped.split("/")[-1].lower()
+            if len(leaf) >= 4:
+                leaf_hits = [k for k in cat_keys if k.lower().endswith("/" + leaf)]
+                if leaf_hits:
+                    return leaf_hits[0]
+    return candidates[0]
 
 
 def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | None = None) -> list[dict]:
     """Return curated multi-model orchestration combos adapted to discovered catalog models."""
     cat = catalog if catalog is not None else catalog_model_map(home)
     has_catalog = bool(cat)
+    inferred = infer_magpie_slot_models(cat) if has_catalog else {
+        "fast_model": MAGPIE_FAST_MODEL,
+        "standard_model": MAGPIE_STANDARD_MODEL,
+        "strong_model": MAGPIE_STRONG_MODEL,
+        "single_model": MAGPIE_STANDARD_MODEL,
+    }
+    tri_fast = inferred["fast_model"]
+    tri_std = inferred["standard_model"]
+    tri_strong = inferred["strong_model"]
+    has_coding_groups = (
+        tri_fast.lower().endswith("coding-fast")
+        and tri_std.lower().endswith("coding-main")
+        and tri_strong.lower().endswith("coding-deep")
+    )
 
     def pick(*candidates: str) -> str:
-        for slug in candidates:
-            if slug in cat:
-                return slug
-        return candidates[0]
+        resolved = _match_catalog_candidate(cat, *candidates)
+        if has_catalog and resolved not in cat:
+            if resolved == MAGPIE_FAST_MODEL:
+                return tri_fast
+            if resolved == MAGPIE_STANDARD_MODEL:
+                return tri_std
+            if resolved == MAGPIE_STRONG_MODEL:
+                return tri_strong
+        return resolved
 
     def present(slug: str) -> bool:
         return slug in cat if has_catalog else (slug in MODELS or slug in MAGPIE_MODELS)
 
+    tri_name = "Magpie 三分组黄金协同" if (not has_catalog or has_coding_groups) else "Magpie 智能三档协同"
+    tri_t3_name = "Magpie 三分组 · 疑难直派版" if (not has_catalog or has_coding_groups) else "Magpie 智能三档 · 疑难直派版"
+    tri_summary = (
+        f"{_short_model_slug(tri_fast)} 极速写码 · {_short_model_slug(tri_std)} 统筹协调 · {_short_model_slug(tri_strong)} 全量深度盲审"
+    )
+    tri_t3_summary = (
+        f"日常 {_short_model_slug(tri_fast)} 干活 · 疑难 T3 直派 {_short_model_slug(tri_std)} · 审查 {_short_model_slug(tri_strong)}"
+    )
+
     specs = [
         {
             "id": "magpie-triangle",
-            "name": "Magpie 三分组黄金协同",
-            "tag": "首选 · 实测可用",
+            "name": tri_name,
+            "tag": "首选 · 本机实配",
             "fit_modes": ["flash-all", "tier"],
-            "summary": "fast 极速写码 · coding-main 统筹协调 · coding-deep 全量深度盲审",
-            "reason": "已实测全组秒通，直接复用 Magpie 网关三分组池化路由与上游容灾：最适合 B 黄金三角或 A 阶梯阵型。",
+            "summary": tri_summary,
+            "reason": "直接按当前 Magpie 目录自动匹配快工 / 主力协调 / 深度盲审三档（无需手填前缀），最适合 B 黄金三角或 A 阶梯阵型。",
             "recommended_mode": "flash-all",
-            "fast_model": MAGPIE_FAST_MODEL,
-            "standard_model": MAGPIE_STANDARD_MODEL,
-            "strong_model": MAGPIE_STRONG_MODEL,
-            "single_model": MAGPIE_STANDARD_MODEL,
+            "fast_model": tri_fast,
+            "standard_model": tri_std,
+            "strong_model": tri_strong,
+            "single_model": tri_std,
             "mode_overrides": {
-                "single-model": {"reviewer": {"model": MAGPIE_STRONG_MODEL, "reasoning": "high"}},
+                "single-model": {"reviewer": {"model": tri_strong, "reasoning": "high"}},
             },
         },
         {
             "id": "magpie-triangle-t3main",
-            "name": "Magpie 三分组 · 疑难直派版",
-            "tag": "实测可用 · T3 免试错",
+            "name": tri_t3_name,
+            "tag": "本机实配 · T3 免试错",
             "fit_modes": ["flash-all", "tier"],
-            "summary": "日常 fast 干活 · 疑难 T3 直派 coding-main · 协调 main · 审查 deep",
-            "reason": "在快工主导的 B 方案中把重难点 (T3) 直派到 coding-main，兼顾速度与首轮命中率。",
+            "summary": tri_t3_summary,
+            "reason": f"在快工主导的 B 方案中把重难点 (T3) 直派到 {_short_model_slug(tri_std)}，兼顾速度与首轮命中率。",
             "recommended_mode": "flash-all",
-            "fast_model": MAGPIE_FAST_MODEL,
-            "standard_model": MAGPIE_STANDARD_MODEL,
-            "strong_model": MAGPIE_STRONG_MODEL,
-            "single_model": MAGPIE_STANDARD_MODEL,
+            "fast_model": tri_fast,
+            "standard_model": tri_std,
+            "strong_model": tri_strong,
+            "single_model": tri_std,
             "mode_overrides": {
-                "flash-all": {"complex": {"model": MAGPIE_STANDARD_MODEL, "reasoning": "high"}},
-                "single-model": {"reviewer": {"model": MAGPIE_STRONG_MODEL, "reasoning": "high"}},
+                "flash-all": {"complex": {"model": tri_std, "reasoning": "high"}},
+                "single-model": {"reviewer": {"model": tri_strong, "reasoning": "high"}},
             },
         },
         {
@@ -379,7 +562,16 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
     for item in specs:
         slots = (item["fast_model"], item["standard_model"], item["strong_model"])
         available = all(present(slug) for slug in slots)
+        if (
+            has_catalog
+            and available
+            and item["id"] not in ("magpie-triangle", "magpie-triangle-t3main")
+            and slots == (tri_fast, tri_std, tri_strong)
+        ):
+            available = False
         combos.append({**item, "available": available})
+    if has_catalog:
+        combos.sort(key=lambda c: 0 if c["available"] else 1)
     return combos
 
 
@@ -596,14 +788,15 @@ def apply_combo_to_config(
     return validate_config(cfg, home=home)
 
 
-def default_slot_models(provider: str = "openai") -> dict[str, str]:
+def default_slot_models(
+    provider: str = "openai",
+    home: Path | None = None,
+    *,
+    catalog: dict[str, dict] | None = None,
+) -> dict[str, str]:
     if provider == "magpie":
-        return {
-            "fast_model": MAGPIE_FAST_MODEL,
-            "standard_model": MAGPIE_STANDARD_MODEL,
-            "strong_model": MAGPIE_STRONG_MODEL,
-            "single_model": MAGPIE_STANDARD_MODEL,
-        }
+        cat = catalog if catalog is not None else catalog_model_map(home)
+        return infer_magpie_slot_models(cat)
     return {
         "fast_model": DEFAULT_FAST_MODEL,
         "standard_model": DEFAULT_MODEL,
@@ -674,48 +867,238 @@ def _parse_catalog_file(path: Path) -> dict[str, dict]:
     return entries
 
 
-def discover_magpie_cli_models() -> dict[str, dict]:
-    """Optional live discovery via `magpie models codex` when requested by UI."""
-    candidates: list[str] = []
+def find_magpie_exe() -> str | None:
+    """Locate local Magpie executable across Windows, macOS, and Linux client installs."""
     env_exe = os.environ.get("MDD_MAGPIE_EXE")
-    if env_exe:
-        candidates.append(os.path.expandvars(env_exe))
+    if env_exe is not None:
+        cleaned = env_exe.strip()
+        if not cleaned or cleaned.lower() in ("off", "none"):
+            return None
+        expanded = os.path.expandvars(cleaned)
+        return expanded if Path(expanded).is_file() else None
+    candidates: list[str] = []
+    which_exe = shutil.which("magpie.exe" if os.name == "nt" else "magpie")
+    if which_exe:
+        candidates.append(which_exe)
     if os.name == "nt":
         local = os.environ.get("LOCALAPPDATA")
         if local:
             candidates.append(str(Path(local) / "Programs" / "Magpie" / "magpie.exe"))
         candidates.append(str(Path.home() / "AppData" / "Local" / "Programs" / "Magpie" / "magpie.exe"))
-    which_exe = shutil.which("magpie.exe" if os.name == "nt" else "magpie")
-    if which_exe:
-        candidates.append(which_exe)
-    exe = next((c for c in candidates if c and Path(c).is_file()), None)
+        pf = os.environ.get("ProgramFiles")
+        if pf:
+            candidates.append(str(Path(pf) / "Magpie" / "magpie.exe"))
+        candidates.append(str(Path.home() / ".local" / "bin" / "magpie.exe"))
+    else:
+        candidates.extend([
+            "/Applications/Magpie.app/Contents/MacOS/magpie",
+            str(Path.home() / "Applications" / "Magpie.app" / "Contents" / "MacOS" / "magpie"),
+            str(Path.home() / ".local" / "bin" / "magpie"),
+            "/usr/local/bin/magpie",
+        ])
+    return next((c for c in candidates if c and Path(c).is_file()), None)
+
+
+def should_auto_probe_magpie_cli(home: Path | None = None) -> bool:
+    """Only auto-probe host Magpie CLI on the real user home or explicit MDD_MAGPIE_EXE."""
+    env_exe = os.environ.get("MDD_MAGPIE_EXE")
+    if env_exe is not None:
+        return env_exe.strip().lower() not in ("", "off", "none")
+    try:
+        base = (home if home is not None else codex_home()).resolve()
+        default_home = (Path.home() / ".codex").resolve()
+        return base == default_home
+    except OSError:
+        return False
+
+
+def _clear_magpie_cli_cache() -> None:
+    with _MAGPIE_CLI_LOCK:
+        _MAGPIE_CLI_CACHE.clear()
+
+
+def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool = False) -> dict:
+    """Read live models and gateway URL from local Magpie CLI (optionally checking `magpie codex`)."""
+    exe = find_magpie_exe()
     if not exe:
-        return {}
+        return {
+            "installed": False,
+            "exe": None,
+            "models": {},
+            "gateway_url": "",
+            "codex_connected": False,
+            "codex_model": "",
+        }
+    now = time.monotonic()
+    if not force_refresh:
+        with _MAGPIE_CLI_LOCK:
+            cached = _MAGPIE_CLI_CACHE.get(exe)
+            if cached and (now - cached[0]) < _MAGPIE_CLI_CACHE_TTL:
+                if not include_codex_status or cached[1].get("_has_codex_status"):
+                    return {**cached[1], "models": dict(cached[1]["models"])}
+    cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    entries: dict[str, dict] = {}
+    gateway_url = ""
     try:
         cp = subprocess.run(
             [exe, "models", "codex"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            creationflags=cflags,
         )
+        for raw_line in (cp.stdout or "").splitlines():
+            gw_m = _MAGPIE_GW_LINE_RE.match(raw_line)
+            if gw_m:
+                gateway_url = gw_m.group(1).strip()
+                continue
+            m = _MAGPIE_LINE_RE.match(raw_line)
+            if not m:
+                continue
+            mid, rest = m.group("id"), m.group("rest").rstrip()
+            if ".." in mid or not _SAFE_MODEL_RE.fullmatch(mid):
+                continue
+            em = _MAGPIE_EFF_RE.search(rest)
+            efforts: list[str] | None = None
+            if em:
+                efforts = [e for e in em.group(1).split("/") if e in EFFORTS] or None
+                rest = rest[:em.start()].rstrip()
+            entries[mid] = {"id": mid, "label": rest or mid, "efforts": efforts, "default_effort": None}
     except (OSError, subprocess.SubprocessError):
-        return {}
-    entries: dict[str, dict] = {}
-    for raw_line in (cp.stdout or "").splitlines():
-        m = _MAGPIE_LINE_RE.match(raw_line)
-        if not m:
-            continue
-        mid, rest = m.group("id"), m.group("rest").rstrip()
-        if ".." in mid or not _SAFE_MODEL_RE.fullmatch(mid):
-            continue
-        em = _MAGPIE_EFF_RE.search(rest)
-        efforts: list[str] | None = None
-        if em:
-            efforts = [e for e in em.group(1).split("/") if e in EFFORTS] or None
-            rest = rest[:em.start()].rstrip()
-        entries[mid] = {"id": mid, "label": rest or mid, "efforts": efforts, "default_effort": None}
-    return entries
+        pass
+
+    codex_connected = False
+    codex_model = ""
+    if include_codex_status:
+        try:
+            cp_c = subprocess.run(
+                [exe, "codex"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=6,
+                creationflags=cflags,
+            )
+            out_c = cp_c.stdout or ""
+            if cp_c.returncode == 0 and "config.toml" in out_c.lower():
+                m_c = re.search(r"\bCodex\s+([A-Za-z0-9][A-Za-z0-9._:@/+-]+)", out_c)
+                if m_c and _is_magpie_slug(m_c.group(1)):
+                    codex_connected = True
+                    codex_model = m_c.group(1)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    result = {
+        "installed": True,
+        "exe": exe,
+        "models": entries,
+        "gateway_url": gateway_url,
+        "codex_connected": codex_connected,
+        "codex_model": codex_model,
+        "_has_codex_status": include_codex_status,
+    }
+    with _MAGPIE_CLI_LOCK:
+        _MAGPIE_CLI_CACHE[exe] = (time.monotonic(), {**result, "models": dict(entries)})
+    return result
 
 
-def catalog_model_map(home: Path | None = None, *, include_magpie_cli: bool = False) -> dict[str, dict]:
+def discover_magpie_cli_models(*, force_refresh: bool = False) -> dict[str, dict]:
+    """Live discovery via `magpie models codex` (cached for 15s unless force_refresh)."""
+    return probe_magpie_cli(force_refresh=force_refresh)["models"]
+
+
+def connect_or_sync_magpie(
+    *,
+    preferred_model: str | None = None,
+    sync_remote: bool = True,
+    home: Path | None = None,
+) -> dict:
+    """Use Magpie's own official CLI to refresh models and wire Codex to Magpie."""
+    exe = find_magpie_exe()
+    if not exe:
+        raise ConfigError("本机未检测到 Magpie 程序（请先安装并打开 Magpie，或确认已在 PATH 中）")
+    base = home or codex_home()
+    child_env = os.environ.copy()
+    if home is not None:
+        child_env["CODEX_HOME"] = str(base)
+    cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    sync_warning = ""
+    if sync_remote:
+        try:
+            cp_sync = subprocess.run(
+                [exe, "sync"],
+                env=child_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=25,
+                creationflags=cflags,
+            )
+            if cp_sync.returncode != 0:
+                sync_warning = (cp_sync.stderr or cp_sync.stdout or f"exit {cp_sync.returncode}").strip()[:160]
+        except (OSError, subprocess.SubprocessError) as exc:
+            sync_warning = str(exc)[:160]
+
+    probe = probe_magpie_cli(force_refresh=True, include_codex_status=True)
+    live_models = probe["models"]
+    if not live_models:
+        raise ConfigError("Magpie 当前暂无可供 Codex 使用的模型，请先在 Magpie 中添加供应商或登录账号")
+
+    pref = str(preferred_model or "").strip()
+    if pref and pref in live_models:
+        target_model = pref
+    elif probe["codex_model"] and probe["codex_model"] in live_models:
+        target_model = probe["codex_model"]
+    else:
+        target_model = infer_magpie_slot_models(live_models)["standard_model"]
+
+    if not _SAFE_MODEL_RE.fullmatch(target_model) or ".." in target_model:
+        raise ConfigError(f"非法 Magpie 模型标识: {target_model!r}")
+
+    try:
+        cp_conn = subprocess.run(
+            [exe, "codex", target_model],
+            env=child_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=cflags,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ConfigError(f"调用 Magpie 对接 Codex 失败：{exc}") from exc
+    if cp_conn.returncode != 0:
+        detail = (cp_conn.stderr or cp_conn.stdout or f"exit {cp_conn.returncode}").strip()[:200]
+        raise ConfigError(f"Magpie 对接 Codex 失败：{detail}")
+
+    _clear_magpie_cli_cache()
+    after = probe_magpie_cli(force_refresh=True)
+    cat_path, _ = resolve_catalog_path(base, "magpie")
+    return {
+        "ok": True,
+        "exe": exe,
+        "target_model": target_model,
+        "models_count": len(after["models"] or live_models),
+        "gateway_url": after["gateway_url"] or probe["gateway_url"],
+        "catalog_path": str(cat_path),
+        "catalog_exists": cat_path.is_file(),
+        "connected": True,
+        "sync_warning": sync_warning,
+    }
+
+
+def catalog_model_map(
+    home: Path | None = None,
+    *,
+    include_magpie_cli: bool | None = None,
+    force_refresh: bool = False,
+) -> dict[str, dict]:
     """Return discovered models from active/local Codex & Magpie catalogs."""
     base = home or codex_home()
     merged: dict[str, dict] = {}
@@ -726,17 +1109,23 @@ def catalog_model_map(home: Path | None = None, *, include_magpie_cli: bool = Fa
         candidates.append(custom if custom.is_absolute() else base / custom)
     for path in candidates:
         merged.update(_parse_catalog_file(path))
-    if include_magpie_cli:
-        for slug, info in discover_magpie_cli_models().items():
+    use_cli = should_auto_probe_magpie_cli(base) if include_magpie_cli is None else include_magpie_cli
+    if use_cli:
+        for slug, info in discover_magpie_cli_models(force_refresh=force_refresh).items():
             merged.setdefault(slug, info)
     return merged
 
 
-def available_model_catalog(home: Path | None = None, *, include_magpie_cli: bool = False) -> list[dict]:
-    """Ordered model metadata list for UI pickers (active provider presets first)."""
+def available_model_catalog(
+    home: Path | None = None,
+    *,
+    include_magpie_cli: bool | None = None,
+    force_refresh: bool = False,
+) -> list[dict]:
+    """Ordered model metadata list for UI pickers (real discovered Magpie models first)."""
     base = home or codex_home()
     active_prov = resolve_provider(None, base)
-    discovered = catalog_model_map(base, include_magpie_cli=include_magpie_cli)
+    discovered = catalog_model_map(base, include_magpie_cli=include_magpie_cli, force_refresh=force_refresh)
     ordered: dict[str, dict] = {}
 
     def add_preset(slug: str, label: str, prov: str) -> None:
@@ -748,32 +1137,48 @@ def available_model_catalog(home: Path | None = None, *, include_magpie_cli: boo
             "efforts": info.get("efforts") or list(EFFORTS),
         }
 
+    def add_discovered(slug: str, info: dict, default_prov: str) -> None:
+        if slug in ordered:
+            return
+        ordered[slug] = {
+            "id": slug,
+            "label": info.get("label") or slug,
+            "provider": "magpie" if _is_magpie_slug(slug) else default_prov,
+            "efforts": info.get("efforts") or list(EFFORTS),
+        }
+
     if is_magpie_active(base):
-        for m in MAGPIE_MODELS:
-            add_preset(m, MAGPIE_LABELS[m], "magpie")
-        for slug, info in discovered.items():
-            if slug not in ordered and slug not in MODELS:
-                ordered[slug] = {
-                    "id": slug,
-                    "label": info["label"],
-                    "provider": "magpie",
-                    "efforts": info.get("efforts") or list(EFFORTS),
-                }
-        for m in MODELS:
-            add_preset(m, OPENAI_LABELS[m], "openai")
+        if discovered:
+            inferred = infer_magpie_slot_models(discovered)
+            for k in ("fast_model", "standard_model", "strong_model"):
+                slug = inferred[k]
+                if slug in discovered:
+                    add_discovered(slug, discovered[slug], "magpie")
+            for slug, info in discovered.items():
+                low = slug.lower()
+                if "group/" in low or "routing group" in str(info.get("label", "")).lower():
+                    add_discovered(slug, info, "magpie")
+            for slug, info in discovered.items():
+                low = slug.lower()
+                if low.startswith("auto/") or "/auto/" in low:
+                    add_discovered(slug, info, "magpie")
+            for slug, info in discovered.items():
+                if _is_magpie_slug(slug):
+                    add_discovered(slug, info, "magpie")
+            for slug, info in discovered.items():
+                add_discovered(slug, info, active_prov)
+        else:
+            for m in MAGPIE_MODELS:
+                add_preset(m, MAGPIE_LABELS[m], "magpie")
+            for m in MODELS:
+                add_preset(m, OPENAI_LABELS[m], "openai")
     else:
         for m in MODELS:
             add_preset(m, OPENAI_LABELS[m], "openai")
         for m in MAGPIE_MODELS:
             add_preset(m, MAGPIE_LABELS[m], "magpie")
         for slug, info in discovered.items():
-            if slug not in ordered:
-                ordered[slug] = {
-                    "id": slug,
-                    "label": info["label"],
-                    "provider": "magpie" if "/" in slug else active_prov,
-                    "efforts": info.get("efforts") or list(EFFORTS),
-                }
+            add_discovered(slug, info, active_prov)
     return list(ordered.values())
 
 
@@ -785,7 +1190,11 @@ def is_supported_model(model: object, home: Path | None = None) -> bool:
         return False
     if value in MODELS or value in MAGPIE_MODELS or value.startswith("mac/"):
         return True
-    return value in catalog_model_map(home)
+    if value in catalog_model_map(home):
+        return True
+    if _is_magpie_slug(value) and is_magpie_active(home):
+        return True
+    return False
 
 
 def validate_model(model: str, home: Path | None = None) -> str:
@@ -864,7 +1273,7 @@ def validate_config(raw: dict, *, migrate: bool = False, home: Path | None = Non
             or is_magpie_active(home, provider_raw if provider_raw != "auto" else None)
         )
     )
-    defaults = default_slot_models("magpie" if magpie_on else "openai")
+    defaults = default_slot_models("magpie" if magpie_on else "openai", home=home)
     cfg: dict = {
         **defaults,
         "modes": {},
@@ -1494,7 +1903,7 @@ def run_worker(
         resolved_fallback = ""
     elif fallback_model:
         resolved_fallback = validate_model(fallback_model)
-    elif eff_provider != "openai" or model.startswith("mac/"):
+    elif eff_provider != "openai" or _is_magpie_slug(model):
         # Magpie routing groups already pool and fallback across upstream accounts.
         resolved_fallback = ""
     else:
