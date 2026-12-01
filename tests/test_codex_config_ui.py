@@ -1252,6 +1252,31 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
                 _ref2 = json.loads(resp.read().decode("utf-8"))
             self.assertIn('model = "custom-pinned"', (home / "config.toml").read_text(encoding="utf-8"))
 
+            # P1-5: Saving a personal preset with a CLI/catalog model must remain readable & deletable even if model later disappears.
+            saved_p = self.post_json(
+                "/api/profiles",
+                {
+                    "name": "临时 Magpie 方案",
+                    "mode": "flash-all",
+                    "config": {
+                        "fast_model": "deepseek/deepseek-v4.1-flash",
+                        "standard_model": "kimi/k3.1-pro",
+                        "strong_model": "anthropic/claude-opus-5-5",
+                        "single_model": "kimi/k3.1-pro",
+                    },
+                },
+            )
+            pid = saved_p["profile"]["id"]
+            (home / "magpie-models.json").unlink()
+            (home / "config.toml").unlink()
+        # With MDD_MAGPIE_EXE unset and Magpie offline, UI state & delete must still work cleanly!
+        self.ui.codex_runtime._clear_magpie_cli_cache()
+        st_offline = self.get_json("/api/state")
+        self.assertTrue(any(p["id"] == pid for p in st_offline["profiles"]))
+        self.post_json("/api/delete", {"id": pid})
+        st_deleted = self.get_json("/api/state")
+        self.assertFalse(any(p["id"] == pid for p in st_deleted["profiles"]))
+
 
 if __name__ == "__main__":
     unittest.main()

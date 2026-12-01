@@ -244,8 +244,12 @@ def builtin_profiles() -> list[dict]:
     ]
 
 
-def _normalized(config: dict, *, include_magpie_cli: bool = False) -> dict:
-    result = codex_runtime.validate_config(config, include_magpie_cli=include_magpie_cli)
+def _normalized(
+    config: dict, *, include_magpie_cli: bool = False, strict_models: bool = True
+) -> dict:
+    result = codex_runtime.validate_config(
+        config, include_magpie_cli=include_magpie_cli, strict_models=strict_models
+    )
     result.pop("hub_dir", None)
     result["modes"] = {
         mode: {
@@ -315,8 +319,8 @@ def _local_state(*, include_magpie_cli: bool | None = None, force_cli_refresh: b
     matches = [
         p for p in profiles
         if p["mode"] == saved["mode"]
-        and _normalized(p["config"], include_magpie_cli=use_cli)
-        == _normalized(config, include_magpie_cli=use_cli)
+        and _normalized(p["config"], include_magpie_cli=use_cli, strict_models=False)
+        == _normalized(config, include_magpie_cli=use_cli, strict_models=False)
     ]
     active = next(
         (p for p in matches if p["id"] == requested),
@@ -390,7 +394,9 @@ def _local_state(*, include_magpie_cli: bool | None = None, force_cli_refresh: b
             "magpie_cli_installed": bool(cli_probe["installed"]),
             "magpie_cli_models_count": len(cli_probe["models"]),
             "magpie_codex_connected": magpie_codex_connected,
-            "magpie_gateway_url": str(cli_probe["gateway_url"] or toml_info.get("gateway_url") or ""),
+            "magpie_gateway_url": codex_runtime._sanitize_gateway_url(
+                cli_probe["gateway_url"] or toml_info.get("gateway_url") or ""
+            ),
         },
         "orchestration": {
             "auto_review": codex_runtime.auto_review_enabled(config),
@@ -980,14 +986,26 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                     )
                                 )
                                 auto_connected = None
-                                chosen_models = [config.get(k, "") for k in codex_runtime.CONFIG_KEYS]
-                                for roles_map in (config.get("modes") or {}).values():
-                                    for rule in (roles_map or {}).values():
+                                if mode == "single-model":
+                                    chosen_models = [config.get("single_model", "")]
+                                    rev_m = ((config.get("modes") or {}).get("single-model") or {}).get(
+                                        "reviewer", {}
+                                    ).get("model")
+                                    if isinstance(rev_m, str) and rev_m and rev_m != "auto":
+                                        chosen_models.append(rev_m)
+                                else:
+                                    chosen_models = [
+                                        config.get("fast_model", ""),
+                                        config.get("standard_model", ""),
+                                        config.get("strong_model", ""),
+                                    ]
+                                    for rule in ((config.get("modes") or {}).get(mode) or {}).values():
                                         rm = (rule or {}).get("model")
                                         if isinstance(rm, str) and rm and rm != "auto":
                                             chosen_models.append(rm)
                                 if (
-                                    any(codex_runtime._is_magpie_slug(m) for m in chosen_models)
+                                    config.get("provider", "auto") != "openai"
+                                    and any(codex_runtime._is_magpie_slug(m) for m in chosen_models)
                                     and use_cli
                                     and codex_runtime.find_magpie_exe()
                                 ):
@@ -1002,7 +1020,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                             sync_remote=False,
                                         )
                                 config = codex_runtime.validate_config(
-                                    data.get("config"), include_magpie_cli=False
+                                    data.get("config"), include_magpie_cli=False, strict_models=True
                                 )
                                 _save_configuration(
                                     config,

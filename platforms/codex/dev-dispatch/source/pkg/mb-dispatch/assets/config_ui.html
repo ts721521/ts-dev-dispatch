@@ -1236,7 +1236,13 @@ $('refresh-models').addEventListener('click',()=>perform(async()=>{
   collect();const result=await api('/api/refresh-models',{});state=result.state;renderState();fill();schedulePreview();
   if(state.deferred_external)refreshExternalAsync();
   const disc=(state.channel&&state.channel.discovered_count)||(state.models||[]).length;
-  message('已同步并刷新本机 Magpie / Codex 模型目录（共 '+disc+' 个实时可用型号）。');
+  const ms=result.magpie_sync;
+  if(ms&&ms.ok===false){
+    const errDetail=ms.probe_error||ms.sync_warning||'请确认 Magpie 已启动';
+    message('刷新 Magpie 目录未成功：'+errDetail+'（当前可见 '+disc+' 个型号）。',true);
+  }else{
+    message('已同步并刷新本机 Magpie / Codex 模型目录（共 '+disc+' 个实时可用型号）。');
+  }
 }));
 $('install-skill').addEventListener('click',()=>perform(async()=>{
   const result=await api('/api/install-skill',{});extReqSeq++;++teleReqSeq;state=result.state;renderState();

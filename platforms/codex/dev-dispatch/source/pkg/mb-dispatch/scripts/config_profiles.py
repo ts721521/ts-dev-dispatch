@@ -20,7 +20,13 @@ def _reserved(profile_id: str) -> bool:
     return profile_id == "current" or profile_id.startswith("builtin:")
 
 
-def _validate_record(raw: object, *, migrate: bool, include_magpie_cli: bool = False) -> dict:
+def _validate_record(
+    raw: object,
+    *,
+    migrate: bool,
+    include_magpie_cli: bool = False,
+    strict_models: bool = True,
+) -> dict:
     if not isinstance(raw, dict) or set(raw) != {"id", "name", "mode", "config"}:
         raise codex_runtime.ConfigError(
             "个人方案必须包含且仅包含 id、name、mode、config"
@@ -39,7 +45,10 @@ def _validate_record(raw: object, *, migrate: bool, include_magpie_cli: bool = F
     if mode not in codex_runtime.MODES:
         raise codex_runtime.ConfigError(f"个人方案模式非法: {mode!r}")
     validated_cfg = codex_runtime.validate_config(
-        raw["config"], migrate=migrate, include_magpie_cli=include_magpie_cli
+        raw["config"],
+        migrate=migrate,
+        include_magpie_cli=include_magpie_cli,
+        strict_models=strict_models,
     )
     # `hub_dir` is machine-level (`dispatch-hub.json`), never stored inside personal presets.
     validated_cfg.pop("hub_dir", None)
@@ -63,7 +72,15 @@ def load_profiles(path: Path | None = None, *, include_magpie_cli: bool = False)
         raise codex_runtime.ConfigError(f"个人方案库 JSON 损坏 {target}: {exc}") from exc
     if not isinstance(raw, list):
         raise codex_runtime.ConfigError("个人方案库必须是 JSON 数组")
-    profiles = [_validate_record(item, migrate=True, include_magpie_cli=include_magpie_cli) for item in raw]
+    profiles = [
+        _validate_record(
+            item,
+            migrate=True,
+            include_magpie_cli=include_magpie_cli,
+            strict_models=False,
+        )
+        for item in raw
+    ]
     ids = [item["id"] for item in profiles]
     names = [item["name"].casefold() for item in profiles]
     if len(ids) != len(set(ids)):

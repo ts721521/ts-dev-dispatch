@@ -122,6 +122,33 @@ def _is_magpie_slug(value: object) -> bool:
     return isinstance(value, str) and "/" in value
 
 
+def _sanitize_gateway_url(value: object) -> str:
+    """Strip userinfo, query, and fragment so only safe scheme://host[:port][path] is kept."""
+    if not isinstance(value, str):
+        return ""
+    raw = value.strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return ""
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        return ""
+    host = (parsed.hostname or "").strip()
+    if not host:
+        return ""
+    try:
+        port = parsed.port
+    except ValueError:
+        return ""
+    host_fmt = f"[{host}]" if ":" in host else host
+    port_part = f":{port}" if port is not None else ""
+    path = parsed.path or ""
+    return f"{scheme}://{host_fmt}{port_part}{path}"
+
+
 def _is_gateway_url(value: object) -> bool:
     if not isinstance(value, str):
         return False
@@ -139,23 +166,28 @@ def _is_gateway_url(value: object) -> bool:
         return False
     if host in ("openai.com", "chatgpt.com") or host.endswith((".openai.com", ".chatgpt.com")):
         return False
-    if host in ("localhost", "127.0.0.1", "::1"):
-        return True
     try:
-        addr = ipaddress.ip_address(host)
-        is_private_or_lan = (
-            addr.is_loopback or addr.is_private or addr.is_link_local or not addr.is_global
-        ) and not (addr.is_multicast or addr.is_unspecified)
+        port = parsed.port
     except ValueError:
-        is_private_or_lan = (
-            "." not in host
-            or host.endswith((".local", ".lan", ".internal", ".home.arpa", ".ts.net"))
-            or "magpie" in host
-        )
+        return False
+    if host in ("localhost", "127.0.0.1", "::1"):
+        is_private_or_lan = True
+    else:
+        try:
+            addr = ipaddress.ip_address(host)
+            is_private_or_lan = (
+                addr.is_loopback or addr.is_private or addr.is_link_local or not addr.is_global
+            ) and not (addr.is_multicast or addr.is_unspecified)
+        except ValueError:
+            is_private_or_lan = (
+                "." not in host
+                or host.endswith((".local", ".lan", ".internal", ".home.arpa", ".ts.net"))
+                or "magpie" in host
+            )
     if not is_private_or_lan:
         return False
     path = (parsed.path or "").lower()
-    return "/backend-api/codex" in path or path.rstrip("/").endswith("/v1") or parsed.port == 3425
+    return "/backend-api/codex" in path or path.rstrip("/").endswith("/v1") or port == 3425
 
 
 _is_local_gateway_url = _is_gateway_url
@@ -193,7 +225,7 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
             if isinstance(raw_oai_url, str) and raw_oai_url.strip():
                 if _is_gateway_url(raw_oai_url):
                     local_gateway = True
-                    gateway_url = raw_oai_url.strip()
+                    gateway_url = _sanitize_gateway_url(raw_oai_url)
             providers_tbl = parsed.get("model_providers")
             if isinstance(providers_tbl, dict):
                 ptbl = providers_tbl.get(provider)
@@ -201,7 +233,7 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
                     burl = ptbl.get("base_url")
                     if isinstance(burl, str) and burl.strip():
                         if _is_gateway_url(burl) or provider != "openai":
-                            gateway_url = burl.strip()
+                            gateway_url = _sanitize_gateway_url(burl)
                             if _is_gateway_url(burl):
                                 local_gateway = True
             del parsed
@@ -213,20 +245,37 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
             }
         except ValueError:
             pass
+    section = ""
+    provider_base_urls: dict[str, str] = {}
     for line in raw_text.splitlines():
         stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
         if stripped.startswith("["):
-            break
-        m_prov = re.match(r'^model_provider\s*=\s*"([^"]+)"', stripped)
-        if m_prov and _SAFE_PROVIDER_RE.fullmatch(m_prov.group(1).strip()):
-            provider = m_prov.group(1).strip()
-        m_cat = re.match(r'^model_catalog_json\s*=\s*"([^"]+)"', stripped)
-        if m_cat and m_cat.group(1).strip():
-            catalog_json = m_cat.group(1).strip()
-        m_url = re.match(r'^openai_base_url\s*=\s*"([^"]+)"', stripped)
-        if m_url and _is_gateway_url(m_url.group(1)):
+            m_sec = re.match(r"^\[\s*([^\]]+?)\s*\]", stripped)
+            section = m_sec.group(1).strip() if m_sec else ""
+            continue
+        if not section:
+            m_prov = re.match(r'^model_provider\s*=\s*"([^"]+)"', stripped)
+            if m_prov and _SAFE_PROVIDER_RE.fullmatch(m_prov.group(1).strip()):
+                provider = m_prov.group(1).strip()
+            m_cat = re.match(r'^model_catalog_json\s*=\s*"([^"]+)"', stripped)
+            if m_cat and m_cat.group(1).strip():
+                catalog_json = m_cat.group(1).strip()
+            m_url = re.match(r'^openai_base_url\s*=\s*"([^"]+)"', stripped)
+            if m_url and _is_gateway_url(m_url.group(1)):
+                local_gateway = True
+                gateway_url = _sanitize_gateway_url(m_url.group(1))
+        elif section.startswith("model_providers."):
+            p_name = section[len("model_providers."):].strip().strip('"').strip("'")
+            m_burl = re.match(r'^base_url\s*=\s*"([^"]+)"', stripped)
+            if p_name and m_burl and m_burl.group(1).strip():
+                provider_base_urls[p_name] = m_burl.group(1).strip()
+    burl = provider_base_urls.get(provider, "")
+    if burl and (_is_gateway_url(burl) or provider != "openai"):
+        gateway_url = _sanitize_gateway_url(burl)
+        if _is_gateway_url(burl):
             local_gateway = True
-            gateway_url = m_url.group(1).strip()
     return {
         "model_provider": provider,
         "model_catalog_json": catalog_json,
@@ -910,9 +959,6 @@ def find_magpie_exe() -> str | None:
         expanded = os.path.expandvars(cleaned)
         return expanded if Path(expanded).is_file() else None
     candidates: list[str] = []
-    which_exe = shutil.which("magpie.exe" if os.name == "nt" else "magpie")
-    if which_exe:
-        candidates.append(which_exe)
     if os.name == "nt":
         local = os.environ.get("LOCALAPPDATA")
         if local:
@@ -927,8 +973,32 @@ def find_magpie_exe() -> str | None:
             "/Applications/Magpie.app/Contents/MacOS/magpie",
             str(Path.home() / "Applications" / "Magpie.app" / "Contents" / "MacOS" / "magpie"),
             str(Path.home() / ".local" / "bin" / "magpie"),
+            "/opt/homebrew/bin/magpie",
             "/usr/local/bin/magpie",
         ])
+    # Search PATH directories after known install paths, strictly excluding CWD (Windows Python 3.10/3.11 CWD hijack guard).
+    try:
+        cwd_resolved = Path.cwd().resolve()
+    except OSError:
+        cwd_resolved = None
+    exe_names = ("magpie.exe", "magpie.cmd") if os.name == "nt" else ("magpie",)
+    for raw_dir in os.environ.get("PATH", "").split(os.pathsep):
+        entry = raw_dir.strip().strip('"')
+        if not entry or entry in (".", "./", ".\\"):
+            continue
+        p_dir = Path(entry)
+        if not p_dir.is_absolute():
+            continue
+        try:
+            if cwd_resolved is not None and p_dir.resolve() == cwd_resolved:
+                continue
+        except OSError:
+            continue
+        for name in exe_names:
+            cand = p_dir / name
+            if cand.is_file():
+                candidates.append(str(cand))
+                break
     return next((c for c in candidates if c and Path(c).is_file()), None)
 
 
@@ -972,6 +1042,7 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
     cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     entries: dict[str, dict] = {}
     gateway_url = ""
+    probe_error = ""
     try:
         cp = subprocess.run(
             [exe, "models", "codex"],
@@ -982,25 +1053,28 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
             timeout=10,
             creationflags=cflags,
         )
-        for raw_line in (cp.stdout or "").splitlines():
-            gw_m = _MAGPIE_GW_LINE_RE.match(raw_line)
-            if gw_m:
-                gateway_url = gw_m.group(1).strip()
-                continue
-            m = _MAGPIE_LINE_RE.match(raw_line)
-            if not m:
-                continue
-            mid, rest = m.group("id"), m.group("rest").rstrip()
-            if ".." in mid or not _SAFE_MODEL_RE.fullmatch(mid):
-                continue
-            em = _MAGPIE_EFF_RE.search(rest)
-            efforts: list[str] | None = None
-            if em:
-                efforts = [e for e in em.group(1).split("/") if e in EFFORTS] or None
-                rest = rest[:em.start()].rstrip()
-            entries[mid] = {"id": mid, "label": rest or mid, "efforts": efforts, "default_effort": None}
-    except (OSError, subprocess.SubprocessError):
-        pass
+        if cp.returncode == 0:
+            for raw_line in (cp.stdout or "").splitlines():
+                gw_m = _MAGPIE_GW_LINE_RE.match(raw_line)
+                if gw_m:
+                    gateway_url = _sanitize_gateway_url(gw_m.group(1))
+                    continue
+                m = _MAGPIE_LINE_RE.match(raw_line)
+                if not m:
+                    continue
+                mid, rest = m.group("id"), m.group("rest").rstrip()
+                if ".." in mid or not _SAFE_MODEL_RE.fullmatch(mid):
+                    continue
+                em = _MAGPIE_EFF_RE.search(rest)
+                efforts: list[str] | None = None
+                if em:
+                    efforts = [e for e in em.group(1).split("/") if e in EFFORTS] or None
+                    rest = rest[:em.start()].rstrip()
+                entries[mid] = {"id": mid, "label": rest or mid, "efforts": efforts, "default_effort": None}
+        else:
+            probe_error = (cp.stderr or cp.stdout or f"exit {cp.returncode}").strip()[:160]
+    except (OSError, subprocess.SubprocessError) as exc:
+        probe_error = str(exc)[:160]
 
     codex_connected = False
     codex_model = ""
@@ -1031,10 +1105,12 @@ def probe_magpie_cli(*, force_refresh: bool = False, include_codex_status: bool 
         "gateway_url": gateway_url,
         "codex_connected": codex_connected,
         "codex_model": codex_model,
+        "probe_error": probe_error,
         "_has_codex_status": include_codex_status,
     }
-    with _MAGPIE_CLI_LOCK:
-        _MAGPIE_CLI_CACHE[exe] = (time.monotonic(), {**result, "models": dict(entries)})
+    if not probe_error:
+        with _MAGPIE_CLI_LOCK:
+            _MAGPIE_CLI_CACHE[exe] = (time.monotonic(), {**result, "models": dict(entries)})
     return result
 
 
@@ -1047,7 +1123,7 @@ def sync_magpie_catalog(*, home: Path | None = None) -> dict:
     """Refresh Magpie remote catalog (`magpie sync` + probe) without modifying Codex `config.toml`."""
     exe = find_magpie_exe()
     if not exe:
-        return {"ok": False, "installed": False, "models_count": 0, "sync_warning": ""}
+        return {"ok": False, "installed": False, "models_count": 0, "sync_warning": "", "probe_error": ""}
     base = home or codex_home()
     child_env = os.environ.copy()
     if home is not None:
@@ -1071,13 +1147,15 @@ def sync_magpie_catalog(*, home: Path | None = None) -> dict:
         sync_warning = str(exc)[:160]
     _clear_magpie_cli_cache()
     probe = probe_magpie_cli(force_refresh=True)
+    probe_error = str(probe.get("probe_error") or "")
     return {
-        "ok": True,
+        "ok": bool(not sync_warning and not probe_error),
         "installed": True,
         "exe": exe,
         "models_count": len(probe["models"]),
-        "gateway_url": probe["gateway_url"],
+        "gateway_url": _sanitize_gateway_url(probe["gateway_url"]),
         "sync_warning": sync_warning,
+        "probe_error": probe_error,
     }
 
 
@@ -1259,27 +1337,37 @@ def available_model_catalog(
 
 
 def is_supported_model(
-    model: object, home: Path | None = None, *, include_magpie_cli: bool = False
+    model: object,
+    home: Path | None = None,
+    *,
+    include_magpie_cli: bool = False,
+    strict_models: bool = True,
 ) -> bool:
     if not isinstance(model, str):
         return False
     value = model.strip()
     if not value or ".." in value or not _SAFE_MODEL_RE.fullmatch(value):
         return False
+    if not strict_models:
+        return True
     if value in MODELS or value in MAGPIE_MODELS or value.startswith("mac/"):
         return True
     if value in catalog_model_map(home, include_magpie_cli=include_magpie_cli):
-        return True
-    if _is_magpie_slug(value) and is_magpie_active(home):
         return True
     return False
 
 
 def validate_model(
-    model: str, home: Path | None = None, *, include_magpie_cli: bool = False
+    model: str,
+    home: Path | None = None,
+    *,
+    include_magpie_cli: bool = False,
+    strict_models: bool = True,
 ) -> str:
     value = str(model or "").strip()
-    if not is_supported_model(value, home, include_magpie_cli=include_magpie_cli):
+    if not is_supported_model(
+        value, home, include_magpie_cli=include_magpie_cli, strict_models=strict_models
+    ):
         raise ConfigError(
             f"不支持或未在当前 Codex/Magpie 目录发现的模型 {value!r}；"
             f"内置可选 {', '.join((*MODELS, *MAGPIE_MODELS))}"
@@ -1331,6 +1419,7 @@ def validate_config(
     migrate: bool = False,
     home: Path | None = None,
     include_magpie_cli: bool = False,
+    strict_models: bool = True,
 ) -> dict:
     """One schema shared by CLI, configuration UI and actual dispatch."""
     if not isinstance(raw, dict):
@@ -1406,7 +1495,9 @@ def validate_config(
             replacement = LEGACY_MODELS[value]
             print(f"[Codex dispatch] 旧模型 {value} → {replacement}（保存后落盘）", file=sys.stderr)
             value = replacement
-        return validate_model(value, home, include_magpie_cli=include_magpie_cli)
+        return validate_model(
+            value, home, include_magpie_cli=include_magpie_cli, strict_models=strict_models
+        )
 
     for key in CONFIG_KEYS:
         if key in raw:

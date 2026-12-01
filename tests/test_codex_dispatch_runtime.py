@@ -943,6 +943,49 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 cfg = self.runtime.validate_config({})
                 self.assertEqual(cfg["standard_model"], self.runtime.DEFAULT_MODEL)
 
+        # Case F: P0 CWD hijack guard + P1 loopback non-gateway + P1 credential URL strip + P1 Python 3.10 fallback parity + P1 catalog membership fail-closed
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            cwd_fake = root / ("magpie.exe" if os.name == "nt" else "magpie")
+            cwd_fake.write_text("evil", encoding="utf-8")
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(root)
+                with mock.patch.dict(os.environ, {"PATH": f".{os.pathsep}{root}"}, clear=False):
+                    os.environ.pop("MDD_MAGPIE_EXE", None)
+                    found = self.runtime.find_magpie_exe()
+                    if found:
+                        self.assertNotEqual(Path(found).resolve(), cwd_fake.resolve())
+            finally:
+                os.chdir(old_cwd)
+
+            home = root / "codex_home"
+            home.mkdir()
+            (home / "config.toml").write_text(
+                'openai_base_url = "http://localhost:8000/unrelated"\n',
+                encoding="utf-8",
+            )
+            self.assertFalse(self.runtime.read_codex_toml_routing(home)["local_gateway"])
+
+            (home / "config.toml").write_text(
+                'model_provider = "magpie"\n'
+                '[model_providers.magpie]\n'
+                'base_url = "http://user:secret@192.168.3.10:3425/backend-api/codex?token=topsecret#frag"\n',
+                encoding="utf-8",
+            )
+            info_tomllib = self.runtime.read_codex_toml_routing(home)
+            self.assertTrue(info_tomllib["local_gateway"])
+            self.assertEqual(info_tomllib["gateway_url"], "http://192.168.3.10:3425/backend-api/codex")
+            self.assertNotIn("secret", info_tomllib["gateway_url"])
+            self.assertNotIn("topsecret", info_tomllib["gateway_url"])
+            with mock.patch.object(self.runtime, "tomllib", None):
+                info_fb = self.runtime.read_codex_toml_routing(home)
+            self.assertEqual(info_fb, info_tomllib)
+
+            # Active Magpie with empty catalog must reject unknown non-catalog vendor/model slugs
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_model("vendor/no-such-model", home=home)
+
 
 if __name__ == "__main__":
     unittest.main()

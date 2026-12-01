@@ -80,10 +80,7 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
             result["unreviewed_models"] = []
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
         if catalog_kind == "magpie":
-            hint = ""
-            if runtime.should_auto_probe_magpie_cli(home) and runtime.discover_magpie_cli_models():
-                hint = "（本机 Magpie 已有可用模型，请点配置中心“一键对接本机 Magpie 到 Codex”或运行 magpie codex 生成 magpie-models.json）"
-            warnings.append(f"无法核对 Magpie 模型目录（请确认 Magpie 已启动并连接 Codex）：{exc}{hint}")
+            warnings.append(f"无法核对 Magpie 模型目录（请确认 Magpie 已启动并连接 Codex）：{exc}")
         else:
             warnings.append(f"无法核对 Codex 模型目录：{exc}")
 
@@ -98,11 +95,11 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
         )
         if visible is not None and selected - visible:
             missing = sorted(selected - visible)
-            extra_hint = ""
-            if catalog_kind == "magpie" and runtime.should_auto_probe_magpie_cli(home):
-                cli_live = runtime.discover_magpie_cli_models()
-                if any(m in cli_live for m in missing):
-                    extra_hint = "（本机 Magpie 已有该型号，请点配置中心“同步并对接 Magpie”或运行 magpie codex 更新 magpie-models.json）"
+            extra_hint = (
+                "（如 Magpie 已新增该型号，请在配置中心点击“一键对接本机 Magpie 到 Codex”或运行 magpie codex 更新 magpie-models.json）"
+                if catalog_kind == "magpie"
+                else ""
+            )
             warnings.append("配置型号未出现在可见目录：" + ", ".join(missing) + extra_hint)
         if "gpt-6-sol" in selected:
             notes.append("仍配置旧 gpt-6-sol；核对是否明确固定，否则迁移标准档到 gpt-6.1-sol")
