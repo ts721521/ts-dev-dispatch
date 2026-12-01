@@ -1291,16 +1291,8 @@ def connect_or_sync_magpie(
 
 def _magpie_catalog_file_exists(home: Path | None = None) -> bool:
     base = home or codex_home()
-    toml_info = read_codex_toml_routing(base)
-    if toml_info["model_catalog_json"]:
-        custom = Path(toml_info["model_catalog_json"])
-        if (custom if custom.is_absolute() else base / custom).is_file():
-            return True
-    if (base / "magpie-models.json").is_file() or (base / "magpie-desktop-models.json").is_file():
-        return True
-    if toml_info["model_provider"] == "openai" and toml_info.get("local_gateway"):
-        return (base / "models_cache.json").is_file()
-    return False
+    cat_path, cat_kind = resolve_catalog_path(base)
+    return cat_kind == "magpie" and cat_path.is_file()
 
 
 def catalog_model_map(
@@ -1310,25 +1302,10 @@ def catalog_model_map(
     force_refresh: bool = False,
     cli_models: dict[str, dict] | None = None,
 ) -> dict[str, dict]:
-    """Return discovered models from active Codex / Magpie catalogs (provider-isolated)."""
+    """Return discovered models from the active Codex / Magpie catalog (aligned with resolve_catalog_path)."""
     base = home or codex_home()
-    merged: dict[str, dict] = {}
-    toml_info = read_codex_toml_routing(base)
-    if toml_info["model_provider"] != "openai":
-        if toml_info["model_catalog_json"]:
-            custom = Path(toml_info["model_catalog_json"])
-            candidates = [custom if custom.is_absolute() else base / custom]
-        else:
-            candidates = [base / "magpie-models.json", base / "magpie-desktop-models.json"]
-    else:
-        candidates = [base / "models_cache.json"]
-        if is_magpie_active(base):
-            if toml_info["model_catalog_json"]:
-                custom = Path(toml_info["model_catalog_json"])
-                candidates.append(custom if custom.is_absolute() else base / custom)
-            candidates.extend([base / "magpie-models.json", base / "magpie-desktop-models.json"])
-    for path in candidates:
-        merged.update(_parse_catalog_file(path))
+    active_cat_path, _ = resolve_catalog_path(base)
+    merged: dict[str, dict] = dict(_parse_catalog_file(active_cat_path))
     if include_magpie_cli:
         live_cli = cli_models if cli_models is not None else discover_magpie_cli_models(force_refresh=force_refresh)
         for slug, info in live_cli.items():

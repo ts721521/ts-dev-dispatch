@@ -1331,6 +1331,56 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             self.assertEqual(ap_refresh["state"]["active"]["config"]["single_model"], "anthropic/claude-opus-5-5")
             self.assertEqual((home / "config.toml").read_text(encoding="utf-8"), pinned_toml)
 
+            # Proxy-mode (openai_base_url + models_cache.json) Apply must recognize active models_cache.json,
+            # preserve config.toml without invoking connect_or_sync_magpie, and fail closed if models_cache.json is stale!
+            proxy_toml = (
+                'openai_base_url = "http://127.0.0.1:3425/backend-api/codex"\n'
+                'model = "kimi/k3.1-pro"\n'
+            )
+            (home / "config.toml").write_text(proxy_toml, encoding="utf-8")
+            (home / "magpie-models.json").unlink(missing_ok=True)
+            (home / "models_cache.json").write_text(
+                json.dumps({
+                    "fetched_at": "1970-01-01T00:00:00Z",
+                    "models": [
+                        {"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"},
+                        {"slug": "kimi/k3.1-pro", "visibility": "list"},
+                        {"slug": "anthropic/claude-opus-5-5", "visibility": "list"},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.object(
+                self.ui.codex_runtime,
+                "connect_or_sync_magpie",
+                side_effect=AssertionError("proxy-mode with active models_cache.json must not call connect"),
+            ):
+                with urllib.request.urlopen(req_apply, timeout=20) as resp:
+                    ap_proxy = json.loads(resp.read().decode("utf-8"))
+            self.assertNotIn("magpie_connected", ap_proxy)
+            self.assertEqual((home / "config.toml").read_text(encoding="utf-8"), proxy_toml)
+            self.assertFalse((home / "magpie-models.json").exists())
+
+            # Divergent stale models_cache.json + extra magpie-models.json must fail closed (matching model_check)
+            (home / "models_cache.json").write_text(
+                json.dumps({
+                    "fetched_at": "1970-01-01T00:00:00Z",
+                    "models": [{"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"}],
+                }),
+                encoding="utf-8",
+            )
+            (home / "magpie-models.json").write_text(
+                json.dumps({"models": [{"slug": "anthropic/claude-opus-5-5", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                urllib.request.urlopen(req_apply, timeout=20)
+            self.assertEqual(ctx_err.exception.code, 400)
+            ctx_err.exception.close()
+            self.assertEqual((home / "config.toml").read_text(encoding="utf-8"), proxy_toml)
+            (home / "models_cache.json").unlink(missing_ok=True)
+            (home / "magpie-models.json").unlink(missing_ok=True)
+
             # All-OpenAI flash-everything Apply must NEVER trigger connect_or_sync_magpie
             with mock.patch.object(
                 self.ui.codex_runtime,

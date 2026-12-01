@@ -1020,13 +1020,17 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                 ]
                                 codex_home_dir = codex_runtime.codex_home()
                                 toml_path = codex_home_dir / "config.toml"
-                                cat_now, _ = codex_runtime.resolve_catalog_path(provider="magpie")
+                                explicit_prov = config.get("provider", "auto")
+                                cat_now, _ = codex_runtime.resolve_catalog_path(
+                                    provider=explicit_prov if explicit_prov != "auto" else None
+                                )
+                                default_magpie_cat = codex_home_dir / "magpie-models.json"
                                 codex_snapshot: dict[Path, bytes | None] = {}
                                 should_connect_magpie = False
                                 preserve_existing_toml = False
                                 pref_model: str | None = None
                                 if (
-                                    config.get("provider", "auto") in ("auto", "magpie")
+                                    explicit_prov in ("auto", "magpie")
                                     and effective_magpie
                                     and use_cli
                                     and codex_runtime.find_magpie_exe()
@@ -1040,27 +1044,32 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                         not codex_runtime.is_supported_model(m, include_magpie_cli=False)
                                         for m in effective_magpie
                                     )
-                                    if (not already_wired) or needs_catalog_sync:
+                                    can_refresh_default_magpie_cat = (
+                                        toml_now["model_provider"] == "magpie"
+                                        and cat_now.resolve() == default_magpie_cat.resolve()
+                                    )
+                                    if not already_wired:
                                         should_connect_magpie = True
-                                        if already_wired:
-                                            preserve_existing_toml = True
-                                            pref_model = str(toml_now.get("model") or "").strip() or None
-                                        else:
-                                            pref_slot = (
-                                                config["single_model"]
-                                                if mode == "single-model"
-                                                else (
-                                                    config["fast_model"]
-                                                    if mode == "flash-everything"
-                                                    else config["standard_model"]
-                                                )
+                                        pref_slot = (
+                                            config["single_model"]
+                                            if mode == "single-model"
+                                            else (
+                                                config["fast_model"]
+                                                if mode == "flash-everything"
+                                                else config["standard_model"]
                                             )
-                                            pref_model = (
-                                                pref_slot
-                                                if codex_runtime._is_magpie_slug(pref_slot)
-                                                else effective_magpie[0]
-                                            )
-                                        for snap_p in {toml_path, cat_now}:
+                                        )
+                                        pref_model = (
+                                            pref_slot
+                                            if codex_runtime._is_magpie_slug(pref_slot)
+                                            else effective_magpie[0]
+                                        )
+                                    elif needs_catalog_sync and can_refresh_default_magpie_cat:
+                                        should_connect_magpie = True
+                                        preserve_existing_toml = True
+                                        pref_model = str(toml_now.get("model") or "").strip() or None
+                                    if should_connect_magpie:
+                                        for snap_p in {toml_path, cat_now, default_magpie_cat}:
                                             try:
                                                 codex_snapshot[snap_p] = snap_p.read_bytes()
                                             except FileNotFoundError:
