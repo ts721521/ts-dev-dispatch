@@ -1014,6 +1014,32 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 self.runtime.validate_model("deepseek/deepseek-v4.1-flash", home=home),
                 "deepseek/deepseek-v4.1-flash",
             )
+            # Cross-provider strictness: provider=openai must reject Magpie role overrides even when Magpie catalog exists,
+            # and provider=magpie must reject OpenAI overrides absent from magpie-models.json.
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_config(
+                    {
+                        "provider": "openai",
+                        "fast_model": "gpt-6-luna",
+                        "standard_model": "gpt-6.1-sol",
+                        "strong_model": "gpt-6-astra",
+                        "single_model": "gpt-6.1-sol",
+                        "modes": {"flash-all": {"complex": {"model": "deepseek/deepseek-v4.1-flash"}}},
+                    },
+                    home=home,
+                )
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_config(
+                    {
+                        "provider": "magpie",
+                        "fast_model": "deepseek/deepseek-v4.1-flash",
+                        "standard_model": "deepseek/deepseek-v4.1-flash",
+                        "strong_model": "deepseek/deepseek-v4.1-flash",
+                        "single_model": "deepseek/deepseek-v4.1-flash",
+                        "modes": {"flash-all": {"complex": {"model": "gpt-6-luna"}}},
+                    },
+                    home=home,
+                )
 
             # Exit-1 with whitespace-only stderr must report probe_ok=False, ok=False, and NOT cache
             fail_py = root / "fail_magpie.py"

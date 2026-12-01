@@ -548,6 +548,67 @@ def _safe_telemetry_summary(scope: str, config: dict, *, days: int = 30) -> dict
         }
 
 
+def _clean_channel_switch_overrides(raw_cfg: object, *, include_magpie_cli: bool) -> object:
+    """Clear previous-provider role model overrides when switching between OpenAI and Magpie channels."""
+    if not isinstance(raw_cfg, dict) or not isinstance(raw_cfg.get("modes"), dict):
+        return raw_cfg
+    target_prov = codex_runtime._effective_validation_provider(raw_cfg)
+    slot_vals = [raw_cfg.get(k) for k in codex_runtime.CONFIG_KEYS if isinstance(raw_cfg.get(k), str)]
+    to_openai = target_prov == "openai"
+    to_magpie = (
+        not to_openai
+        and (
+            target_prov == "magpie"
+            or (bool(slot_vals) and all(codex_runtime._is_magpie_slug(m) for m in slot_vals))
+        )
+    )
+    if not to_openai and not to_magpie:
+        return raw_cfg
+    new_modes: dict = {}
+    changed = False
+    for mode_k, roles_map in raw_cfg["modes"].items():
+        if not isinstance(roles_map, dict):
+            new_modes[mode_k] = roles_map
+            continue
+        cleaned_roles: dict = {}
+        for role_k, rule in roles_map.items():
+            if not isinstance(rule, dict):
+                cleaned_roles[role_k] = rule
+                continue
+            rm = rule.get("model")
+            drop_model = False
+            if isinstance(rm, str) and rm and rm != "auto":
+                if to_openai and codex_runtime._is_magpie_slug(rm):
+                    if (
+                        rm in codex_runtime.MAGPIE_MODELS
+                        or codex_runtime.is_supported_model(rm, provider=None, include_magpie_cli=include_magpie_cli)
+                        or codex_runtime.is_supported_model(rm, provider="magpie", include_magpie_cli=include_magpie_cli)
+                    ):
+                        drop_model = True
+                elif to_magpie and rm in (*codex_runtime.MODELS, *codex_runtime.LEGACY_MODELS):
+                    if not (
+                        codex_runtime.is_supported_model(rm, provider=None, include_magpie_cli=include_magpie_cli)
+                        or codex_runtime.is_supported_model(rm, provider="magpie", include_magpie_cli=include_magpie_cli)
+                    ):
+                        drop_model = True
+            if drop_model:
+                changed = True
+                new_rule = dict(rule)
+                new_rule["model"] = "auto"
+                if (
+                    new_rule.get("reasoning", "auto") != "auto"
+                    or (isinstance(new_rule.get("prompt"), str) and new_rule["prompt"].strip())
+                ):
+                    cleaned_roles[role_k] = new_rule
+            else:
+                cleaned_roles[role_k] = rule
+        if cleaned_roles:
+            new_modes[mode_k] = cleaned_roles
+    if not changed:
+        return raw_cfg
+    return {**raw_cfg, "modes": new_modes}
+
+
 def preview(
     config: dict,
     mode: str,
@@ -967,8 +1028,15 @@ class ConfigHandler(BaseHTTPRequestHandler):
                             mode = data.get("mode")
                             if mode not in codex_runtime.MODES:
                                 raise ValueError("请选择 A/B/C/D 调度方式")
+                            raw_cfg_in = (
+                                _clean_channel_switch_overrides(
+                                    data.get("config"), include_magpie_cli=use_cli
+                                )
+                                if path in ("/api/apply", "/api/profiles")
+                                else data.get("config")
+                            )
                             config = codex_runtime.validate_config(
-                                data.get("config"),
+                                raw_cfg_in,
                                 include_magpie_cli=use_cli,
                                 allow_preview_presets=(path == "/api/preview"),
                             )
@@ -1099,7 +1167,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                         if preserve_existing_toml and codex_snapshot.get(toml_path) is not None:
                                             _atomic_write_snapshot(toml_path, codex_snapshot[toml_path])
                                     config = codex_runtime.validate_config(
-                                        data.get("config"), include_magpie_cli=False, strict_models=True
+                                        raw_cfg_in, include_magpie_cli=False, strict_models=True
                                     )
                                     _save_configuration(
                                         config,

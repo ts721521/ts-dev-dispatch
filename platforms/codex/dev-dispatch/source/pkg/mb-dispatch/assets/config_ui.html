@@ -915,14 +915,27 @@ function createControls() {
     if(draft)draft._t3AutoHigh=false;
     collect();draft.dirty=true;message('统一思考强度已应用到四个派单角色；仍可在下方逐个微调。');schedulePreview();
   });
+  function clearModeModelOverrides(cfg) {
+    if (!cfg || !cfg.modes) return;
+    for (const [m, roles] of Object.entries(cfg.modes)) {
+      const next = {};
+      for (const [r, rule] of Object.entries(roles || {})) {
+        const cleaned = {...rule};
+        delete cleaned.model;
+        if (Object.keys(cleaned).length) next[r] = cleaned;
+      }
+      if (Object.keys(next).length) cfg.modes[m] = next;
+      else delete cfg.modes[m];
+    }
+  }
   $('preset-magpie').addEventListener('click',()=>{
     const p = (state.presets && state.presets.magpie) || {fast_model:'mac/group/coding-fast',standard_model:'mac/group/coding-main',strong_model:'mac/group/coding-deep',single_model:'mac/group/coding-main'};
-    Object.assign(draft.config, p); delete draft.config.provider; draft.dirty = true; fill(); schedulePreview();
+    Object.assign(draft.config, p); delete draft.config.provider; clearModeModelOverrides(draft.config); draft.dirty = true; fill(); schedulePreview();
     message('已填入本机 Magpie 推荐三档模型（' + shortModel(p.fast_model) + ' / ' + shortModel(p.standard_model) + ' / ' + shortModel(p.strong_model) + '），点击“应用此方案”即可生效。');
   });
   $('preset-openai').addEventListener('click',()=>{
     const p = (state.presets && state.presets.openai) || {fast_model:'gpt-6-luna',standard_model:'gpt-6.1-sol',strong_model:'gpt-6-astra',single_model:'gpt-6.1-sol'};
-    Object.assign(draft.config, p); delete draft.config.provider; draft.dirty = true; fill(); schedulePreview();
+    Object.assign(draft.config, p); delete draft.config.provider; clearModeModelOverrides(draft.config); draft.dirty = true; fill(); schedulePreview();
     message('已填入 OpenAI GPT-6 默认三档模型，点击“应用此方案”即可生效。');
   });
   [['wiz-sandbox-mode','sandbox-mode'],['wiz-auto-review','auto-review'],['wiz-gate-profile','gate-profile']].forEach(([wizId,advId])=>{

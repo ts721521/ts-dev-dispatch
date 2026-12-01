@@ -1381,7 +1381,19 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             (home / "models_cache.json").unlink(missing_ok=True)
             (home / "magpie-models.json").unlink(missing_ok=True)
 
-            # All-OpenAI flash-everything Apply must NEVER trigger connect_or_sync_magpie
+            # All-OpenAI Apply (including explicit provider=openai with a retained Magpie complex override)
+            # must NOT trigger connect_or_sync_magpie AND must clear the incompatible Magpie override cleanly!
+            (home / "models_cache.json").write_text(
+                json.dumps({
+                    "fetched_at": "2099-01-01T00:00:00Z",
+                    "models": [
+                        {"slug": "gpt-6-luna", "visibility": "list"},
+                        {"slug": "gpt-6.1-sol", "visibility": "list"},
+                        {"slug": "gpt-6-astra", "visibility": "list"},
+                    ],
+                }),
+                encoding="utf-8",
+            )
             with mock.patch.object(
                 self.ui.codex_runtime,
                 "connect_or_sync_magpie",
@@ -1393,14 +1405,31 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
                         "id": "current",
                         "mode": "flash-everything",
                         "config": {
+                            "provider": "openai",
                             "fast_model": "gpt-6-luna",
                             "standard_model": "gpt-6.1-sol",
                             "strong_model": "gpt-6-astra",
                             "single_model": "gpt-6.1-sol",
+                            "modes": {
+                                "flash-all": {
+                                    "complex": {"model": "kimi/k3.1-pro", "reasoning": "high"},
+                                }
+                            },
                         },
                     },
                 )
             self.assertNotIn("magpie_connected", ap_oai)
+            saved_oai_cfg = self.ui.codex_runtime.load_config()
+            self.assertEqual(saved_oai_cfg.get("provider"), "openai")
+            self.assertEqual(
+                saved_oai_cfg["modes"]["flash-all"]["complex"]["model"],
+                "auto",
+            )
+            self.assertEqual(
+                saved_oai_cfg["modes"]["flash-all"]["complex"]["reasoning"],
+                "high",
+            )
+            (home / "models_cache.json").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

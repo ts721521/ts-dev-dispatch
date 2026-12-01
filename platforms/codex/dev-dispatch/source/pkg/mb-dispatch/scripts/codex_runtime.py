@@ -1289,23 +1289,36 @@ def connect_or_sync_magpie(
     }
 
 
-def _magpie_catalog_file_exists(home: Path | None = None) -> bool:
+def _effective_validation_provider(cfg_or_raw: dict) -> str | None:
+    prov = cfg_or_raw.get("provider", "auto")
+    if isinstance(prov, str) and prov != "auto":
+        return prov
+    slot_models = [cfg_or_raw.get(k) for k in CONFIG_KEYS if isinstance(cfg_or_raw.get(k), str)]
+    if slot_models and all(m in (*MODELS, *LEGACY_MODELS) for m in slot_models):
+        return "openai"
+    return None
+
+
+def _magpie_catalog_file_exists(home: Path | None = None, provider: str | None = None) -> bool:
     base = home or codex_home()
-    cat_path, cat_kind = resolve_catalog_path(base)
+    cat_path, cat_kind = resolve_catalog_path(base, provider)
     return cat_kind == "magpie" and cat_path.is_file()
 
 
 def catalog_model_map(
     home: Path | None = None,
     *,
+    provider: str | None = None,
     include_magpie_cli: bool = False,
     force_refresh: bool = False,
     cli_models: dict[str, dict] | None = None,
 ) -> dict[str, dict]:
     """Return discovered models from the active Codex / Magpie catalog (aligned with resolve_catalog_path)."""
     base = home or codex_home()
-    active_cat_path, _ = resolve_catalog_path(base)
+    active_cat_path, _ = resolve_catalog_path(base, provider)
     merged: dict[str, dict] = dict(_parse_catalog_file(active_cat_path))
+    if provider == "openai":
+        return {k: v for k, v in merged.items() if not _is_magpie_slug(k)}
     if include_magpie_cli:
         live_cli = cli_models if cli_models is not None else discover_magpie_cli_models(force_refresh=force_refresh)
         for slug, info in live_cli.items():
@@ -1395,6 +1408,7 @@ def is_supported_model(
     model: object,
     home: Path | None = None,
     *,
+    provider: str | None = None,
     include_magpie_cli: bool = False,
     strict_models: bool = True,
     allow_preview_presets: bool = False,
@@ -1406,14 +1420,22 @@ def is_supported_model(
         return False
     if not strict_models:
         return True
-    if value in MODELS:
-        return True
-    cat = catalog_model_map(home, include_magpie_cli=include_magpie_cli)
+    if provider == "openai" and _is_magpie_slug(value):
+        return False
+    cat = catalog_model_map(home, provider=provider, include_magpie_cli=include_magpie_cli)
     if value in cat:
         return True
-    if value in MAGPIE_MODELS and (
+    if value in MODELS:
+        if (
+            allow_preview_presets
+            or provider == "openai"
+            or not (is_magpie_active(home, provider) and _magpie_catalog_file_exists(home, provider))
+        ):
+            return True
+        return False
+    if value in MAGPIE_MODELS and provider != "openai" and (
         allow_preview_presets
-        or (is_magpie_active(home) and not cat and not _magpie_catalog_file_exists(home))
+        or (is_magpie_active(home, provider) and not cat and not _magpie_catalog_file_exists(home, provider))
     ):
         return True
     return False
@@ -1423,6 +1445,7 @@ def validate_model(
     model: str,
     home: Path | None = None,
     *,
+    provider: str | None = None,
     include_magpie_cli: bool = False,
     strict_models: bool = True,
     allow_preview_presets: bool = False,
@@ -1431,6 +1454,7 @@ def validate_model(
     if not is_supported_model(
         value,
         home,
+        provider=provider,
         include_magpie_cli=include_magpie_cli,
         strict_models=strict_models,
         allow_preview_presets=allow_preview_presets,
@@ -1558,6 +1582,8 @@ def validate_config(
                     raise ConfigError("hub_dir 必须是绝对盘符路径（如 Z:\\...）、UNC 共享路径（\\\\server\\share）或 off")
                 cfg["hub_dir"] = trimmed_hd
 
+    eff_val_provider = _effective_validation_provider(raw)
+
     def model_value(value):
         if migrate and isinstance(value, str) and value in LEGACY_MODELS:
             replacement = LEGACY_MODELS[value]
@@ -1566,6 +1592,7 @@ def validate_config(
         return validate_model(
             value,
             home,
+            provider=eff_val_provider,
             include_magpie_cli=include_magpie_cli,
             strict_models=strict_models,
             allow_preview_presets=allow_preview_presets,
@@ -1919,6 +1946,7 @@ def role_route(
     validated_model = validate_model(
         model,
         home=home,
+        provider=_effective_validation_provider(cfg),
         include_magpie_cli=include_magpie_cli,
         strict_models=strict_models,
         allow_preview_presets=allow_preview_presets,
