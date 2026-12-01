@@ -20,7 +20,7 @@ def _reserved(profile_id: str) -> bool:
     return profile_id == "current" or profile_id.startswith("builtin:")
 
 
-def _validate_record(raw: object, *, migrate: bool) -> dict:
+def _validate_record(raw: object, *, migrate: bool, include_magpie_cli: bool = False) -> dict:
     if not isinstance(raw, dict) or set(raw) != {"id", "name", "mode", "config"}:
         raise codex_runtime.ConfigError(
             "个人方案必须包含且仅包含 id、name、mode、config"
@@ -38,7 +38,9 @@ def _validate_record(raw: object, *, migrate: bool) -> dict:
     mode = raw["mode"]
     if mode not in codex_runtime.MODES:
         raise codex_runtime.ConfigError(f"个人方案模式非法: {mode!r}")
-    validated_cfg = codex_runtime.validate_config(raw["config"], migrate=migrate)
+    validated_cfg = codex_runtime.validate_config(
+        raw["config"], migrate=migrate, include_magpie_cli=include_magpie_cli
+    )
     # `hub_dir` is machine-level (`dispatch-hub.json`), never stored inside personal presets.
     validated_cfg.pop("hub_dir", None)
     return {
@@ -49,7 +51,7 @@ def _validate_record(raw: object, *, migrate: bool) -> dict:
     }
 
 
-def load_profiles(path: Path | None = None) -> list[dict]:
+def load_profiles(path: Path | None = None, *, include_magpie_cli: bool = False) -> list[dict]:
     target = path or profiles_path()
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
@@ -61,7 +63,7 @@ def load_profiles(path: Path | None = None) -> list[dict]:
         raise codex_runtime.ConfigError(f"个人方案库 JSON 损坏 {target}: {exc}") from exc
     if not isinstance(raw, list):
         raise codex_runtime.ConfigError("个人方案库必须是 JSON 数组")
-    profiles = [_validate_record(item, migrate=True) for item in raw]
+    profiles = [_validate_record(item, migrate=True, include_magpie_cli=include_magpie_cli) for item in raw]
     ids = [item["id"] for item in profiles]
     names = [item["name"].casefold() for item in profiles]
     if len(ids) != len(set(ids)):
@@ -100,9 +102,14 @@ def _write_profiles(profiles: list[dict], path: Path | None = None) -> None:
 
 
 def save_profile(
-    name: str, mode: str, config: dict, profile_id: str | None = None
+    name: str,
+    mode: str,
+    config: dict,
+    profile_id: str | None = None,
+    *,
+    include_magpie_cli: bool = False,
 ) -> dict:
-    profiles = load_profiles()
+    profiles = load_profiles(include_magpie_cli=include_magpie_cli)
     if profile_id is not None and _reserved(profile_id):
         raise codex_runtime.ConfigError("内置方案和当前配置不能写入个人方案库")
     candidate = _validate_record(
@@ -113,6 +120,7 @@ def save_profile(
             "config": config,
         },
         migrate=False,
+        include_magpie_cli=include_magpie_cli,
     )
     duplicate = next(
         (
@@ -138,10 +146,10 @@ def save_profile(
     return candidate
 
 
-def delete_profile(profile_id: str) -> None:
+def delete_profile(profile_id: str, *, include_magpie_cli: bool = False) -> None:
     if _reserved(profile_id):
         raise codex_runtime.ConfigError("内置方案和当前配置不能从个人方案库删除")
-    profiles = load_profiles()
+    profiles = load_profiles(include_magpie_cli=include_magpie_cli)
     remaining = [item for item in profiles if item["id"] != profile_id]
     if len(remaining) == len(profiles):
         raise codex_runtime.ConfigError(f"找不到个人方案: {profile_id}")

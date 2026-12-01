@@ -244,8 +244,8 @@ def builtin_profiles() -> list[dict]:
     ]
 
 
-def _normalized(config: dict) -> dict:
-    result = codex_runtime.validate_config(config)
+def _normalized(config: dict, *, include_magpie_cli: bool = False) -> dict:
+    result = codex_runtime.validate_config(config, include_magpie_cli=include_magpie_cli)
     result.pop("hub_dir", None)
     result["modes"] = {
         mode: {
@@ -306,7 +306,7 @@ def _local_state(*, include_magpie_cli: bool | None = None, force_cli_refresh: b
     )
     config = codex_runtime.load_config()
     saved = dispatch_mode.load_mode()
-    profiles = builtin_profiles() + config_profiles.load_profiles()
+    profiles = builtin_profiles() + config_profiles.load_profiles(include_magpie_cli=use_cli)
     requested = (
         saved["note"].removeprefix("profile:")
         if saved["note"].startswith("profile:")
@@ -314,7 +314,9 @@ def _local_state(*, include_magpie_cli: bool | None = None, force_cli_refresh: b
     )
     matches = [
         p for p in profiles
-        if p["mode"] == saved["mode"] and _normalized(p["config"]) == _normalized(config)
+        if p["mode"] == saved["mode"]
+        and _normalized(p["config"], include_magpie_cli=use_cli)
+        == _normalized(config, include_magpie_cli=use_cli)
     ]
     active = next(
         (p for p in matches if p["id"] == requested),
@@ -535,7 +537,7 @@ def _safe_telemetry_summary(scope: str, config: dict, *, days: int = 30) -> dict
         }
 
 
-def preview(config: dict, mode: str) -> dict:
+def preview(config: dict, mode: str, *, include_magpie_cli: bool = False) -> dict:
     rows = []
     for role, tiers in (
         ("coordinator", ("T1",)),
@@ -544,7 +546,9 @@ def preview(config: dict, mode: str) -> dict:
         ("reviewer", ("T1", "T2", "T3")),
     ):
         for tier in tiers:
-            model, _, effort = codex_runtime.role_route(role, mode, tier, config=config)
+            model, _, effort = codex_runtime.role_route(
+                role, mode, tier, config=config, include_magpie_cli=include_magpie_cli
+            )
             rows.append({
                 "role": role,
                 "label": ROLE_LABELS[role],
@@ -906,8 +910,9 @@ class ConfigHandler(BaseHTTPRequestHandler):
                 else:
                     _touch_activity(cancel_close=True)
                     with self.server.config_lock:
+                        use_cli = codex_runtime.should_auto_probe_magpie_cli()
                         if path == "/api/delete":
-                            config_profiles.delete_profile(data.get("id"))
+                            config_profiles.delete_profile(data.get("id"), include_magpie_cli=use_cli)
                             base_st_after = _local_state()
                             result = {}
                         elif path == "/api/connect-magpie":
@@ -922,7 +927,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                             result = {"connected": conn}
                         elif path == "/api/refresh-models":
                             sync_info = None
-                            if codex_runtime.should_auto_probe_magpie_cli() and codex_runtime.find_magpie_exe():
+                            if use_cli and codex_runtime.find_magpie_exe():
                                 sync_info = codex_runtime.sync_magpie_catalog()
                             base_st_after = _local_state(
                                 include_magpie_cli=True,
@@ -938,19 +943,29 @@ class ConfigHandler(BaseHTTPRequestHandler):
                             mode = data.get("mode")
                             if mode not in codex_runtime.MODES:
                                 raise ValueError("请选择 A/B/C/D 调度方式")
-                            config = codex_runtime.validate_config(data.get("config"))
+                            config = codex_runtime.validate_config(
+                                data.get("config"), include_magpie_cli=use_cli
+                            )
                             if path == "/api/preview":
-                                result = preview(config, mode)
+                                result = preview(config, mode, include_magpie_cli=use_cli)
                             elif path == "/api/profiles":
                                 record = config_profiles.save_profile(
-                                    data.get("name"), mode, config, data.get("id")
+                                    data.get("name"),
+                                    mode,
+                                    config,
+                                    data.get("id"),
+                                    include_magpie_cli=use_cli,
                                 )
                                 base_st_after = _local_state()
                                 result = {"profile": record}
                             else:
                                 profile_id = data.get("id", "current")
                                 allowed = (
-                                    {p["id"] for p in builtin_profiles() + config_profiles.load_profiles()}
+                                    {
+                                        p["id"]
+                                        for p in builtin_profiles()
+                                        + config_profiles.load_profiles(include_magpie_cli=use_cli)
+                                    }
                                     | {"current"}
                                 )
                                 if not isinstance(profile_id, str) or profile_id not in allowed:
@@ -964,17 +979,16 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                         and "hub_dir" in raw_cfg_payload
                                     )
                                 )
-                                _save_configuration(
-                                    config,
-                                    mode,
-                                    profile_id,
-                                    preserve_hub_dir=not hub_explicit,
-                                )
                                 auto_connected = None
                                 chosen_models = [config.get(k, "") for k in codex_runtime.CONFIG_KEYS]
+                                for roles_map in (config.get("modes") or {}).values():
+                                    for rule in (roles_map or {}).values():
+                                        rm = (rule or {}).get("model")
+                                        if isinstance(rm, str) and rm and rm != "auto":
+                                            chosen_models.append(rm)
                                 if (
                                     any(codex_runtime._is_magpie_slug(m) for m in chosen_models)
-                                    and codex_runtime.should_auto_probe_magpie_cli()
+                                    and use_cli
                                     and codex_runtime.find_magpie_exe()
                                 ):
                                     toml_now = codex_runtime.read_codex_toml_routing()
@@ -983,13 +997,19 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                         (toml_now["model_provider"] == "magpie" or toml_now["local_gateway"])
                                         and cat_now.is_file()
                                     ):
-                                        try:
-                                            auto_connected = codex_runtime.connect_or_sync_magpie(
-                                                preferred_model=config["standard_model"],
-                                                sync_remote=False,
-                                            )
-                                        except codex_runtime.ConfigError as exc:
-                                            auto_connected = {"ok": False, "error": str(exc)}
+                                        auto_connected = codex_runtime.connect_or_sync_magpie(
+                                            preferred_model=config["standard_model"],
+                                            sync_remote=False,
+                                        )
+                                config = codex_runtime.validate_config(
+                                    data.get("config"), include_magpie_cli=False
+                                )
+                                _save_configuration(
+                                    config,
+                                    mode,
+                                    profile_id,
+                                    preserve_hub_dir=not hub_explicit,
+                                )
                                 base_st_after = _local_state(
                                     force_cli_refresh=bool(auto_connected and auto_connected.get("ok")),
                                 )

@@ -1188,6 +1188,28 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             self.assertEqual(st["presets"]["magpie"]["standard_model"], "kimi/k3.1-pro")
             self.assertEqual(st["presets"]["magpie"]["strong_model"], "anthropic/claude-opus-5-5")
 
+            # Round-3 P1-1: CLI/dispatch validation must fail closed on unconnected CLI-only slugs (never auto-probe CLI),
+            # while UI /api/preview can preview live-discovered Magpie models before connecting.
+            with self.assertRaises(self.ui.codex_runtime.ConfigError):
+                self.ui.codex_runtime.validate_model("kimi/k3.1-pro")
+            req_prev = urllib.request.Request(
+                f"{self.base}/api/preview?token=test-token",
+                data=json.dumps({
+                    "mode": "flash-all",
+                    "config": {
+                        "fast_model": "deepseek/deepseek-v4.1-flash",
+                        "standard_model": "kimi/k3.1-pro",
+                        "strong_model": "anthropic/claude-opus-5-5",
+                        "single_model": "kimi/k3.1-pro",
+                    },
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_prev, timeout=20) as resp:
+                prev_data = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(any(r["model"] == "kimi/k3.1-pro" for r in prev_data["rows"]))
+
             # P1-2: Refreshing models (even if stale magpie-models.json exists) MUST NOT silently write config.toml.
             (home / "magpie-models.json").write_text(json.dumps({"models": []}), encoding="utf-8")
             req_ref = urllib.request.Request(

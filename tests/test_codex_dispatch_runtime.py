@@ -929,6 +929,20 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 tri = next(c for c in combos if c["id"] == "magpie-triangle")
                 self.assertFalse(tri["available"])
 
+        # Case E: Stock ChatGPT/OpenAI backend URL must NEVER be classified as a Magpie gateway (Round-3 P1-2)
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                'openai_base_url = "https://chatgpt.com/backend-api/codex"\n',
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                toml = self.runtime.read_codex_toml_routing()
+                self.assertFalse(toml["local_gateway"])
+                self.assertFalse(self.runtime.is_magpie_active())
+                cfg = self.runtime.validate_config({})
+                self.assertEqual(cfg["standard_model"], self.runtime.DEFAULT_MODEL)
+
 
 if __name__ == "__main__":
     unittest.main()

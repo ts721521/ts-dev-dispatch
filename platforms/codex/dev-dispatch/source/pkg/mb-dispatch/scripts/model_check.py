@@ -80,15 +80,10 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
             result["unreviewed_models"] = []
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
         if catalog_kind == "magpie":
-            cli_entries = runtime.discover_magpie_cli_models()
-            if cli_entries:
-                visible = set(cli_entries)
-                result["catalog"] = "magpie models codex"
-                result["visible_models"] = sorted(visible)
-                result["unreviewed_models"] = []
-                notes.append("未找到 magpie-models.json，已从本机 Magpie CLI 读取实时目录")
-            else:
-                warnings.append(f"无法核对 Magpie 模型目录（请确认 Magpie 已启动并连接 Codex）：{exc}")
+            hint = ""
+            if runtime.should_auto_probe_magpie_cli(home) and runtime.discover_magpie_cli_models():
+                hint = "（本机 Magpie 已有可用模型，请点配置中心“一键对接本机 Magpie 到 Codex”或运行 magpie codex 生成 magpie-models.json）"
+            warnings.append(f"无法核对 Magpie 模型目录（请确认 Magpie 已启动并连接 Codex）：{exc}{hint}")
         else:
             warnings.append(f"无法核对 Codex 模型目录：{exc}")
 

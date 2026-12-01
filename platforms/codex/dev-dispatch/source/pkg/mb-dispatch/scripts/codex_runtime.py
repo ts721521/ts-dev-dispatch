@@ -7,6 +7,7 @@ stdin so a large work card does not become part of the Windows command line.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import re
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
@@ -123,12 +125,37 @@ def _is_magpie_slug(value: object) -> bool:
 def _is_gateway_url(value: object) -> bool:
     if not isinstance(value, str):
         return False
-    lowered = value.strip().lower()
-    return (
-        "://127.0.0.1" in lowered
-        or "://localhost" in lowered
-        or "/backend-api/codex" in lowered
-    )
+    raw = value.strip()
+    if not raw:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False
+    if host in ("openai.com", "chatgpt.com") or host.endswith((".openai.com", ".chatgpt.com")):
+        return False
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+        is_private_or_lan = (
+            addr.is_loopback or addr.is_private or addr.is_link_local or not addr.is_global
+        ) and not (addr.is_multicast or addr.is_unspecified)
+    except ValueError:
+        is_private_or_lan = (
+            "." not in host
+            or host.endswith((".local", ".lan", ".internal", ".home.arpa", ".ts.net"))
+            or "magpie" in host
+        )
+    if not is_private_or_lan:
+        return False
+    path = (parsed.path or "").lower()
+    return "/backend-api/codex" in path or path.rstrip("/").endswith("/v1") or parsed.port == 3425
 
 
 _is_local_gateway_url = _is_gateway_url
@@ -1140,7 +1167,7 @@ def connect_or_sync_magpie(
 def catalog_model_map(
     home: Path | None = None,
     *,
-    include_magpie_cli: bool | None = None,
+    include_magpie_cli: bool = False,
     force_refresh: bool = False,
 ) -> dict[str, dict]:
     """Return discovered models from active/local Codex & Magpie catalogs."""
@@ -1153,8 +1180,7 @@ def catalog_model_map(
         candidates.append(custom if custom.is_absolute() else base / custom)
     for path in candidates:
         merged.update(_parse_catalog_file(path))
-    use_cli = should_auto_probe_magpie_cli(base) if include_magpie_cli is None else include_magpie_cli
-    if use_cli:
+    if include_magpie_cli:
         for slug, info in discover_magpie_cli_models(force_refresh=force_refresh).items():
             merged.setdefault(slug, info)
     return merged
@@ -1163,7 +1189,7 @@ def catalog_model_map(
 def available_model_catalog(
     home: Path | None = None,
     *,
-    include_magpie_cli: bool | None = None,
+    include_magpie_cli: bool = False,
     force_refresh: bool = False,
 ) -> list[dict]:
     """Ordered model metadata list for UI pickers (real discovered Magpie models first)."""
@@ -1232,7 +1258,9 @@ def available_model_catalog(
     return list(ordered.values())
 
 
-def is_supported_model(model: object, home: Path | None = None) -> bool:
+def is_supported_model(
+    model: object, home: Path | None = None, *, include_magpie_cli: bool = False
+) -> bool:
     if not isinstance(model, str):
         return False
     value = model.strip()
@@ -1240,16 +1268,18 @@ def is_supported_model(model: object, home: Path | None = None) -> bool:
         return False
     if value in MODELS or value in MAGPIE_MODELS or value.startswith("mac/"):
         return True
-    if value in catalog_model_map(home):
+    if value in catalog_model_map(home, include_magpie_cli=include_magpie_cli):
         return True
     if _is_magpie_slug(value) and is_magpie_active(home):
         return True
     return False
 
 
-def validate_model(model: str, home: Path | None = None) -> str:
+def validate_model(
+    model: str, home: Path | None = None, *, include_magpie_cli: bool = False
+) -> str:
     value = str(model or "").strip()
-    if not is_supported_model(value, home):
+    if not is_supported_model(value, home, include_magpie_cli=include_magpie_cli):
         raise ConfigError(
             f"不支持或未在当前 Codex/Magpie 目录发现的模型 {value!r}；"
             f"内置可选 {', '.join((*MODELS, *MAGPIE_MODELS))}"
@@ -1258,11 +1288,11 @@ def validate_model(model: str, home: Path | None = None) -> str:
 
 
 def align_effort(model: str, desired_effort: str, *, explicit: bool = False,
-                 home: Path | None = None) -> str:
+                 home: Path | None = None, include_magpie_cli: bool = False) -> str:
     """Align automatic effort to a model's advertised reasoning levels when present."""
     if desired_effort not in EFFORTS:
         raise ConfigError(f"不支持的思考强度 {desired_effort!r}")
-    info = catalog_model_map(home).get(model)
+    info = catalog_model_map(home, include_magpie_cli=include_magpie_cli).get(model)
     supported = info.get("efforts") if info else None
     if not supported:
         return desired_effort
@@ -1295,7 +1325,13 @@ def default_gate_profile(config: dict | None = None) -> str:
     return val if val in GATE_PROFILES else "auto"
 
 
-def validate_config(raw: dict, *, migrate: bool = False, home: Path | None = None) -> dict:
+def validate_config(
+    raw: dict,
+    *,
+    migrate: bool = False,
+    home: Path | None = None,
+    include_magpie_cli: bool = False,
+) -> dict:
     """One schema shared by CLI, configuration UI and actual dispatch."""
     if not isinstance(raw, dict):
         raise ConfigError("Codex 派单配置必须是 JSON 对象")
@@ -1370,7 +1406,7 @@ def validate_config(raw: dict, *, migrate: bool = False, home: Path | None = Non
             replacement = LEGACY_MODELS[value]
             print(f"[Codex dispatch] 旧模型 {value} → {replacement}（保存后落盘）", file=sys.stderr)
             value = replacement
-        return validate_model(value, home)
+        return validate_model(value, home, include_magpie_cli=include_magpie_cli)
 
     for key in CONFIG_KEYS:
         if key in raw:
@@ -1658,6 +1694,7 @@ def role_route(
     config: dict | None = None,
     *,
     home: Path | None = None,
+    include_magpie_cli: bool = False,
 ) -> tuple[str, int, str]:
     """Resolve an actual child route, or a recommendation for the main coordinator.
 
@@ -1709,8 +1746,10 @@ def role_route(
     explicit_effort = override.get("reasoning", "auto") != "auto"
     if explicit_effort:
         effort = override["reasoning"]
-    validated_model = validate_model(model, home=home)
-    effort = align_effort(validated_model, effort, explicit=explicit_effort, home=home)
+    validated_model = validate_model(model, home=home, include_magpie_cli=include_magpie_cli)
+    effort = align_effort(
+        validated_model, effort, explicit=explicit_effort, home=home, include_magpie_cli=include_magpie_cli
+    )
     return validated_model, turns, effort
 
 
