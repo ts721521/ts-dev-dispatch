@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import argparse
 import compileall
+import concurrent.futures
+import os
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,25 +73,114 @@ PORTABLE_RELEASE_TEST = (
 )
 
 
-def portable_test_targets() -> list[str]:
+HEAVY_MODULES_FIRST = (
+    "test_config_corpus_preservation",
+    "test_zcode_candidate_build",
+    "test_codex_spawn_routing",
+    "test_zcode_offline_uat",
+    "test_t1511_archive",
+    "test_codex_generic_release",
+    "test_codex_config_ui",
+    "test_zcode_migration_proposal",
+    "test_codex_dispatch_runtime",
+)
+
+
+def _assert_all_modules_classified() -> None:
     discovered = {path.stem for path in (ROOT / "tests").glob("test_*.py")}
     classified = set(PORTABLE_TEST_MODULES) | set(LOCAL_ONLY_TEST_MODULES)
     assert discovered == classified, (
         "every test module must be explicitly classified for CI"
     )
+
+
+def _schedule_targets(targets: list[str]) -> list[str]:
+    priority = {f"tests.{name}": idx for idx, name in enumerate(HEAVY_MODULES_FIRST)}
+    return sorted(targets, key=lambda target: (priority.get(target, len(priority)), target))
+
+
+def portable_test_targets() -> list[str]:
+    _assert_all_modules_classified()
     targets = [f"tests.{name}" for name in PORTABLE_TEST_MODULES]
     targets.append(PORTABLE_RELEASE_TEST)
     return targets
 
 
-def run_tests(verbosity: int = 2) -> bool:
+def all_test_targets() -> list[str]:
+    _assert_all_modules_classified()
+    ordered = [*PORTABLE_TEST_MODULES, *sorted(LOCAL_ONLY_TEST_MODULES)]
+    return [f"tests.{name}" for name in ordered]
+
+
+def _default_jobs() -> int:
+    return max(1, min(8, os.cpu_count() or 4))
+
+
+def _run_one_target(target: str, verbosity: int) -> tuple[str, int, float, str]:
+    t0 = time.monotonic()
+    command = [sys.executable, "-B", "-m", "unittest", target]
+    if verbosity > 1:
+        command.append("-v")
+    with tempfile.TemporaryDirectory(prefix="mb-ci-codex-") as codex_home:
+        env = {
+            **os.environ,
+            "CODEX_HOME": codex_home,
+            "MDD_MAGPIE_EXE": "off",
+            "TS_DISPATCH_HUB_DIR": "off",
+        }
+        result = subprocess.run(
+            command,
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    elapsed = time.monotonic() - t0
+    combined = (result.stdout or "") + (result.stderr or "")
+    return target, result.returncode, elapsed, combined
+
+
+def run_tests(
+    verbosity: int = 2,
+    *,
+    include_local_only: bool = False,
+    jobs: int | None = None,
+    report_timings: bool = False,
+) -> bool:
+    targets = _schedule_targets(
+        all_test_targets() if include_local_only else portable_test_targets()
+    )
+    max_workers = max(1, jobs if jobs is not None else _default_jobs())
+    wall_t0 = time.monotonic()
+    results: list[tuple[str, int, float, str]] = []
+    if max_workers == 1 or len(targets) <= 1:
+        for target in targets:
+            results.append(_run_one_target(target, verbosity))
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = [pool.submit(_run_one_target, target, verbosity) for target in targets]
+            for fut in concurrent.futures.as_completed(futures):
+                results.append(fut.result())
+    wall_elapsed = time.monotonic() - wall_t0
     successful = True
-    for name in portable_test_targets():
-        command = [sys.executable, "-B", "-m", "unittest", name]
-        if verbosity > 1:
-            command.append("-v")
-        result = subprocess.run(command, cwd=ROOT, check=False)
-        successful = successful and result.returncode == 0
+    for target, rc, elapsed, output in sorted(results, key=lambda item: item[0]):
+        if rc != 0:
+            successful = False
+            print(f"[FAIL] {target} ({elapsed:.2f}s)", file=sys.stderr)
+            if output.strip():
+                print(output.rstrip(), file=sys.stderr)
+        elif verbosity > 1:
+            print(f"[OK] {target} ({elapsed:.2f}s)")
+    if report_timings or verbosity > 1:
+        slowest = sorted(results, key=lambda item: item[2], reverse=True)[:8]
+        top_str = ", ".join(f"{name.removeprefix('tests.')}={dt:.2f}s" for name, _, dt, _ in slowest)
+        print(
+            f"test timings: modules={len(results)} jobs={max_workers} "
+            f"wall={wall_elapsed:.2f}s slowest=[{top_str}]"
+        )
     return successful
 
 
@@ -136,14 +229,35 @@ def main() -> None:
         action="store_true",
         help="skip portable unit tests when a broader suite already ran on this HEAD",
     )
+    parser.add_argument(
+        "--all-tests",
+        action="store_true",
+        help="run both portable and local-only test modules in parallel",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="parallel worker count for per-module test execution (default: min(8, cpu_count))",
+    )
+    parser.add_argument(
+        "--timings",
+        action="store_true",
+        help="print total wall time and slowest test modules",
+    )
     args = parser.parse_args()
     assert Path.cwd().resolve() == ROOT, "run from the repository root"
+    if args.jobs is not None and args.jobs < 1:
+        parser.error("--jobs must be >= 1")
     compiled = all(
         compileall.compile_dir(ROOT / name, quiet=1)
         for name in ("src", "tools", "tests")
     )
     tests_passed = True if args.skip_tests else run_tests(
-        verbosity=1 if args.quiet else 2
+        verbosity=1 if args.quiet else 2,
+        include_local_only=args.all_tests,
+        jobs=args.jobs,
+        report_timings=args.timings,
     )
     governance_passed = run_governance_selftest()
     diff_passed = run_diff_check(args.base)

@@ -307,6 +307,30 @@ class PullRequestFlowTests(unittest.TestCase):
 
         self.assertFalse(any(call[:2] == ("worktree", "remove") for call in calls))
 
+    def test_run_local_checks_uses_parallel_portable_ci_all_tests_and_ruff(self):
+        calls = []
+
+        def fake_run(cmd, *, cwd, check):
+            calls.append((cmd, cwd, check))
+            return CompletedProcess(cmd, 0)
+
+        with (
+            mock.patch.object(FLOW, "preferred_local_python", return_value="local-py"),
+            mock.patch.object(FLOW, "preferred_ruff", return_value="local-ruff"),
+            mock.patch.object(FLOW.subprocess, "run", side_effect=fake_run),
+        ):
+            FLOW.run_local_checks("main")
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            calls[0][0],
+            ["local-py", "-B", "tools/portable_ci.py", "--base", "origin/main", "--all-tests", "--quiet", "--timings"],
+        )
+        self.assertEqual(
+            calls[1][0],
+            ["local-ruff", "check", "src", "tools", "tests", "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

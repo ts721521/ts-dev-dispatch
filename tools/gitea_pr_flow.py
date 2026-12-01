@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -131,17 +132,41 @@ def post_status(api: API, sha: str, state: str, description: str) -> dict:
     )
 
 
+def preferred_local_python() -> str:
+    if os.name == "nt" and sys.executable.startswith("\\\\"):
+        candidate = Path(r"C:\MBStage\_cache\pyinstaller-venv\Scripts\python.exe")
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
+def preferred_ruff() -> str:
+    found = shutil.which("ruff")
+    if found:
+        return found
+    local = Path.home() / ".local" / "bin" / ("ruff.exe" if os.name == "nt" else "ruff")
+    return str(local) if local.is_file() else "ruff"
+
+
 def run_local_checks(base: str) -> None:
     commands = [
-        [sys.executable, "-B", "-m", "unittest", "discover", "-v"],
-        ["ruff", "check", "src", "tools", "tests"],
         [
-            sys.executable,
+            preferred_local_python(),
+            "-B",
             "tools/portable_ci.py",
             "--base",
             f"origin/{base}",
+            "--all-tests",
             "--quiet",
-            "--skip-tests",
+            "--timings",
+        ],
+        [
+            preferred_ruff(),
+            "check",
+            "src",
+            "tools",
+            "tests",
+            "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts",
         ],
     ]
     for command in commands:
