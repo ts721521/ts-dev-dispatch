@@ -2964,14 +2964,13 @@ def main(argv: list[str] | None = None) -> int:
             updated = apply_combo_to_config(args.combo, mode=args.mode, base_config=base)
             # Strip unset/default keys when re-saving after combo expansion
             changes = {
+                "provider": args.provider or updated.get("provider", "auto"),
                 "fast_model": updated["fast_model"],
                 "standard_model": updated["standard_model"],
                 "strong_model": updated["strong_model"],
                 "single_model": updated["single_model"],
                 "modes": updated["modes"],
             }
-            if args.provider:
-                changes["provider"] = args.provider
             if args.sandbox_mode:
                 changes["sandbox_mode"] = args.sandbox_mode
             if args.auto_review is not None:

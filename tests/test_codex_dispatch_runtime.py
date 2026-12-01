@@ -1246,6 +1246,25 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 "vendor/custom-reviewer",
             )
 
+            # R16 P1: CLI `config set --combo openai-native` must persist provider='openai' even when Magpie catalog
+            # also advertises OpenAI slugs, and switching back to a Magpie combo resets provider to auto.
+            (home / "dispatch.json").unlink(missing_ok=True)
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}), mock.patch("sys.stdout"):
+                self.assertEqual(
+                    self.runtime.main(["config", "set", "--combo", "openai-native"]),
+                    0,
+                )
+                saved_cli_oai = self.runtime.load_config()
+                self.assertEqual(saved_cli_oai.get("provider"), "openai")
+                self.assertEqual(self.runtime.resolve_provider(saved_cli_oai, home), "openai")
+                self.assertEqual(
+                    self.runtime.main(["config", "set", "--combo", "magpie-triangle"]),
+                    0,
+                )
+                saved_cli_mag = self.runtime.load_config()
+                self.assertNotIn("provider", saved_cli_mag)
+                self.assertEqual(self.runtime.resolve_provider(saved_cli_mag, home), "magpie")
+
             # R15 Bullet 2: strict_models=False must still reject empty, whitespace, reserved 'auto', and malformed identifiers
             for bad_model in ("", "   ", "auto", "../bad", "vendor/", "vendor//model"):
                 self.assertFalse(
