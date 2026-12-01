@@ -325,6 +325,20 @@ function isExactT3Direct(cfg) {
 function isCustomT3Model(cfg) {
   return isT3DirectEnabled(cfg) && !isExactT3Direct(cfg);
 }
+function preferredHighEffort(model) {
+  const entry = catalogMap().get(model);
+  const effs = entry && Array.isArray(entry.efforts) ? entry.efforts : [];
+  if (!effs.length || effs.includes('high')) return 'high';
+  const order = state.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
+  const hiIdx = order.indexOf('high');
+  for (let i = hiIdx + 1; i < order.length; i++) {
+    if (effs.includes(order[i])) return order[i];
+  }
+  for (let i = hiIdx - 1; i >= 0; i--) {
+    if (effs.includes(order[i])) return order[i];
+  }
+  return effs[effs.length - 1] || 'high';
+}
 function setT3Direct(enabled) {
   if (!draft) return;
   draft.config.modes = draft.config.modes || {};
@@ -333,7 +347,7 @@ function setT3Direct(enabled) {
   if (enabled) {
     comp.model = draft.config.standard_model;
     if (!comp.reasoning || comp.reasoning === 'auto') {
-      comp.reasoning = 'high';
+      comp.reasoning = preferredHighEffort(comp.model);
       draft._t3AutoHigh = true;
     } else {
       draft._t3AutoHigh = false;
@@ -342,7 +356,7 @@ function setT3Direct(enabled) {
     draft.config.modes['flash-all'] = fa;
   } else {
     delete comp.model;
-    if (draft._t3AutoHigh && comp.reasoning === 'high') delete comp.reasoning;
+    if (draft._t3AutoHigh) delete comp.reasoning;
     draft._t3AutoHigh = false;
     if (Object.keys(comp).length) fa.complex = comp;
     else delete fa.complex;
@@ -452,7 +466,8 @@ function applyCombo(combo) {
   }
   const comboSetsComplex = !!((((combo.mode_overrides || {})['flash-all'] || {}).complex || {}).model);
   if (comboSetsComplex) {
-    draft._t3AutoHigh = !prevManualHigh && ((((combo.mode_overrides || {})['flash-all'] || {}).complex || {}).reasoning === 'high');
+    const ovCompReason = (((combo.mode_overrides || {})['flash-all'] || {}).complex || {}).reasoning || '';
+    draft._t3AutoHigh = !prevManualHigh && !!ovCompReason;
   } else if (keepT3 && draft.mode === 'flash-all') {
     setT3Direct(true);
   }
@@ -1052,7 +1067,7 @@ function choose(id, opts={}) {
     const copy=clone(p);
     delete copy.config.hub_dir;
     const initCompReason = ((((copy.config.modes || {})['flash-all'] || {}).complex || {}).reasoning) || '';
-    const autoHigh = copy.mode === 'flash-all' && isExactT3Direct(copy.config) && initCompReason === 'high';
+    const autoHigh = copy.mode === 'flash-all' && isExactT3Direct(copy.config) && initCompReason === preferredHighEffort(copy.config.standard_model);
     drafts.set(id,{...copy,editName:p.name+(p.builtin?'（自定义）':''),dirty:false,_t3AutoHigh:autoHigh});
   }
   draft=drafts.get(id); fill();

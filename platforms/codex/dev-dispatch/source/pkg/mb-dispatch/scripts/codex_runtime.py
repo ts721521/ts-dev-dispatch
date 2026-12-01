@@ -484,6 +484,17 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
     def present(slug: str) -> bool:
         return slug in cat if has_catalog else (slug in MODELS or slug in MAGPIE_MODELS)
 
+    def effort_for(slug: str, desired: str = "high") -> str:
+        supported = (cat.get(slug) or {}).get("efforts") if has_catalog else None
+        if not supported or desired in supported:
+            return desired
+        idx = EFFORTS.index(desired)
+        higher = [eff for eff in EFFORTS[idx:] if eff in supported]
+        if higher:
+            return higher[0]
+        lower = [eff for eff in reversed(EFFORTS[:idx]) if eff in supported]
+        return lower[0] if lower else desired
+
     tri_name = "Magpie 三分组黄金协同" if (not has_catalog or has_coding_groups) else "Magpie 智能三档协同"
     tri_t3_name = "Magpie 三分组 · 疑难直派版" if (not has_catalog or has_coding_groups) else "Magpie 智能三档 · 疑难直派版"
     tri_summary = (
@@ -492,6 +503,12 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
     tri_t3_summary = (
         f"日常 {_short_model_slug(tri_fast)} 干活 · 疑难 T3 直派 {_short_model_slug(tri_std)} · 审查 {_short_model_slug(tri_strong)}"
     )
+
+    cross_a_rev = pick("mac/auto/gpt-6.2-astra", "mac/openai/gpt-6.2-astra", MAGPIE_STRONG_MODEL)
+    cross_b_rev = pick("mac/auto/deepseek-v4-pro", MAGPIE_STRONG_MODEL)
+    cn_rev = pick("mac/auto/gpt-6.2-astra", MAGPIE_STRONG_MODEL)
+    glm_rev = pick(MAGPIE_STRONG_MODEL, "mac/auto/gpt-6.2-astra")
+    mil_rev = pick("mac/auto/gpt-6.2-astra", MAGPIE_STRONG_MODEL)
 
     specs = [
         {
@@ -507,7 +524,7 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
             "strong_model": tri_strong,
             "single_model": tri_std,
             "mode_overrides": {
-                "single-model": {"reviewer": {"model": tri_strong, "reasoning": "high"}},
+                "single-model": {"reviewer": {"model": tri_strong, "reasoning": effort_for(tri_strong, "high")}},
             },
         },
         {
@@ -523,8 +540,8 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
             "strong_model": tri_strong,
             "single_model": tri_std,
             "mode_overrides": {
-                "flash-all": {"complex": {"model": tri_std, "reasoning": "high"}},
-                "single-model": {"reviewer": {"model": tri_strong, "reasoning": "high"}},
+                "flash-all": {"complex": {"model": tri_std, "reasoning": effort_for(tri_std, "high")}},
+                "single-model": {"reviewer": {"model": tri_strong, "reasoning": effort_for(tri_strong, "high")}},
             },
         },
         {
@@ -537,13 +554,13 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
             "recommended_mode": "flash-all",
             "fast_model": pick("mac/cursor/composer-2.5", "mac/auto/deepseek-v4.1-flash", MAGPIE_FAST_MODEL),
             "standard_model": pick("mac/auto/deepseek-v4-pro", "mac/auto/claude-sonnet-5-5", MAGPIE_STANDARD_MODEL),
-            "strong_model": pick("mac/auto/gpt-6.2-astra", "mac/openai/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
+            "strong_model": cross_a_rev,
             "single_model": pick("mac/auto/deepseek-v4-pro", "mac/auto/claude-sonnet-5-5", MAGPIE_STANDARD_MODEL),
             "mode_overrides": {
                 "single-model": {
                     "reviewer": {
-                        "model": pick("mac/auto/gpt-6.2-astra", "mac/openai/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
-                        "reasoning": "high",
+                        "model": cross_a_rev,
+                        "reasoning": effort_for(cross_a_rev, "high"),
                     },
                 },
             },
@@ -558,13 +575,13 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
             "recommended_mode": "flash-all",
             "fast_model": pick("mac/auto/gpt-6-luna", "gpt-6-luna", MAGPIE_FAST_MODEL),
             "standard_model": pick("mac/auto/gpt-6.2-sol", "mac/openai/gpt-6.2-sol", "gpt-6.2-sol", MAGPIE_STANDARD_MODEL),
-            "strong_model": pick("mac/auto/deepseek-v4-pro", MAGPIE_STRONG_MODEL),
+            "strong_model": cross_b_rev,
             "single_model": pick("mac/auto/gpt-6.2-sol", "gpt-6.2-sol", MAGPIE_STANDARD_MODEL),
             "mode_overrides": {
                 "single-model": {
                     "reviewer": {
-                        "model": pick("mac/auto/deepseek-v4-pro", MAGPIE_STRONG_MODEL),
-                        "reasoning": "high",
+                        "model": cross_b_rev,
+                        "reasoning": effort_for(cross_b_rev, "high"),
                     },
                 },
             },
@@ -579,13 +596,13 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
             "recommended_mode": "flash-all",
             "fast_model": pick("mac/auto/deepseek-v4.1-flash", "mac/deepseek/deepseek-flash", MAGPIE_FAST_MODEL),
             "standard_model": pick("mac/auto/kimi-k3.1-pro", "mac/auto/deepseek-v4-pro", MAGPIE_STANDARD_MODEL),
-            "strong_model": pick("mac/auto/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
+            "strong_model": cn_rev,
             "single_model": pick("mac/auto/kimi-k3.1-pro", "mac/auto/deepseek-v4-pro", MAGPIE_STANDARD_MODEL),
             "mode_overrides": {
                 "single-model": {
                     "reviewer": {
-                        "model": pick("mac/auto/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
-                        "reasoning": "high",
+                        "model": cn_rev,
+                        "reasoning": effort_for(cn_rev, "high"),
                     },
                 },
             },
@@ -600,13 +617,13 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
             "recommended_mode": "flash-all",
             "fast_model": pick("mac/cursor/composer-2.5", "mac/auto/deepseek-v4.1-flash", MAGPIE_FAST_MODEL),
             "standard_model": pick("mac/auto/kimi-k3.1-pro", "mac/kimi/k3.1-pro", MAGPIE_STANDARD_MODEL),
-            "strong_model": pick(MAGPIE_STRONG_MODEL, "mac/auto/gpt-6.2-astra"),
+            "strong_model": glm_rev,
             "single_model": pick("mac/auto/kimi-k3.1-pro", "mac/kimi/k3.1-pro", MAGPIE_STANDARD_MODEL),
             "mode_overrides": {
                 "single-model": {
                     "reviewer": {
-                        "model": pick(MAGPIE_STRONG_MODEL, "mac/auto/gpt-6.2-astra"),
-                        "reasoning": "high",
+                        "model": glm_rev,
+                        "reasoning": effort_for(glm_rev, "high"),
                     },
                 },
             },
@@ -621,13 +638,13 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
             "recommended_mode": "tier",
             "fast_model": pick(MAGPIE_FAST_MODEL, "mac/auto/deepseek-v4.1-flash", DEFAULT_FAST_MODEL),
             "standard_model": pick("mac/cursor/grok-4.7@500k", "mac/auto/kimi-k3.1-pro", MAGPIE_STANDARD_MODEL),
-            "strong_model": pick("mac/auto/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
+            "strong_model": mil_rev,
             "single_model": pick("mac/cursor/grok-4.7@500k", MAGPIE_STANDARD_MODEL),
             "mode_overrides": {
                 "single-model": {
                     "reviewer": {
-                        "model": pick("mac/auto/gpt-6.2-astra", MAGPIE_STRONG_MODEL),
-                        "reasoning": "high",
+                        "model": mil_rev,
+                        "reasoning": effort_for(mil_rev, "high"),
                     },
                 },
             },
@@ -1322,7 +1339,10 @@ def catalog_model_map(
     if include_magpie_cli:
         live_cli = cli_models if cli_models is not None else discover_magpie_cli_models(force_refresh=force_refresh)
         for slug, info in live_cli.items():
-            merged.setdefault(slug, info)
+            if slug not in merged:
+                merged[slug] = info
+            elif not merged[slug].get("efforts") and info.get("efforts"):
+                merged[slug] = {**merged[slug], "efforts": info["efforts"]}
     return merged
 
 
@@ -1412,6 +1432,7 @@ def is_supported_model(
     include_magpie_cli: bool = False,
     strict_models: bool = True,
     allow_preview_presets: bool = False,
+    catalog: dict[str, dict] | None = None,
 ) -> bool:
     if not isinstance(model, str):
         return False
@@ -1422,7 +1443,11 @@ def is_supported_model(
         return True
     if provider == "openai" and _is_magpie_slug(value):
         return False
-    cat = catalog_model_map(home, provider=provider, include_magpie_cli=include_magpie_cli)
+    cat = (
+        catalog
+        if catalog is not None
+        else catalog_model_map(home, provider=provider, include_magpie_cli=include_magpie_cli)
+    )
     if value in cat:
         return True
     if value in MODELS:
@@ -1449,6 +1474,7 @@ def validate_model(
     include_magpie_cli: bool = False,
     strict_models: bool = True,
     allow_preview_presets: bool = False,
+    catalog: dict[str, dict] | None = None,
 ) -> str:
     value = str(model or "").strip()
     if not is_supported_model(
@@ -1458,6 +1484,7 @@ def validate_model(
         include_magpie_cli=include_magpie_cli,
         strict_models=strict_models,
         allow_preview_presets=allow_preview_presets,
+        catalog=catalog,
     ):
         raise ConfigError(
             f"不支持或未在当前 Codex/Magpie 目录发现的模型 {value!r}；"
@@ -1466,18 +1493,32 @@ def validate_model(
     return value
 
 
-def align_effort(model: str, desired_effort: str, *, explicit: bool = False,
-                 home: Path | None = None, include_magpie_cli: bool = False) -> str:
+def align_effort(
+    model: str,
+    desired_effort: str,
+    *,
+    explicit: bool = False,
+    home: Path | None = None,
+    provider: str | None = None,
+    include_magpie_cli: bool = False,
+    strict_efforts: bool = True,
+    catalog: dict[str, dict] | None = None,
+) -> str:
     """Align automatic effort to a model's advertised reasoning levels when present."""
     if desired_effort not in EFFORTS:
         raise ConfigError(f"不支持的思考强度 {desired_effort!r}")
-    info = catalog_model_map(home, include_magpie_cli=include_magpie_cli).get(model)
+    cat = (
+        catalog
+        if catalog is not None
+        else catalog_model_map(home, provider=provider, include_magpie_cli=include_magpie_cli)
+    )
+    info = cat.get(model)
     supported = info.get("efforts") if info else None
     if not supported:
         return desired_effort
     if desired_effort in supported:
         return desired_effort
-    if explicit:
+    if explicit and strict_efforts:
         raise ConfigError(
             f"模型 {model!r} 当前仅支持思考强度 {', '.join(supported)}，不支持 {desired_effort!r}"
         )
@@ -1487,6 +1528,29 @@ def align_effort(model: str, desired_effort: str, *, explicit: bool = False,
         return higher[0]
     lower = [eff for eff in reversed(EFFORTS[:desired_idx]) if eff in supported]
     return lower[0] if lower else desired_effort
+
+
+def _role_target_models(cfg: dict, mode: str, role: str, override_model: str) -> tuple[str, ...]:
+    """Return the effective model slot(s) a (mode, role) rule routes to across normal tiers."""
+    if mode == "single-model":
+        if role == "reviewer" and override_model != "auto":
+            return (override_model,)
+        return (cfg["single_model"],)
+    if override_model != "auto":
+        return (override_model,)
+    if role == "coordinator":
+        return (cfg["fast_model"],) if mode == "flash-everything" else (cfg["standard_model"],)
+    if role == "reviewer":
+        if mode == "flash-everything":
+            return (cfg["fast_model"],)
+        if mode == "flash-all":
+            return (cfg["strong_model"],)
+        return tuple(dict.fromkeys((cfg["standard_model"], cfg["strong_model"])))
+    if mode in ("flash-all", "flash-everything"):
+        return (cfg["fast_model"],)
+    if role == "complex":
+        return (cfg["strong_model"],)
+    return tuple(dict.fromkeys((cfg["fast_model"], cfg["standard_model"])))
 
 
 def auto_review_enabled(config: dict | None = None) -> bool:
@@ -1511,6 +1575,7 @@ def validate_config(
     home: Path | None = None,
     include_magpie_cli: bool = False,
     strict_models: bool = True,
+    strict_efforts: bool | None = None,
     allow_preview_presets: bool = False,
 ) -> dict:
     """One schema shared by CLI, configuration UI and actual dispatch."""
@@ -1583,6 +1648,12 @@ def validate_config(
                 cfg["hub_dir"] = trimmed_hd
 
     eff_val_provider = _effective_validation_provider(raw)
+    eff_strict_efforts = strict_models if strict_efforts is None else strict_efforts
+    val_cat = (
+        catalog_model_map(home, provider=eff_val_provider, include_magpie_cli=include_magpie_cli)
+        if (strict_models or eff_strict_efforts)
+        else None
+    )
 
     def model_value(value):
         if migrate and isinstance(value, str) and value in LEGACY_MODELS:
@@ -1596,6 +1667,7 @@ def validate_config(
             include_magpie_cli=include_magpie_cli,
             strict_models=strict_models,
             allow_preview_presets=allow_preview_presets,
+            catalog=val_cat,
         )
 
     for key in CONFIG_KEYS:
@@ -1629,11 +1701,82 @@ def validate_config(
                 raise ConfigError("D 模式的执行角色不能使用不同模型；请修改 single_model")
             if mode == "single-model" and role != "reviewer":
                 model = "auto"  # One pin only; later single_model edits update execution roles.
+            if eff_strict_efforts and effort != "auto":
+                for tm in _role_target_models(cfg, mode, role, model):
+                    align_effort(
+                        tm,
+                        effort,
+                        explicit=True,
+                        home=home,
+                        provider=eff_val_provider,
+                        include_magpie_cli=include_magpie_cli,
+                        strict_efforts=True,
+                        catalog=val_cat,
+                    )
             normalized = {"model": model, "reasoning": effort}
             if "prompt" in settings:
                 normalized["prompt"] = prompt
             cfg["modes"][mode][role] = normalized
     return cfg
+
+
+def reconcile_config_efforts(
+    raw_cfg: dict,
+    *,
+    home: Path | None = None,
+    include_magpie_cli: bool = False,
+    only_roles: set[tuple[str, str]] | None = None,
+) -> dict:
+    """Align explicit role efforts that become unsupported after catalog refresh or channel switch."""
+    if not isinstance(raw_cfg, dict) or not isinstance(raw_cfg.get("modes"), dict):
+        return raw_cfg
+    base_cfg = validate_config(
+        raw_cfg, home=home, include_magpie_cli=include_magpie_cli, strict_models=False
+    )
+    cat = catalog_model_map(
+        home,
+        provider=_effective_validation_provider(raw_cfg),
+        include_magpie_cli=include_magpie_cli,
+    )
+    new_modes: dict = {}
+    changed = False
+    for mode_k, roles_map in raw_cfg["modes"].items():
+        if not isinstance(roles_map, dict):
+            new_modes[mode_k] = roles_map
+            continue
+        new_roles: dict = {}
+        for role_k, rule in roles_map.items():
+            if (
+                (only_roles is not None and (mode_k, role_k) not in only_roles)
+                or not isinstance(rule, dict)
+            ):
+                new_roles[role_k] = rule
+                continue
+            effort = rule.get("reasoning", "auto")
+            if effort == "auto" or effort not in EFFORTS:
+                new_roles[role_k] = rule
+                continue
+            norm_model = base_cfg["modes"].get(mode_k, {}).get(role_k, {}).get("model", "auto")
+            targets = _role_target_models(base_cfg, mode_k, role_k, norm_model)
+            lists = [cat[tm]["efforts"] for tm in targets if tm in cat and cat[tm].get("efforts")]
+            if not lists or all(effort in lst for lst in lists):
+                new_roles[role_k] = rule
+                continue
+            common = [e for e in EFFORTS if all(e in lst for lst in lists)]
+            new_rule = dict(rule)
+            if common:
+                idx = EFFORTS.index(effort)
+                higher = [e for e in EFFORTS[idx:] if e in common]
+                lower = [e for e in reversed(EFFORTS[:idx]) if e in common]
+                new_rule["reasoning"] = higher[0] if higher else lower[0]
+            else:
+                new_rule["reasoning"] = "auto"
+            changed = True
+            new_roles[role_k] = new_rule
+        new_modes[mode_k] = new_roles
+    if not changed:
+        return raw_cfg
+    return {**raw_cfg, "modes": new_modes}
 
 
 def role_prompt(
@@ -1776,7 +1919,9 @@ def load_config(
         hub_val = _read_hub_dir_file(home)
         if hub_val is not None:
             raw = {**raw, "hub_dir": hub_val}
-    return validate_config(raw, migrate=True, home=home, strict_models=strict_models)
+    return validate_config(
+        raw, migrate=True, home=home, strict_models=strict_models, strict_efforts=False
+    )
 
 
 def _normalize_hub_val(hub_val: object) -> str | None:
@@ -1892,6 +2037,8 @@ def role_route(
     include_magpie_cli: bool = False,
     strict_models: bool = True,
     allow_preview_presets: bool = False,
+    cli_models: dict[str, dict] | None = None,
+    catalog: dict[str, dict] | None = None,
 ) -> tuple[str, int, str]:
     """Resolve an actual child route, or a recommendation for the main coordinator.
 
@@ -1943,16 +2090,35 @@ def role_route(
     explicit_effort = override.get("reasoning", "auto") != "auto"
     if explicit_effort:
         effort = override["reasoning"]
+    eff_prov = _effective_validation_provider(cfg)
+    cat = (
+        catalog
+        if catalog is not None
+        else catalog_model_map(
+            home,
+            provider=eff_prov,
+            include_magpie_cli=include_magpie_cli,
+            cli_models=cli_models,
+        )
+    )
     validated_model = validate_model(
         model,
         home=home,
-        provider=_effective_validation_provider(cfg),
+        provider=eff_prov,
         include_magpie_cli=include_magpie_cli,
         strict_models=strict_models,
         allow_preview_presets=allow_preview_presets,
+        catalog=cat,
     )
     effort = align_effort(
-        validated_model, effort, explicit=explicit_effort, home=home, include_magpie_cli=include_magpie_cli
+        validated_model,
+        effort,
+        explicit=explicit_effort,
+        home=home,
+        provider=eff_prov,
+        include_magpie_cli=include_magpie_cli,
+        strict_efforts=strict_models,
+        catalog=cat,
     )
     return validated_model, turns, effort
 
@@ -1974,13 +2140,13 @@ def codex_executable() -> str:
 
 def build_command(model: str, reasoning: str, resume: str | None = None,
                   *, provider: str | None = None) -> list[str]:
-    model = validate_model(model)
-    reasoning = align_effort(model, reasoning, explicit=True)
     cfg = load_config()
     sandbox = cfg["sandbox_mode"]
     eff_provider = provider if (provider and provider != "auto") else resolve_provider(cfg)
     if not _SAFE_PROVIDER_RE.fullmatch(eff_provider):
         raise ConfigError(f"不支持的 model_provider: {eff_provider!r}")
+    model = validate_model(model, provider=eff_provider)
+    reasoning = align_effort(model, reasoning, explicit=True, provider=eff_provider)
     common = [
         "--json", "-m", model,
         "-c", f"model_reasoning_effort={reasoning}",

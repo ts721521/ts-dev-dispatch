@@ -1068,6 +1068,84 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 self.assertFalse(sr["ok"])
                 self.assertTrue(bool(sr["sync_warning"]))
 
+            # R8: build_model_combos aligns mode_overrides reasoning to catalog capabilities (e.g. medium-only),
+            # and validate_config rejects incompatible explicit reasoning against magpie-models.json.
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {
+                            "slug": "auto/gemini-4-argon",
+                            "display_name": "Gemini 4 Argon",
+                            "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "medium"}],
+                        },
+                        {
+                            "slug": "auto/gpt-6.1-terra",
+                            "display_name": "GPT-6.1 Terra",
+                            "visibility": "list",
+                            "supported_reasoning_levels": [{"effort": "high"}],
+                        },
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            cat_narrow = self.runtime.catalog_model_map(home=home, provider="magpie")
+            combos_narrow = {c["id"]: c for c in self.runtime.build_model_combos(home=home, catalog=cat_narrow)}
+            self.assertEqual(
+                combos_narrow["magpie-triangle-t3main"]["mode_overrides"]["flash-all"]["complex"]["reasoning"],
+                "medium",
+            )
+            valid_narrow = self.runtime.validate_config(
+                {
+                    "provider": "magpie",
+                    "fast_model": "auto/gemini-4-argon",
+                    "standard_model": "auto/gemini-4-argon",
+                    "strong_model": "auto/gpt-6.1-terra",
+                    "single_model": "auto/gemini-4-argon",
+                    "modes": combos_narrow["magpie-triangle-t3main"]["mode_overrides"],
+                },
+                home=home,
+            )
+            self.assertEqual(valid_narrow["modes"]["flash-all"]["complex"]["reasoning"], "medium")
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_config(
+                    {
+                        "provider": "magpie",
+                        "fast_model": "auto/gemini-4-argon",
+                        "standard_model": "auto/gemini-4-argon",
+                        "strong_model": "auto/gpt-6.1-terra",
+                        "single_model": "auto/gemini-4-argon",
+                        "modes": {
+                            "flash-all": {"complex": {"model": "auto/gemini-4-argon", "reasoning": "high"}}
+                        },
+                    },
+                    home=home,
+                )
+
+            # Existing legacy dispatch.json with unsupported explicit effort in an unused mode must still load
+            # cleanly via load_config() and route active modes, while role_route() on that incompatible role fails closed.
+            (home / "dispatch.json").write_text(
+                json.dumps({
+                    "provider": "magpie",
+                    "fast_model": "auto/gemini-4-argon",
+                    "standard_model": "auto/gemini-4-argon",
+                    "strong_model": "auto/gpt-6.1-terra",
+                    "single_model": "auto/gemini-4-argon",
+                    "modes": {
+                        "single-model": {"complex": {"model": "auto", "reasoning": "max"}}
+                    },
+                    "sandbox_mode": "workspace-write",
+                }),
+                encoding="utf-8",
+            )
+            loaded_legacy = self.runtime.load_config(home / "dispatch.json")
+            self.assertEqual(
+                self.runtime.role_route("worker", "flash-all", "T1", config=loaded_legacy, home=home),
+                ("auto/gemini-4-argon", 100, "medium"),
+            )
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.role_route("complex", "single-model", "T3", config=loaded_legacy, home=home)
+
 
 if __name__ == "__main__":
     unittest.main()

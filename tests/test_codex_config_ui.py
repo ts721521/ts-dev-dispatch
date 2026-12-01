@@ -72,13 +72,13 @@ class CodexConfigUiTests(unittest.TestCase):
         ) as response:
             return json.load(response)
 
-    def post_json(self, path, payload):
+    def post_json(self, path, payload, timeout=3):
         request = urllib.request.Request(
             f"{self.base}{path}?token=test-token",
             data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(request, timeout=3) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.load(response)
 
     def factory(self, **changes):
@@ -1148,10 +1148,11 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             "        print('  Codex  not connected')\n"
             "elif len(args) == 2 and args[0] == 'codex':\n"
             "    (home / 'config.toml').write_text('model_provider = \"magpie\"\\nmodel_catalog_json = \"magpie-models.json\"\\n', encoding='utf-8')\n"
+            "    kimi_effs = [{'effort': 'low'}, {'effort': 'medium'}] if (home / 'narrow_kimi.flag').is_file() else [{'effort': 'medium'}, {'effort': 'high'}]\n"
             "    (home / 'magpie-models.json').write_text(json.dumps({'models': [\n"
-            "        {'slug': 'deepseek/deepseek-v4.1-flash', 'display_name': 'DeepSeek Flash', 'visibility': 'list'},\n"
-            "        {'slug': 'kimi/k3.1-pro', 'display_name': 'Kimi K3.1 Pro', 'visibility': 'list'},\n"
-            "        {'slug': 'anthropic/claude-opus-5-5', 'display_name': 'Claude Opus 5.5', 'visibility': 'list'},\n"
+            "        {'slug': 'deepseek/deepseek-v4.1-flash', 'display_name': 'DeepSeek Flash', 'visibility': 'list', 'supported_reasoning_levels': [{'effort': 'low'}, {'effort': 'medium'}, {'effort': 'high'}]},\n"
+            "        {'slug': 'kimi/k3.1-pro', 'display_name': 'Kimi K3.1 Pro', 'visibility': 'list', 'supported_reasoning_levels': kimi_effs},\n"
+            "        {'slug': 'anthropic/claude-opus-5-5', 'display_name': 'Claude Opus 5.5', 'visibility': 'list', 'supported_reasoning_levels': [{'effort': 'high'}, {'effort': 'xhigh'}]},\n"
             "    ]}), encoding='utf-8')\n"
             "    print('connected', args[1])\n",
             encoding="utf-8",
@@ -1209,6 +1210,40 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             with urllib.request.urlopen(req_prev, timeout=20) as resp:
                 prev_data = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(any(r["model"] == "kimi/k3.1-pro" for r in prev_data["rows"]))
+
+            # R8 Bullet 1: Pre-connect /api/preview must align auto efforts to CLI-advertised capabilities
+            # (anthropic/claude-opus-5-5 only advertises high/xhigh) and reject incompatible explicit efforts.
+            prev_single = self.post_json(
+                "/api/preview",
+                {
+                    "mode": "single-model",
+                    "config": {
+                        "fast_model": "deepseek/deepseek-v4.1-flash",
+                        "standard_model": "kimi/k3.1-pro",
+                        "strong_model": "anthropic/claude-opus-5-5",
+                        "single_model": "anthropic/claude-opus-5-5",
+                    },
+                },
+                timeout=20,
+            )
+            self.assertEqual({r["reasoning"] for r in prev_single["rows"]}, {"high"})
+            with self.assertRaises(urllib.error.HTTPError) as bad_prev:
+                self.post_json(
+                    "/api/preview",
+                    {
+                        "mode": "single-model",
+                        "config": {
+                            "fast_model": "deepseek/deepseek-v4.1-flash",
+                            "standard_model": "kimi/k3.1-pro",
+                            "strong_model": "anthropic/claude-opus-5-5",
+                            "single_model": "anthropic/claude-opus-5-5",
+                            "modes": {"single-model": {"coordinator": {"reasoning": "low"}}},
+                        },
+                    },
+                    timeout=20,
+                )
+            self.assertEqual(bad_prev.exception.code, 400)
+            bad_prev.exception.close()
 
             # P1-2: Refreshing models (even if stale magpie-models.json exists) MUST NOT silently write config.toml.
             (home / "magpie-models.json").write_text(json.dumps({"models": []}), encoding="utf-8")
@@ -1330,6 +1365,70 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
                 ap_refresh = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(ap_refresh["state"]["active"]["config"]["single_model"], "anthropic/claude-opus-5-5")
             self.assertEqual((home / "config.toml").read_text(encoding="utf-8"), pinned_toml)
+
+            # R8 Bullet 2: Stale-catalog Apply with explicit combo reasoning ('high') when refreshed magpie-models.json
+            # narrows kimi/k3.1-pro to ['low', 'medium'] must reconcile to 'medium', preserve config.toml, and route cleanly.
+            (home / "narrow_kimi.flag").write_text("1", encoding="utf-8")
+            (home / "magpie-models.json").write_text(
+                json.dumps({"models": [{"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            self.ui.codex_runtime._clear_magpie_cli_cache()
+            ap_narrow = self.post_json(
+                "/api/apply",
+                {
+                    "id": "current",
+                    "mode": "flash-all",
+                    "config": {
+                        "fast_model": "deepseek/deepseek-v4.1-flash",
+                        "standard_model": "kimi/k3.1-pro",
+                        "strong_model": "anthropic/claude-opus-5-5",
+                        "single_model": "kimi/k3.1-pro",
+                        "modes": {
+                            "flash-all": {"complex": {"model": "kimi/k3.1-pro", "reasoning": "high"}},
+                            "single-model": {"reviewer": {"model": "anthropic/claude-opus-5-5", "reasoning": "high"}},
+                        },
+                    },
+                },
+                timeout=20,
+            )
+            self.assertEqual(
+                ap_narrow["state"]["active"]["config"]["modes"]["flash-all"]["complex"]["reasoning"],
+                "medium",
+            )
+            self.assertEqual((home / "config.toml").read_text(encoding="utf-8"), pinned_toml)
+            self.assertEqual(
+                self.ui.codex_runtime.role_route("complex", "flash-all", "T3", config=self.ui.codex_runtime.load_config()),
+                ("kimi/k3.1-pro", 120, "medium"),
+            )
+            (home / "narrow_kimi.flag").unlink(missing_ok=True)
+
+            # R8 Bullet 3: Already-connected Apply with incompatible explicit effort in a non-active mode
+            # must fail closed (HTTP 400) and never persist an unusable dispatch.json.
+            before_dispatch = (home / "dispatch.json").read_text(encoding="utf-8")
+            with self.assertRaises(urllib.error.HTTPError) as bad_apply:
+                self.post_json(
+                    "/api/apply",
+                    {
+                        "id": "current",
+                        "mode": "tier",
+                        "config": {
+                            "fast_model": "deepseek/deepseek-v4.1-flash",
+                            "standard_model": "kimi/k3.1-pro",
+                            "strong_model": "anthropic/claude-opus-5-5",
+                            "single_model": "kimi/k3.1-pro",
+                            "modes": {
+                                "single-model": {
+                                    "reviewer": {"model": "anthropic/claude-opus-5-5", "reasoning": "low"}
+                                }
+                            },
+                        },
+                    },
+                    timeout=20,
+                )
+            self.assertEqual(bad_apply.exception.code, 400)
+            bad_apply.exception.close()
+            self.assertEqual((home / "dispatch.json").read_text(encoding="utf-8"), before_dispatch)
 
             # Proxy-mode (openai_base_url + models_cache.json) Apply must recognize active models_cache.json,
             # preserve config.toml without invoking connect_or_sync_magpie, and fail closed if models_cache.json is stale!

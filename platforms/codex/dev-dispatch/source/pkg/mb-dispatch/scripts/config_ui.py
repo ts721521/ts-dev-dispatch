@@ -358,10 +358,22 @@ def _local_state(*, include_magpie_cli: bool | None = None, force_cli_refresh: b
         ("reviewer", "T1", "独立盲审"),
     ):
         rmodel, _, reffort = codex_runtime.role_route(
-            role, saved["mode"], tier, config=config, strict_models=False
+            role,
+            saved["mode"],
+            tier,
+            config=config,
+            include_magpie_cli=use_cli,
+            strict_models=False,
+            cli_models=cli_models,
         )
         active_routes.append({"role": role, "label": rlabel, "model": rmodel, "reasoning": reffort})
-    active_preview_rows = preview(config, saved["mode"], strict_models=False)["rows"]
+    active_preview_rows = preview(
+        config,
+        saved["mode"],
+        include_magpie_cli=use_cli,
+        strict_models=False,
+        cli_models=cli_models,
+    )["rows"]
     return {
         "active": {
             "id": active["id"] if active else "current",
@@ -566,6 +578,7 @@ def _clean_channel_switch_overrides(raw_cfg: object, *, include_magpie_cli: bool
         return raw_cfg
     new_modes: dict = {}
     changed = False
+    dropped_roles: set[tuple[str, str]] = set()
     for mode_k, roles_map in raw_cfg["modes"].items():
         if not isinstance(roles_map, dict):
             new_modes[mode_k] = roles_map
@@ -594,6 +607,7 @@ def _clean_channel_switch_overrides(raw_cfg: object, *, include_magpie_cli: bool
                         drop_model = True
             if drop_model:
                 changed = True
+                dropped_roles.add((mode_k, role_k))
                 new_rule = dict(rule)
                 new_rule["model"] = "auto"
                 if new_rule.get("reasoning", "auto") != "auto" or "prompt" in new_rule:
@@ -604,7 +618,12 @@ def _clean_channel_switch_overrides(raw_cfg: object, *, include_magpie_cli: bool
             new_modes[mode_k] = cleaned_roles
     if not changed:
         return raw_cfg
-    return {**raw_cfg, "modes": new_modes}
+    cleaned_cfg = {**raw_cfg, "modes": new_modes}
+    return codex_runtime.reconcile_config_efforts(
+        cleaned_cfg,
+        include_magpie_cli=include_magpie_cli,
+        only_roles=dropped_roles,
+    )
 
 
 def preview(
@@ -614,7 +633,18 @@ def preview(
     include_magpie_cli: bool = False,
     strict_models: bool = True,
     allow_preview_presets: bool = False,
+    cli_models: dict[str, dict] | None = None,
+    catalog: dict[str, dict] | None = None,
 ) -> dict:
+    cat = (
+        catalog
+        if catalog is not None
+        else codex_runtime.catalog_model_map(
+            provider=codex_runtime._effective_validation_provider(config),
+            include_magpie_cli=include_magpie_cli,
+            cli_models=cli_models,
+        )
+    )
     rows = []
     for role, tiers in (
         ("coordinator", ("T1",)),
@@ -631,6 +661,7 @@ def preview(
                 include_magpie_cli=include_magpie_cli,
                 strict_models=strict_models,
                 allow_preview_presets=allow_preview_presets,
+                catalog=cat,
             )
             rows.append({
                 "role": role,
@@ -1160,9 +1191,16 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                         )
                                         if preserve_existing_toml and codex_snapshot.get(toml_path) is not None:
                                             _atomic_write_snapshot(toml_path, codex_snapshot[toml_path])
+                                        raw_cfg_post = codex_runtime.reconcile_config_efforts(
+                                            raw_cfg_in, include_magpie_cli=False
+                                        )
+                                    else:
+                                        raw_cfg_post = raw_cfg_in
                                     config = codex_runtime.validate_config(
-                                        raw_cfg_in, include_magpie_cli=False, strict_models=True
+                                        raw_cfg_post, include_magpie_cli=False, strict_models=True
                                     )
+                                    for _m in codex_runtime.MODES:
+                                        preview(config, _m, include_magpie_cli=False, strict_models=True)
                                     _save_configuration(
                                         config,
                                         mode,
