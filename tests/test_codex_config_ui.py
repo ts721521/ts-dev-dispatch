@@ -866,6 +866,7 @@ globalThis.fetch = (url, opts) => {
         js_body = html_text[s_start + len("<script>") : s_end]
         harness = (
             f"const BASE = {json.dumps(self.base)};\n"
+            f"const CUSTOM_HUB = {json.dumps(r'Z:\\MyCustomHub' if os.name == 'nt' else '/tmp/my-custom-hub')};\n"
             """
 const elems = new Map();
 function makeClassList(el) {
@@ -1102,13 +1103,13 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
   clearTimeout(timer);
   assert(document.getElementById('hub-mode').value === 'custom', 'P1-1: Advanced hub-mode=custom must not snap back to auto');
   assert(!document.getElementById('hub-dir-field').hidden, 'P1-1: Advanced hub-dir-field must be visible when custom selected');
-  document.getElementById('hub-dir').value = 'Z:\\\\MyCustomHub';
+  document.getElementById('hub-dir').value = CUSTOM_HUB;
   document.getElementById('hub-dir').dispatch('input');
   clearTimeout(timer);
   document.getElementById('apply').click();
   await waitIdle();
   clearTimeout(timer);
-  assert(state.active.config.hub_dir === 'Z:\\\\MyCustomHub', 'P1-1: applying custom hub-dir must persist; status=' + document.getElementById('status').textContent);
+  assert(state.active.config.hub_dir === CUSTOM_HUB, 'P1-1: applying custom hub-dir must persist; status=' + document.getElementById('status').textContent);
   process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });
 """
