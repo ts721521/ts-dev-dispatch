@@ -864,8 +864,10 @@ globalThis.fetch = (url, opts) => {
         s_end = html_text.rfind("</script>")
         self.assertGreater(s_start, 0)
         js_body = html_text[s_start + len("<script>") : s_end]
+        custom_hub = r"Z:\MyCustomHub" if os.name == "nt" else "/tmp/my-custom-hub"
         harness = (
             f"const BASE = {json.dumps(self.base)};\n"
+            f"const CUSTOM_HUB = {json.dumps(custom_hub)};\n"
             """
 const elems = new Map();
 function makeClassList(el) {
@@ -883,12 +885,18 @@ function makeClassList(el) {
     contains(c) { return set.has(c); },
   };
 }
-function makeEl(id = '') {
+const editorControlIds = [
+  'name', 'mode', 'provider', 'sandbox-mode', 'auto-review', 'gate-profile',
+  'hub-mode', 'hub-dir', 'fast_model', 'standard_model', 'strong_model', 'single-model',
+  ...['coordinator', 'worker', 'complex', 'reviewer'].flatMap(r => [r + '-model', r + '-reasoning', r + '-prompt']),
+];
+function makeEl(id = '', tag = '') {
   const listeners = {};
   const children = [];
   let _cls = '';
+  const inferredTag = tag ? String(tag).toUpperCase() : ((id === 'name' || id === 'hub-dir') ? 'INPUT' : (String(id).endsWith('-prompt') ? 'TEXTAREA' : 'SELECT'));
   const el = {
-    id, value: '', textContent: '', innerHTML: '', title: '', type: '', name: '',
+    id, tagName: inferredTag, value: '', textContent: '', innerHTML: '', title: '', type: '', name: '',
     hidden: false, disabled: false, checked: false, open: false, maxLength: 0, placeholder: '',
     dataset: {}, style: {},
     get className() { return _cls; },
@@ -898,7 +906,7 @@ function makeEl(id = '') {
     replaceChildren(...items) { el.textContent = ''; children.length = 0; children.push(...items); },
     setAttribute(k, v) { el[k] = v; },
     addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
-    querySelectorAll() { return []; },
+    querySelectorAll() { return id === 'editor' ? editorControlIds.map(k => document.getElementById(k)) : []; },
     click() { for (const fn of (listeners['click'] || [])) fn({ preventDefault() {} }); },
     dispatch(ev) { for (const fn of (listeners[ev] || [])) fn({ preventDefault() {} }); },
     _listeners: listeners,
@@ -917,7 +925,7 @@ globalThis.document = {
     if (!elems.has(id)) elems.set(id, makeEl(id));
     return elems.get(id);
   },
-  createElement(tag) { return makeEl(tag); },
+  createElement(tag) { return makeEl('', tag); },
   querySelectorAll() { return []; },
 };
 const origFetch = globalThis.fetch;
@@ -990,16 +998,119 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
 
   // desktop_app string path must display filename, NEVER undefined
   state.desktop_sync = {
-    installed_version: '0.1.0-dev.34',
+    installed_version: '0.1.0-dev.35',
     desktop_dir: 'C:\\\\Users\\\\admin\\\\Desktop',
-    desktop_app: 'C:\\\\Users\\\\admin\\\\Desktop\\\\TS-Dispatch-Config-v0.1.0-dev.34.exe',
+    desktop_app: 'C:\\\\Users\\\\admin\\\\Desktop\\\\TS-Dispatch-Config-v0.1.0-dev.35.exe',
     desktop_synced: true,
     can_sync_or_upgrade: false,
   };
   renderSkillBar();
   assert(!document.getElementById('skill-detail').textContent.includes('undefined'), 'desktop_app rendered undefined!');
-  assert(document.getElementById('skill-detail').textContent.includes('TS-Dispatch-Config-v0.1.0-dev.34.exe'), 'desktop exe filename missing');
+  assert(document.getElementById('skill-detail').textContent.includes('TS-Dispatch-Config-v0.1.0-dev.35.exe'), 'desktop exe filename missing');
   assert(!document.getElementById('sync-desktop').hidden, 'verify desktop button should stay accessible');
+
+  // v35 Wizard Save Only -> stays in wizard Step 3, creates personal profile & shows toast
+  const waitIdle = async () => {
+    const start = Date.now();
+    while (busy) {
+      if (Date.now() - start > 4000) throw new Error('timed out waiting for busy=false; status=' + document.getElementById('status').textContent);
+      await new Promise(r => setTimeout(r, 25));
+    }
+  };
+  document.getElementById('view-wizard').click();
+  setWizardStep(3);
+  document.getElementById('wiz-save-btn').click();
+  assert(!document.getElementById('save-box').hidden, 'wiz-save-btn must open inline save-box');
+  document.getElementById('quick-save-name').value = '我的快速验证方案';
+  document.getElementById('quick-save-only').click();
+  await waitIdle();
+  clearTimeout(timer);
+  const savedProf = state.profiles.find(p => !p.builtin && p.name === '我的快速验证方案');
+  assert(!!savedProf, 'quick-save-only must persist profile to state.profiles; status=' + document.getElementById('status').textContent);
+  assert(selected === savedProf.id && viewMode === 'wizard' && wizStep === 3, 'quick-save-only must stay in wizard Step 3 on saved profile');
+  assert(!document.getElementById('quick-save-update').hidden && !document.getElementById('quick-delete').hidden, 'personal controls must reveal after save');
+  assert(!document.getElementById('toast').hidden && document.getElementById('toast').textContent.includes('我的快速验证方案'), 'floating toast must appear after save');
+
+  // v35 Quick-scene click must NOT mutate personal profile draft
+  const beforePersonalMode = drafts.get(savedProf.id).mode;
+  document.getElementById('quick-pills')._children[1].click();
+  clearTimeout(timer);
+  assert(selected === 'builtin:flash-all', 'quick scene must switch selected to builtin:flash-all');
+  assert(drafts.get(savedProf.id).mode === beforePersonalMode, 'quick scene must never mutate personal draft');
+
+  // v35 Step 3 runtime controls two-way sync + Save & Apply
+  choose(savedProf.id);
+  clearTimeout(timer);
+  document.getElementById('wiz-sandbox-mode').value = 'danger-full-access';
+  document.getElementById('wiz-sandbox-mode').dispatch('change');
+  document.getElementById('wiz-auto-review').value = 'off';
+  document.getElementById('wiz-auto-review').dispatch('change');
+  document.getElementById('wiz-gate-profile').value = 'strict';
+  document.getElementById('wiz-gate-profile').dispatch('change');
+  clearTimeout(timer);
+  assert(document.getElementById('sandbox-mode').value === 'danger-full-access', 'wiz-sandbox-mode must sync to advanced');
+  assert(document.getElementById('auto-review').value === 'off', 'wiz-auto-review must sync to advanced');
+  assert(document.getElementById('gate-profile').value === 'strict', 'wiz-gate-profile must sync to advanced');
+  document.getElementById('wiz-save-btn').click();
+  document.getElementById('quick-save-and-apply').click();
+  await waitIdle();
+  clearTimeout(timer);
+  assert(state.active.config.sandbox_mode === 'danger-full-access' && state.active.config.auto_review === false && state.active.config.default_gate_profile === 'strict', 'save-and-apply must activate runtime choices; status=' + document.getElementById('status').textContent);
+
+  // v35 P2-19: Custom non-standard T3 model label (must update #selected-name via live change event too)
+  choose('builtin:flash-all');
+  clearTimeout(timer);
+  document.getElementById('complex-model').value = 'gpt-6-astra';
+  document.getElementById('complex-model').dispatch('change');
+  clearTimeout(timer);
+  assert(document.getElementById('selected-name').textContent.includes('已自定义 T3 模型'), 'P2-19: custom T3 title suffix missing on change');
+  const activeTag = document.getElementById('combos')._children.find(c => c.className.includes('active-combo'))._children[0]._children[1].textContent;
+  assert(activeTag === '自定义 T3', 'P2-19: expected 自定义 T3 tag, got ' + activeTag);
+
+  // v35 P2-20: Disabling T3-direct preserves manually configured complex.reasoning === 'high'
+  choose('builtin:flash-all');
+  drafts.delete('builtin:flash-all');
+  choose('builtin:flash-all');
+  clearTimeout(timer);
+  draft.config.modes = {'flash-all': {complex: {reasoning: 'high'}}};
+  draft._t3AutoHigh = false;
+  fill();
+  document.getElementById('t3-direct-toggle').checked = true;
+  document.getElementById('t3-direct-toggle').dispatch('change');
+  assert(draft.config.modes['flash-all'].complex.model === draft.config.standard_model, 'enabling T3 direct must set standard_model');
+  document.getElementById('t3-direct-toggle').checked = false;
+  document.getElementById('t3-direct-toggle').dispatch('change');
+  clearTimeout(timer);
+  assert(draft.config.modes['flash-all'] && draft.config.modes['flash-all'].complex && draft.config.modes['flash-all'].complex.reasoning === 'high', 'P2-20: disabling T3 direct must preserve manual complex.reasoning=high');
+
+  // v35 3-way Hub switch in Telemetry tab AND Advanced #hub-mode=custom -> path -> apply (P1-1 regression)
+  document.getElementById('tele-hub-mode').value = 'off';
+  document.getElementById('tele-hub-mode').dispatch('change');
+  document.getElementById('tele-hub-apply').click();
+  await waitIdle();
+  clearTimeout(timer);
+  assert(state.active.config.hub_dir === 'off', 'tele-hub-apply off must persist hub_dir=off; status=' + document.getElementById('status').textContent);
+
+  document.getElementById('tele-hub-mode').value = 'auto';
+  document.getElementById('tele-hub-mode').dispatch('change');
+  document.getElementById('tele-hub-apply').click();
+  await waitIdle();
+  clearTimeout(timer);
+  assert(!state.active.config.hub_dir, 'tele-hub-apply auto must clear hub_dir');
+
+  document.getElementById('view-advanced').click();
+  document.getElementById('hub-mode').value = 'custom';
+  document.getElementById('hub-mode').dispatch('change');
+  clearTimeout(timer);
+  assert(document.getElementById('hub-mode').value === 'custom', 'P1-1: Advanced hub-mode=custom must not snap back to auto');
+  assert(!document.getElementById('hub-dir-field').hidden, 'P1-1: Advanced hub-dir-field must be visible when custom selected');
+  document.getElementById('hub-dir').value = CUSTOM_HUB;
+  document.getElementById('hub-dir').dispatch('input');
+  clearTimeout(timer);
+  document.getElementById('apply').click();
+  await waitIdle();
+  clearTimeout(timer);
+  assert(state.active.config.hub_dir === CUSTOM_HUB, 'P1-1: applying custom hub-dir must persist; status=' + document.getElementById('status').textContent);
   process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });
 """
