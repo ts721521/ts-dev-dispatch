@@ -448,6 +448,8 @@ function applyCombo(combo) {
   draft.config.standard_model = combo.standard_model;
   draft.config.strong_model = combo.strong_model;
   draft.config.single_model = combo.single_model;
+  if (combo.id === 'openai-native') draft.config.provider = 'openai';
+  else if (draft.config.provider === 'openai') delete draft.config.provider;
   draft.config.modes = draft.config.modes || {};
   for (const m of Object.keys(state.modes || {})) {
     const curRoles = draft.config.modes[m] || {};
@@ -950,7 +952,7 @@ function createControls() {
   });
   $('preset-openai').addEventListener('click',()=>{
     const p = (state.presets && state.presets.openai) || {fast_model:'gpt-6-luna',standard_model:'gpt-6.1-sol',strong_model:'gpt-6-astra',single_model:'gpt-6.1-sol'};
-    Object.assign(draft.config, p); delete draft.config.provider; clearModeModelOverrides(draft.config); draft.dirty = true; fill(); schedulePreview();
+    Object.assign(draft.config, p); draft.config.provider = 'openai'; clearModeModelOverrides(draft.config); draft.dirty = true; fill(); schedulePreview();
     message('已填入 OpenAI GPT-6 默认三档模型，点击“应用此方案”即可生效。');
   });
   [['wiz-sandbox-mode','sandbox-mode'],['wiz-auto-review','auto-review'],['wiz-gate-profile','gate-profile']].forEach(([wizId,advId])=>{

@@ -45,9 +45,13 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
         models_raw = cache.get("models") if isinstance(cache, dict) else None
         if not isinstance(models_raw, list):
             raise ValueError("models 字段必须是列表")
-        if catalog_kind == "openai" and any(
-            isinstance(m, dict) and runtime._is_magpie_slug(m.get("slug"))
-            for m in models_raw
+        if (
+            (config or {}).get("provider") != "openai"
+            and catalog_kind == "openai"
+            and any(
+                isinstance(m, dict) and runtime._is_magpie_slug(m.get("slug"))
+                for m in models_raw
+            )
         ):
             catalog_kind = "magpie"
             result["catalog_kind"] = "magpie"

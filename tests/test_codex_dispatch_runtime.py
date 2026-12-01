@@ -1188,6 +1188,12 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                     self.runtime.connect_or_sync_magpie(sync_remote=False, home=conn_home)
                 self.assertEqual((conn_home / "config.toml").read_text(encoding="utf-8"), orig_toml)
 
+            # R12: apply_combo_to_config("openai-native") on a Magpie-wired host sets provider="openai" cleanly
+            oai_from_magpie = self.runtime.apply_combo_to_config("openai-native", home=home)
+            self.assertEqual(oai_from_magpie.get("provider"), "openai")
+            self.assertEqual(oai_from_magpie["standard_model"], self.runtime.DEFAULT_MODEL)
+            self.assertEqual(self.runtime.resolve_provider(oai_from_magpie, home), "openai")
+
 
 if __name__ == "__main__":
     unittest.main()

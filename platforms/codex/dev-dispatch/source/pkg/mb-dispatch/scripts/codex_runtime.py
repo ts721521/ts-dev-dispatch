@@ -312,7 +312,14 @@ def resolve_provider(config: dict | None = None, home: Path | None = None) -> st
     explicit = (config or {}).get("provider", "auto")
     if isinstance(explicit, str) and explicit != "auto" and _SAFE_PROVIDER_RE.fullmatch(explicit):
         return explicit
-    return str(read_codex_toml_routing(home).get("model_provider", "openai"))
+    toml_prov = str(read_codex_toml_routing(home).get("model_provider", "openai"))
+    if config and toml_prov != "openai" and _effective_validation_provider(config) == "openai":
+        cat_p, _ = resolve_catalog_path(home, toml_prov)
+        disk_cat = _parse_catalog_file(cat_p)
+        slot_vals = [config.get(k) for k in CONFIG_KEYS if isinstance(config.get(k), str)]
+        if slot_vals and not all(m in disk_cat for m in slot_vals):
+            return "openai"
+    return toml_prov
 
 
 def is_magpie_active(home: Path | None = None, provider: str | None = None) -> bool:
@@ -880,11 +887,18 @@ def apply_combo_to_config(
     if combo_id not in combos:
         raise ConfigError(f"未知模型组合 {combo_id!r}；可选 {', '.join(combos)}")
     combo = combos[combo_id]
-    cfg = validate_config(base_config if base_config is not None else {}, home=home)
-    cfg["fast_model"] = validate_model(combo["fast_model"], home)
-    cfg["standard_model"] = validate_model(combo["standard_model"], home)
-    cfg["strong_model"] = validate_model(combo["strong_model"], home)
-    cfg["single_model"] = validate_model(combo["single_model"], home)
+    cfg = validate_config(
+        base_config if base_config is not None else {},
+        home=home,
+        strict_models=False,
+        strict_efforts=False,
+    )
+    if combo_id == "openai-native":
+        cfg["provider"] = "openai"
+    elif cfg.get("provider") == "openai":
+        cfg.pop("provider", None)
+    for k in CONFIG_KEYS:
+        cfg[k] = combo[k]
     target_mode = mode or str(combo.get("recommended_mode") or "flash-all")
     if target_mode not in MODES:
         raise ConfigError(f"不支持的模式 {target_mode!r}")
@@ -907,6 +921,7 @@ def apply_combo_to_config(
         else:
             modes.pop(m_key, None)
     cfg["modes"] = modes
+    cfg = reconcile_config_efforts(cfg, home=home)
     return validate_config(cfg, home=home)
 
 
@@ -942,7 +957,7 @@ def resolve_catalog_path(home: Path | None = None, provider: str | None = None) 
             if candidate.is_file():
                 return candidate, "magpie"
         return base / "magpie-models.json", "magpie"
-    if cat_setting and not (base / "models_cache.json").is_file():
+    if provider != "openai" and cat_setting and not (base / "models_cache.json").is_file():
         candidate = Path(cat_setting)
         resolved = candidate if candidate.is_absolute() else base / candidate
         if resolved.is_file():

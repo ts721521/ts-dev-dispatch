@@ -1111,6 +1111,23 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
   await waitIdle();
   clearTimeout(timer);
   assert(state.active.config.hub_dir === CUSTOM_HUB, 'P1-1: applying custom hub-dir must persist; status=' + document.getElementById('status').textContent);
+
+  // R12 P1: OpenAI preset & openai-native combo must set provider='openai', while Magpie preset/combo clears it
+  document.getElementById('preset-openai').click();
+  clearTimeout(timer);
+  assert(draft.config.provider === 'openai', 'R12: #preset-openai must set provider=openai');
+  document.getElementById('preset-magpie').click();
+  clearTimeout(timer);
+  assert(!draft.config.provider, 'R12: #preset-magpie must clear provider back to auto');
+  const oaiCombo = (state.combos || []).find(c => c.id === 'openai-native');
+  const magCombo = (state.combos || []).find(c => c.id === 'magpie-triangle');
+  assert(oaiCombo && magCombo, 'expected openai-native and magpie-triangle combos');
+  applyCombo(oaiCombo);
+  clearTimeout(timer);
+  assert(draft.config.provider === 'openai', 'R12: openai-native combo must set provider=openai');
+  applyCombo(magCombo);
+  clearTimeout(timer);
+  assert(!draft.config.provider, 'R12: magpie-triangle combo must clear provider back to auto');
   process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -1616,7 +1633,46 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
                 saved_oai_cfg["modes"]["flash-all"]["complex"]["reasoning"],
                 "high",
             )
+            # R12 P1: Applying OpenAI preset on an already-connected Magpie host must route build_command
+            # and resolve_catalog_path to provider='openai' (both with explicit provider='openai' and omitted provider).
+            (home / "config.toml").write_text(
+                'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+                encoding="utf-8",
+            )
+            (home / "magpie-models.json").write_text(
+                json.dumps({"models": [{"slug": "kimi/k3.1-pro", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(
+                self.ui.codex_runtime, "codex_executable", return_value="codex"
+            ):
+                self.assertEqual(self.ui.codex_runtime.resolve_provider(saved_oai_cfg), "openai")
+                oai_cmd = self.ui.codex_runtime.build_command("gpt-6.1-sol", "medium")
+                self.assertIn('model_provider="openai"', oai_cmd)
+                self.assertNotIn('model_provider="magpie"', oai_cmd)
+                # Even if an all-OpenAI dispatch.json omits explicit provider, resolve_provider must not send gpt-6* to magpie
+                self.post_json(
+                    "/api/apply",
+                    {
+                        "id": "current",
+                        "mode": "tier",
+                        "config": {
+                            "fast_model": "gpt-6-luna",
+                            "standard_model": "gpt-6.1-sol",
+                            "strong_model": "gpt-6-astra",
+                            "single_model": "gpt-6.1-sol",
+                        },
+                    },
+                    timeout=20,
+                )
+                saved_oai_auto = self.ui.codex_runtime.load_config()
+                self.assertEqual(self.ui.codex_runtime.resolve_provider(saved_oai_auto), "openai")
+                oai_cmd_auto = self.ui.codex_runtime.build_command("gpt-6.1-sol", "medium")
+                self.assertIn('model_provider="openai"', oai_cmd_auto)
             (home / "models_cache.json").unlink(missing_ok=True)
+            cat_oai, kind_oai = self.ui.codex_runtime.resolve_catalog_path(provider="openai")
+            self.assertEqual(cat_oai.name, "models_cache.json")
+            self.assertEqual(kind_oai, "openai")
 
         # Offline dynamic Magpie override (MDD_MAGPIE_EXE unset, config.toml & magpie-models.json absent)
         # must STILL be cleared to auto when applying provider=openai while preserving reasoning & prompt!
