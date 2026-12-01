@@ -1430,48 +1430,63 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             bad_apply.exception.close()
             self.assertEqual((home / "dispatch.json").read_text(encoding="utf-8"), before_dispatch)
 
-            # R9 P1: If rollback of config.toml/magpie-models.json fails with OSError after a failed Apply,
-            # /api/apply must surface the restoration failure explicitly instead of silently swallowing it.
+            # R9/R10 P1: If rollback of config.toml/magpie-models.json fails with OSError (including temp cleanup)
+            # after a failed Apply, /api/apply must surface both target and temporary-file failures explicitly.
             (home / "magpie-models.json").write_text(
                 json.dumps({"models": [{"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"}]}),
                 encoding="utf-8",
             )
             self.ui.codex_runtime._clear_magpie_cli_cache()
             real_replace = self.ui.os.replace
+            real_unlink = self.ui.os.unlink
             fail_restore_state = {"after_save_err": False}
+            leaked_tmps: list[Path] = []
 
             def _flaky_replace(src, dst):
                 if fail_restore_state["after_save_err"] and Path(dst).name in ("config.toml", "magpie-models.json"):
                     raise PermissionError("locked during rollback")
                 return real_replace(src, dst)
 
+            def _flaky_unlink(path_obj):
+                p = Path(path_obj)
+                if fail_restore_state["after_save_err"] and p.name.endswith(".tmp"):
+                    leaked_tmps.append(p)
+                    raise PermissionError("locked temp during rollback")
+                return real_unlink(path_obj)
+
             def _boom_save(*_a, **_kw):
                 fail_restore_state["after_save_err"] = True
                 raise OSError("disk full on save")
 
-            with mock.patch.object(self.ui, "_save_configuration", side_effect=_boom_save), mock.patch.object(
-                self.ui.os, "replace", side_effect=_flaky_replace
-            ):
-                with self.assertRaises(urllib.error.HTTPError) as rb_err:
-                    self.post_json(
-                        "/api/apply",
-                        {
-                            "id": "current",
-                            "mode": "single-model",
-                            "config": {
-                                "fast_model": "deepseek/deepseek-v4.1-flash",
-                                "standard_model": "kimi/k3.1-pro",
-                                "strong_model": "anthropic/claude-opus-5-5",
-                                "single_model": "anthropic/claude-opus-5-5",
+            try:
+                with mock.patch.object(self.ui, "_save_configuration", side_effect=_boom_save), mock.patch.object(
+                    self.ui.os, "replace", side_effect=_flaky_replace
+                ), mock.patch.object(self.ui.os, "unlink", side_effect=_flaky_unlink):
+                    with self.assertRaises(urllib.error.HTTPError) as rb_err:
+                        self.post_json(
+                            "/api/apply",
+                            {
+                                "id": "current",
+                                "mode": "single-model",
+                                "config": {
+                                    "fast_model": "deepseek/deepseek-v4.1-flash",
+                                    "standard_model": "kimi/k3.1-pro",
+                                    "strong_model": "anthropic/claude-opus-5-5",
+                                    "single_model": "anthropic/claude-opus-5-5",
+                                },
                             },
-                        },
-                        timeout=20,
-                    )
-                self.assertEqual(rb_err.exception.code, 400)
-                rb_body = json.loads(rb_err.exception.read().decode("utf-8"))
-                rb_err.exception.close()
+                            timeout=20,
+                        )
+                    self.assertEqual(rb_err.exception.code, 400)
+                    rb_body = json.loads(rb_err.exception.read().decode("utf-8"))
+                    rb_err.exception.close()
+            finally:
+                for lp in leaked_tmps:
+                    lp.unlink(missing_ok=True)
             self.assertIn("原路由配置恢复未完成", rb_body["error"])
             self.assertIn("magpie-models.json", rb_body["error"])
+            self.assertIn("config.toml（临时文件）", rb_body["error"])
+            self.assertIn("magpie-models.json（临时文件）", rb_body["error"])
             (home / "config.toml").write_text(pinned_toml, encoding="utf-8")
 
             # Proxy-mode (openai_base_url + models_cache.json) Apply must recognize active models_cache.json,
