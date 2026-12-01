@@ -315,9 +315,28 @@ def _local_state(*, include_magpie_cli: bool | None = None, force_cli_refresh: b
         cli_models=cli_models,
     )
     disk_cat = codex_runtime.catalog_model_map(include_magpie_cli=False)
-    config = codex_runtime.load_config(strict_models=False)
+    raw_loaded = codex_runtime.load_config(strict_models=False)
+    eff_val_prov = codex_runtime._effective_validation_provider(raw_loaded)
+    reconciled = codex_runtime.reconcile_config_efforts(
+        raw_loaded,
+        include_magpie_cli=use_cli,
+        cli_models=cli_models,
+        catalog=raw_cat if eff_val_prov is None else None,
+    )
+    config = (
+        codex_runtime.validate_config(
+            reconciled,
+            include_magpie_cli=use_cli,
+            strict_models=False,
+            strict_efforts=False,
+        )
+        if reconciled != raw_loaded
+        else raw_loaded
+    )
     saved = dispatch_mode.load_mode()
-    profiles = builtin_profiles() + config_profiles.load_profiles(include_magpie_cli=use_cli)
+    profiles = builtin_profiles() + config_profiles.load_profiles(
+        include_magpie_cli=use_cli, cli_models=cli_models
+    )
     requested = (
         saved["note"].removeprefix("profile:")
         if saved["note"].startswith("profile:")
@@ -1075,6 +1094,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                 raw_cfg_in,
                                 include_magpie_cli=use_cli,
                                 allow_preview_presets=(path == "/api/preview"),
+                                strict_efforts=(path != "/api/preview"),
                             )
                             if path == "/api/preview":
                                 result = preview(

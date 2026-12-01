@@ -1819,16 +1819,19 @@ def validate_config(
                 model = "auto"  # One pin only; later single_model edits update execution roles.
             if eff_strict_efforts and effort != "auto":
                 for tm in _role_target_models(cfg, mode, role, model):
-                    align_effort(
-                        tm,
-                        effort,
-                        explicit=True,
-                        home=home,
-                        provider=eff_val_provider,
-                        include_magpie_cli=include_magpie_cli,
-                        strict_efforts=True,
-                        catalog=val_cat,
-                    )
+                    try:
+                        align_effort(
+                            tm,
+                            effort,
+                            explicit=True,
+                            home=home,
+                            provider=eff_val_provider,
+                            include_magpie_cli=include_magpie_cli,
+                            strict_efforts=True,
+                            catalog=val_cat,
+                        )
+                    except ConfigError as exc:
+                        raise ConfigError(f"{exc}（位于 {mode}/{role}）") from exc
             normalized = {"model": model, "reasoning": effort}
             if "prompt" in settings:
                 normalized["prompt"] = prompt
@@ -1842,17 +1845,28 @@ def reconcile_config_efforts(
     home: Path | None = None,
     include_magpie_cli: bool = False,
     only_roles: set[tuple[str, str]] | None = None,
+    cli_models: dict[str, dict] | None = None,
+    catalog: dict[str, dict] | None = None,
 ) -> dict:
     """Align explicit role efforts that become unsupported after catalog refresh or channel switch."""
     if not isinstance(raw_cfg, dict) or not isinstance(raw_cfg.get("modes"), dict):
         return raw_cfg
     base_cfg = validate_config(
-        raw_cfg, home=home, include_magpie_cli=include_magpie_cli, strict_models=False
-    )
-    cat = catalog_model_map(
-        home,
-        provider=_effective_validation_provider(raw_cfg),
+        raw_cfg,
+        home=home,
         include_magpie_cli=include_magpie_cli,
+        strict_models=False,
+        strict_efforts=False,
+    )
+    cat = (
+        catalog
+        if catalog is not None
+        else catalog_model_map(
+            home,
+            provider=_effective_validation_provider(raw_cfg),
+            include_magpie_cli=include_magpie_cli,
+            cli_models=cli_models,
+        )
     )
     new_modes: dict = {}
     changed = False

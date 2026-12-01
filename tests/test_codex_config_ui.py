@@ -1166,6 +1166,8 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
     },
   });
   state = manualProfRes.state;
+  state.model_catalog.push({id: 'vendor/medium-only', label: 'Medium Only', provider: 'magpie', efforts: ['low', 'medium']});
+  state.models.push('vendor/medium-only');
   const manualPid = manualProfRes.profile.id;
   drafts.clear();
   choose(manualPid, {silent: true});
@@ -1184,6 +1186,30 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
   assert(
     draft.config.modes['flash-all'].complex.reasoning === 'high',
     'R14 reload: combo switch after reload must not overwrite manual high to medium'
+  );
+  // v37: Effort dropdown for medium-only target filters out unsupported efforts while keeping active out-of-range 'high' visible as unsupported,
+  // and switching combo reconciles unsupported 'max' in inactive mode ('single-model').
+  const compOpts = document.getElementById('complex-reasoning').options.map(o => o.value);
+  assert(
+    compOpts.includes('auto') && compOpts.includes('low') && compOpts.includes('medium') && compOpts.includes('high') && !compOpts.includes('max'),
+    'v37: expected filtered effort options with out-of-range high fallback, got ' + JSON.stringify(compOpts)
+  );
+  const hiOpt = document.getElementById('complex-reasoning').options.find(o => o.value === 'high');
+  assert(hiOpt && hiOpt.textContent.includes('当前模型不支持'), 'v37: out-of-range manual effort must be marked unsupported');
+  draft.config.modes['single-model'] = {complex: {reasoning: 'max'}};
+  applyCombo(medCombo);
+  clearTimeout(timer);
+  assert(
+    draft.config.modes['single-model'].complex.reasoning === 'medium',
+    'v37: combo switch must reconcile unsupported inactive-mode effort (max -> medium)'
+  );
+  document.getElementById('complex-reasoning').value = 'auto';
+  document.getElementById('complex-reasoning').dispatch('change');
+  clearTimeout(timer);
+  const compAutoOpts = document.getElementById('complex-reasoning').options.map(o => o.value);
+  assert(
+    JSON.stringify(compAutoOpts) === JSON.stringify(['auto', 'low', 'medium']),
+    'v37: filtered effort options without out-of-range selection must only offer auto/low/medium, got ' + JSON.stringify(compAutoOpts)
   );
   await api('/api/delete', {id: manualPid});
   process.exit(0);
@@ -1874,6 +1900,185 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
         self.assertEqual(saved_offline_oai["modes"]["flash-all"]["complex"]["model"], "auto")
         self.assertEqual(saved_offline_oai["modes"]["flash-all"]["complex"]["reasoning"], "high")
         self.assertEqual(saved_offline_oai["modes"]["flash-all"]["complex"]["prompt"], "keep prompt")
+
+    def test_legacy_persisted_max_effort_reconciles_on_load_and_preview_scopes_to_active_mode(self):
+        home = Path(self.temp.name)
+        (home / "config.toml").write_text(
+            'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+            encoding="utf-8",
+        )
+        (home / "magpie-models.json").write_text(
+            json.dumps({
+                "models": [
+                    {
+                        "slug": "mac/group/coding-fast",
+                        "display_name": "Fast",
+                        "visibility": "list",
+                        "supported_reasoning_levels": [
+                            {"effort": "low"},
+                            {"effort": "medium"},
+                            {"effort": "high"},
+                            {"effort": "xhigh"},
+                            {"effort": "max"},
+                        ],
+                    },
+                    {
+                        "slug": "mac/group/coding-main",
+                        "display_name": "Main",
+                        "visibility": "list",
+                        "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
+                    },
+                    {
+                        "slug": "mac/group/coding-deep",
+                        "display_name": "Deep",
+                        "visibility": "list",
+                        "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}, {"effort": "max"}],
+                    },
+                ]
+            }),
+            encoding="utf-8",
+        )
+        # Reproduce real host dispatch.json: mode=tier with legacy single-model.complex.reasoning='max' on coding-main
+        (home / "dispatch.json").write_text(
+            json.dumps({
+                "fast_model": "mac/group/coding-fast",
+                "standard_model": "mac/group/coding-main",
+                "strong_model": "mac/group/coding-deep",
+                "single_model": "mac/group/coding-main",
+                "modes": {
+                    "single-model": {
+                        "worker": {"model": "auto", "reasoning": "high"},
+                        "complex": {"model": "auto", "reasoning": "max"},
+                        "reviewer": {"model": "mac/group/coding-deep", "reasoning": "high"},
+                    }
+                },
+                "sandbox_mode": "workspace-write",
+            }),
+            encoding="utf-8",
+        )
+        self.ui.dispatch_mode.set_mode("tier", note="profile:current")
+        # Also seed a personal preset with legacy 'max' on coding-main AND a second preset combining
+        # a legacy model alias (gpt-5.6-sol -> gpt-6.1-sol) with an out-of-range effort ('high' when
+        # models_cache.json advertises only low/medium for gpt-6.1-sol).
+        (home / "models_cache.json").write_text(
+            json.dumps({
+                "fetched_at": "2026-12-01T00:00:00Z",
+                "models": [
+                    {
+                        "slug": "gpt-6-luna",
+                        "visibility": "list",
+                        "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}],
+                    },
+                    {
+                        "slug": "gpt-6.1-sol",
+                        "visibility": "list",
+                        "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}],
+                    },
+                    {
+                        "slug": "gpt-6-astra",
+                        "visibility": "list",
+                        "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
+                    },
+                ],
+            }),
+            encoding="utf-8",
+        )
+        (home / "dispatch-presets.json").write_text(
+            json.dumps([
+                {
+                    "id": "a" * 32,
+                    "name": "旧版单模型拉满",
+                    "mode": "single-model",
+                    "config": {
+                        "fast_model": "mac/group/coding-fast",
+                        "standard_model": "mac/group/coding-main",
+                        "strong_model": "mac/group/coding-deep",
+                        "single_model": "mac/group/coding-main",
+                        "modes": {
+                            "single-model": {
+                                "complex": {"model": "auto", "reasoning": "max"},
+                                "worker": {"model": "auto", "reasoning": "high"},
+                            }
+                        },
+                        "sandbox_mode": "workspace-write",
+                    },
+                },
+                {
+                    "id": "b" * 32,
+                    "name": "旧版别名加超限思考",
+                    "mode": "single-model",
+                    "config": {
+                        "provider": "openai",
+                        "fast_model": "gpt-5.6-luna",
+                        "standard_model": "gpt-5.6-sol",
+                        "strong_model": "gpt-6-astra",
+                        "single_model": "gpt-5.6-sol",
+                        "modes": {
+                            "single-model": {
+                                "complex": {"model": "auto", "reasoning": "high"},
+                            }
+                        },
+                        "sandbox_mode": "workspace-write",
+                    },
+                },
+            ]),
+            encoding="utf-8",
+        )
+
+        st = self.get_json("/api/state")
+        active_cfg = st["active"]["config"]
+        self.assertEqual(active_cfg["modes"]["single-model"]["complex"]["reasoning"], "high")
+        self.assertEqual(active_cfg["modes"]["single-model"]["worker"]["reasoning"], "high")
+        pers = next(p for p in st["profiles"] if p["id"] == "a" * 32)
+        self.assertEqual(pers["config"]["modes"]["single-model"]["complex"]["reasoning"], "high")
+        self.assertEqual(pers["config"]["modes"]["single-model"]["worker"]["reasoning"], "high")
+        pers_alias = next(p for p in st["profiles"] if p["id"] == "b" * 32)
+        self.assertEqual(pers_alias["config"]["single_model"], "gpt-6.1-sol")
+        self.assertEqual(pers_alias["config"]["modes"]["single-model"]["complex"]["reasoning"], "medium")
+        ap_alias = self.post_json(
+            "/api/apply",
+            {"id": "b" * 32, "mode": "single-model", "config": pers_alias["config"]},
+        )
+        self.assertEqual(
+            ap_alias["state"]["active"]["config"]["modes"]["single-model"]["complex"]["reasoning"],
+            "medium",
+        )
+
+        # Startup /api/preview for both active 'tier' and 'single-model' must succeed cleanly
+        prev_tier = self.post_json("/api/preview", {"mode": "tier", "config": active_cfg})
+        self.assertTrue(prev_tier["rows"])
+        prev_single = self.post_json("/api/preview", {"mode": "single-model", "config": active_cfg})
+        self.assertTrue(prev_single["rows"])
+
+        # Applying reconciled state persists valid 'high' cleanly
+        ap = self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": active_cfg})
+        self.assertEqual(ap["state"]["active"]["config"]["modes"]["single-model"]["complex"]["reasoning"], "high")
+        self.assertEqual(
+            self.ui.codex_runtime.load_config()["modes"]["single-model"]["complex"]["reasoning"],
+            "high",
+        )
+
+        # Direct /api/preview scopes strict effort checks to the previewed mode only,
+        # while /api/preview on the invalid mode AND /api/apply across any mode still fail closed (400).
+        bad_inactive_cfg = {
+            "fast_model": "mac/group/coding-fast",
+            "standard_model": "mac/group/coding-main",
+            "strong_model": "mac/group/coding-deep",
+            "single_model": "mac/group/coding-main",
+            "modes": {"single-model": {"complex": {"model": "auto", "reasoning": "max"}}},
+        }
+        prev_scoped = self.post_json("/api/preview", {"mode": "tier", "config": bad_inactive_cfg})
+        self.assertTrue(prev_scoped["rows"])
+        with self.assertRaises(urllib.error.HTTPError) as bad_prev_err:
+            self.post_json("/api/preview", {"mode": "single-model", "config": bad_inactive_cfg})
+        self.assertEqual(bad_prev_err.exception.code, 400)
+        bad_prev_err.exception.close()
+        with self.assertRaises(urllib.error.HTTPError) as bad_apply_err:
+            self.post_json("/api/apply", {"id": "current", "mode": "tier", "config": bad_inactive_cfg})
+        self.assertEqual(bad_apply_err.exception.code, 400)
+        bad_apply_body = json.loads(bad_apply_err.exception.read().decode("utf-8"))
+        bad_apply_err.exception.close()
+        self.assertIn("single-model/complex", bad_apply_body["error"])
 
 
 if __name__ == "__main__":

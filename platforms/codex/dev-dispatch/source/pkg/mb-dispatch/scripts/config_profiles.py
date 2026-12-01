@@ -26,6 +26,7 @@ def _validate_record(
     migrate: bool,
     include_magpie_cli: bool = False,
     strict_models: bool = True,
+    cli_models: dict[str, dict] | None = None,
 ) -> dict:
     if not isinstance(raw, dict) or set(raw) != {"id", "name", "mode", "config"}:
         raise codex_runtime.ConfigError(
@@ -49,7 +50,22 @@ def _validate_record(
         migrate=migrate,
         include_magpie_cli=include_magpie_cli,
         strict_models=strict_models,
+        strict_efforts=(strict_models if not migrate else False),
     )
+    if migrate:
+        reconciled = codex_runtime.reconcile_config_efforts(
+            validated_cfg,
+            include_magpie_cli=include_magpie_cli,
+            cli_models=cli_models,
+        )
+        if reconciled != validated_cfg:
+            validated_cfg = codex_runtime.validate_config(
+                reconciled,
+                migrate=False,
+                include_magpie_cli=include_magpie_cli,
+                strict_models=strict_models,
+                strict_efforts=False,
+            )
     # `hub_dir` is machine-level (`dispatch-hub.json`), never stored inside personal presets.
     validated_cfg.pop("hub_dir", None)
     return {
@@ -60,7 +76,12 @@ def _validate_record(
     }
 
 
-def load_profiles(path: Path | None = None, *, include_magpie_cli: bool = False) -> list[dict]:
+def load_profiles(
+    path: Path | None = None,
+    *,
+    include_magpie_cli: bool = False,
+    cli_models: dict[str, dict] | None = None,
+) -> list[dict]:
     target = path or profiles_path()
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
@@ -78,6 +99,7 @@ def load_profiles(path: Path | None = None, *, include_magpie_cli: bool = False)
             migrate=True,
             include_magpie_cli=include_magpie_cli,
             strict_models=False,
+            cli_models=cli_models,
         )
         for item in raw
     ]
