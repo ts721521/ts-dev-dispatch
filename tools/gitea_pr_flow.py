@@ -133,10 +133,14 @@ def post_status(api: API, sha: str, state: str, description: str) -> dict:
 
 
 def preferred_local_python() -> str:
-    if os.name == "nt" and sys.executable.startswith("\\\\"):
-        candidate = Path(r"C:\MBStage\_cache\pyinstaller-venv\Scripts\python.exe")
-        if candidate.is_file():
-            return str(candidate)
+    if os.name == "nt":
+        for raw in (
+            r"E:\MBStage\_cache\pyinstaller-venv\Scripts\python.exe",
+            r"C:\MBStage\_cache\pyinstaller-venv\Scripts\python.exe",
+        ):
+            candidate = Path(raw)
+            if candidate.is_file():
+                return str(candidate)
     return sys.executable
 
 

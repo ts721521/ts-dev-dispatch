@@ -331,6 +331,19 @@ class PullRequestFlowTests(unittest.TestCase):
             ["local-ruff", "check", "src", "tools", "tests", "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"],
         )
 
+    def test_preferred_local_python_prefers_e_drive_venv_on_windows(self):
+        e_venv = Path(r"E:\MBStage\_cache\pyinstaller-venv\Scripts\python.exe")
+        with (
+            mock.patch.object(FLOW.os, "name", "nt"),
+            mock.patch.object(
+                Path,
+                "is_file",
+                autospec=True,
+                side_effect=lambda p: str(p) == str(e_venv),
+            ),
+        ):
+            self.assertEqual(FLOW.preferred_local_python(), str(e_venv))
+
 
 if __name__ == "__main__":
     unittest.main()
