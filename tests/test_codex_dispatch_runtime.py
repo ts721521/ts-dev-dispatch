@@ -991,6 +991,30 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             with self.assertRaises(self.runtime.ConfigError):
                 self.runtime.validate_model("mac/catalog-absent", home=home)
 
+            # Unconnected OpenAI home must reject hardcoded MAGPIE_MODELS when strict
+            oai_home = root / "oai_home"
+            oai_home.mkdir()
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_model("mac/group/coding-fast", home=oai_home)
+
+            # Active Magpie with magpie-models.json must ignore models_cache.json AND reject absent MAGPIE_MODELS
+            (home / "magpie-models.json").write_text(
+                json.dumps({"models": [{"slug": "deepseek/deepseek-v4.1-flash", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            (home / "models_cache.json").write_text(
+                json.dumps({"models": [{"slug": "vendor/stale-cache", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_model("vendor/stale-cache", home=home)
+            with self.assertRaises(self.runtime.ConfigError):
+                self.runtime.validate_model("mac/group/coding-fast", home=home)
+            self.assertEqual(
+                self.runtime.validate_model("deepseek/deepseek-v4.1-flash", home=home),
+                "deepseek/deepseek-v4.1-flash",
+            )
+
             # Exit-1 with whitespace-only stderr must report probe_ok=False, ok=False, and NOT cache
             fail_py = root / "fail_magpie.py"
             fail_py.write_text("import sys\nsys.stderr.write('   \\n')\nsys.exit(1)\n", encoding="utf-8")

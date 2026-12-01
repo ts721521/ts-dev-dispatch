@@ -1272,20 +1272,43 @@ def connect_or_sync_magpie(
     }
 
 
+def _magpie_catalog_file_exists(home: Path | None = None) -> bool:
+    base = home or codex_home()
+    toml_info = read_codex_toml_routing(base)
+    if toml_info["model_catalog_json"]:
+        custom = Path(toml_info["model_catalog_json"])
+        if (custom if custom.is_absolute() else base / custom).is_file():
+            return True
+    if (base / "magpie-models.json").is_file() or (base / "magpie-desktop-models.json").is_file():
+        return True
+    if toml_info["model_provider"] == "openai" and toml_info.get("local_gateway"):
+        return (base / "models_cache.json").is_file()
+    return False
+
+
 def catalog_model_map(
     home: Path | None = None,
     *,
     include_magpie_cli: bool = False,
     force_refresh: bool = False,
 ) -> dict[str, dict]:
-    """Return discovered models from active/local Codex & Magpie catalogs."""
+    """Return discovered models from active Codex / Magpie catalogs (provider-isolated)."""
     base = home or codex_home()
     merged: dict[str, dict] = {}
     toml_info = read_codex_toml_routing(base)
-    candidates = [base / "models_cache.json", base / "magpie-models.json", base / "magpie-desktop-models.json"]
-    if toml_info["model_catalog_json"]:
-        custom = Path(toml_info["model_catalog_json"])
-        candidates.append(custom if custom.is_absolute() else base / custom)
+    if toml_info["model_provider"] != "openai":
+        if toml_info["model_catalog_json"]:
+            custom = Path(toml_info["model_catalog_json"])
+            candidates = [custom if custom.is_absolute() else base / custom]
+        else:
+            candidates = [base / "magpie-models.json", base / "magpie-desktop-models.json"]
+    else:
+        candidates = [base / "models_cache.json"]
+        if is_magpie_active(base):
+            if toml_info["model_catalog_json"]:
+                custom = Path(toml_info["model_catalog_json"])
+                candidates.append(custom if custom.is_absolute() else base / custom)
+            candidates.extend([base / "magpie-models.json", base / "magpie-desktop-models.json"])
     for path in candidates:
         merged.update(_parse_catalog_file(path))
     if include_magpie_cli:
@@ -1372,6 +1395,7 @@ def is_supported_model(
     *,
     include_magpie_cli: bool = False,
     strict_models: bool = True,
+    allow_preview_presets: bool = False,
 ) -> bool:
     if not isinstance(model, str):
         return False
@@ -1380,9 +1404,15 @@ def is_supported_model(
         return False
     if not strict_models:
         return True
-    if value in MODELS or value in MAGPIE_MODELS:
+    if value in MODELS:
         return True
-    if value in catalog_model_map(home, include_magpie_cli=include_magpie_cli):
+    cat = catalog_model_map(home, include_magpie_cli=include_magpie_cli)
+    if value in cat:
+        return True
+    if value in MAGPIE_MODELS and (
+        allow_preview_presets
+        or (is_magpie_active(home) and not cat and not _magpie_catalog_file_exists(home))
+    ):
         return True
     return False
 
@@ -1393,10 +1423,15 @@ def validate_model(
     *,
     include_magpie_cli: bool = False,
     strict_models: bool = True,
+    allow_preview_presets: bool = False,
 ) -> str:
     value = str(model or "").strip()
     if not is_supported_model(
-        value, home, include_magpie_cli=include_magpie_cli, strict_models=strict_models
+        value,
+        home,
+        include_magpie_cli=include_magpie_cli,
+        strict_models=strict_models,
+        allow_preview_presets=allow_preview_presets,
     ):
         raise ConfigError(
             f"不支持或未在当前 Codex/Magpie 目录发现的模型 {value!r}；"
@@ -1450,6 +1485,7 @@ def validate_config(
     home: Path | None = None,
     include_magpie_cli: bool = False,
     strict_models: bool = True,
+    allow_preview_presets: bool = False,
 ) -> dict:
     """One schema shared by CLI, configuration UI and actual dispatch."""
     if not isinstance(raw, dict):
@@ -1526,7 +1562,11 @@ def validate_config(
             print(f"[Codex dispatch] 旧模型 {value} → {replacement}（保存后落盘）", file=sys.stderr)
             value = replacement
         return validate_model(
-            value, home, include_magpie_cli=include_magpie_cli, strict_models=strict_models
+            value,
+            home,
+            include_magpie_cli=include_magpie_cli,
+            strict_models=strict_models,
+            allow_preview_presets=allow_preview_presets,
         )
 
     for key in CONFIG_KEYS:
@@ -1822,6 +1862,7 @@ def role_route(
     home: Path | None = None,
     include_magpie_cli: bool = False,
     strict_models: bool = True,
+    allow_preview_presets: bool = False,
 ) -> tuple[str, int, str]:
     """Resolve an actual child route, or a recommendation for the main coordinator.
 
@@ -1874,7 +1915,11 @@ def role_route(
     if explicit_effort:
         effort = override["reasoning"]
     validated_model = validate_model(
-        model, home=home, include_magpie_cli=include_magpie_cli, strict_models=strict_models
+        model,
+        home=home,
+        include_magpie_cli=include_magpie_cli,
+        strict_models=strict_models,
+        allow_preview_presets=allow_preview_presets,
     )
     effort = align_effort(
         validated_model, effort, explicit=explicit_effort, home=home, include_magpie_cli=include_magpie_cli

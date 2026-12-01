@@ -1321,6 +1321,27 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             self.assertEqual(ap["magpie_connected"]["target_model"], "anthropic/claude-opus-5-5")
             self.assertEqual(ap["state"]["active"]["config"]["single_model"], "anthropic/claude-opus-5-5")
 
+            # All-OpenAI flash-everything Apply must NEVER trigger connect_or_sync_magpie
+            with mock.patch.object(
+                self.ui.codex_runtime,
+                "connect_or_sync_magpie",
+                side_effect=AssertionError("must not connect Magpie for all-OpenAI routes"),
+            ):
+                ap_oai = self.post_json(
+                    "/api/apply",
+                    {
+                        "id": "current",
+                        "mode": "flash-everything",
+                        "config": {
+                            "fast_model": "gpt-6-luna",
+                            "standard_model": "gpt-6.1-sol",
+                            "strong_model": "gpt-6-astra",
+                            "single_model": "gpt-6.1-sol",
+                        },
+                    },
+                )
+            self.assertNotIn("magpie_connected", ap_oai)
+
 
 if __name__ == "__main__":
     unittest.main()

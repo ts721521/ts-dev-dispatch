@@ -548,7 +548,12 @@ def _safe_telemetry_summary(scope: str, config: dict, *, days: int = 30) -> dict
 
 
 def preview(
-    config: dict, mode: str, *, include_magpie_cli: bool = False, strict_models: bool = True
+    config: dict,
+    mode: str,
+    *,
+    include_magpie_cli: bool = False,
+    strict_models: bool = True,
+    allow_preview_presets: bool = False,
 ) -> dict:
     rows = []
     for role, tiers in (
@@ -565,6 +570,7 @@ def preview(
                 config=config,
                 include_magpie_cli=include_magpie_cli,
                 strict_models=strict_models,
+                allow_preview_presets=allow_preview_presets,
             )
             rows.append({
                 "role": role,
@@ -961,10 +967,17 @@ class ConfigHandler(BaseHTTPRequestHandler):
                             if mode not in codex_runtime.MODES:
                                 raise ValueError("请选择 A/B/C/D 调度方式")
                             config = codex_runtime.validate_config(
-                                data.get("config"), include_magpie_cli=use_cli
+                                data.get("config"),
+                                include_magpie_cli=use_cli,
+                                allow_preview_presets=(path == "/api/preview"),
                             )
                             if path == "/api/preview":
-                                result = preview(config, mode, include_magpie_cli=use_cli)
+                                result = preview(
+                                    config,
+                                    mode,
+                                    include_magpie_cli=use_cli,
+                                    allow_preview_presets=True,
+                                )
                             elif path == "/api/profiles":
                                 record = config_profiles.save_profile(
                                     data.get("name"),
@@ -1004,22 +1017,15 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                 effective_magpie = [
                                     m for m in effective_models if codex_runtime._is_magpie_slug(m)
                                 ]
-                                all_cfg_magpie = [
-                                    m
-                                    for m in [config.get(k, "") for k in codex_runtime.CONFIG_KEYS]
-                                    + [
-                                        (rule or {}).get("model", "")
-                                        for roles_map in (config.get("modes") or {}).values()
-                                        for rule in (roles_map or {}).values()
-                                    ]
-                                    if codex_runtime._is_magpie_slug(m)
-                                ]
                                 codex_home_dir = codex_runtime.codex_home()
                                 toml_path = codex_home_dir / "config.toml"
                                 cat_now, _ = codex_runtime.resolve_catalog_path(provider="magpie")
                                 codex_snapshot: dict[Path, bytes | None] = {}
+                                should_connect_magpie = False
+                                pref_model = ""
                                 if (
                                     config.get("provider", "auto") in ("auto", "magpie")
+                                    and effective_magpie
                                     and use_cli
                                     and codex_runtime.find_magpie_exe()
                                 ):
@@ -1030,14 +1036,10 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                     )
                                     needs_catalog_sync = any(
                                         not codex_runtime.is_supported_model(m, include_magpie_cli=False)
-                                        for m in (all_cfg_magpie if already_wired else effective_magpie)
+                                        for m in effective_magpie
                                     )
-                                    if (effective_magpie and not already_wired) or needs_catalog_sync:
-                                        for snap_p in {toml_path, cat_now}:
-                                            try:
-                                                codex_snapshot[snap_p] = snap_p.read_bytes()
-                                            except FileNotFoundError:
-                                                codex_snapshot[snap_p] = None
+                                    if (not already_wired) or needs_catalog_sync:
+                                        should_connect_magpie = True
                                         pref_slot = (
                                             config["single_model"]
                                             if mode == "single-model"
@@ -1052,11 +1054,17 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                             if codex_runtime._is_magpie_slug(pref_slot)
                                             else effective_magpie[0]
                                         )
+                                        for snap_p in {toml_path, cat_now}:
+                                            try:
+                                                codex_snapshot[snap_p] = snap_p.read_bytes()
+                                            except FileNotFoundError:
+                                                codex_snapshot[snap_p] = None
+                                try:
+                                    if should_connect_magpie:
                                         auto_connected = codex_runtime.connect_or_sync_magpie(
                                             preferred_model=pref_model,
                                             sync_remote=False,
                                         )
-                                try:
                                     config = codex_runtime.validate_config(
                                         data.get("config"), include_magpie_cli=False, strict_models=True
                                     )
@@ -1072,7 +1080,19 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                             if prev_bytes is None:
                                                 snap_p.unlink(missing_ok=True)
                                             else:
-                                                snap_p.write_bytes(prev_bytes)
+                                                snap_p.parent.mkdir(parents=True, exist_ok=True)
+                                                with tempfile.NamedTemporaryFile(
+                                                    "wb",
+                                                    dir=snap_p.parent,
+                                                    prefix=f".{snap_p.name}.",
+                                                    suffix=".tmp",
+                                                    delete=False,
+                                                ) as tmp_f:
+                                                    tmp_f.write(prev_bytes)
+                                                    tmp_f.flush()
+                                                    os.fsync(tmp_f.fileno())
+                                                    tmp_name = tmp_f.name
+                                                os.replace(tmp_name, snap_p)
                                         except OSError:
                                             pass
                                     raise
