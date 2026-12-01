@@ -1,5 +1,9 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.37 — 2026-12-01
+
+- Fix startup preview error on existing `dispatch.json` / `dispatch-presets.json` containing legacy or catalog-drifted reasoning efforts (such as `max` saved on a model whose Magpie catalog now advertises `medium, high`): automatically reconcile out-of-range persisted efforts to the nearest supported effort on UI load (`_local_state`, `load_profiles`), scope `/api/preview` strict effort checks to the currently previewed mode, filter UI effort `<select>` options (`#route-effort-<role>`, `#<role>-reasoning`, `#single-reasoning`) to each role's actual model capabilities, and reconcile inactive-mode efforts when switching combos or presets.
+
 ## Codex ts-dev-dispatch 0.1.0-dev.36 — 2026-12-01
 
 - Replace hardcoded `mac/...` Magpie model assumptions with universal live Magpie discovery and dynamic slot/combo inference (`codex_runtime.py`, `model_check.py`, `huddata.py`, `local_task.py`): automatically read live models from `magpie models codex` + `magpie-models.json` + LAN gateway `config.toml` on any client machine (supporting standalone `group/*`, vendor `deepseek/*` / `claude/*` / `auto/*`, and arbitrary remote node prefixes `<node>/*`), infer real `fast`/`standard`/`strong` slots from the client's actual discovered catalog, remove phantom hardcoded `mac/group/*` dropdown entries when a real catalog is present, and sort available combos first.

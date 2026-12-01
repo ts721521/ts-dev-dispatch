@@ -3,7 +3,7 @@ name: ts-dev-dispatch
 description: 多角色开发调度与双盲独立审查技能（支持 Magpie 网关与 OpenAI 直连，兼容 Gitea 工单与免开单本地任务卡双轨编排）。仅在接续/派发工单、多模块并行分工、需独立双盲审查把关、长任务后台推进或无人值守巡检时触发；单文件几分钟可完成的简单修改直接在当前会话完成，不启用本技能。
 metadata:
   platform: codex
-  version: 0.1.0-dev.36
+  version: 0.1.0-dev.37
 ---
 
 # TS-dev-dispatch 通用开发调度与双盲编排

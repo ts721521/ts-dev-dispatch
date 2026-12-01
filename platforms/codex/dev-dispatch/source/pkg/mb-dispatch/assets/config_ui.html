@@ -392,6 +392,79 @@ function catalogMap() {
   (state.model_catalog || []).forEach(m => map.set(m.id, m));
   return map;
 }
+function roleTargetModels(cfg, mode, role, overrideModel = null) {
+  if (!cfg) return [];
+  const rule = ((cfg.modes || {})[mode] || {})[role] || {};
+  const rawOv = overrideModel !== null ? overrideModel : (rule.model || 'auto');
+  const ov = (mode === 'single-model' && role !== 'reviewer') ? 'auto' : rawOv;
+  if (ov && ov !== 'auto') return [ov];
+  if (mode === 'single-model') return [cfg.single_model];
+  if (mode === 'flash-everything') return [cfg.fast_model];
+  if (role === 'coordinator') return [cfg.standard_model];
+  if (role === 'reviewer') return mode === 'flash-all' ? [cfg.strong_model] : [cfg.standard_model, cfg.strong_model];
+  if (mode === 'flash-all') return [cfg.fast_model];
+  if (role === 'complex') return [cfg.strong_model];
+  return [cfg.fast_model, cfg.standard_model];
+}
+function allowedEffortsForRole(cfg, mode, role, overrideModel = null) {
+  const base = state.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
+  const cMap = catalogMap();
+  const targets = [...new Set(roleTargetModels(cfg, mode, role, overrideModel).filter(Boolean))];
+  const lists = targets
+    .map(t => (cMap.get(t) || {}).efforts)
+    .filter(a => Array.isArray(a) && a.length);
+  if (!lists.length) return base;
+  return base.filter(e => lists.every(lst => lst.includes(e)));
+}
+function nearestAllowedEffort(effort, allowed) {
+  const base = state.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
+  if (!allowed || !allowed.length) return '';
+  if (allowed.includes(effort)) return effort;
+  const idx = base.indexOf(effort);
+  if (idx < 0) return allowed[0];
+  const higher = base.slice(idx).filter(e => allowed.includes(e));
+  if (higher.length) return higher[0];
+  const lower = base.slice(0, idx).reverse().filter(e => allowed.includes(e));
+  return lower.length ? lower[0] : allowed[0];
+}
+function populateEffortSelect(sel, allowed, curVal, autoLabel) {
+  if (!sel) return;
+  sel.replaceChildren();
+  option(sel, 'auto', autoLabel);
+  allowed.forEach(v => option(sel, v, effortLabel[v] || v));
+  if (curVal && curVal !== 'auto' && !allowed.includes(curVal)) {
+    option(sel, curVal, (effortLabel[curVal] || curVal) + '（当前模型不支持，请改选）');
+  }
+  sel.value = curVal || 'auto';
+}
+function refreshEffortSelects() {
+  if (!draft || !draft.config) return;
+  const rules = (draft.config.modes && draft.config.modes[draft.mode]) || {};
+  for (const role of Object.keys(state.roles || {})) {
+    const sel = $(role + '-reasoning');
+    if (!sel) continue;
+    const curEff = (rules[role] && rules[role].reasoning) || 'auto';
+    populateEffortSelect(sel, allowedEffortsForRole(draft.config, draft.mode, role), curEff, '按方案推荐');
+  }
+  const sr = $('single-reasoning');
+  if (sr) {
+    const base = state.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
+    const allLists = Object.keys(state.roles || {}).map(r => allowedEffortsForRole(draft.config, 'single-model', r));
+    const singleAllowed = allLists.length ? base.filter(e => allLists.every(lst => lst.includes(e))) : base;
+    const vals = [...new Set(Object.keys(state.roles || {}).map(r => ($(r + '-reasoning') && $(r + '-reasoning').value) || 'auto'))];
+    const curSingle = vals.length === 1 ? vals[0] : 'mixed';
+    sr.replaceChildren();
+    const mixed = document.createElement('option');
+    mixed.value = 'mixed'; mixed.textContent = '各角色分别设置'; mixed.disabled = true;
+    sr.append(mixed);
+    option(sr, 'auto', '按角色 / 难度推荐');
+    singleAllowed.forEach(v => option(sr, v, effortLabel[v] || v));
+    if (curSingle && curSingle !== 'mixed' && curSingle !== 'auto' && !singleAllowed.includes(curSingle)) {
+      option(sr, curSingle, (effortLabel[curSingle] || curSingle) + '（当前模型不支持，请改选）');
+    }
+    sr.value = curSingle;
+  }
+}
 function shortModel(model) {
   if (!model) return '-';
   if (model.includes('/')) {
@@ -433,6 +506,14 @@ function applyCombo(combo) {
     for (const [r, rule] of Object.entries(curRoles)) {
       const cleaned = {...rule};
       delete cleaned.model;
+      if (m !== draft.mode && cleaned.reasoning && cleaned.reasoning !== 'auto') {
+        const allowed = allowedEffortsForRole(draft.config, m, r, 'auto');
+        if (!allowed.includes(cleaned.reasoning)) {
+          const aligned = nearestAllowedEffort(cleaned.reasoning, allowed);
+          if (aligned) cleaned.reasoning = aligned;
+          else delete cleaned.reasoning;
+        }
+      }
       if (Object.keys(cleaned).length) nextRoles[r] = cleaned;
     }
     const ov = (combo.mode_overrides && combo.mode_overrides[m]) || {};
@@ -911,6 +992,14 @@ function createControls() {
       for (const [r, rule] of Object.entries(roles || {})) {
         const cleaned = {...rule};
         delete cleaned.model;
+        if (m !== draft.mode && cleaned.reasoning && cleaned.reasoning !== 'auto') {
+          const allowed = allowedEffortsForRole(cfg, m, r, 'auto');
+          if (!allowed.includes(cleaned.reasoning)) {
+            const aligned = nearestAllowedEffort(cleaned.reasoning, allowed);
+            if (aligned) cleaned.reasoning = aligned;
+            else delete cleaned.reasoning;
+          }
+        }
         if (Object.keys(cleaned).length) next[r] = cleaned;
       }
       if (Object.keys(next).length) cfg.modes[m] = next;
@@ -989,7 +1078,7 @@ function updateSelectedTitle() {
 }
 function onDraftControlChanged(msg) {
   preferredComboId='';
-  collect(); draft.dirty=true; syncRuntimeControls(); syncHubUI(); syncSingleReasoning(); syncT3UI(); updateSelectedTitle();
+  collect(); draft.dirty=true; refreshEffortSelects(); syncRuntimeControls(); syncHubUI(); syncSingleReasoning(); syncT3UI(); updateSelectedTitle();
   if($('wiz-single-model'))$('wiz-single-model').value=draft.config.single_model;
   if($('wiz-single-reviewer'))$('wiz-single-reviewer').value=((draft.config.modes['single-model']||{}).reviewer||{}).model||'auto';
   renderCombos(); renderQuickScenes(); updateSyncTag();
@@ -1069,9 +1158,10 @@ function fill() {
   if($('wiz-single-model'))$('wiz-single-model').value=draft.config.single_model;
   const rules=draft.config.modes[draft.mode]||{};
   for(const role of Object.keys(state.roles)){
-    const rule=rules[role]||{}; $(role+'-model').value=rule.model||'auto'; $(role+'-reasoning').value=rule.reasoning||'auto';
+    const rule=rules[role]||{}; $(role+'-model').value=rule.model||'auto';
     $(role+'-prompt').value=rule.prompt||state.prompts[role];
   }
+  refreshEffortSelects();
   if($('wiz-single-reviewer'))$('wiz-single-reviewer').value=((draft.config.modes['single-model']||{}).reviewer||{}).model||'auto';
   updateSelectedTitle();
   $('selected-description').textContent=state.descriptions[draft.mode];
@@ -1184,10 +1274,8 @@ function renderPreview(rows){
     const elab=document.createElement('span'); elab.textContent='思考微调：';
     const esel=document.createElement('select'); esel.className='route-effort-sel'; esel.id='route-effort-'+role;
     esel.setAttribute('aria-label',label+'思考强度');
-    option(esel,'auto','按推荐');
-    (state.efforts||[]).forEach(v=>option(esel,v,effortLabel[v]||v));
     const curRuleEffort=(((draft&&draft.config&&draft.config.modes&&draft.config.modes[draft.mode])||{})[role]||{}).reasoning||'auto';
-    esel.value=curRuleEffort;
+    populateEffortSelect(esel, allowedEffortsForRole(draft && draft.config, draft && draft.mode, role), curRuleEffort, '按推荐');
     esel.addEventListener('change',()=>{
       if($(role+'-reasoning'))$(role+'-reasoning').value=esel.value;
       onDraftControlChanged('已调整「'+label+'」思考强度，点上方“应用此方案”后生效。');
