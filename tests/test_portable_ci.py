@@ -100,9 +100,17 @@ class PortableCiTests(unittest.TestCase):
         self.assertIn("tests.test_zcode_candidate_build", zcode_targets)
         self.assertFalse(any(t.startswith("tests.test_codex_") for t in zcode_targets))
 
+        audit_targets, audit_touches_codex = PORTABLE.select_changed_targets(
+            ["tools/source_audit.py"]
+        )
+        self.assertFalse(audit_touches_codex)
+        self.assertIn("tests.test_zcode_candidate_build", audit_targets)
+        self.assertIn("tests.test_zcode_candidate_generic", audit_targets)
+        self.assertIn("tests.test_zcode_candidate_native", audit_targets)
+
         ci_targets, ci_touches_codex = PORTABLE.select_changed_targets(["tools/portable_ci.py"])
         self.assertFalse(ci_touches_codex)
-        self.assertEqual(ci_targets, ["tests.test_portable_ci"])
+        self.assertEqual(ci_targets, ["tests.test_gitea_pr_flow", "tests.test_portable_ci"])
 
         fallback_targets, fb_touches_codex = PORTABLE.select_changed_targets(["src/mb_dispatch/state.py"])
         self.assertTrue(fb_touches_codex)

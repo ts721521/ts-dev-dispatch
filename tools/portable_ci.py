@@ -374,17 +374,19 @@ def select_changed_targets(
             if "codex" in stem or stem == "test_config_corpus_preservation":
                 touches_codex = True
         elif path == "tools/portable_ci.py":
-            explicit.add("test_portable_ci")
+            explicit.update({"test_portable_ci", "test_gitea_pr_flow"})
         elif path in {"tools/gitea_pr_flow.py", "tools/gitea_governance.py"}:
             explicit.update({"test_gitea_pr_flow", "test_portable_ci"})
         elif path == "tools/isolation_check.py":
             explicit.add("test_isolation_check")
         elif path == "tools/alignment_plan.py":
             explicit.add("test_alignment_plan")
-        elif path in {"tools/source_identity.py", "tools/source_audit.py"}:
+        elif path == "tools/source_identity.py":
             explicit.update(
                 {"test_source_identity", "test_identity", "test_ts_public_identity"}
             )
+        elif path == "tools/source_audit.py":
+            need_zcode = True
         elif path.startswith("tools/") and "codex" in Path(path).name:
             need_codex = True
             touches_codex = True
