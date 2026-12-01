@@ -1128,6 +1128,39 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
   applyCombo(magCombo);
   clearTimeout(timer);
   assert(!draft.config.provider, 'R12: magpie-triangle combo must clear provider back to auto');
+
+  // R13 P1: Preserving T3-direct across a combo switch must recalculate tracked automatic effort
+  // for a low/medium-only model, while still preserving genuinely user-selected effort.
+  state.model_catalog.push({id: 'vendor/medium-only', label: 'Medium Only', provider: 'magpie', efforts: ['low', 'medium']});
+  state.models.push('vendor/medium-only');
+  drafts.delete('builtin:flash-all');
+  choose('builtin:flash-all', {silent: true});
+  applyCombo(magCombo);
+  document.getElementById('t3-direct-toggle').checked = true;
+  document.getElementById('t3-direct-toggle').dispatch('change');
+  clearTimeout(timer);
+  assert(draft._t3AutoHigh === true && draft.config.modes['flash-all'].complex.reasoning === 'high', 'R13 setup: T3 direct should auto-assign high');
+  const medCombo = {
+    id: 'synthetic-medium',
+    name: 'Medium Combo',
+    fast_model: magCombo.fast_model,
+    standard_model: 'vendor/medium-only',
+    strong_model: magCombo.strong_model,
+    single_model: 'vendor/medium-only',
+    mode_overrides: {},
+  };
+  applyCombo(medCombo);
+  clearTimeout(timer);
+  assert(draft.config.modes['flash-all'].complex.model === 'vendor/medium-only', 'R13: T3 direct model should follow new standard_model');
+  assert(draft.config.modes['flash-all'].complex.reasoning === 'medium', 'R13: tracked auto T3 effort must recalculate to medium for low/medium-only model, got ' + draft.config.modes['flash-all'].complex.reasoning);
+  assert(draft._t3AutoHigh === true, 'R13: recalculated T3 effort must remain tracked as auto');
+  // Manual effort must be preserved across combo switches
+  draft.config.modes['flash-all'].complex.reasoning = 'low';
+  draft._t3AutoHigh = false;
+  applyCombo(magCombo);
+  clearTimeout(timer);
+  assert(draft.config.modes['flash-all'].complex.reasoning === 'low', 'R13: manual T3 effort must be preserved across combo switches');
+  assert(draft._t3AutoHigh === false, 'R13: manual T3 effort must not be marked auto');
   process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });
 """

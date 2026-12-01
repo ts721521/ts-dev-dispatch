@@ -346,7 +346,7 @@ function setT3Direct(enabled) {
   const comp = {...(fa.complex || {})};
   if (enabled) {
     comp.model = draft.config.standard_model;
-    if (!comp.reasoning || comp.reasoning === 'auto') {
+    if (!comp.reasoning || comp.reasoning === 'auto' || draft._t3AutoHigh) {
       comp.reasoning = preferredHighEffort(comp.model);
       draft._t3AutoHigh = true;
     } else {
@@ -443,7 +443,7 @@ function applyCombo(combo) {
   preferredComboId = combo.id === 'magpie-triangle-t3main' ? 'magpie-triangle' : combo.id;
   const keepT3 = draft.mode === 'flash-all' && isExactT3Direct(draft.config);
   const prevCompReason = (((draft.config.modes || {})['flash-all'] || {}).complex || {}).reasoning || '';
-  const prevManualHigh = prevCompReason === 'high' && !draft._t3AutoHigh;
+  const prevManualReason = !!prevCompReason && prevCompReason !== 'auto' && !draft._t3AutoHigh;
   draft.config.fast_model = combo.fast_model;
   draft.config.standard_model = combo.standard_model;
   draft.config.strong_model = combo.strong_model;
@@ -457,6 +457,7 @@ function applyCombo(combo) {
     for (const [r, rule] of Object.entries(curRoles)) {
       const cleaned = {...rule};
       delete cleaned.model;
+      if (m === 'flash-all' && r === 'complex' && draft._t3AutoHigh) delete cleaned.reasoning;
       if (Object.keys(cleaned).length) nextRoles[r] = cleaned;
     }
     const ov = (combo.mode_overrides && combo.mode_overrides[m]) || {};
@@ -469,9 +470,11 @@ function applyCombo(combo) {
   const comboSetsComplex = !!((((combo.mode_overrides || {})['flash-all'] || {}).complex || {}).model);
   if (comboSetsComplex) {
     const ovCompReason = (((combo.mode_overrides || {})['flash-all'] || {}).complex || {}).reasoning || '';
-    draft._t3AutoHigh = !prevManualHigh && !!ovCompReason;
+    draft._t3AutoHigh = !prevManualReason && !!ovCompReason;
   } else if (keepT3 && draft.mode === 'flash-all') {
     setT3Direct(true);
+  } else {
+    draft._t3AutoHigh = false;
   }
   draft.dirty = true;
   fill();
@@ -939,11 +942,13 @@ function createControls() {
       for (const [r, rule] of Object.entries(roles || {})) {
         const cleaned = {...rule};
         delete cleaned.model;
+        if (m === 'flash-all' && r === 'complex' && draft && draft._t3AutoHigh) delete cleaned.reasoning;
         if (Object.keys(cleaned).length) next[r] = cleaned;
       }
       if (Object.keys(next).length) cfg.modes[m] = next;
       else delete cfg.modes[m];
     }
+    if (draft) draft._t3AutoHigh = false;
   }
   $('preset-magpie').addEventListener('click',()=>{
     const p = (state.presets && state.presets.magpie) || {fast_model:'mac/group/coding-fast',standard_model:'mac/group/coding-main',strong_model:'mac/group/coding-deep',single_model:'mac/group/coding-main'};
