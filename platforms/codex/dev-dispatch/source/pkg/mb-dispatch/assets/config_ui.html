@@ -472,6 +472,7 @@ function renderCombos() {
   const t3Custom = draft && draft.mode === 'flash-all' && isCustomT3Model(draft.config);
   const winner = matchedComboForDraft();
   const discoveredCount = (state.channel && state.channel.discovered_count) || 0;
+  const hasMagpie = !!(state.channel && (state.channel.magpie_active || (state.channel.magpie_cli_models_count || 0) > 0));
   visibleCombos().forEach(combo => {
     const matched = !!(winner && winner.id === combo.id);
     const btn = document.createElement('button');
@@ -489,7 +490,7 @@ function renderCombos() {
     const meta = document.createElement('div'); meta.className = 'combo-meta';
     const st = document.createElement('span');
     st.className = combo.available ? 'combo-ready' : 'combo-wait';
-    st.textContent = combo.available ? '● 本机目录已就绪' : (discoveredCount > 0 ? '○ 本机 Magpie 未见此渠道' : '○ 按需渠道');
+    st.textContent = combo.available ? '● 本机目录已就绪' : (hasMagpie ? '○ 本机 Magpie 未见此渠道' : (discoveredCount > 0 ? '○ 当前目录未见此渠道' : '○ 按需渠道'));
     const rec = document.createElement('span');
     rec.textContent = '推荐打法：' + (state.modes[combo.recommended_mode] ? state.modes[combo.recommended_mode][0] : 'A/B');
     meta.append(st, rec);
@@ -497,7 +498,9 @@ function renderCombos() {
     btn.addEventListener('click', () => {
       applyCombo(combo);
       if (!combo.available && discoveredCount > 0) {
-        message('提示：该组合包含本机 Magpie 尚未开通的模型，建议优先选标有「● 本机目录已就绪」的组合，或在 Magpie 中开通后再点刷新。', true);
+        message(hasMagpie
+          ? '提示：该组合包含本机 Magpie 尚未开通的模型，建议优先选标有「● 本机目录已就绪」的组合，或在 Magpie 中开通后再点刷新。'
+          : '提示：该组合需要接入 Magpie 网关并开通对应渠道后使用，建议优先选标有「● 本机目录已就绪」的组合。', true);
       }
     });
     host.append(btn);

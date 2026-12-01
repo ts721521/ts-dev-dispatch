@@ -248,7 +248,14 @@ def infer_magpie_slot_models(cat: dict[str, dict] | None) -> dict[str, str]:
             "single_model": MAGPIE_STANDARD_MODEL,
         }
     magpie_keys = [k for k in cat if _is_magpie_slug(k)]
-    pool = magpie_keys if magpie_keys else list(cat.keys())
+    if not magpie_keys:
+        return {
+            "fast_model": MAGPIE_FAST_MODEL,
+            "standard_model": MAGPIE_STANDARD_MODEL,
+            "strong_model": MAGPIE_STRONG_MODEL,
+            "single_model": MAGPIE_STANDARD_MODEL,
+        }
+    pool = magpie_keys
 
     def _rank_key(slug: str) -> tuple[int, int]:
         low = slug.lower()
@@ -563,7 +570,8 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
         if (
             has_catalog
             and available
-            and item["id"] not in ("magpie-triangle", "magpie-triangle-t3main")
+            and item["id"] not in ("magpie-triangle", "magpie-triangle-t3main", "openai-native")
+            and any(_is_magpie_slug(s) for s in slots)
             and slots == (tri_fast, tri_std, tri_strong)
         ):
             available = False

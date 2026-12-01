@@ -904,6 +904,31 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 self.assertEqual(cfg["standard_model"], "office/group/coding-main")
                 self.assertEqual(cfg["strong_model"], "office/group/coding-deep")
 
+        # Case D: OpenAI-only models_cache.json must NOT turn magpie-triangle into OpenAI models or suppress openai-native
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "models_cache.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": self.runtime.DEFAULT_FAST_MODEL, "visibility": "list"},
+                        {"slug": self.runtime.DEFAULT_MODEL, "visibility": "list"},
+                        {"slug": self.runtime.DEFAULT_STRONG_MODEL, "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                self.assertFalse(self.runtime.is_magpie_active())
+                magpie_defaults = self.runtime.default_slot_models("magpie", home=home)
+                self.assertEqual(magpie_defaults["fast_model"], self.runtime.MAGPIE_FAST_MODEL)
+                self.assertEqual(magpie_defaults["standard_model"], self.runtime.MAGPIE_STANDARD_MODEL)
+                self.assertEqual(magpie_defaults["strong_model"], self.runtime.MAGPIE_STRONG_MODEL)
+                combos = self.runtime.build_model_combos(home)
+                self.assertEqual(combos[0]["id"], "openai-native")
+                self.assertTrue(combos[0]["available"])
+                tri = next(c for c in combos if c["id"] == "magpie-triangle")
+                self.assertFalse(tri["available"])
+
 
 if __name__ == "__main__":
     unittest.main()
