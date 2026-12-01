@@ -1957,7 +1957,32 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
             encoding="utf-8",
         )
         self.ui.dispatch_mode.set_mode("tier", note="profile:current")
-        # Also seed a personal preset with legacy 'max' on coding-main
+        # Also seed a personal preset with legacy 'max' on coding-main AND a second preset combining
+        # a legacy model alias (gpt-5.6-sol -> gpt-6.1-sol) with an out-of-range effort ('high' when
+        # models_cache.json advertises only low/medium for gpt-6.1-sol).
+        (home / "models_cache.json").write_text(
+            json.dumps({
+                "fetched_at": "2026-12-01T00:00:00Z",
+                "models": [
+                    {
+                        "slug": "gpt-6-luna",
+                        "visibility": "list",
+                        "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}],
+                    },
+                    {
+                        "slug": "gpt-6.1-sol",
+                        "visibility": "list",
+                        "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}],
+                    },
+                    {
+                        "slug": "gpt-6-astra",
+                        "visibility": "list",
+                        "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
+                    },
+                ],
+            }),
+            encoding="utf-8",
+        )
         (home / "dispatch-presets.json").write_text(
             json.dumps([
                 {
@@ -1977,7 +2002,25 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
                         },
                         "sandbox_mode": "workspace-write",
                     },
-                }
+                },
+                {
+                    "id": "b" * 32,
+                    "name": "旧版别名加超限思考",
+                    "mode": "single-model",
+                    "config": {
+                        "provider": "openai",
+                        "fast_model": "gpt-5.6-luna",
+                        "standard_model": "gpt-5.6-sol",
+                        "strong_model": "gpt-6-astra",
+                        "single_model": "gpt-5.6-sol",
+                        "modes": {
+                            "single-model": {
+                                "complex": {"model": "auto", "reasoning": "high"},
+                            }
+                        },
+                        "sandbox_mode": "workspace-write",
+                    },
+                },
             ]),
             encoding="utf-8",
         )
@@ -1989,6 +2032,17 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
         pers = next(p for p in st["profiles"] if p["id"] == "a" * 32)
         self.assertEqual(pers["config"]["modes"]["single-model"]["complex"]["reasoning"], "high")
         self.assertEqual(pers["config"]["modes"]["single-model"]["worker"]["reasoning"], "high")
+        pers_alias = next(p for p in st["profiles"] if p["id"] == "b" * 32)
+        self.assertEqual(pers_alias["config"]["single_model"], "gpt-6.1-sol")
+        self.assertEqual(pers_alias["config"]["modes"]["single-model"]["complex"]["reasoning"], "medium")
+        ap_alias = self.post_json(
+            "/api/apply",
+            {"id": "b" * 32, "mode": "single-model", "config": pers_alias["config"]},
+        )
+        self.assertEqual(
+            ap_alias["state"]["active"]["config"]["modes"]["single-model"]["complex"]["reasoning"],
+            "medium",
+        )
 
         # Startup /api/preview for both active 'tier' and 'single-model' must succeed cleanly
         prev_tier = self.post_json("/api/preview", {"mode": "tier", "config": active_cfg})

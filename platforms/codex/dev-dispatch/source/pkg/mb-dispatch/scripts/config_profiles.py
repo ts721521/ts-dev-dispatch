@@ -45,21 +45,27 @@ def _validate_record(
     mode = raw["mode"]
     if mode not in codex_runtime.MODES:
         raise codex_runtime.ConfigError(f"个人方案模式非法: {mode!r}")
-    cfg_in = (
-        codex_runtime.reconcile_config_efforts(
-            raw["config"],
-            include_magpie_cli=include_magpie_cli,
-            cli_models=cli_models,
-        )
-        if migrate and isinstance(raw.get("config"), dict)
-        else raw["config"]
-    )
     validated_cfg = codex_runtime.validate_config(
-        cfg_in,
+        raw["config"],
         migrate=migrate,
         include_magpie_cli=include_magpie_cli,
         strict_models=strict_models,
+        strict_efforts=(strict_models if not migrate else False),
     )
+    if migrate:
+        reconciled = codex_runtime.reconcile_config_efforts(
+            validated_cfg,
+            include_magpie_cli=include_magpie_cli,
+            cli_models=cli_models,
+        )
+        if reconciled != validated_cfg:
+            validated_cfg = codex_runtime.validate_config(
+                reconciled,
+                migrate=False,
+                include_magpie_cli=include_magpie_cli,
+                strict_models=strict_models,
+                strict_efforts=False,
+            )
     # `hub_dir` is machine-level (`dispatch-hub.json`), never stored inside personal presets.
     validated_cfg.pop("hub_dir", None)
     return {
