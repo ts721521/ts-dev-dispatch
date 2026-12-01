@@ -864,9 +864,10 @@ globalThis.fetch = (url, opts) => {
         s_end = html_text.rfind("</script>")
         self.assertGreater(s_start, 0)
         js_body = html_text[s_start + len("<script>") : s_end]
+        custom_hub = r"Z:\MyCustomHub" if os.name == "nt" else "/tmp/my-custom-hub"
         harness = (
             f"const BASE = {json.dumps(self.base)};\n"
-            f"const CUSTOM_HUB = {json.dumps(r'Z:\\MyCustomHub' if os.name == 'nt' else '/tmp/my-custom-hub')};\n"
+            f"const CUSTOM_HUB = {json.dumps(custom_hub)};\n"
             """
 const elems = new Map();
 function makeClassList(el) {
