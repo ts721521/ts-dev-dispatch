@@ -1347,6 +1347,55 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             self.assertIn('model_provider="openai"', seen_cmds[0])
             self.assertIn('model_provider="openai"', seen_cmds[1])
 
+            # R18 P1: Provider selection under provider="auto" must strictly follow config.toml
+            # and never switch an active Magpie deployment to "openai" due to inactive or offline models.
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": "gpt-6-luna", "visibility": "list"},
+                        {"slug": "gpt-6-astra", "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            (home / "dispatch.json").write_text(
+                json.dumps({
+                    "fast_model": "gpt-6-luna",
+                    "standard_model": "gpt-6-luna",
+                    "strong_model": "gpt-6-astra",
+                    "single_model": "gpt-6-astra",
+                    "modes": {
+                        "tier": {
+                            "worker": {"model": "gpt-6.1-sol", "reasoning": "medium"},
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}), mock.patch.object(
+                self.runtime, "codex_executable", return_value="codex"
+            ):
+                stale_cfg = self.runtime.load_config(strict_models=False)
+                self.assertEqual(self.runtime.resolve_provider(stale_cfg, home), "magpie")
+                self.assertEqual(
+                    self.runtime.role_route("worker", "flash-all", "T1", home=home)[0],
+                    "gpt-6-luna",
+                )
+                active_cmd = self.runtime.build_command("gpt-6-luna", "medium")
+                self.assertIn('model_provider="magpie"', active_cmd)
+                self.assertNotIn('model_provider="openai"', active_cmd)
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.role_route("worker", "tier", "T1", home=home)
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.build_command("gpt-6.1-sol", "medium")
+
+                # Even when all Magpie models are temporarily offline (empty catalog), auto stays magpie
+                # and fails closed instead of silently routing to openai.
+                (home / "magpie-models.json").write_text(json.dumps({"models": []}), encoding="utf-8")
+                self.assertEqual(self.runtime.resolve_provider(stale_cfg, home), "magpie")
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.build_command("gpt-6-luna", "medium")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1080,7 +1080,7 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
     )
     resolved_prov = None
     if AGENT_CLI == "codex":
-        codex_cfg = codex_runtime.load_config()
+        codex_cfg = codex_runtime.load_config(strict_models=False)
         resolved_prov = provider_override or codex_runtime.resolve_provider(codex_cfg)
         if not codex_runtime._SAFE_PROVIDER_RE.fullmatch(resolved_prov):
             print(f"[REFUSE] 非法 Codex provider 标识: {resolved_prov!r}")
@@ -1511,7 +1511,9 @@ def _cmd_review_locked(num: int, dry: bool, provider_override: str | None,
     if thought_override not in (None, "auto", *THOUGHT_LEVELS):
         raise codex_runtime.ConfigError(f"非法 --thought 值：{thought_override!r}")
     if AGENT_CLI == "codex" and model_override is not None:
-        rev_prov = provider_override or codex_runtime.resolve_provider(codex_runtime.load_config())
+        rev_prov = provider_override or codex_runtime.resolve_provider(
+            codex_runtime.load_config(strict_models=False)
+        )
         model_override = codex_runtime.validate_model(model_override, provider=rev_prov)
     if dual and (AGENT_CLI != "codex" or model_override is not None
                  or thought_override not in (None, "auto", "high")):

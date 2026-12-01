@@ -1708,25 +1708,52 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
                 oai_cmd = self.ui.codex_runtime.build_command("gpt-6.1-sol", "medium")
                 self.assertIn('model_provider="openai"', oai_cmd)
                 self.assertNotIn('model_provider="magpie"', oai_cmd)
-                # Even if an all-OpenAI dispatch.json omits explicit provider, resolve_provider must not send gpt-6* to magpie
-                self.post_json(
-                    "/api/apply",
-                    {
-                        "id": "current",
-                        "mode": "tier",
-                        "config": {
-                            "fast_model": "gpt-6-luna",
-                            "standard_model": "gpt-6.1-sol",
-                            "strong_model": "gpt-6-astra",
-                            "single_model": "gpt-6.1-sol",
+                # R12 + R18: Omitting explicit provider (provider="auto") on a Magpie-wired host whose
+                # magpie-models.json lacks gpt-6* must fail closed instead of persisting an ambiguous config.
+                with self.assertRaises(urllib.error.HTTPError) as auto_oai_err:
+                    self.post_json(
+                        "/api/apply",
+                        {
+                            "id": "current",
+                            "mode": "tier",
+                            "config": {
+                                "fast_model": "gpt-6-luna",
+                                "standard_model": "gpt-6.1-sol",
+                                "strong_model": "gpt-6-astra",
+                                "single_model": "gpt-6.1-sol",
+                            },
                         },
-                    },
-                    timeout=20,
+                        timeout=20,
+                    )
+                self.assertEqual(auto_oai_err.exception.code, 400)
+                auto_oai_err.exception.close()
+                # R18 P1: When Magpie serves OpenAI-named models (gpt-6-luna, gpt-6-astra) and an unused
+                # mode has a stale gpt-6.1-sol override absent from magpie-models.json, provider="auto"
+                # must stay pinned to "magpie" rather than silently bypassing Magpie to "openai".
+                (home / "magpie-models.json").write_text(
+                    json.dumps({
+                        "models": [
+                            {"slug": "gpt-6-luna", "visibility": "list"},
+                            {"slug": "gpt-6-astra", "visibility": "list"},
+                        ]
+                    }),
+                    encoding="utf-8",
                 )
-                saved_oai_auto = self.ui.codex_runtime.load_config()
-                self.assertEqual(self.ui.codex_runtime.resolve_provider(saved_oai_auto), "openai")
-                oai_cmd_auto = self.ui.codex_runtime.build_command("gpt-6.1-sol", "medium")
-                self.assertIn('model_provider="openai"', oai_cmd_auto)
+                (home / "dispatch.json").write_text(
+                    json.dumps({
+                        "fast_model": "gpt-6-luna",
+                        "standard_model": "gpt-6-luna",
+                        "strong_model": "gpt-6-astra",
+                        "single_model": "gpt-6-astra",
+                        "modes": {"tier": {"worker": {"model": "gpt-6.1-sol", "reasoning": "medium"}}},
+                    }),
+                    encoding="utf-8",
+                )
+                stale_mag_cfg = self.ui.codex_runtime.load_config(strict_models=False)
+                self.assertEqual(self.ui.codex_runtime.resolve_provider(stale_mag_cfg), "magpie")
+                mag_cmd_auto = self.ui.codex_runtime.build_command("gpt-6-luna", "medium")
+                self.assertIn('model_provider="magpie"', mag_cmd_auto)
+                self.assertNotIn('model_provider="openai"', mag_cmd_auto)
             (home / "models_cache.json").unlink(missing_ok=True)
             cat_oai, kind_oai = self.ui.codex_runtime.resolve_catalog_path(provider="openai")
             self.assertEqual(cat_oai.name, "models_cache.json")

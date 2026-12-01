@@ -265,7 +265,7 @@ def spawn_local(
     card = _load_card(cards_dir, card_id)
     cid = card["id"]
     mode = dispatch_mode.load_mode()["mode"]
-    cfg = codex_runtime.load_config()
+    cfg = codex_runtime.load_config(strict_models=False)
     provider = codex_runtime.resolve_provider(cfg)
     role = "complex" if card["tier"] == "T3" else "worker"
     use_esc = escalate and mode != "single-model"
@@ -391,7 +391,7 @@ def review_local(
     raw_diff = _git_bytes(repo, "diff", f"{base_sha}..{head_sha}")
     diff_sha = hashlib.sha256(raw_diff).hexdigest()
     mode = dispatch_mode.load_mode()["mode"]
-    cfg = codex_runtime.load_config()
+    cfg = codex_runtime.load_config(strict_models=False)
     provider = codex_runtime.resolve_provider(cfg)
     model, turns, effort = codex_runtime.role_route("reviewer", mode, card["tier"], False, cfg)
     if model_override:

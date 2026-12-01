@@ -312,14 +312,7 @@ def resolve_provider(config: dict | None = None, home: Path | None = None) -> st
     explicit = (config or {}).get("provider", "auto")
     if isinstance(explicit, str) and explicit != "auto" and _SAFE_PROVIDER_RE.fullmatch(explicit):
         return explicit
-    toml_prov = str(read_codex_toml_routing(home).get("model_provider", "openai"))
-    if config and toml_prov != "openai" and _effective_validation_provider(config) == "openai":
-        cat_p, _ = resolve_catalog_path(home, toml_prov)
-        disk_cat = _parse_catalog_file(cat_p)
-        all_vals = _configured_models(config)
-        if all_vals and not all(m in disk_cat for m in all_vals):
-            return "openai"
-    return toml_prov
+    return str(read_codex_toml_routing(home).get("model_provider", "openai"))
 
 
 def is_magpie_active(home: Path | None = None, provider: str | None = None) -> bool:
@@ -1438,9 +1431,6 @@ def _effective_validation_provider(cfg_or_raw: dict) -> str | None:
     prov = cfg_or_raw.get("provider", "auto")
     if isinstance(prov, str) and prov != "auto":
         return prov
-    all_models = _configured_models(cfg_or_raw)
-    if all_models and all(m in (*MODELS, *LEGACY_MODELS) for m in all_models):
-        return "openai"
     return None
 
 
@@ -1727,18 +1717,9 @@ def validate_config(
     ):
         raise ConfigError(f"不支持的 provider: {provider_raw!r}")
     eff_provider = provider_raw if provider_raw != "auto" else resolve_provider(None, home)
-    raw_models = _configured_models(raw)
-    raw_openai_only = (
-        provider_raw == "auto"
-        and bool(raw_models)
-        and all(m in (*MODELS, *LEGACY_MODELS) for m in raw_models)
-    )
-    magpie_on = (
-        not raw_openai_only
-        and (
-            eff_provider != "openai"
-            or is_magpie_active(home, provider_raw if provider_raw != "auto" else None)
-        )
+    magpie_on = provider_raw != "openai" and (
+        eff_provider != "openai"
+        or is_magpie_active(home, provider_raw if provider_raw != "auto" else None)
     )
     defaults = default_slot_models("magpie" if magpie_on else "openai", home=home)
     cfg: dict = {
@@ -2120,7 +2101,7 @@ def save_config(changes: dict, path: Path | None = None) -> dict:
 
     def _run_save() -> dict:
         with file_lock(home / "dispatch-config.lock"):
-            cfg = load_config(target, _already_locked=True)
+            cfg = load_config(target, _already_locked=True, strict_models=False)
             cfg.update(changes)
             if changes.get("provider") == "auto":
                 cfg.pop("provider", None)
@@ -2189,7 +2170,11 @@ def role_route(
     """
     if role not in ROLES or mode not in MODES or tier not in ("T0", "T1", "T2", "T3"):
         raise ConfigError(f"非法角色/模式/难度: {role}/{mode}/{tier}")
-    cfg = load_config((home / "dispatch.json") if home is not None else None) if config is None else config
+    cfg = (
+        load_config((home / "dispatch.json") if home is not None else None, strict_models=False)
+        if config is None
+        else config
+    )
     turns = {"T0": 60, "T1": 100, "T2": 160, "T3": 120}[tier]
     effort = {"T0": "low", "T1": "medium", "T2": "high", "T3": "high"}[tier]
     slot = "standard_model"
@@ -2283,7 +2268,7 @@ def codex_executable() -> str:
 
 def build_command(model: str, reasoning: str, resume: str | None = None,
                   *, provider: str | None = None) -> list[str]:
-    cfg = load_config()
+    cfg = load_config(strict_models=False)
     sandbox = cfg["sandbox_mode"]
     eff_provider = provider if (provider and provider != "auto") else resolve_provider(cfg)
     if not _SAFE_PROVIDER_RE.fullmatch(eff_provider):
@@ -2499,7 +2484,7 @@ def run_worker(
 ) -> int:
     if role not in ROLES:
         raise ConfigError(f"非法角色: {role}")
-    cfg = load_config()
+    cfg = load_config(strict_models=False)
     eff_provider = provider if (provider and provider != "auto") else resolve_provider(cfg)
     if fallback_model == "none":
         resolved_fallback = ""
@@ -2892,7 +2877,7 @@ def run_worker(
 
 def _cli_default_provider() -> str | None:
     try:
-        return resolve_provider(load_config())
+        return resolve_provider(load_config(strict_models=False))
     except ConfigError:
         return None
 
@@ -2976,7 +2961,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(load_config(), ensure_ascii=False, indent=2))
             return 0
         if args.combo:
-            base = load_config()
+            base = load_config(strict_models=False)
             updated = apply_combo_to_config(args.combo, mode=args.mode, base_config=base)
             # Strip unset/default keys when re-saving after combo expansion
             changes = {
@@ -3016,7 +3001,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConfigError(
                     "角色配置需要 --mode --role 和 --model/--reasoning/--prompt"
                 )
-            modes = load_config()["modes"]
+            modes = load_config(strict_models=False)["modes"]
             role = modes.setdefault(args.mode, {}).setdefault(args.role, {})
             if args.model:
                 role["model"] = args.model
