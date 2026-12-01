@@ -1218,6 +1218,51 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             self.assertEqual(oai_from_magpie["standard_model"], self.runtime.DEFAULT_MODEL)
             self.assertEqual(self.runtime.resolve_provider(oai_from_magpie, home), "openai")
 
+            # R15 Bullet 1: provider="auto" with OpenAI slots + valid Magpie role override must NOT be misclassified as OpenAI
+            (home / "magpie-models.json").write_text(
+                json.dumps({
+                    "models": [
+                        {"slug": "gpt-6-luna", "visibility": "list"},
+                        {"slug": "gpt-6.1-sol", "visibility": "list"},
+                        {"slug": "gpt-6-astra", "visibility": "list"},
+                        {"slug": "vendor/custom-reviewer", "visibility": "list"},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            mixed_cfg = self.runtime.validate_config(
+                {
+                    "fast_model": "gpt-6-luna",
+                    "standard_model": "gpt-6.1-sol",
+                    "strong_model": "gpt-6-astra",
+                    "single_model": "gpt-6.1-sol",
+                    "modes": {"single-model": {"reviewer": {"model": "vendor/custom-reviewer"}}},
+                },
+                home=home,
+            )
+            self.assertEqual(self.runtime.resolve_provider(mixed_cfg, home), "magpie")
+            self.assertEqual(
+                self.runtime.role_route("reviewer", "single-model", "T1", config=mixed_cfg, home=home)[0],
+                "vendor/custom-reviewer",
+            )
+
+            # R15 Bullet 2: strict_models=False must still reject empty, whitespace, reserved 'auto', and malformed identifiers
+            for bad_model in ("", "   ", "auto", "../bad", "vendor/", "vendor//model"):
+                self.assertFalse(
+                    self.runtime.is_supported_model(bad_model, home=home, strict_models=False),
+                    msg=f"expected {bad_model!r} rejected even with strict_models=False",
+                )
+                with self.assertRaises(self.runtime.ConfigError):
+                    self.runtime.validate_config({"single_model": bad_model}, home=home, strict_models=False)
+            self.assertTrue(
+                self.runtime.is_supported_model("vendor/temporarily-offline", home=home, strict_models=False)
+            )
+            self.assertFalse(
+                self.runtime.is_supported_model(
+                    "vendor/temporarily-offline", home=home, provider="openai", strict_models=False
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

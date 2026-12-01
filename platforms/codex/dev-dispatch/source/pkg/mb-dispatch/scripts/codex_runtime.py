@@ -316,8 +316,8 @@ def resolve_provider(config: dict | None = None, home: Path | None = None) -> st
     if config and toml_prov != "openai" and _effective_validation_provider(config) == "openai":
         cat_p, _ = resolve_catalog_path(home, toml_prov)
         disk_cat = _parse_catalog_file(cat_p)
-        slot_vals = [config.get(k) for k in CONFIG_KEYS if isinstance(config.get(k), str)]
-        if slot_vals and not all(m in disk_cat for m in slot_vals):
+        all_vals = _configured_models(config)
+        if all_vals and not all(m in disk_cat for m in all_vals):
             return "openai"
     return toml_prov
 
@@ -1403,12 +1403,36 @@ def connect_or_sync_magpie(
     }
 
 
+def _configured_models(cfg_or_raw: dict) -> list[str]:
+    models = [
+        s
+        for k in CONFIG_KEYS
+        if isinstance(cfg_or_raw.get(k), str) and (s := cfg_or_raw[k].strip())
+    ]
+    modes_raw = cfg_or_raw.get("modes")
+    if isinstance(modes_raw, dict):
+        for mode_k, roles_map in modes_raw.items():
+            if not isinstance(roles_map, dict):
+                continue
+            for role_k, rule in roles_map.items():
+                if not isinstance(rule, dict):
+                    continue
+                if mode_k == "single-model" and role_k != "reviewer":
+                    continue
+                rm = rule.get("model")
+                if isinstance(rm, str):
+                    rm_s = rm.strip()
+                    if rm_s and rm_s != "auto":
+                        models.append(rm_s)
+    return models
+
+
 def _effective_validation_provider(cfg_or_raw: dict) -> str | None:
     prov = cfg_or_raw.get("provider", "auto")
     if isinstance(prov, str) and prov != "auto":
         return prov
-    slot_models = [cfg_or_raw.get(k) for k in CONFIG_KEYS if isinstance(cfg_or_raw.get(k), str)]
-    if slot_models and all(m in (*MODELS, *LEGACY_MODELS) for m in slot_models):
+    all_models = _configured_models(cfg_or_raw)
+    if all_models and all(m in (*MODELS, *LEGACY_MODELS) for m in all_models):
         return "openai"
     return None
 
@@ -1534,12 +1558,19 @@ def is_supported_model(
     if not isinstance(model, str):
         return False
     value = model.strip()
-    if not value or ".." in value or not _SAFE_MODEL_RE.fullmatch(value):
+    if (
+        not value
+        or value == "auto"
+        or ".." in value
+        or value.endswith("/")
+        or "//" in value
+        or not _SAFE_MODEL_RE.fullmatch(value)
+    ):
+        return False
+    if provider == "openai" and _is_magpie_slug(value):
         return False
     if not strict_models:
         return True
-    if provider == "openai" and _is_magpie_slug(value):
-        return False
     cat = (
         catalog
         if catalog is not None
@@ -1689,7 +1720,7 @@ def validate_config(
     ):
         raise ConfigError(f"不支持的 provider: {provider_raw!r}")
     eff_provider = provider_raw if provider_raw != "auto" else resolve_provider(None, home)
-    raw_models = [raw.get(k) for k in CONFIG_KEYS if isinstance(raw.get(k), str)]
+    raw_models = _configured_models(raw)
     raw_openai_only = (
         provider_raw == "auto"
         and bool(raw_models)

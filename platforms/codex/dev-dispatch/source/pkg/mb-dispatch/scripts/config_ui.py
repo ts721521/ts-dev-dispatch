@@ -596,6 +596,8 @@ def _clean_channel_switch_overrides(raw_cfg: object, *, include_magpie_cli: bool
                     to_openai
                     and codex_runtime._is_magpie_slug(rm_s)
                     and ".." not in rm_s
+                    and not rm_s.endswith("/")
+                    and "//" not in rm_s
                     and codex_runtime._SAFE_MODEL_RE.fullmatch(rm_s)
                 ):
                     drop_model = True
