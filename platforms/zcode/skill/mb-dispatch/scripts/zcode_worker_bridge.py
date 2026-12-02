@@ -413,10 +413,22 @@ def run(payload: dict, *, cwd: Path, timeout_seconds: float = 3600) -> dict:
                 process.wait(timeout=5)
 
 
+def _utf8_stdio() -> None:
+    # Worker reports carry Unicode. A piped Windows stdout defaults to the ANSI
+    # code page, while the launcher decodes the result line as UTF-8, so a
+    # Chinese verification string used to abort the whole launch. Force UTF-8
+    # and never fail on an undecodable byte.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main() -> int:
+    _utf8_stdio()
     try:
         payload = _input()
-        print(json.dumps(run(payload, cwd=Path.cwd()), ensure_ascii=False, separators=(",", ":")))
+        print(json.dumps(run(payload, cwd=Path.cwd()), ensure_ascii=True, separators=(",", ":")))
         return 0
     except BridgeError as exc:
         print(ERROR_PREFIX + str(exc), file=sys.stderr)

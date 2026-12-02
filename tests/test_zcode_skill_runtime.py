@@ -295,6 +295,55 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         self.assertNotIn("status", envelope)
         self.assertNotIn("https://api.example/v1", stdout.getvalue())
 
+    def test_launch_survives_bytes_output_and_a_stray_non_utf8_byte(self):
+        # A real worker report carried Chinese verification text; the old
+        # text=True capture decoded it strictly and aborted the launch after
+        # the worker had already committed.
+        task = {"role": "worker", "task": "t", "ownership": ["src/example.py"], "acceptance": ["a"]}
+        actual = {
+            "provider": "provider-a",
+            "model": "model-a",
+            "api": "https://api.example/v1",
+            "reasoning_effort": "high",
+            "service_tier": "standard",
+        }
+        result = {
+            "status": "complete",
+            "changed_files": ["src/example.py"],
+            "verification": ["py -3 smoke.py -> 通过 (exit 0)"],
+            "blockers": [],
+        }
+        reported = {"session_id": "sess-bytes", "result": result, **actual}
+        completed = SimpleNamespace(
+            returncode=0,
+            stdout=b"\xff\xfe noise\n" + json.dumps(reported, ensure_ascii=False).encode("utf-8") + b"\n",
+            stderr=b"zcode worker bridge error: \xa1 stray\n",
+        )
+        argv = [
+            "launch", "25", "--branch", "t25-bytes", "--worktrees-root", str(ROOT),
+            "--repository-root", str(ROOT), "--site-key", "b" * 64,
+            "--task-json", json.dumps(task), "--worker-argv-json", json.dumps(["fake-worker"]),
+        ]
+        for name, value in actual.items():
+            argv.extend((f"--{name.replace('_', '-')}", value))
+        stdout = io.StringIO()
+        with (
+            patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(
+                self.spawn.dispatch_config,
+                "load",
+                return_value=(self.config.default_config(), "default"),
+            ),
+            patch.object(self.spawn.subprocess, "run", return_value=completed) as run,
+            patch("sys.stdout", stdout),
+        ):
+            self.assertEqual(self.spawn.main(argv), 0)
+        self.assertNotIn("text", run.call_args.kwargs)
+        self.assertEqual(json.loads(stdout.getvalue())["result"], result)
+        self.assertEqual(self.spawn._decode_stream("plain"), "plain")
+        self.assertEqual(self.spawn._decode_stream(None), "")
+        self.assertEqual(self.spawn._decode_stream(b"\xa1ok"), "\ufffdok")
+
     def test_launch_defaults_to_bundled_zcode_worker_bridge(self):
         task = {
             "role": "worker", "task": "use native bridge",
@@ -484,6 +533,33 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             {"id": "srv-q", "method": "interaction/requestUserInput", "params": {"questions": []}}
         )
         self.assertEqual(json.loads(writes.getvalue()), {"id": "srv-q", "result": answer})
+
+    def test_bridge_result_line_is_ascii_and_stdio_is_utf8(self):
+        report = {
+            "session_id": "sess-u",
+            "result": {
+                "status": "complete",
+                "changed_files": ["tooling/schema_map/README.md"],
+                "verification": ["py -3 smoke.py -> 通过 (exit 0)"],
+                "blockers": [],
+            },
+        }
+        stdout = io.StringIO()
+        with (
+            patch.object(self.bridge, "_input", return_value={}),
+            patch.object(self.bridge, "run", return_value=report),
+            patch("sys.stdout", stdout),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            self.assertEqual(self.bridge.main(), 0)
+        line = stdout.getvalue()
+        self.assertTrue(line.isascii(), line)
+        self.assertEqual(json.loads(line), report)
+        calls = []
+        fake = SimpleNamespace(reconfigure=lambda **kwargs: calls.append(kwargs))
+        with patch("sys.stdout", fake), patch("sys.stderr", fake):
+            self.bridge._utf8_stdio()
+        self.assertEqual(calls, [{"encoding": "utf-8", "errors": "replace"}] * 2)
 
     def test_bridge_create_carries_reasoning_level_inside_model_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
