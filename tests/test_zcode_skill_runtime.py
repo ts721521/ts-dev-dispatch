@@ -471,6 +471,20 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         with self.assertRaises(self.bridge.BridgeError):
             protocol._handle_server_request({"id": "srv-other", "method": "interaction/requestPermission"})
 
+    def test_bridge_declines_user_questions_instead_of_aborting_the_worker(self):
+        # The app-server validates the answer as {action: accept|decline|cancel,
+        # content?, reason?}; decline is its own "nobody answered" path.
+        answer = self.bridge.HOST_REQUEST_RESULTS["interaction/requestUserInput"]
+        self.assertEqual(answer["action"], "decline")
+        self.assertEqual(set(answer), {"action", "reason"})
+        writes = io.StringIO()
+        reads = io.StringIO("")
+        protocol = self.bridge.Protocol(writes, reads)
+        protocol._handle_server_request(
+            {"id": "srv-q", "method": "interaction/requestUserInput", "params": {"questions": []}}
+        )
+        self.assertEqual(json.loads(writes.getvalue()), {"id": "srv-q", "result": answer})
+
     def test_bridge_create_carries_reasoning_level_inside_model_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
             params = self.bridge._create_params(

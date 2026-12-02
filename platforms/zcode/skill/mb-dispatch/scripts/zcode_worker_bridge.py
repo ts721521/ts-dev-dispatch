@@ -37,6 +37,9 @@ _RESULT_STATUSES = {"complete", "blocked", "changes-requested", "comment"}
 # keep the app-server's own fallbacks: default reply language, no official MCP
 # auth, provider credentials read from the provider config files, and no
 # credential cipher (answered with an error, which the server handles).
+# Nobody can answer AskUserQuestion or a plan approval in a worker session, so
+# the app-server's own "decline" decision is returned and the model proceeds on
+# the task card instead of waiting for a person.
 HOST_REQUEST_RESULTS = {
     "session/readReplyLanguage": {"language": None},
     "interaction/requestOfficialMcpAuthHeaders": {
@@ -46,6 +49,10 @@ HOST_REQUEST_RESULTS = {
     "interaction/requestProviderRuntimeHeaders": {
         "headersApplied": True,
         "requestAuth": {},
+    },
+    "interaction/requestUserInput": {
+        "action": "decline",
+        "reason": "headless worker session has no user; decide from the task card",
     },
 }
 HOST_REQUEST_ERRORS = {
