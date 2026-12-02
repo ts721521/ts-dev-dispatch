@@ -33,6 +33,24 @@ ENV_ALLOWLIST = (
 )
 _TERMINAL_STATUSES = {"idle", "completed"}
 _RESULT_STATUSES = {"complete", "blocked", "changes-requested", "comment"}
+# Server-to-client requests that a desktop UI normally answers. Headless answers
+# keep the app-server's own fallbacks: default reply language, no official MCP
+# auth, provider credentials read from the provider config files, and no
+# credential cipher (answered with an error, which the server handles).
+HOST_REQUEST_RESULTS = {
+    "session/readReplyLanguage": {"language": None},
+    "interaction/requestOfficialMcpAuthHeaders": {
+        "ok": False,
+        "reason": "official_auth_unavailable",
+    },
+    "interaction/requestProviderRuntimeHeaders": {
+        "headersApplied": True,
+        "requestAuth": {},
+    },
+}
+HOST_REQUEST_ERRORS = {
+    "interaction/requestCredentialCipher": "credential cipher host is unavailable",
+}
 
 
 class BridgeError(RuntimeError):
@@ -154,6 +172,15 @@ class Protocol:
     def _handle_server_request(self, message: dict) -> None:
         request_id = message.get("id")
         method = message.get("method")
+        if method in HOST_REQUEST_RESULTS:
+            self._write({"id": request_id, "result": HOST_REQUEST_RESULTS[method]})
+            return
+        if method in HOST_REQUEST_ERRORS:
+            self._write({
+                "id": request_id,
+                "error": {"code": -32601, "message": HOST_REQUEST_ERRORS[method]},
+            })
+            return
         if method != "session/requestRuntimePreferences":
             self._write(
                 {
@@ -251,6 +278,44 @@ def _result(text: str) -> dict:
     raise BridgeError("worker response did not contain the required result JSON")
 
 
+def _create_params(route: dict, cwd: Path) -> dict:
+    workspace_key = "mb-dispatch-" + hashlib.sha256(
+        os.path.normcase(str(cwd.resolve())).encode("utf-8")
+    ).hexdigest()[:16]
+    model = {"providerId": route["provider"], "modelId": route["model"]}
+    params = {
+        "workspace": {
+            "workspacePath": str(cwd.resolve()),
+            "workspaceKey": workspace_key,
+        },
+        "mode": "yolo",
+        "persistence": "immediate",
+        "model": model,
+        "titleGenerationEnabled": False,
+    }
+    reasoning = route.get("reasoning_effort")
+    if isinstance(reasoning, str) and reasoning:
+        # ZCode 0.18.x validates the registry selection from the initial model
+        # object and requires the level inside it; the top-level thoughtLevel is
+        # applied only after the app exists, so older hosts still need it too.
+        model["options"] = {"reasoningLevel": reasoning}
+        params["thoughtLevel"] = reasoning
+    return params
+
+
+def _error_code(snapshot: dict) -> str | None:
+    projection = snapshot.get("projection")
+    if not isinstance(projection, dict):
+        return None
+    last_error = projection.get("lastError")
+    if not isinstance(last_error, dict):
+        return None
+    code = last_error.get("code")
+    if isinstance(code, str) and 0 < len(code) <= 64 and code.replace("_", "").isalnum():
+        return code
+    return None
+
+
 def run(payload: dict, *, cwd: Path, timeout_seconds: float = 3600) -> dict:
     route = payload["route"]
     argv = app_server_argv()
@@ -275,23 +340,7 @@ def run(payload: dict, *, cwd: Path, timeout_seconds: float = 3600) -> dict:
         raise BridgeError("ZCode app-server stdio is unavailable")
 
     protocol = Protocol(process.stdin, process.stdout)
-    workspace_key = "mb-dispatch-" + hashlib.sha256(
-        os.path.normcase(str(cwd.resolve())).encode("utf-8")
-    ).hexdigest()[:16]
-    create_params = {
-        "workspace": {
-            "workspacePath": str(cwd.resolve()),
-            "workspaceKey": workspace_key,
-        },
-        "mode": "yolo",
-        "persistence": "immediate",
-        "model": {"providerId": route["provider"], "modelId": route["model"]},
-        "titleGenerationEnabled": False,
-    }
-    reasoning = route.get("reasoning_effort")
-    if isinstance(reasoning, str) and reasoning:
-        create_params["thoughtLevel"] = reasoning
-
+    create_params = _create_params(route, cwd)
     deadline = time.monotonic() + timeout_seconds
     try:
         snapshot = protocol.request("session/create", create_params)
@@ -316,7 +365,9 @@ def run(payload: dict, *, cwd: Path, timeout_seconds: float = 3600) -> dict:
                 raise BridgeError("app-server session/read response is unsupported")
             status = projection.get("status")
             if status == "error":
-                raise BridgeError("ZCode worker session ended with an error")
+                code = _error_code(snapshot)
+                suffix = f" ({code})" if code else ""
+                raise BridgeError("ZCode worker session ended with an error" + suffix)
             turns = projection.get("turnCount")
             if (
                 isinstance(turns, int)

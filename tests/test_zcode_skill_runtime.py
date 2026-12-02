@@ -448,6 +448,54 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         text = self.bridge._assistant_text(snapshot)
         self.assertEqual(self.bridge._result(text)["status"], "complete")
 
+    def test_bridge_answers_headless_host_requests_without_a_ui(self):
+        writes = io.StringIO()
+        reads = io.StringIO(json.dumps({"id": "1", "result": {}}) + "\n")
+        protocol = self.bridge.Protocol(writes, reads)
+        answered = list(self.bridge.HOST_REQUEST_RESULTS)
+        rejected = list(self.bridge.HOST_REQUEST_ERRORS)
+        for method in answered + rejected:
+            protocol._handle_server_request({"id": "srv-" + method, "method": method, "params": {}})
+        written = [json.loads(line) for line in writes.getvalue().splitlines()]
+        self.assertEqual([line["id"] for line in written], ["srv-" + m for m in answered + rejected])
+        for line, method in zip(written, answered + rejected):
+            if method in answered:
+                self.assertEqual(line["result"], self.bridge.HOST_REQUEST_RESULTS[method])
+            else:
+                self.assertEqual(line["error"]["code"], -32601)
+                self.assertNotIn("result", line)
+        self.assertEqual(
+            self.bridge.HOST_REQUEST_RESULTS["interaction/requestProviderRuntimeHeaders"],
+            {"headersApplied": True, "requestAuth": {}},
+        )
+        with self.assertRaises(self.bridge.BridgeError):
+            protocol._handle_server_request({"id": "srv-other", "method": "interaction/requestPermission"})
+
+    def test_bridge_create_carries_reasoning_level_inside_model_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            params = self.bridge._create_params(
+                {"provider": "p", "model": "m", "reasoning_effort": "high"}, Path(tmp)
+            )
+            self.assertEqual(
+                params["model"],
+                {"providerId": "p", "modelId": "m", "options": {"reasoningLevel": "high"}},
+            )
+            self.assertEqual(params["thoughtLevel"], "high")
+            plain = self.bridge._create_params({"provider": "p", "model": "m"}, Path(tmp))
+            self.assertEqual(plain["model"], {"providerId": "p", "modelId": "m"})
+            self.assertNotIn("thoughtLevel", plain)
+            self.assertEqual(params["workspace"]["workspaceKey"], plain["workspace"]["workspaceKey"])
+
+    def test_bridge_reports_only_the_session_error_code(self):
+        failed = {"projection": {"status": "error", "lastError": {
+            "code": "model_request_failed", "message": "private detail must-not-leak"}}}
+        self.assertEqual(self.bridge._error_code(failed), "model_request_failed")
+        leak = {"projection": {"status": "error", "lastError": {
+            "code": "private/path with spaces", "message": "x"}}}
+        self.assertIsNone(self.bridge._error_code(leak))
+        self.assertIsNone(self.bridge._error_code({"projection": {"status": "error"}}))
+        self.assertIsNone(self.bridge._error_code({}))
+
     def test_bridge_turns_missing_cli_model_config_into_safe_actionable_error(self):
         writes = io.StringIO()
         reads = io.StringIO(json.dumps({
