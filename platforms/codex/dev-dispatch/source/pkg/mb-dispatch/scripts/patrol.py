@@ -884,6 +884,11 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+import dispatch_mode  # #446：派单模式配置单源（gate [MODE] 横幅；零依赖模块）
+import quota_state  # #184：额度真实态账本（gate 报警 + housekeep 半窗恢复探测）
+from review_report import is_review_report
+
+
 class _WindowsOnlyMsvcrtStub:
     LK_NBLCK = 1
     LK_UNLCK = 2
@@ -901,10 +906,6 @@ try:
     import fcntl  # POSIX BSD flock 文件锁
 except ImportError:
     fcntl = None  # type: ignore[assignment]
-
-import dispatch_mode  # #446：派单模式配置单源（gate [MODE] 横幅；零依赖模块）
-import quota_state  # #184：额度真实态账本（gate 报警 + housekeep 半窗恢复探测）
-from review_report import is_review_report
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 
