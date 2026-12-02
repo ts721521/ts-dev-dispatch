@@ -1360,7 +1360,10 @@ if($('sync-desktop'))$('sync-desktop').addEventListener('click',()=>{
     if(!confirm('确认从受控局域网发布中心（08_正式发布）升级本机技能与桌面程序至 v'+ds.hub_latest_version+'？\nEXE 摘要前缀：'+exeShort+'\n技能包摘要前缀：'+zipShort))return;
     payload={action:'upgrade',expected_version:ds.hub_latest_version,expected_exe_sha256:ds.hub_latest_exe_sha256,expected_zip_sha256:ds.hub_latest_zip_sha256};
   }else if(!ds.desktop_synced){
-    if(ds.pinned_exe_sha256){
+    if(ds.desktop_kind==='macos_command'){
+      if(!ds.installed_version){message('请先安装本机技能后再生成桌面启动脚本。',true);return;}
+      payload={action:'place',expected_version:ds.installed_version};
+    }else if(ds.pinned_exe_sha256){
       if(!ds.installed_version){message('请先安装本机技能后再放置桌面配置程序。',true);return;}
       payload={action:'place',expected_version:ds.installed_version,expected_exe_sha256:ds.pinned_exe_sha256,require_pinned:true};
     }else{

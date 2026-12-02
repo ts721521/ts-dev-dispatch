@@ -678,11 +678,19 @@ def _popen_detached(cmd: list[str], cwd: Path, stdout=None,
         子进程可跨工具调用边界长期存活。
       · 明确不加 CREATE_BREAKAWAY_FROM_JOB：在不允许 breakaway 的 Job 里会让
         CreateProcess 直接失败（派单反而炸）；且矩阵已证旗标非病灶，不值得冒险。"""
-    return subprocess.Popen(cmd, cwd=str(cwd), stdin=subprocess.DEVNULL,
-                            stdout=stdout or subprocess.DEVNULL,
-                            stderr=subprocess.STDOUT if stdout else subprocess.DEVNULL,
-                            env=env,
-                            creationflags=_detach_flags())
+    popen_kw: dict = {
+        "cwd": str(cwd),
+        "stdin": subprocess.DEVNULL,
+        "stdout": stdout or subprocess.DEVNULL,
+        "stderr": subprocess.STDOUT if stdout else subprocess.DEVNULL,
+        "env": env,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        popen_kw["creationflags"] = _detach_flags()
+    else:
+        popen_kw["start_new_session"] = True
+    return subprocess.Popen(cmd, **popen_kw)
 
 
 # ---- #271 早期死亡自动重试（防风暴六护栏）——常量与账本文件 ----
@@ -1367,6 +1375,11 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
         _ensure_hud()
     except Exception as exc:  # noqa: BLE001 — HUD 故障不阻断派单（worker 已在跑）
         print(f"[WARN] ensure_hud 失败(不影响 worker): {exc}")
+    try:
+        from patrol import ensure_guardian  # noqa: PLC0415
+        ensure_guardian(WORKERS_ROOT)
+    except Exception as exc:  # noqa: BLE001 — 管家拉起失败不阻断派单
+        print(f"[WARN] ensure_guardian 失败(不影响 worker): {exc}")
     if AGENT_CLI == "codex":
         print(f"[SPAWNED] issue #{num} pid={proc.pid} channel=codex-exec "
               f"model={run_model} reasoning={entry['reasoning']} "
@@ -1729,6 +1742,11 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
             top_updates.update({"diff_sha256": diff_sha, "diff_rng": diff_rng})
         codex_runtime.update_run(RUNS, str(num), top_updates)
         _mark_dispatched(num)
+        try:
+            from patrol import ensure_guardian  # noqa: PLC0415
+            ensure_guardian(WORKERS_ROOT)
+        except Exception:  # noqa: BLE001
+            pass
         print(f"[REVIEW-SPAWNED] issue #{num} T3 预审席 pid={proc.pid} channel=codex-exec "
               f"model={run_model} log={log}\n"
               f"  报告将以 `### T3 预审报告` 贴回 issue（六项逐项+建议 ACCEPT|REWORK）——"
@@ -1790,7 +1808,9 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
 
 
 def _ensure_hud() -> None:
-    """派单时保障 HUD 常驻（开发期自动打开，协调人 2026-08-27 需求）。"""
+    """派单时保障 HUD 常驻（Windows 专属悬浮窗；Mac/Linux 静默跳过）。"""
+    if os.name != "nt":
+        return
     import hud
     hud.ensure_hud()
 
@@ -1841,13 +1861,7 @@ def cmd_status(num: int | None) -> None:
                 continue
         elif not k.isdigit() and v.get("kind") != "t3-review":
             continue
-        alive = False
-        try:
-            out = subprocess.run(["tasklist", "/FI", f"PID eq {v.get('pid', '?')}"],
-                                 capture_output=True, text=True).stdout
-            alive = str(v["pid"]) in out
-        except Exception:
-            pass
+        alive = _pid_alive(v.get("pid"), v.get("startedAt")) is True
         tail = ""
         log = Path(v["log"]) if v.get("log") else None
         if log is not None and log.is_file():
@@ -2974,11 +2988,15 @@ def self_test() -> tuple[bool, str]:
             time.sleep(0.5)
         ck("#359 分离式启动锚：子进程 60s 内经继承句柄写进重定向日志（非空）",
            nonempty)
-        ck("#359 旗标锚：_detach_flags() 含 CREATE_NEW_PROCESS_GROUP|CREATE_NO_WINDOW"
-           "（清杀防御，#359）+ 桩正常退出码",
-           (_detach_flags() & getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)) != 0
-           and (_detach_flags() & getattr(subprocess, "CREATE_NO_WINDOW", 0)) != 0
-           and proc359.poll() in (0, None))
+        if os.name == "nt":
+            ck("#359 旗标锚：_detach_flags() 含 CREATE_NEW_PROCESS_GROUP|CREATE_NO_WINDOW"
+               "（清杀防御，#359）+ 桩正常退出码",
+               (_detach_flags() & getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)) != 0
+               and (_detach_flags() & getattr(subprocess, "CREATE_NO_WINDOW", 0)) != 0
+               and proc359.poll() in (0, None))
+        else:
+            ck("#359 POSIX 脱离锚：start_new_session 独立会话/进程组 + 桩正常退出码",
+               proc359.poll() in (0, None))
         try:
             proc359.wait(timeout=15)  # 清目录前收尸（桩退出后 tmp359 才可删）
         except subprocess.TimeoutExpired:

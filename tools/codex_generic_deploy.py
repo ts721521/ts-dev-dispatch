@@ -460,7 +460,7 @@ def _run_desktop_sync(
                     codex_root=codex_root,
                     desktop_dir=desktop_dir,
                 )
-            return mod.sync_desktop_for_version(
+            res = mod.sync_desktop_for_version(
                 version,
                 require_pinned=require_pinned,
                 allow_downgrade=allow_downgrade,
@@ -472,6 +472,13 @@ def _run_desktop_sync(
                 desktop_dir=desktop_dir,
                 _already_deploy_locked=True,
             )
+            if (
+                sys.platform == "darwin"
+                and res.get("status") in ("skipped", "unavailable", "no_exe_source")
+                and hasattr(mod, "place_macos_desktop_launcher")
+            ):
+                return mod.place_macos_desktop_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
+            return res
         finally:
             sys.dont_write_bytecode = prev_dont_write
             for m, prev in saved_mods.items():

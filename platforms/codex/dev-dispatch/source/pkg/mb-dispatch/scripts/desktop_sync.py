@@ -245,9 +245,14 @@ def resolve_desktop_dir(
         dispatch_telemetry.reject_reparse_chain(p)
         return p if p.is_dir() else None
     eff_home, _, is_def_root = _resolve_sync_roots(home, codex_root)
-    if os.name != "nt" or not is_def_root or not dispatch_telemetry._is_default_codex_home(eff_home):
+    if not is_def_root or not dispatch_telemetry._is_default_codex_home(eff_home):
         return None
-    desk = _windows_known_desktop()
+    if os.name == "nt":
+        desk = _windows_known_desktop()
+    elif sys.platform == "darwin":
+        desk = Path.home() / "Desktop"
+    else:
+        return None
     if desk is None:
         return None
     try:
@@ -1058,16 +1063,29 @@ def check_status(
     desktop_app: str | None = None
     desktop_synced = False
     desktop_verified = False
+    is_mac = sys.platform == "darwin"
     if desk is not None and inst_ver and inst_is_semver:
-        expected_path = desk / desktop_exe_name(inst_ver)
-        if expected_path.is_file() and not _is_link(expected_path):
-            desktop_app = str(expected_path)
-            if pinned_exe_sha:
+        if is_mac:
+            mac_cmd = desk / "TS-Dispatch-Config.command"
+            if mac_cmd.is_file() and not _is_link(mac_cmd):
+                desktop_app = str(mac_cmd)
                 try:
-                    desktop_verified = _sha256_file(expected_path) == pinned_exe_sha
+                    mode_bits = mac_cmd.stat().st_mode
+                    txt = mac_cmd.read_text(encoding="utf-8", errors="replace")
+                    desktop_verified = bool(mode_bits & 0o111) and "config_ui.py" in txt
                     desktop_synced = desktop_verified
-                except (OSError, ValueError):
+                except OSError:
                     desktop_verified = False
+        else:
+            expected_path = desk / desktop_exe_name(inst_ver)
+            if expected_path.is_file() and not _is_link(expected_path):
+                desktop_app = str(expected_path)
+                if pinned_exe_sha:
+                    try:
+                        desktop_verified = _sha256_file(expected_path) == pinned_exe_sha
+                        desktop_synced = desktop_verified
+                    except (OSError, ValueError):
+                        desktop_verified = False
 
     latest = find_latest_hub_release(hub_dir=hub_dir, cfg=cfg, home=eff_home)
     hub_ver = str(latest["version"]) if latest else None
@@ -1106,6 +1124,7 @@ def check_status(
 
     return {
         "installed_version": inst_ver,
+        "desktop_kind": "macos_command" if is_mac else "windows_exe",
         "desktop_dir": str(desk) if desk else None,
         "desktop_app": desktop_app,
         "desktop_synced": desktop_synced,
@@ -1140,16 +1159,22 @@ def verify_desktop_only(
     if desktop_dir is not None and not st.get("desktop_dir"):
         raise ValueError(f"指定的桌面目录不可用: {desktop_dir}")
     inst_ver = st.get("installed_version")
+    is_mac = st.get("desktop_kind") == "macos_command"
     if not st.get("desktop_dir"):
         d_status = "skipped"
+    elif is_mac:
+        if st.get("desktop_verified"):
+            d_status = "update_available" if st.get("skill_update_available") else "up_to_date"
+        else:
+            d_status = "mismatch"
     elif not st.get("pinned_exe_sha256"):
         d_status = "unpinned"
     elif st.get("desktop_verified"):
         d_status = "update_available" if st.get("skill_update_available") else "up_to_date"
     else:
         d_status = "mismatch"
-    exe_label: str | None = None
-    if inst_ver:
+    exe_label: str | None = "TS-Dispatch-Config.command" if is_mac else None
+    if not is_mac and inst_ver:
         try:
             exe_label = desktop_exe_name(str(inst_ver))
         except ValueError:
@@ -1659,6 +1684,90 @@ def _self_test() -> tuple[bool, str]:
         assert not (agents / "skill-releases" / "ts-dev-dispatch" / "0.1.0-dev.32").exists()
 
     return True, "SemVer 2.0, atomic placement, rollback, and pin isolation passed"
+
+
+def place_macos_desktop_launcher(
+    codex_root: Path | None = None,
+    *,
+    desktop_dir: Path | None = None,
+    home: Path | None = None,
+) -> dict[str, object]:
+    """Generate a double-clickable macOS `TS-Dispatch-Config.command` launcher atomically."""
+    eff_home, eff_root, is_def_root = _resolve_sync_roots(home, codex_root)
+    target_desk: Path | None = None
+    if desktop_dir is not None:
+        dispatch_telemetry.reject_reparse_chain(desktop_dir)
+        target_desk = desktop_dir if desktop_dir.is_dir() else None
+    else:
+        env_desk = os.environ.get("TS_DISPATCH_DESKTOP_DIR")
+        if env_desk is not None:
+            trimmed = env_desk.strip()
+            if trimmed and trimmed.lower() not in ("off", "none", "0", "false"):
+                p = Path(trimmed).expanduser()
+                dispatch_telemetry.reject_reparse_chain(p)
+                target_desk = p if p.is_dir() else None
+        elif sys.platform == "darwin" and is_def_root and dispatch_telemetry._is_default_codex_home(eff_home):
+            cand = Path.home() / "Desktop"
+            dispatch_telemetry.reject_reparse_chain(cand)
+            target_desk = cand if cand.is_dir() else None
+    if target_desk is None:
+        return {"status": "skipped", "reason": "desktop_not_applicable"}
+
+    launcher_path = target_desk / "TS-Dispatch-Config.command"
+    dispatch_telemetry.reject_reparse_chain(launcher_path)
+    skill_dir = eff_root / "skills" / "ts-dev-dispatch"
+    skill_posix = skill_dir.as_posix().replace("'", "'\"'\"'")
+    content = (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        f"SKILL_DIR='{skill_posix}'\n"
+        'SCRIPT="$SKILL_DIR/pkg/mb-dispatch/scripts/config_ui.py"\n'
+        'if [[ ! -f "$SCRIPT" ]]; then\n'
+        '  echo "TS-dev-dispatch not found at $SCRIPT" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'for py in /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.13 '
+        "/opt/homebrew/bin/python3 /usr/local/bin/python3 python3.12 python3.13 python3; do\n"
+        '  if command -v "$py" >/dev/null 2>&1; then\n'
+        '    if "$py" -c \'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)\' 2>/dev/null; then\n'
+        '      exec "$py" "$SCRIPT" --desktop\n'
+        "    fi\n"
+        "  fi\n"
+        "done\n"
+        'echo "Python 3.11+ is required (brew install python@3.12)." >&2\n'
+        "exit 1\n"
+    )
+    existing = ""
+    if launcher_path.is_file():
+        try:
+            existing = launcher_path.read_text(encoding="utf-8")
+        except OSError:
+            existing = ""
+    if existing == content:
+        try:
+            os.chmod(launcher_path, 0o755)
+        except OSError:
+            pass
+        return {"status": "up_to_date", "path": str(launcher_path)}
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".TS-Dispatch-Config.", suffix=".tmp", dir=str(target_desk))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.chmod(tmp_name, 0o755)
+        except OSError:
+            pass
+        os.replace(tmp_name, launcher_path)
+    except BaseException:
+        try:
+            Path(tmp_name).unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return {"status": "updated", "path": str(launcher_path)}
 
 
 def main(argv: list[str] | None = None) -> int:

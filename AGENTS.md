@@ -9,6 +9,7 @@ This repository maintains `mb-dispatch` separately from product repositories.
 - Preserve `0.2.0-dev.0` and source freezes as historical evidence. New work uses the maintained source tree and must not duplicate those freezes.
 - Live external mutation requires a clear user request. Once requested, ordinary build, install, smoke, and reversible rollback steps do not require additional approval artifacts.
 - Use short-lived `codex/*` branches and `tools/gitea_pr_flow.py` for repository changes.
+- **Issue-first & full review trail**: Before starting any new feature or bugfix for `ts-dev-dispatch`, open a tracking Issue in `https://github.com/ts721521/ts-dev-dispatch/issues` first. Every independent review round (`codex-astra-review`, whether `ACCEPT`, `REJECT`, or circuit-breaker stop) must pass `--github-issue ts721521/ts-dev-dispatch#<N>` so every round's full redacted report is permanently archived in the issue comments for retrospective review.
 
 ## Anti-overengineering contract
 
