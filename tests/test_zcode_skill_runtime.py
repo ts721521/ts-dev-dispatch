@@ -390,6 +390,8 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             "SystemRoot": "safe-root",
             "LOCALAPPDATA": "safe-local",
             "ZCODE_CLI_PATH": "C:/safe/zcode.cjs",
+            "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE": "C:/safe/builtin.json",
+            "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE": "C:/safe/personal.json",
         }
         worker_input = '{"route":{}}'
         with patch.dict(self.spawn.os.environ, {**allowed, **sentinel}, clear=True):

@@ -24,6 +24,12 @@ ENV_ALLOWLIST = (
     "LOCALAPPDATA",
     "MB_DISPATCH_INPUT_JSON",
     "ZCODE_CLI_PATH",
+    # ZCode desktop hosts (0.18.x) tell child processes where the built-in and
+    # personal provider config files live; without them app-server exits before
+    # session/create. These are file paths, not credentials; the dispatcher never
+    # reads them.
+    "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE",
+    "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE",
 )
 _TERMINAL_STATUSES = {"idle", "completed"}
 _RESULT_STATUSES = {"complete", "blocked", "changes-requested", "comment"}

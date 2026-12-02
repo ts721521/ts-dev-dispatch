@@ -33,6 +33,10 @@ BRIDGE_ENV_ALLOWLIST = (
     "APPDATA",
     "LOCALAPPDATA",
     "ZCODE_CLI_PATH",
+    # Provider config file locations passed by ZCode desktop hosts (see
+    # zcode_worker_bridge.ENV_ALLOWLIST); paths only, never credentials.
+    "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE",
+    "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE",
 )
 WORKTREE_PATH_LIMIT = 240
 WORKTREE_PATH_ERROR = (
