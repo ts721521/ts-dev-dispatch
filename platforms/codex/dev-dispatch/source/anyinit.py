@@ -35,6 +35,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -270,6 +271,10 @@ def _run_desktop_and_hub_sync_impl() -> None:
                 codex_root=eff_codex_root,
                 home=eff_home,
             )
+        if sys.platform == "darwin" and hasattr(_ds, "place_macos_desktop_launcher"):
+            m_res = _ds.place_macos_desktop_launcher(eff_codex_root, home=eff_home)
+            if isinstance(m_res, dict) and m_res.get("status") == "updated":
+                print(f"  [desktop] 已自动更新 Mac 桌面双击启动器：{m_res.get('path')}")
         hint_file = eff_home / "dispatch-update-hint.json"
         if st.get("skill_update_available") and st.get("hub_latest_version"):
             hint_payload = json.dumps(
@@ -322,14 +327,17 @@ def _sync_desktop_and_hub() -> None:
     except (OSError, ValueError):
         pass
     try:
-        subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "--bg-sync-hub"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        bg_kw: dict = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            bg_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        else:
+            bg_kw["start_new_session"] = True
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--bg-sync-hub"], **bg_kw)
     except Exception:  # noqa: BLE001
         pass
 
@@ -399,22 +407,19 @@ def ensure(site: dict) -> int:
                 manifest.unlink(missing_ok=True)
             return 1
 
-        # 3) _dispatch 巡检四件套取自**适配后**的产物（审查 H/I/J P0：原版直拷会落
-        #    源项目路径，注册节拍器即打源现场）；注册脚本任务名掺仓库名（多项目不互覆）
-        for src, dst in ((stage_mops / "patrol-gate.vbs", disp / "patrol-gate.vbs"),
-                         (stage_mops / "patrol-gate.cmd", disp / "patrol-gate.cmd"),
-                         (stage_skill / "ops" / "patrol-sentinel.vbs", disp / "patrol-sentinel.vbs"),
-                         (stage_skill / "ops" / "patrol-sentinel.cmd", disp / "patrol-sentinel.cmd")):
-            shutil.copy2(src, dst)
-        # 任务名与心跳标记**解耦**（审查 L P0-2）：_dispatch 的 cmd/vbs 一字不改——
-        # 心跳标记 ==== mb-patrol-gate round ==== 是 huddata/patrol ROUND_MARK 的
-        # 解析契约（改了=判活恒 none=哨兵恒红）；只有 ps1 的任务名掺仓库名
-        # （裸 token 全替换——TaskName/输出行/注释三处一致，多项目注册不互覆）。
-        ps1 = stage_skill / "ops" / "register-patrol-sentinel-task.ps1"
-        if ps1.is_file():
-            t = ps1.read_text(encoding="utf-8", errors="replace")
-            ps1.write_text(t.replace("mb-patrol-sentinel", f"{site['repo_name']}-patrol-sentinel"),
-                           encoding="utf-8", newline="")
+        # 3) _dispatch 巡检辅助文件：仅 Windows 保留历史 cmd/vbs 兼容文件（不再注册新 schtasks）
+        if os.name == "nt":
+            for src, dst in ((stage_mops / "patrol-gate.vbs", disp / "patrol-gate.vbs"),
+                             (stage_mops / "patrol-gate.cmd", disp / "patrol-gate.cmd"),
+                             (stage_skill / "ops" / "patrol-sentinel.vbs", disp / "patrol-sentinel.vbs"),
+                             (stage_skill / "ops" / "patrol-sentinel.cmd", disp / "patrol-sentinel.cmd")):
+                if src.is_file():
+                    shutil.copy2(src, dst)
+            ps1 = stage_skill / "ops" / "register-patrol-sentinel-task.ps1"
+            if ps1.is_file():
+                t = ps1.read_text(encoding="utf-8", errors="replace")
+                ps1.write_text(t.replace("mb-patrol-sentinel", f"{site['repo_name']}-patrol-sentinel"),
+                               encoding="utf-8", newline="")
 
         # 4.5) HUD 多开预置：staged 项目默认**自由悬浮**（docked=false，不跟对话切换——
         #      多项目双 HUD 各摆半屏；已有用户偏好不覆盖；🧲 可随时切回停靠且被记住）
@@ -489,7 +494,7 @@ def ensure(site: dict) -> int:
         print(f"  工人根：{workers}（skill\\ 为生成物，每次 ensure/ready 重铺——手改会丢）")
         print(f"  脚本：{scripts_dir}")
         print(f"  双轨编排：远端工单走 spawn.py + api.py；免开单本地拆解走 local_task.py；流程见 {workers / 'skill' / 'mb-dispatch' / 'WORKFLOW.md'}")
-        print(f"  巡检任务名：{site['repo_name']}-patrol-gate / {site['repo_name']}-patrol-sentinel（按需无人值守启用）")
+        print("  后台巡检管家：随派单自动拉起，空闲 15 分钟自动退出（跨平台纯 Python，无需注册系统计划任务）")
     return 0
 
 
@@ -506,7 +511,10 @@ def cmd_ready(site: dict) -> int:
             print("== 模型目录核验未通过 ==")
             for w in audit.get("warnings", []):
                 print(f"  [WARN] {w}")
-            print("  请打开绿色配置程序 TS-Dispatch-Config.exe（或运行 config_ui.py）刷新/调整模型配置后再启动。")
+            if os.name == "nt":
+                print("  请打开绿色配置程序 TS-Dispatch-Config.exe（或运行 anyinit.py config）刷新/调整模型配置后再启动。")
+            else:
+                print("  请双击桌面 TS-Dispatch-Config.command（或运行 python3 ~/.agents/skills/ts-dev-dispatch/anyinit.py config）刷新/调整模型配置后再启动。")
             return 1
         print(
             f"[model_check] PASS · 通道={audit.get('catalog_kind')}/{audit.get('provider')} "
@@ -589,12 +597,16 @@ def self_test() -> tuple[bool, str]:
     with tempfile.TemporaryDirectory() as td:
         old_env = {
             k: os.environ.get(k)
-            for k in ("CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_DESKTOP_DIR", "TS_DISPATCH_TELEMETRY")
+            for k in (
+                "CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_DESKTOP_DIR",
+                "TS_DISPATCH_TELEMETRY", "TS_DISPATCH_NO_GUARDIAN",
+            )
         }
         os.environ["CODEX_HOME"] = str(Path(td) / "codex_home")
         os.environ["TS_DISPATCH_HUB_DIR"] = "off"
         os.environ["TS_DISPATCH_DESKTOP_DIR"] = "off"
         os.environ["TS_DISPATCH_TELEMETRY"] = "off"
+        os.environ["TS_DISPATCH_NO_GUARDIAN"] = "1"
         try:
             local_repo = Path(td) / "my_local_app"
             local_repo.mkdir()
@@ -611,26 +623,121 @@ def self_test() -> tuple[bool, str]:
                     os.environ[k] = v
     return True, "Codex project isolation, remote parsing and local-repo fallback passed"
 
-def _runtime_procs(site: dict) -> list[dict]:
-    """本项目运行件盘点：HUD（按本项目 hud.py 路径匹配）+ 在跑工人（runs.json status=running）。"""
-    out = []
-    hud_path = (Path(site["workers_root"]) / "skill" / "mb-dispatch" / "scripts" / "hud.py")
-    probe = hud_path.as_posix().lower()          # 统一正斜杠小写作匹配基准
-    r = run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-             "Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='pythonw.exe'\" "
-             "| ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"])
-    for ln in (r.stdout or "").splitlines():
-        p = ln.strip().partition("|")
-        cmdl = (p[2] or "").lower().replace("\\", "/")
-        if p[0].isdigit() and probe in cmdl:
-            out.append({"kind": "hud", "pid": int(p[0]), "name": "HUD"})
+def _staged_patrol_supports_guardian(patrol_py: Path) -> bool:
+    if not patrol_py.is_file():
+        return False
     try:
-        runs = json.loads((Path(site["workers_root"]) / "_dispatch" / "runs.json").read_text(encoding="utf-8"))
+        txt = patrol_py.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "def ensure_guardian(" in txt and "def guardian_status(" in txt
+
+
+def _load_staged_patrol(workers: Path, *, allow_pkg_fallback: bool = True):
+    import importlib.util
+
+    def _exec_patrol(cand: Path, mod_name: str):
+        scripts_dir = str(cand.parent)
+        added = False
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+            added = True
+        try:
+            spec = importlib.util.spec_from_file_location(mod_name, cand)
+            if spec is None or spec.loader is None:
+                raise RuntimeError(f"cannot load {cand}")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+        finally:
+            if added and scripts_dir in sys.path:
+                sys.path.remove(scripts_dir)
+
+    staged = workers / "skill" / "mb-dispatch" / "scripts" / "patrol.py"
+    if staged.is_file():
+        mod = _exec_patrol(staged, "_anyinit_staged_patrol")
+        if hasattr(mod, "guardian_status") and hasattr(mod, "ensure_guardian"):
+            return mod
+    if not allow_pkg_fallback:
+        raise RuntimeError(f"项目运行脚本缺少新版守护支持，请先运行 ensure 重铺：{staged}")
+    return _exec_patrol(PKG / "mb-dispatch" / "scripts" / "patrol.py", "_anyinit_pkg_patrol")
+
+
+def _terminate_pid(pid: int | None) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        return run(["taskkill", "/F", "/PID", str(pid)], timeout=15).returncode == 0
+    try:
+        os.kill(pid, signal.SIGTERM)
+        return True
+    except OSError:
+        return False
+
+
+def _hud_pid_from_dispatch(disp: Path, patrol_mod) -> int | None:
+    if os.name != "nt":
+        return None
+    for fname in ("hud.lock", "hud-launch.json"):
+        fp = disp / fname
+        if not fp.is_file():
+            continue
+        try:
+            raw = fp.read_text(encoding="utf-8", errors="replace").strip()
+            if not raw:
+                continue
+            pid = 0
+            started_at = None
+            try:
+                obj = json.loads(raw)
+                if isinstance(obj, dict):
+                    pid = int(obj.get("pid") or 0)
+                    ts_val = obj.get("ts")
+                    if isinstance(ts_val, str) and ts_val.strip():
+                        started_at = ts_val.strip()
+                elif isinstance(obj, int) and not isinstance(obj, bool):
+                    pid = obj
+            except ValueError:
+                first = raw.splitlines()[0].strip()
+                pid = int(first) if first.isdigit() else 0
+            if pid > 0 and patrol_mod.pid_alive(pid, started_at) is True:
+                return pid
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def _runtime_procs(site: dict, patrol_mod=None) -> list[dict]:
+    """本项目运行件盘点（跨平台无 PowerShell）：守护管家 + Windows HUD + 在跑工人。"""
+    out: list[dict] = []
+    workers = Path(site["workers_root"])
+    disp = workers / "_dispatch"
+    if patrol_mod is None:
+        patrol_mod = _load_staged_patrol(workers)
+    gst = patrol_mod.guardian_status(disp)
+    if gst.get("running") and gst.get("pid"):
+        out.append({"kind": "guardian", "pid": int(gst["pid"]), "name": "巡检管家"})
+    hud_pid = _hud_pid_from_dispatch(disp, patrol_mod)
+    if hud_pid:
+        out.append({"kind": "hud", "pid": hud_pid, "name": "HUD"})
+    try:
+        runs = json.loads((disp / "runs.json").read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         runs = {}
-    for k, v in runs.items():
-        if v.get("status") == "running":
-            out.append({"kind": "worker", "pid": v.get("pid"), "name": f"工人 #{k}", "entry": k})
+    if isinstance(runs, dict):
+        for k, v in runs.items():
+            if not isinstance(v, dict) or v.get("status") != "running":
+                continue
+            r_pid = v.get("pid")
+            if r_pid and patrol_mod.pid_alive(r_pid, v.get("startedAt")) is False:
+                continue
+            out.append({
+                "kind": "worker",
+                "pid": r_pid,
+                "child_pids": [v.get("agentPid"), v.get("runtimePid")],
+                "name": f"工人 #{k}",
+                "entry": k,
+            })
     return out
 
 
@@ -639,69 +746,193 @@ def _schtask_names(site: dict) -> list[str]:
 
 
 def _schtask_exists(name: str) -> bool:
+    if os.name != "nt":
+        return False
     return run(["schtasks", "/Query", "/TN", name]).returncode == 0
 
 
 def cmd_stop(site: dict, kill_workers: bool) -> int:
     workers = Path(site["workers_root"])
-    procs = _runtime_procs(site)
-    stopped = []
+    disp = workers / "_dispatch"
+    disp.mkdir(parents=True, exist_ok=True)
+    patrol_mod = _load_staged_patrol(workers)
+    had_guardian = bool(patrol_mod.guardian_status(disp).get("running"))
+    # 先落停机标记，让纯 Python 巡检管家 2 秒内自行体面退出
+    (disp / "stopped.flag").write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+    procs = _runtime_procs(site, patrol_mod=patrol_mod)
+    stopped: list[str] = []
+    if had_guardian or any(pr["kind"] == "guardian" for pr in procs):
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and patrol_mod.guardian_status(disp).get("running"):
+            time.sleep(0.1)
+        gst = patrol_mod.guardian_status(disp)
+        g_pid = gst.get("pid")
+        if (
+            gst.get("running")
+            and isinstance(g_pid, int)
+            and not isinstance(g_pid, bool)
+            and g_pid > 0
+            and patrol_mod.pid_alive(g_pid, gst.get("startedAt")) is True
+        ):
+            _terminate_pid(g_pid)
+        stopped.append("巡检管家")
     for pr in procs:
         if pr["kind"] == "hud":
-            run(["taskkill", "/F", "/PID", str(pr["pid"])], timeout=15)
+            _terminate_pid(pr["pid"])
             stopped.append(pr["name"])
         elif pr["kind"] == "worker" and kill_workers:
-            run(["taskkill", "/F", "/PID", str(pr["pid"])], timeout=15)
+            seen_pids: set[int] = set()
+            for target_pid in (*(pr.get("child_pids") or ()), pr["pid"]):
+                if isinstance(target_pid, int) and not isinstance(target_pid, bool) and target_pid > 0 and target_pid not in seen_pids:
+                    seen_pids.add(target_pid)
+                    _terminate_pid(target_pid)
             stopped.append(pr["name"])
-    disabled = []
-    for tn in _schtask_names(site):
-        if _schtask_exists(tn):
-            run(["schtasks", "/Change", "/TN", tn, "/DISABLE"])
-            disabled.append(tn)
-    # 停机标记（gate 恢复判断用；不动 runs/manifest 等账本）
-    (workers / "_dispatch" / "stopped.flag").write_text(
-        time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+    disabled_legacy: list[str] = []
+    if os.name == "nt":
+        for tn in _schtask_names(site):
+            if _schtask_exists(tn):
+                run(["schtasks", "/Change", "/TN", tn, "/DISABLE"])
+                disabled_legacy.append(tn)
     alive_w = [p["name"] for p in procs if p["kind"] == "worker"]
-    print(f"[stop] 已停：{stopped or '（无 HUD 在跑）'}；节拍器已禁用：{disabled or '（未注册）'}")
+    print(f"[stop] 已停：{stopped or '（无守护/HUD 在跑）'}")
+    if disabled_legacy:
+        print(f"[stop] 已顺手禁用旧版 Windows 计划任务：{disabled_legacy}")
     if alive_w and not kill_workers:
         print(f"[stop] ⚠ 在跑工人 {alive_w} 未动（默认不杀——丢进度；确认要停加 --kill-workers；"
               "或等其完工 push 后自行结束）")
-    print("[stop] 看板/工单/账本全部保留；恢复=start（或说「激活调度席」重跑 ensure 亦可）")
+    print("[stop] 看板/工单/账本全部保留；恢复=start（或再次派单自动拉起）")
     return 0
+
+
+def _restore_retained_heartbeats(site: dict) -> list[str]:
+    """恢复停机期间退出但仍需单卡心跳守护的 Gitea Codex 工单 watcher（不双开）。"""
+    if os.environ.get("TS_DISPATCH_NO_GUARDIAN") == "1":
+        return []
+    workers = Path(site["workers_root"])
+    disp = workers / "_dispatch"
+    manifest_path = disp / "site-manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    except (OSError, ValueError):
+        manifest = {}
+    if isinstance(manifest, dict) and manifest.get("local_only"):
+        return []
+    spawn_py = workers / "skill" / "mb-dispatch" / "scripts" / "spawn.py"
+    runs_file = disp / "runs.json"
+    if not spawn_py.is_file() or not runs_file.is_file():
+        return []
+    try:
+        runs = json.loads(runs_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(runs, dict):
+        return []
+    import importlib.util
+
+    file_lock_fn = None
+    dlock_py = workers / "skill" / "mb-dispatch" / "scripts" / "dispatch_lock.py"
+    if dlock_py.is_file():
+        spec = importlib.util.spec_from_file_location("_anyinit_hb_dlock", dlock_py)
+        if spec and spec.loader:
+            dmod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(dmod)
+            file_lock_fn = getattr(dmod, "file_lock", None)
+
+    restored: list[str] = []
+    for k, v in sorted(runs.items()):
+        if not (isinstance(k, str) and k.isdigit() and isinstance(v, dict)):
+            continue
+        if v.get("channel") != "codex-exec" or v.get("status") not in ("running", "failed", "completed", "dead"):
+            continue
+        if callable(file_lock_fn):
+            try:
+                with file_lock_fn(disp / f".heartbeat-{k}.lock", timeout=0):
+                    pass
+            except TimeoutError:
+                continue
+            except OSError:
+                pass
+        raw_pid = v.get("pid")
+        pid_arg = str(raw_pid) if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else "0"
+        cmd = [sys.executable, str(spawn_py), "--heartbeat", k, pid_arg, str(v.get("startedAt") or "")]
+        popen_kw: dict[str, object] = {
+            "cwd": str(workers),
+            "stdin": subprocess.DEVNULL,
+            "stderr": subprocess.STDOUT,
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            popen_kw["creationflags"] = (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+        else:
+            popen_kw["start_new_session"] = True
+        try:
+            with (disp / "heartbeat.log").open("a", encoding="utf-8") as hb_log:
+                subprocess.Popen(cmd, stdout=hb_log, **popen_kw)
+        except OSError:
+            continue
+        restored.append(k)
+    return restored
 
 
 def cmd_start(site: dict) -> int:
     workers = Path(site["workers_root"])
-    if not (workers / "skill" / "mb-dispatch" / "scripts" / "hud.py").is_file():
-        print("[start] 现场不存在——先跑 ensure 初始化。")
+    disp = workers / "_dispatch"
+    if not (disp / "site-manifest.json").is_file():
+        print("[start] 现场不存在——先跑 ready 或 ensure 初始化。")
         return 1
-    enabled = []
-    for tn in _schtask_names(site):
-        if _schtask_exists(tn):
-            run(["schtasks", "/Change", "/TN", tn, "/ENABLE"])
-            enabled.append(tn)
-    # HUD：按 pref 记忆模式拉起（pythonw 无窗；解释器取 sys.executable 同族）
-    pyw = Path(sys.executable).with_name("pythonw.exe")
-    if not pyw.is_file():
-        pyw = Path(sys.executable)  # 无 pythonw 的环境退化为控制台版（罕见）
-    hud = workers / "skill" / "mb-dispatch" / "scripts" / "hud.py"
-    if not any(p["kind"] == "hud" for p in _runtime_procs(site)):  # 只看 HUD（工人不算）
-        subprocess.Popen([str(pyw), str(hud)], cwd=str(hud.parent),
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, close_fds=True,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        print(f"[start] HUD 已拉起（{hud}）")
+    patrol_py = workers / "skill" / "mb-dispatch" / "scripts" / "patrol.py"
+    if not _staged_patrol_supports_guardian(patrol_py):
+        print("[start] 检测到旧版项目运行脚本，正在自动重铺适配当前项目现场…")
+        rc = ensure(site)
+        if rc != 0:
+            return rc
+    patrol_mod = _load_staged_patrol(workers, allow_pkg_fallback=False)
+    (disp / "stopped.flag").unlink(missing_ok=True)
+    g_res = patrol_mod.ensure_guardian(workers)
+    if g_res.get("started"):
+        print(f"[start] 跨平台后台巡检管家已拉起 pid={g_res.get('pid')}（每 3 分钟巡检，空闲 15 分钟自动下班）")
+    elif g_res.get("running"):
+        print(f"[start] 后台巡检管家已在跑 pid={g_res.get('pid')}——不双开")
     else:
-        print("[start] HUD 已在跑——不双开")
-    (workers / "_dispatch" / "stopped.flag").unlink(missing_ok=True)
-    print(f"[start] 节拍器已启用：{enabled or '（未注册——无人值守才需要，见 SKILL.md 第 5 步）'}")
+        print(f"[start] 后台巡检管家未拉起（{g_res.get('reason', 'skipped')}）")
+    if g_res.get("reason") != "disabled":
+        restored_hbs = _restore_retained_heartbeats(site)
+        if restored_hbs:
+            print(f"[start] 已恢复单卡心跳守护：{restored_hbs}")
+
+    if os.name == "nt":
+        hud = workers / "skill" / "mb-dispatch" / "scripts" / "hud.py"
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        if not pyw.is_file():
+            pyw = Path(sys.executable)
+        if hud.is_file() and _hud_pid_from_dispatch(disp, patrol_mod) is None:
+            subprocess.Popen([str(pyw), str(hud)], cwd=str(hud.parent),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, close_fds=True,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            print(f"[start] HUD 悬浮窗已拉起（{hud}）")
+        elif hud.is_file():
+            print("[start] HUD 悬浮窗已在跑——不双开")
+    else:
+        print("[start] Mac/Linux 环境已跳过 Windows 专属 HUD 悬浮窗；可用 anyinit.py status / local_task.py board 查看进度")
     return 0
+
+
+def cmd_config() -> int:
+    cfg_ui = PKG / "mb-dispatch" / "scripts" / "config_ui.py"
+    if not cfg_ui.is_file():
+        print(f"[config] 未找到配置中心脚本：{cfg_ui}")
+        return 1
+    return subprocess.run([sys.executable, str(cfg_ui), "--desktop"]).returncode
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="dev-dispatch 项目自适应初始化器")
-    ap.add_argument("cmd", nargs="?", choices=("ready", "ensure", "status", "stop", "start"),
-                    help="ready=四合一点火就绪；ensure=初始化/校验现场；status=只读状态；stop=停运行件；start=恢复运行")
+    ap.add_argument("cmd", nargs="?", choices=("ready", "ensure", "status", "stop", "start", "config"),
+                    help="ready=四合一点火就绪；ensure=初始化/校验现场；status=只读状态；stop=停运行件；start=恢复运行；config=打开可视化配置中心")
     ap.add_argument("--kill-workers", action="store_true",
                     help="stop 时连在跑工人会话一起杀（默认不杀——丢进度，确认才用）")
     ap.add_argument("--self-test", action="store_true")
@@ -715,6 +946,8 @@ def main() -> int:
         good, score = self_test()
         print(f"== 自检 {score} {'PASS' if good else 'FAIL'} ==")
         return 0 if good else 1
+    if args.cmd == "config":
+        return cmd_config()
     root = repo_root()
     if root is None:
         print("[anyinit] 当前目录不在任何 git 仓库里——请在项目仓库（或其子目录）运行。")
@@ -724,9 +957,19 @@ def main() -> int:
         return cmd_ready(site)
     if args.cmd == "status":
         w = Path(site["workers_root"])
-        mf = w / "_dispatch" / "site-manifest.json"
-        print(json.dumps({**site, "现场存在": mf.is_file(), "工人根": str(w)},
-                         ensure_ascii=False, indent=2))
+        disp = w / "_dispatch"
+        mf = disp / "site-manifest.json"
+        g_state: dict = {"running": False, "pid": None}
+        running_workers = 0
+        if mf.is_file():
+            with contextlib.suppress(Exception):
+                pm = _load_staged_patrol(w)
+                g_state = pm.guardian_status(disp)
+                running_workers = sum(1 for p in _runtime_procs(site) if p["kind"] == "worker")
+        print(json.dumps(
+            {**site, "现场存在": mf.is_file(), "工人根": str(w), "guardian": g_state, "running_workers": running_workers},
+            ensure_ascii=False, indent=2,
+        ))
         return 0
     if args.cmd in ("stop", "start"):
         if not (Path(site["workers_root"]) / "_dispatch" / "site-manifest.json").is_file():

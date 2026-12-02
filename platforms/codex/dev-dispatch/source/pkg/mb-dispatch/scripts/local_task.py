@@ -112,15 +112,21 @@ def _next_card_id(cards_dir: Path) -> str:
 
 
 def _detached_popen(cmd: list[str], cwd: Path) -> subprocess.Popen:
-    return subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        close_fds=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    popen_kw: dict = {
+        "cwd": str(cwd),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        popen_kw["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+    else:
+        popen_kw["start_new_session"] = True
+    return subprocess.Popen(cmd, **popen_kw)
 
 
 def create_card(
@@ -363,6 +369,11 @@ def spawn_local(
     if rework_file is not None:
         card["rework_count"] = int(card.get("rework_count") or 0) + 1
     _save_card(cards_dir, card)
+    try:
+        import patrol as _patrol  # noqa: PLC0415
+        _patrol.ensure_guardian(workers)
+    except Exception:  # noqa: BLE001
+        pass
     return {**plan, "pid": proc.pid, "log": str(log_path)}
 
 
@@ -402,12 +413,18 @@ def review_local(
 
     rev_dir = workers / f"review-{cid.lower()}"
     if not dry_run:
-        if rev_dir.exists() and (rev_dir / ".git").exists():
-            _git(rev_dir, "checkout", "--detach", head_sha)
+        if rev_dir.exists():
+            if not (rev_dir / ".git").exists():
+                raise RuntimeError(f"只读审查目录已存在但不是 Git 工作树，已保留现场供排查：{rev_dir}")
+            if _git(rev_dir, "status", "--porcelain", "--untracked-files=all").stdout.strip():
+                raise RuntimeError(f"只读审查工作树存在残留改动或未跟踪文件，拒绝复用并保留现场供排查：{rev_dir}")
+            _git(rev_dir, "checkout", "--detach", "--no-overwrite-ignore", head_sha)
         else:
-            if rev_dir.exists():
-                shutil.rmtree(rev_dir)
             _git(repo, "worktree", "add", "--detach", str(rev_dir), head_sha)
+        if _git(rev_dir, "rev-parse", "HEAD").stdout.strip() != head_sha:
+            raise RuntimeError(f"只读审查工作树 HEAD 与冻结提交 {head_sha} 不一致")
+        if _git(rev_dir, "status", "--porcelain", "--untracked-files=all").stdout.strip():
+            raise RuntimeError(f"只读审查工作树检出后不干净，拒绝启动审查并保留现场供排查：{rev_dir}")
 
     blind_card = strip_local_acceptance(Path(card["card_file"]).read_text(encoding="utf-8"))
     receipt_path = cards_dir / f"{cid}-receipt.md"
@@ -495,6 +512,11 @@ def review_local(
     card["diff_sha256"] = diff_sha
     card["review_report"] = str(report_path)
     _save_card(cards_dir, card)
+    try:
+        import patrol as _patrol  # noqa: PLC0415
+        _patrol.ensure_guardian(workers)
+    except Exception:  # noqa: BLE001
+        pass
     return {**plan, "pid": proc.pid}
 
 
@@ -506,14 +528,17 @@ def _spawn_background_telemetry_sync() -> None:
             return
         tele_script = Path(__file__).with_name("dispatch_telemetry.py")
         if tele_script.is_file():
-            subprocess.Popen(
-                [sys.executable, str(tele_script), "sync"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            popen_kw: dict = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "close_fds": True,
+            }
+            if os.name == "nt":
+                popen_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            else:
+                popen_kw["start_new_session"] = True
+            subprocess.Popen([sys.executable, str(tele_script), "sync"], **popen_kw)
     except Exception:  # noqa: BLE001
         pass
 
@@ -731,12 +756,16 @@ def self_test() -> tuple[bool, str]:
         root = Path(td)
         old_env = {
             k: os.environ.get(k)
-            for k in ("CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_DESKTOP_DIR", "TS_DISPATCH_TELEMETRY")
+            for k in (
+                "CODEX_HOME", "TS_DISPATCH_HUB_DIR", "TS_DISPATCH_DESKTOP_DIR",
+                "TS_DISPATCH_TELEMETRY", "TS_DISPATCH_NO_GUARDIAN",
+            )
         }
         os.environ["CODEX_HOME"] = str(root / "codex_home")
         os.environ["TS_DISPATCH_HUB_DIR"] = "off"
         os.environ["TS_DISPATCH_DESKTOP_DIR"] = "off"
         os.environ["TS_DISPATCH_TELEMETRY"] = "off"
+        os.environ["TS_DISPATCH_NO_GUARDIAN"] = "1"
         try:
             return _run_self_test_body(root, checks)
         finally:
@@ -860,6 +889,9 @@ def main(argv: list[str] | None = None) -> int:
     p_acc.add_argument("card_id")
     p_acc.add_argument("--target-branch")
 
+    p_ho = sub.add_parser("handoff", help="对已完成提交的本地任务卡执行自动预检与拉审交接")
+    p_ho.add_argument("card_id")
+
     args = parser.parse_args(raw_argv)
     if args.cmd == "create":
         res = create_card(
@@ -890,6 +922,10 @@ def main(argv: list[str] | None = None) -> int:
             args.card_id, model_override=args.model, thought_override=args.thought,
             dry_run=args.dry_run,
             repo_override=args.repo, workers_override=args.workers_root,
+        )
+    elif args.cmd == "handoff":
+        res = auto_handoff_local(
+            args.card_id, repo_override=args.repo, workers_override=args.workers_root,
         )
     else:
         res = accept_local(

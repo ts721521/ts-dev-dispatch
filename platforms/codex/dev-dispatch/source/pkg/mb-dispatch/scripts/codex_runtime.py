@@ -18,8 +18,9 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from collections import deque
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 try:
@@ -2488,6 +2489,153 @@ def _extract_bound_report(
     return sec
 
 
+_STDOUT_READ_CHUNK_CHARS = 16 * 1024
+_STDOUT_MAX_LINE_CHARS = 8 * 1024 * 1024
+_STDOUT_MAX_QUEUED_CHARS = 2 * 1024 * 1024
+_STDOUT_MAX_QUEUED_ITEMS = 64
+_POST_EXIT_DRAIN_SEC = 0.25
+_POST_EXIT_MAX_LINES = 2048
+
+
+def _iter_agent_stdout_lines(proc: object, *, reader_holder: list[threading.Thread] | None = None):
+    """Yield stdout lines with bounded reads/buffering so an exited agent never hangs on a child holding the pipe."""
+    stdout = getattr(proc, "stdout", None)
+    assert stdout is not None
+    poll_fn = getattr(proc, "poll", None)
+    if not callable(poll_fn) or not callable(getattr(stdout, "readline", None)):
+        for line in stdout:
+            yield line
+        return
+
+    buf_q: deque[str | None] = deque()
+    cond = threading.Condition()
+    queued_chars = 0
+    consumer_done = False
+
+    def _enqueue(item: str | None) -> bool:
+        nonlocal queued_chars
+        with cond:
+            if item is None:
+                if not consumer_done:
+                    buf_q.append(None)
+                    cond.notify_all()
+                return not consumer_done
+            item_len = len(item)
+            while (
+                not consumer_done
+                and queued_chars > 0
+                and (queued_chars + item_len > _STDOUT_MAX_QUEUED_CHARS or len(buf_q) >= _STDOUT_MAX_QUEUED_ITEMS)
+            ):
+                cond.wait(timeout=0.1)
+            if consumer_done:
+                return False
+            buf_q.append(item)
+            queued_chars += item_len
+            cond.notify_all()
+            return True
+
+    def _reader() -> None:
+        supports_size = True
+        parts: list[str] = []
+        parts_len = 0
+        discarding = False
+        try:
+            while not consumer_done:
+                if supports_size:
+                    try:
+                        chunk = stdout.readline(_STDOUT_READ_CHUNK_CHARS)
+                    except TypeError:
+                        supports_size = False
+                        chunk = stdout.readline()
+                else:
+                    chunk = stdout.readline()
+                if not chunk:
+                    if parts and not discarding:
+                        _enqueue("".join(parts))
+                    break
+                if discarding:
+                    if chunk.endswith("\n"):
+                        discarding = False
+                    continue
+                if not parts and chunk.endswith("\n") and len(chunk) <= _STDOUT_MAX_LINE_CHARS:
+                    if not _enqueue(chunk):
+                        break
+                    continue
+                rem = _STDOUT_MAX_LINE_CHARS - parts_len
+                if len(chunk) <= rem:
+                    parts.append(chunk)
+                    parts_len += len(chunk)
+                    if chunk.endswith("\n"):
+                        if not _enqueue("".join(parts)):
+                            break
+                        parts.clear()
+                        parts_len = 0
+                else:
+                    if rem > 0:
+                        parts.append(chunk[:rem])
+                    parts.append("\n")
+                    if not chunk.endswith("\n"):
+                        discarding = True
+                    if not _enqueue("".join(parts)):
+                        break
+                    parts.clear()
+                    parts_len = 0
+                    err_ev = json.dumps({
+                        "type": "error",
+                        "message": f"stdout event exceeded {_STDOUT_MAX_LINE_CHARS} chars limit",
+                    }) + "\n"
+                    if not _enqueue(err_ev):
+                        break
+        except (OSError, ValueError):
+            pass
+        finally:
+            _enqueue(None)
+
+    reader_t = threading.Thread(target=_reader, daemon=True)
+    if reader_holder is not None:
+        reader_holder.append(reader_t)
+    reader_t.start()
+    exited_seen = False
+    post_exit_deadline = 0.0
+    post_exit_lines = 0
+    try:
+        while True:
+            if not exited_seen and poll_fn() is not None:
+                exited_seen = True
+                post_exit_deadline = time.monotonic() + _POST_EXIT_DRAIN_SEC
+            if exited_seen and post_exit_lines >= _POST_EXIT_MAX_LINES:
+                return
+            with cond:
+                if not buf_q:
+                    if exited_seen and time.monotonic() >= post_exit_deadline:
+                        return
+                    wait_s = min(0.05, max(0.0, post_exit_deadline - time.monotonic())) if exited_seen else 0.05
+                    if wait_s > 0.0:
+                        cond.wait(timeout=wait_s)
+                    if not buf_q:
+                        if exited_seen or poll_fn() is not None:
+                            return
+                        continue
+                item = buf_q.popleft()
+                if item is not None:
+                    queued_chars = max(0, queued_chars - len(item))
+                    cond.notify_all()
+            if item is None:
+                return
+            if not exited_seen and poll_fn() is not None:
+                exited_seen = True
+                post_exit_deadline = time.monotonic() + _POST_EXIT_DRAIN_SEC
+            if exited_seen:
+                post_exit_lines += 1
+            yield item
+    finally:
+        with cond:
+            consumer_done = True
+            buf_q.clear()
+            queued_chars = 0
+            cond.notify_all()
+
+
 def run_worker(
     *, prompt_file: Path, log_path: Path, runs_path: Path, runs_key: str,
     cwd: Path, model: str, reasoning: str, resume: str | None = None,
@@ -2539,6 +2687,7 @@ def run_worker(
             attempt_prompt = prompt_text
             for attempt in range(2):
                 completed = False
+                oversize_stdout_error = False
                 error = ""
                 capacity_error = False
                 policy_rejections = 0
@@ -2564,7 +2713,8 @@ def run_worker(
                         update_run(runs_path, runs_key, {"agentPid": proc.pid, "agentLaunching": False,
                                    "agentStartedAt": time.strftime("%Y-%m-%d %H:%M:%S")})
                     assert proc.stdout is not None
-                    for line in proc.stdout:
+                    reader_holder: list[threading.Thread] = []
+                    for line in _iter_agent_stdout_lines(proc, reader_holder=reader_holder):
                         log.write(line)
                         log.flush()
                         try:
@@ -2620,7 +2770,8 @@ def run_worker(
                                 elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
                                     last_agent_text = item["text"]
                         elif ev_type == "turn.completed":
-                            completed = True
+                            if not oversize_stdout_error:
+                                completed = True
                             usage = event.get("usage") or {}
                             if isinstance(usage, dict):
                                 for u_key, target_name in (
@@ -2650,6 +2801,8 @@ def run_worker(
                             if isinstance(detail, dict):
                                 detail = detail.get("message") or detail
                             error = str(detail)
+                            if error.startswith("stdout event exceeded "):
+                                oversize_stdout_error = True
                             low_err = error.lower()
                             if any(
                                 tok in low_err
@@ -2666,7 +2819,9 @@ def run_worker(
                             capacity_error = capacity_error or error == CAPACITY_ERROR
                     rc = proc.wait()
                     update_run(runs_path, runs_key, {"agentLaunching": False})
-                    proc.stdout.close()
+                    with suppress(Exception):
+                        if not reader_holder or not reader_holder[0].is_alive():
+                            proc.stdout.close()
                 if (attempt == 0 and capacity_error and not completed
                         and resolved_fallback and resolved_fallback != attempt_model):
                     fallback_from = model
@@ -2873,14 +3028,20 @@ def run_worker(
             try:
                 handoff_log = runs_path.parent / "auto-handoff.log"
                 with handoff_log.open("a", encoding="utf-8") as hlog:
+                    ho_kw: dict = {
+                        "cwd": str(handoff_script.parent),
+                        "stdin": subprocess.DEVNULL,
+                        "stdout": hlog,
+                        "stderr": subprocess.STDOUT,
+                        "close_fds": True,
+                    }
+                    if os.name == "nt":
+                        ho_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    else:
+                        ho_kw["start_new_session"] = True
                     subprocess.Popen(
                         [sys.executable, str(handoff_script), "--auto-handoff", str(handoff_target)],
-                        cwd=str(handoff_script.parent),
-                        stdin=subprocess.DEVNULL,
-                        stdout=hlog,
-                        stderr=subprocess.STDOUT,
-                        close_fds=True,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        **ho_kw,
                     )
             except OSError as exc:
                 log.write(f"[auto-handoff-warn] {exc}\n")

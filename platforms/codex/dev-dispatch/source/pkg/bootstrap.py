@@ -207,8 +207,10 @@ def validate_site(site: dict, env: dict | None = None) -> tuple[list[str], list[
         v = str(site.get(pk, ""))
         if not v:
             continue
-        if not re.match(r"^[A-Za-z]:\\", v):
-            errs.append(f"{pk} 须为 Windows 绝对路径（盘符:\\…）: {v!r}")
+        is_win_abs = bool(re.match(r"^[A-Za-z]:\\", v))
+        is_posix_abs = v.startswith("/") and not v.startswith("//")
+        if not (is_win_abs or is_posix_abs):
+            errs.append(f"{pk} 须为绝对路径（Windows 盘符:\\… 或 POSIX /…）: {v!r}")
         if any(c in _BAD_CHARS for c in v):
             errs.append(f"{pk} 含引号/分号/括号/换行等非法字符: {v!r}")
         if " " in v:
@@ -221,7 +223,11 @@ def validate_site(site: dict, env: dict | None = None) -> tuple[list[str], list[
                     "（大小写/盘符/尾斜杠/短名等价形态同样拦截），"
                     "同机多项目并存各配各根（如 mb-workers-<项目名>），见 DEPLOY-GENERIC.md 第十一节")
     workers_root = str(site.get("workers_root") or "")
-    if workers_root and len(workers_root) + 1 + WORKTREE_BRANCH_BUDGET + WORKTREE_NESTING_BUDGET > WINDOWS_WORKTREE_PATH_BUDGET:
+    if (
+        workers_root
+        and re.match(r"^[A-Za-z]:\\", workers_root)
+        and len(workers_root) + 1 + WORKTREE_BRANCH_BUDGET + WORKTREE_NESTING_BUDGET > WINDOWS_WORKTREE_PATH_BUDGET
+    ):
         errs.append(f"workers_root 过深：预留分支及仓内路径后会超过 Windows 路径预算 {WINDOWS_WORKTREE_PATH_BUDGET} 字符: {workers_root!r}")
     if not str(site.get("skill_name") or "").strip():
         warns.append("skill_name 留空=沿用 mb- 前缀（任务名/HUD 互斥体与源项目同名）——"
@@ -394,7 +400,7 @@ def step_scaffold(site: dict, dry: bool) -> tuple[str, str]:
 
 def step_venv(site: dict, dry: bool) -> tuple[str, str]:
     repo = Path(site.get("repo_local_path") or rf"C:\Github\{site['repo_name']}")
-    py = repo / ".venv" / "Scripts" / "python.exe"
+    py = repo / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if py.exists():
         return "SKIP", ".venv 已存在"
     if dry:
@@ -444,7 +450,7 @@ def step_verify(site: dict, dry: bool) -> tuple[str, str]:
     repo = Path(site.get("repo_local_path") or rf"C:\Github\{site['repo_name']}")
     skill_dir = str(site.get("skill_name") or "mb-dispatch")
     _root = ".claude" if str(site.get("agent_cli") or "zcode").strip().lower() == "claude" else ".agents"
-    vpy = repo / ".venv" / "Scripts" / "python.exe"
+    vpy = repo / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     py = str(vpy) if vpy.exists() else sys.executable
     if dry:
         return "OK", "干跑：将跑 4 个脚本自检（api/spawn/precheck/local_task）"

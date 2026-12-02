@@ -33,6 +33,8 @@ def alive(spawn, entry):
 def tick(spawn, num, pid, started_at):
     """Return True only while this exact generation still needs observation."""
     with spawn.codex_runtime._runs_lock(spawn.RUNS.with_name(f".spawn-{num}.dispatch")):
+        if (spawn.RUNS.parent / "stopped.flag").exists():
+            return False
         entry = spawn.load_runs().get(str(num), {})
         if (entry.get("pid"), entry.get("startedAt")) != (pid, started_at):
             return False
@@ -98,15 +100,18 @@ def watch(spawn, num, pid=None, started_at=None):
         with file_lock(spawn.RUNS.with_name(f".heartbeat-{num}.lock"), timeout=0):
             while True:
                 time.sleep(INTERVAL)
+                if (spawn.RUNS.parent / "stopped.flag").exists():
+                    return
                 try:
                     entry = spawn.load_runs().get(str(num), {})
                     if entry.get("status") not in STATUSES:
                         return
-                    if tick(spawn, num, entry.get("pid"), entry.get("startedAt")):
+                    watched_gen = (entry.get("pid"), entry.get("startedAt"))
+                    if tick(spawn, num, watched_gen[0], watched_gen[1]):
                         continue
-                    # Recovery changes generations. This same guardian follows it;
-                    # a second monitor is neither required nor launched.
-                    if spawn.load_runs().get(str(num), {}).get("status") not in STATUSES:
+                    # Recovery changes generations. Continue ONLY if a replacement generation occupies the card.
+                    after = spawn.load_runs().get(str(num), {})
+                    if after.get("status") not in STATUSES or (after.get("pid"), after.get("startedAt")) == watched_gen:
                         return
                 except (Exception, SystemExit) as exc:
                     print(f"[heartbeat] #{num}: {type(exc).__name__}; held for next inspection", flush=True)
