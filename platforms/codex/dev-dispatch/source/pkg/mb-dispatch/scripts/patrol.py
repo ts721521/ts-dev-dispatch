@@ -884,12 +884,23 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-if os.name == "nt":
+class _WindowsOnlyMsvcrtStub:
+    LK_NBLCK = 1
+    LK_UNLCK = 2
+
+    @staticmethod
+    def locking(*_args, **_kwargs) -> None:
+        raise RuntimeError("Windows-only lock stub")
+
+
+try:
     import msvcrt  # Windows 文件区域锁
-    fcntl = None  # type: ignore[assignment]
-else:
-    msvcrt = None  # type: ignore[assignment]
+except ImportError:
+    msvcrt = _WindowsOnlyMsvcrtStub  # type: ignore[assignment]
+try:
     import fcntl  # POSIX BSD flock 文件锁
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
 
 import dispatch_mode  # #446：派单模式配置单源（gate [MODE] 横幅；零依赖模块）
 import quota_state  # #184：额度真实态账本（gate 报警 + housekeep 半窗恢复探测）
