@@ -1770,6 +1770,53 @@ def place_macos_desktop_launcher(
     return {"status": "updated", "path": str(launcher_path)}
 
 
+def place_windows_cmd_launcher(
+    codex_root: Path | None = None,
+    *,
+    desktop_dir: Path | None = None,
+    home: Path | None = None,
+    python_exe: str | None = None,
+) -> dict[str, object]:
+    """Place a `TS-Dispatch-Config.cmd` that runs the Python config UI when no Desktop EXE exists.
+
+    The packaged EXE is only distributed through the LAN release hub; machines without
+    that hub still get a working double-click entry point.
+    """
+    _, eff_root, _ = _resolve_sync_roots(home, codex_root)
+    target_desk = resolve_desktop_dir(desktop_dir, codex_root=codex_root, home=home)
+    if target_desk is None:
+        return {"status": "skipped", "reason": "desktop_not_applicable"}
+    if any(DESKTOP_APP_RE.match(p.name) for p in target_desk.iterdir() if p.is_file()):
+        return {"status": "skipped", "reason": "desktop_exe_present"}
+    launcher_path = target_desk / "TS-Dispatch-Config.cmd"
+    dispatch_telemetry.reject_reparse_chain(launcher_path)
+    script = eff_root / "skills" / "ts-dev-dispatch" / "pkg" / "mb-dispatch" / "scripts" / "config_ui.py"
+    py = python_exe or sys.executable
+    if any(ch in f"{py}{script}" for ch in '"%&|<>^\r\n'):
+        return {"status": "skipped", "reason": "unsafe_path"}
+    content = (
+        "@echo off\r\n"
+        f'set "SCRIPT={script}"\r\n'
+        'if not exist "%SCRIPT%" (echo TS-dev-dispatch not found at %SCRIPT% & pause & exit /b 1)\r\n'
+        f'if exist "{py}" ("{py}" "%SCRIPT%" --desktop) else (python "%SCRIPT%" --desktop)\r\n'
+        "if errorlevel 1 pause\r\n"
+    )
+    try:
+        if launcher_path.read_bytes() == content.encode("utf-8"):
+            return {"status": "up_to_date", "path": str(launcher_path)}
+    except OSError:
+        pass
+    fd, tmp_name = tempfile.mkstemp(prefix=".TS-Dispatch-Config.", suffix=".tmp", dir=str(target_desk))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(content)
+        os.replace(tmp_name, launcher_path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+    return {"status": "updated", "path": str(launcher_path)}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="同步或升级桌面版 TS-Dispatch-Config-v<版本号>.exe")
     parser.add_argument("--self-test", action="store_true")

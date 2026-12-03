@@ -265,6 +265,34 @@ class CodexProjectTests(unittest.TestCase):
         finally:
             sys.path.remove(str(scripts))
 
+    def test_windows_cmd_launcher_without_hub_exe(self):
+        scripts = SOURCE / "pkg/mb-dispatch/scripts"
+        sys.path.insert(0, str(scripts))
+        try:
+            ds = load("codex_desktop_sync_cmd_test", scripts / "desktop_sync.py")
+            with tempfile.TemporaryDirectory() as raw:
+                temp = Path(raw)
+                codex_root = temp / "agents"
+                desk = temp / "Desktop"
+                desk.mkdir()
+                py = str(temp / "python.exe")
+                res1 = ds.place_windows_cmd_launcher(codex_root=codex_root, desktop_dir=desk, python_exe=py)
+                self.assertEqual(res1["status"], "updated")
+                text = (desk / "TS-Dispatch-Config.cmd").read_text(encoding="utf-8")
+                self.assertIn("config_ui.py", text)
+                self.assertIn("--desktop", text)
+                self.assertIn(py, text)
+                res2 = ds.place_windows_cmd_launcher(codex_root=codex_root, desktop_dir=desk, python_exe=py)
+                self.assertEqual(res2["status"], "up_to_date")
+                # A hub-delivered EXE wins; no second entry is created.
+                (desk / "TS-Dispatch-Config.cmd").unlink()
+                (desk / "TS-Dispatch-Config-v0.1.0-dev.39.exe").write_bytes(b"MZ")
+                res3 = ds.place_windows_cmd_launcher(codex_root=codex_root, desktop_dir=desk, python_exe=py)
+                self.assertEqual(res3, {"status": "skipped", "reason": "desktop_exe_present"})
+                self.assertFalse((desk / "TS-Dispatch-Config.cmd").exists())
+        finally:
+            sys.path.remove(str(scripts))
+
     def test_macos_posix_paths_validate_and_adapt_cleanly(self):
         import shutil
 

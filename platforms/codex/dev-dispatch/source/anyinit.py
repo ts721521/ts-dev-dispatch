@@ -271,10 +271,6 @@ def _run_desktop_and_hub_sync_impl() -> None:
                 codex_root=eff_codex_root,
                 home=eff_home,
             )
-        if sys.platform == "darwin" and hasattr(_ds, "place_macos_desktop_launcher"):
-            m_res = _ds.place_macos_desktop_launcher(eff_codex_root, home=eff_home)
-            if isinstance(m_res, dict) and m_res.get("status") == "updated":
-                print(f"  [desktop] 已自动更新 Mac 桌面双击启动器：{m_res.get('path')}")
         hint_file = eff_home / "dispatch-update-hint.json"
         if st.get("skill_update_available") and st.get("hub_latest_version"):
             hint_payload = json.dumps(
@@ -342,8 +338,43 @@ def _sync_desktop_and_hub() -> None:
         pass
 
 
+def _place_config_launcher() -> None:
+    """Put a double-click config entry on the Desktop in the foreground (no LAN hub needed).
+
+    Runs synchronously so a failure is visible instead of being lost in the detached
+    background sync. Windows machines that already received the hub EXE are left alone.
+    """
+    eff_home, eff_codex_root, is_user_install = _resolve_anyinit_home()
+    if not is_user_install:
+        print(f"  [desktop] 技能不在 ~/.agents/skills 下，跳过桌面入口；打开配置中心：python {SKILL_DIR / 'anyinit.py'} config")
+        return
+    scripts_src = str(PKG / "mb-dispatch" / "scripts")
+    added = scripts_src not in sys.path
+    if added:
+        sys.path.insert(0, scripts_src)
+    try:
+        import desktop_sync as _ds
+
+        if sys.platform == "darwin":
+            res = _ds.place_macos_desktop_launcher(eff_codex_root, home=eff_home)
+        elif os.name == "nt":
+            res = _ds.place_windows_cmd_launcher(eff_codex_root, home=eff_home)
+        else:
+            res = {"status": "skipped", "reason": "desktop_not_applicable"}
+        if res.get("status") == "updated":
+            print(f"  [desktop] 已放置配置中心桌面入口：{res.get('path')}")
+        elif res.get("status") == "skipped" and res.get("reason") != "desktop_exe_present":
+            print(f"  [desktop] 未放桌面入口（{res.get('reason')}）；打开配置中心：python {SKILL_DIR / 'anyinit.py'} config")
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [desktop][warn] 桌面入口放置失败：{exc}；打开配置中心：python {SKILL_DIR / 'anyinit.py'} config")
+    finally:
+        if added and scripts_src in sys.path:
+            sys.path.remove(scripts_src)
+
+
 # ---------- 现场落位（幂等；硬错即拒） ----------
 def ensure(site: dict) -> int:
+    _place_config_launcher()
     _sync_desktop_and_hub()
     root = Path(site["repo_local_path"])
     workers = Path(site["workers_root"])
@@ -565,10 +596,11 @@ def cmd_ready(site: dict) -> int:
         sys.path.remove(str(staged_scripts))
 
     print("\n== 调度席一键点火就绪 ==")
+    print("  总指挥：当前主对话（调用本技能的会话即协调者；技能不会另起第二个协调者）")
     print(f"  当前模式：{mode}（fast={cfg['fast_model']} | standard={cfg['standard_model']} | strong={cfg['strong_model']} | single={cfg['single_model']}）")
     print(
-        "  角色分工矩阵："
-        f"协调={coord_route[0]}({coord_route[2]}) | "
+        "  派工档位："
+        f"命令行协调={coord_route[0]}({coord_route[2]}，仅纯命令行主窗口) | "
         f"执行={worker_route[0]}({worker_route[2]}) | "
         f"复杂T3={complex_route[0]}({complex_route[2]}) | "
         f"审查={review_route[0]}({review_route[2]})"

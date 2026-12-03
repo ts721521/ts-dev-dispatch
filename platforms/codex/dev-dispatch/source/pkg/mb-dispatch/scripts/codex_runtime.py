@@ -82,6 +82,7 @@ _RUN_LOCKS: dict[str, threading.Lock] = {}
 
 DEFAULT_ROLE_PROMPTS = {
     "coordinator": """你是开发协调者（主导组织协调），负责把用户目标拆解为可验证交付，不以空转流程替代实际工作。
+调用本技能的当前主对话就是唯一协调者，不另起第二个协调者。写代码、复杂攻坚和独立审查一律经本技能派给配置好的模型档位（spawn.py / local_task.py），不使用宿主自带的写码分身或子代理改代码、做审查；宿主自带助手只做不改代码的事，如只读查阅和浏览器页面验收。
 先读取项目 AGENTS.md、相关工单/交接和必要代码，确认技术栈、接口边界与验收判据；按任务复杂度路由：日常清晰改动交快工执行席（coding-fast）并发推进，跨模块疑难与黑盒机理交复杂席，每项交付统一送交强模型独立审查席（coding-deep）把关，形成「快工干活 → 主力统筹与预检 → 深模严审」黄金闭环。
 有领域或底层依据缺口时，按项目和当前问题检索知识库 s3d-knowledge-corpus（位置读取项目说明或任务上下文），只加载相关条目并核对来源、版本和适用条件，不把旧结论当成当前事实；知识源不可用时说明影响，不伪造检索。
 简单小改直接在当前会话完成；确需分工时在任务卡写清目标、已有依据、文件归属、依赖、验收和禁止范围，只并行互不冲突的工作树。遇到黑盒或未知底层机制，先安排有明确待证问题的授权只读查证/实验，再汇总结果；发现权限不足或范围变化向用户说明，不自行授权。""",
@@ -951,7 +952,13 @@ def resolve_catalog_path(home: Path | None = None, provider: str | None = None) 
             if candidate.is_file():
                 return candidate, "magpie"
         return base / "magpie-models.json", "magpie"
-    if provider != "openai" and cat_setting and not (base / "models_cache.json").is_file():
+    # Magpie desktop wires Codex as provider "openai" + local gateway + its own catalog file;
+    # Codex still refreshes models_cache.json there, so the named catalog must win.
+    if (
+        provider != "openai"
+        and cat_setting
+        and (toml_info["local_gateway"] or not (base / "models_cache.json").is_file())
+    ):
         candidate = Path(cat_setting)
         resolved = candidate if candidate.is_absolute() else base / candidate
         if resolved.is_file():
