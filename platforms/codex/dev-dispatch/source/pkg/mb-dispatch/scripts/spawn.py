@@ -1884,7 +1884,7 @@ def cmd_providers() -> None:
     if AGENT_CLI == "codex":
         cfg = codex_runtime.load_config()
         prov = codex_runtime.resolve_provider(cfg)
-        _, cat_kind = codex_runtime.resolve_catalog_path(provider=prov)
+        _, cat_kind = codex_runtime.resolve_catalog_path(provider=cfg.get("provider", "auto"))
         print(f"Codex 模型路由（通道={cat_kind}/{prov}；配置 {codex_runtime.config_path()}）：")
         print(f"  fast_model     = {cfg['fast_model']}")
         print(f"  standard_model = {cfg['standard_model']}")

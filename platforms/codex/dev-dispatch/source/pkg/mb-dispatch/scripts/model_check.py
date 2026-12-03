@@ -19,7 +19,9 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
         config_error = str(exc)
 
     provider = runtime.resolve_provider(config, home)
-    catalog_path, catalog_kind = runtime.resolve_catalog_path(home, provider)
+    # Catalog choice uses the configured setting, not the resolved one: "auto" resolving to the
+    # TOML's "openai" on a Magpie-desktop host must not be treated as an explicit OpenAI override.
+    catalog_path, catalog_kind = runtime.resolve_catalog_path(home, (config or {}).get("provider", "auto"))
     result: dict = {
         "checked_at": now.isoformat(),
         "provider": provider,
