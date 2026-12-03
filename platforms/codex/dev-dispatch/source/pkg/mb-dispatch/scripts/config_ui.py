@@ -32,7 +32,7 @@ MODE_DESCRIPTIONS = {
     "single-model": "默认全角色统一锁定所选单模型，仍支持在下方单独指定跨家族强审查模型。",
 }
 ROLE_LABELS = {
-    "coordinator": "协调",
+    "coordinator": "协调（仅纯命令行主窗口）",
     "worker": "执行",
     "complex": "复杂任务",
     "reviewer": "独立审查",
@@ -371,7 +371,7 @@ def _local_state(*, include_magpie_cli: bool | None = None, force_cli_refresh: b
     matched_combo = codex_runtime.match_active_combo(config, saved["mode"], combos=combos)
     active_routes = []
     for role, tier, rlabel in (
-        ("coordinator", "T1", "组织协调"),
+        ("coordinator", "T1", "命令行协调（宿主内=当前主对话）"),
         ("worker", "T1", "日常干活"),
         ("complex", "T3", "复杂攻坚"),
         ("reviewer", "T1", "独立盲审"),

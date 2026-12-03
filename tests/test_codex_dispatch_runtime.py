@@ -904,6 +904,33 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 self.assertEqual(cfg["standard_model"], "office/group/coding-main")
                 self.assertEqual(cfg["strong_model"], "office/group/coding-deep")
 
+        # Case C2: Magpie desktop wiring (provider openai + local gateway + named catalog) while Codex
+        # keeps an OpenAI-only models_cache.json beside it; the named Magpie catalog must win.
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                'model_provider = "openai"\n'
+                'openai_base_url = "http://127.0.0.1:3425/backend-api/codex"\n'
+                'model_catalog_json = "magpie-desktop-models.json"\n',
+                encoding="utf-8",
+            )
+            (home / "magpie-desktop-models.json").write_text(
+                json.dumps({"models": [{"slug": "mac/group/coding-fast", "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            (home / "models_cache.json").write_text(
+                json.dumps({"models": [{"slug": self.runtime.DEFAULT_MODEL, "visibility": "list"}]}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                cat, kind = self.runtime.resolve_catalog_path()
+                self.assertEqual((cat.name, kind), ("magpie-desktop-models.json", "magpie"))
+                self.assertEqual(
+                    self.runtime.resolve_catalog_path(provider="openai")[0].name, "models_cache.json"
+                )
+                cfg = self.runtime.validate_config({"fast_model": "mac/group/coding-fast"})
+                self.assertEqual(cfg["fast_model"], "mac/group/coding-fast")
+
         # Case D: OpenAI-only models_cache.json must NOT turn magpie-triangle into OpenAI models or suppress openai-native
         with tempfile.TemporaryDirectory() as raw:
             home = Path(raw)
