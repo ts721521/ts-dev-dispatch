@@ -141,6 +141,26 @@ def _open_standalone_window_fallback(url: str) -> None:
                     return
                 except OSError:
                     pass
+    elif sys.platform == "darwin":
+        import subprocess
+
+        for browser in (
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        ):
+            if Path(browser).is_file():
+                try:
+                    subprocess.Popen(
+                        [browser, f"--app={url}", "--window-size=1120,840"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    return
+                except OSError:
+                    pass
     webbrowser.open(url)
 
 

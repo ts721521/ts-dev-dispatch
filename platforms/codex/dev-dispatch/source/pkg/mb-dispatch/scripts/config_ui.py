@@ -455,6 +455,7 @@ def _attach_deferred_external_state(base: dict, *, tele_scope: str = "lan") -> d
     base["deferred_external"] = True
     base["desktop_sync"] = {
         "installed_version": inst_ver,
+        "desktop_kind": "macos_command" if sys.platform == "darwin" else "windows_exe",
         "desktop_dir": None,
         "desktop_app": None,
         "desktop_synced": False,
@@ -523,6 +524,7 @@ def _safe_desktop_status(installed_version: str | None, config: dict) -> dict:
     except Exception as exc:  # noqa: BLE001
         return {
             "installed_version": installed_version,
+            "desktop_kind": "macos_command" if sys.platform == "darwin" else "windows_exe",
             "desktop_dir": None,
             "desktop_app": None,
             "desktop_synced": False,
@@ -725,6 +727,14 @@ def _handle_desktop_sync_action(data: dict, cfg: dict, *, on_local_mutation=None
         require_pinned = (not exp_exe) or bool(data.get("require_pinned"))
         if not exp_ver:
             raise ValueError("桌面投放请求缺少确认的目标版本，请先刷新界面确认后重试")
+        if sys.platform == "darwin":
+            cur_inst = desktop_sync._detect_installed_version(root)
+            if not cur_inst or cur_inst != exp_ver:
+                raise ValueError("已安装技能版本与请求版本不一致，请刷新界面后重试")
+            dres = desktop_sync.place_macos_desktop_launcher(codex_root=root)
+            if callable(on_local_mutation):
+                on_local_mutation()
+            return {"version": exp_ver, "desktop": dres, "skill_upgraded": False}
         return desktop_sync.place_for_active_skill(
             expected_version=exp_ver,
             expected_exe_sha256=exp_exe or None,

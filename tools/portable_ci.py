@@ -238,6 +238,7 @@ def _run_one_unit(
             "CODEX_HOME": codex_home,
             "MDD_MAGPIE_EXE": "off",
             "TS_DISPATCH_HUB_DIR": "off",
+            "TS_DISPATCH_NO_GUARDIAN": "1",
         }
         result = subprocess.run(
             command,

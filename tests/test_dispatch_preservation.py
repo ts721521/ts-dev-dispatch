@@ -163,17 +163,25 @@ class PreservationTests(unittest.TestCase):
 
     def test_real_pid_parser_rejects_failure_unknown_and_other_pid(self):
         module = load_definitions("gc")
-        for rc, output in [(1, ""), (0, ""), (0, "unknown"),
-                           (0, '\"other.exe\",\"999\",\"Console\"')]:
-            with self.subTest(rc=rc, output=output), mock.patch.object(
-                    module.subprocess, "run", return_value=subprocess.CompletedProcess([], rc, output)):
-                with self.assertRaises(ValueError):
-                    module.pid_alive(101)
-        for output, expected in [("INFO: No tasks are running which match the specified criteria.", False),
-                                  ('\"worker.exe\",\"101\",\"Console\"', True)]:
+        with mock.patch.object(module.os, "name", "nt"):
+            for rc, output in [(1, ""), (0, ""), (0, "unknown"),
+                               (0, '\"other.exe\",\"999\",\"Console\"')]:
+                with self.subTest(rc=rc, output=output), mock.patch.object(
+                        module.subprocess, "run", return_value=subprocess.CompletedProcess([], rc, output)):
+                    with self.assertRaises(ValueError):
+                        module.pid_alive(101)
+            for output, expected in [("INFO: No tasks are running which match the specified criteria.", False),
+                                      ('\"worker.exe\",\"101\",\"Console\"', True)]:
+                with mock.patch.object(module.subprocess, "run",
+                                       return_value=subprocess.CompletedProcess([], 0, output)):
+                    self.assertEqual(module.pid_alive(101), expected)
+        with mock.patch.object(module.os, "name", "posix"):
             with mock.patch.object(module.subprocess, "run",
-                                   return_value=subprocess.CompletedProcess([], 0, output)):
-                self.assertEqual(module.pid_alive(101), expected)
+                                   return_value=subprocess.CompletedProcess([], 0, "101 S\n")):
+                self.assertTrue(module.pid_alive(101))
+            with mock.patch.object(module.subprocess, "run",
+                                   return_value=subprocess.CompletedProcess([], 1, "")):
+                self.assertFalse(module.pid_alive(101))
 
     def test_origin_equivalent_transports_keep_repository_boundary(self):
         for url in ("git@192.168.3.2:tianshuai/s3d-e3d-modelbridge.git",
