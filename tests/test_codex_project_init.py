@@ -282,6 +282,9 @@ class CodexProjectTests(unittest.TestCase):
                 self.assertIn("config_ui.py", text)
                 self.assertIn("--desktop", text)
                 self.assertIn(py, text)
+                # UTF-8 code page before any embedded path; no unquoted path inside a ( ) block.
+                self.assertLess(text.index("chcp 65001"), text.index("SCRIPT="))
+                self.assertNotIn("at %SCRIPT%", text)
                 res2 = ds.place_windows_cmd_launcher(codex_root=codex_root, desktop_dir=desk, python_exe=py)
                 self.assertEqual(res2["status"], "up_to_date")
                 # A hub-delivered EXE wins; no second entry is created.

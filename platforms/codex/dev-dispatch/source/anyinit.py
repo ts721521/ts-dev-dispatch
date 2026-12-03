@@ -532,6 +532,7 @@ def ensure(site: dict) -> int:
 def cmd_ready(site: dict) -> int:
     """Four-in-one quickstart: catalog check + ensure + mode/config summary + coordinator role prompt."""
     eff_home, _, _ = _resolve_anyinit_home()
+    _place_config_launcher()  # before the catalog check: a failed check sends the user to this entry
     scripts_src = PKG / "mb-dispatch" / "scripts"
     sys.path.insert(0, str(scripts_src))
     try:

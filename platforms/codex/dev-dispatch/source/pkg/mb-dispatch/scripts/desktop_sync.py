@@ -1796,8 +1796,9 @@ def place_windows_cmd_launcher(
         return {"status": "skipped", "reason": "unsafe_path"}
     content = (
         "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
         f'set "SCRIPT={script}"\r\n'
-        'if not exist "%SCRIPT%" (echo TS-dev-dispatch not found at %SCRIPT% & pause & exit /b 1)\r\n'
+        'if not exist "%SCRIPT%" (echo TS-dev-dispatch config_ui.py not found. & pause & exit /b 1)\r\n'
         f'if exist "{py}" ("{py}" "%SCRIPT%" --desktop) else (python "%SCRIPT%" --desktop)\r\n'
         "if errorlevel 1 pause\r\n"
     )
