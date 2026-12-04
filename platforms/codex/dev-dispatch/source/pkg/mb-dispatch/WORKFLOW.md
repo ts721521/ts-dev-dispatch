@@ -30,7 +30,7 @@
 
 ## 3. 模式、路由与门禁智能分级
 
-全局配置位于 `~/.codex/` 下的 `dispatch.json`、`dispatch-mode.json`、`dispatch-presets.json`（推荐通过 **`TS-Dispatch-Config.exe`** 可视化管理，支持 **9 套模型组合** 与 **A/B/C/D 阵型**自由搭配）：
+全局配置位于 `~/.codex/` 下的 `dispatch.json`、`dispatch-mode.json`、`dispatch-presets.json`（推荐通过 **`TS-Dispatch-Config.exe`** 可视化管理，支持 **9 套精选模型组合 + 1 套实验组合 `neon-orchestrator`** 与 **A/B/C/D 阵型**自由搭配；实验组合未设为默认）：
 - **A `tier`（阶梯精研）**：按 `T0`–`T3` 难度分级选快速 / 主力 / 强模型（`T2/T3` 审查走强模型）。
 - **B `flash-all`（黄金三角）**：执行走 `fast`（`coding-fast`）、协调走 `standard`（`coding-main`）、全部独立审查走 `strong`（`coding-deep`）。
 - **C `flash-everything`（极速试验）**：全角色优先快速模型，确诊能力瓶颈时显式 `--escalate` 按“快→主力→强”升档。
