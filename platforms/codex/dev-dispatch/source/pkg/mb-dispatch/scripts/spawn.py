@@ -2123,7 +2123,7 @@ def cmd_mode_report(min_confident: int = 10) -> None:
     lines = _metrics_load()
     groups: dict[str, list[dict]] = {}
     for rec in lines:
-        mode = rec.get("mode") if rec.get("mode") in dispatch_mode.MODES else dispatch_mode.DEFAULT_MODE
+        mode = rec.get("mode") if rec.get("mode") in dispatch_mode.MODES else dispatch_mode.HISTORICAL_MODE
         groups.setdefault(mode, []).append(rec)
     print(f"\n派单模式对照报告（#446 · 账本 {MODE_METRICS} · 总 {len(lines)} 单）")
     print("口径：一次通过率/中位交付时长按已交付单（时长剔除跨轮负样本） · "

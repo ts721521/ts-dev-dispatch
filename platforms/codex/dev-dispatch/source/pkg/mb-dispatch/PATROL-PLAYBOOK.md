@@ -94,7 +94,9 @@ C:/Github/s3d-e3d-modelbridge/.venv/Scripts/python.exe -X utf8 \
   C:/Users/admin/.agents/skills/ts-dev-dispatch/model_check.py
 ```
 
-执行席模型以实时目录为准，不硬编码。**审查席模型档按用户令（2026-12-05 更新）：`spawn.py review N --model gpt-6.2-astra --thought high`，禁用标准档（gpt-6.2-sol）派审；已按标准档在飞的审查席就地停掉重派。** GLM-5.3 仅作为 Codex 配额/通道整体耗尽时的 fallback，卡上留痕，恢复即切回。另两条每轮前置核查（v4.2 实录）：**ts-dev-dispatch 升级/换装后必查 `dispatch.json` 的 `sandbox_mode` 与实际启动参数一致**（本项目显式 `danger-full-access`，`workspace-write` 曾致三席全灭）；**补席后立即 `api.py label N S-执行中`**（机械层 SPAWN-READY 按 Gitea 标签计数，不改标签会持续假报排队）。
+执行席模型以实时目录为准，不硬编码。**B 模式（黄金三角）通用派审：`spawn.py review N --thought high`，不指定 `--model`，审查席跟随当前配置的强审路由（Magpie 默认 `group/coding-deep`，或目录实际提供的带前缀写法）。** 仅在显式 OpenAI 直连且目录确认可用时，才可使用 `spawn.py review N --model gpt-6.2-astra --thought high`。
+
+重型项目历史实录（2026-10-27 用户令，仅适用于当时该项目）：禁止以标准档派审，已按标准档在途的审查席就地停掉重派；GLM-5.3 仅作为 Codex 配额/通道整体耗尽时的 fallback，卡上留痕，恢复即切回。此历史指令不构成通用停止或重派授权。另两条每轮前置核查（v4.2 实录）：**ts-dev-dispatch 升级/换装后必查 `dispatch.json` 的 `sandbox_mode` 与实际启动参数一致**（本项目显式 `danger-full-access`，`workspace-write` 曾致三席全灭）；**补席后立即 `api.py label N S-执行中`**（机械层 SPAWN-READY 按 Gitea 标签计数，不改标签会持续假报排队）。
 
 ## 4. 每轮五步巡检法
 

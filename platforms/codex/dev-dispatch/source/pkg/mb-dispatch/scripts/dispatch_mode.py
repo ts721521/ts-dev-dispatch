@@ -22,6 +22,7 @@ from pathlib import Path
 MODE_FILE = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "dispatch-mode.json"
 MODES = ("tier", "flash-all", "flash-everything", "single-model")
 DEFAULT_MODE = "flash-all"
+HISTORICAL_MODE = "tier"  # Legacy metrics attribution is independent of the dispatch default.
 NOTE_MAX = 40  # 横幅 note 截断长（防长 note 撑破 gate 行）
 
 
@@ -76,7 +77,7 @@ def mode_at(spawn_ts: str, cfg: dict | None = None) -> str:
         since = str(h.get("since") or "")
         if since and since <= ts and h.get("mode") in MODES:
             return h["mode"]
-    return "tier"  # Historical records without a stored mode predate the new default.
+    return HISTORICAL_MODE
 
 
 def banner(cfg: dict | None = None, now_ep: float | None = None) -> str:
