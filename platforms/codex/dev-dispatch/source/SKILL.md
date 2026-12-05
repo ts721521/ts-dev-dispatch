@@ -3,7 +3,7 @@ name: ts-dev-dispatch
 description: 多角色开发调度与双盲独立审查技能（支持 Magpie 网关与 OpenAI 直连，兼容 Gitea 工单与免开单本地任务卡双轨编排）。仅在接续/派发工单、多模块并行分工、需独立双盲审查把关、长任务后台推进或无人值守巡检时触发；单文件几分钟可完成的简单修改直接在当前会话完成，不启用本技能。
 metadata:
   platform: codex
-  version: 0.1.0-dev.39
+  version: 0.1.0-dev.41
 ---
 
 # TS-dev-dispatch 通用开发调度与双盲编排
@@ -55,7 +55,7 @@ python <本技能目录>/anyinit.py ready
 - **Magpie 黄金三分组与 9 套可选模型组合**：全局默认为 `mac/group/coding-fast`（快工干活）/ `mac/group/coding-main`（组织协调与复杂把关）/ `mac/group/coding-deep`（强审）；同时内置 9 套跨家族与分场景模型组合（含 Claude 写码+GPT 盲审、GPT 写码+Opus 深审、DeepSeek+GLM 高吞吐、1M 大窗重构、零额度演练等），可通过 `TS-Dispatch-Config.exe`、`spawn.py combos` 或 `codex_runtime.py config set --combo <id>` 与 A/B/C/D 自由搭配。
 - **A / B / C / D 四种调度方案**：
   - **A `tier`（阶梯精研）**：按 `T0`–`T3` 难度分级选快/主力/强模型（`T0/T1` 审走主力、`T2/T3` 审走强模型）；
-  - **B `flash-all`（黄金三角推荐）**：`fast` 快工隔离写码、`standard`（`coding-main`）统筹协调、`strong`（`coding-deep`）全量深度独立审查；
+  - **B `flash-all`（黄金三角默认）**：`fast` 快工隔离写码、`standard`（`coding-main`）统筹协调、`strong`（`coding-deep`）全量深度独立审查；
   - **C `flash-everything`（极速试验）**：全角色优先快速模型，确诊能力瓶颈时显式 `--escalate` 按“快→主力→强”升档；
   - **D `single-model`（固定单模型）**：全角色默认统一使用 `single_model`（跨家族组合仍支持单独指定强审查模型），不自动换模型。
 - **收口预检门禁分级（`gate_profile`）**：

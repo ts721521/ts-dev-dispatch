@@ -108,7 +108,7 @@ def inspect_models(home: Path, now: datetime | None = None) -> dict:
             )
             warnings.append("配置型号未出现在可见目录：" + ", ".join(missing) + extra_hint)
         if "gpt-6-sol" in selected:
-            notes.append("仍配置旧 gpt-6-sol；核对是否明确固定，否则迁移标准档到 gpt-6.1-sol")
+            notes.append("仍配置旧 gpt-6-sol；核对是否明确固定，否则迁移标准档到 gpt-6.2-sol")
     result["status"] = "needs-review" if warnings else "local-catalog-checked"
     return result
 

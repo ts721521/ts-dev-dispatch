@@ -341,7 +341,7 @@ class CodexSpawnRoutingTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--model") + 1], "gpt-6-sol")
             self.assertEqual(cmd[cmd.index("--reasoning") + 1], "xhigh")
             self.assertEqual(cmd[cmd.index("--role") + 1], "reviewer")
-            self.assertEqual(cmd[cmd.index("--fallback-model") + 1], "gpt-6.1-sol")
+            self.assertEqual(cmd[cmd.index("--fallback-model") + 1], "gpt-6.2-sol")
             entry = self.spawn.load_runs()["42-review"]
             self.assertEqual((entry["model"], entry["thought"]), ("gpt-6-sol", "xhigh"))
 
@@ -362,7 +362,7 @@ class CodexSpawnRoutingTests(unittest.TestCase):
                 self.review_cli("--dry-run", *options)
                 plan = printed_plan(output.getvalue())
                 self.assertEqual((plan["model"], plan["thought"], plan["runs_key"]),
-                                 ("gpt-6.1-sol", "medium", "42-review"))
+                                 ("gpt-6.2-sol", "medium", "42-review"))
                 launches.assert_not_called()
 
     def test_review_cli_forwards_explicit_source_repo_and_branch(self):
@@ -395,7 +395,7 @@ class CodexSpawnRoutingTests(unittest.TestCase):
             self.assertEqual(launches.call_count, 2)
             records = self.spawn.load_runs()
             entries = [records[f"42-review-{seat}"] for seat in ("a", "b")]
-            self.assertEqual([e["model"] for e in entries], ["gpt-6-astra", "gpt-6.1-sol"])
+            self.assertEqual([e["model"] for e in entries], ["gpt-6.2-astra", "gpt-6.2-sol"])
             self.assertEqual([e["thought"] for e in entries], ["high", "high"])
             self.assertEqual(len({e["log"] for e in entries}), 2)
             self.assertEqual(len({c.args[1] for c in launches.call_args_list}), 2)
@@ -425,7 +425,7 @@ class CodexSpawnRoutingTests(unittest.TestCase):
                     self.review_cli("--dual")
                 launches.assert_not_called()
         with self.review_fixture(runs={}) as (_, launches):
-            self.spawn.codex_runtime.save_config({"standard_model": "gpt-6-astra"})
+            self.spawn.codex_runtime.save_config({"standard_model": "gpt-6.2-astra"})
             with self.assertRaises((ValueError, SystemExit)):
                 self.review_cli("--dual")
             launches.assert_not_called()

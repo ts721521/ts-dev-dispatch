@@ -70,9 +70,9 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                     self.runtime.load_config(),
                     {
                         "fast_model": "gpt-6-luna",
-                        "standard_model": "gpt-6.1-sol",
-                        "strong_model": "gpt-6-astra",
-                        "single_model": "gpt-6.1-sol",
+                        "standard_model": "gpt-6.2-sol",
+                        "strong_model": "gpt-6.2-astra",
+                        "single_model": "gpt-6.2-sol",
                         "modes": {},
                         "sandbox_mode": "workspace-write",
                     },
@@ -80,6 +80,22 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 saved = self.runtime.save_config({"single_model": "gpt-6-luna"})
                 self.assertEqual(saved["single_model"], "gpt-6-luna")
                 self.assertTrue((home / "dispatch.json").is_file())
+
+    def test_fresh_mode_defaults_to_golden_triangle_and_preserves_explicit_mode(self):
+        spec = importlib.util.spec_from_file_location("dispatch_mode_test", RUNTIME_PATH.with_name("dispatch_mode.py"))
+        dispatch_mode = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dispatch_mode)
+        path = Path(self.isolated_home.name) / "dispatch-mode.json"
+        for contents in (None, "{broken", '{"mode":"unknown"}'):
+            if contents is not None:
+                path.write_text(contents, encoding="utf-8")
+            mode = dispatch_mode.load_mode(path)["mode"]
+            self.assertEqual(mode, "flash-all")
+            self.assertEqual(self.runtime.worker_route("T1", mode)[0], "gpt-6-luna")
+            self.assertEqual(self.runtime.role_route("coordinator", mode, "T1")[0], "gpt-6.2-sol")
+            self.assertEqual(self.runtime.review_route(mode, "T1")[0], "gpt-6.2-astra")
+        dispatch_mode.set_mode("tier", path=path)
+        self.assertEqual(dispatch_mode.load_mode(path)["mode"], "tier")
 
     def test_modes_use_codex_models_and_d_never_escalates(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -94,8 +110,8 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             )
             with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
                 self.assertEqual(self.runtime.worker_route("T0", "tier"), ("gpt-6-luna", 60, "low"))
-                self.assertEqual(self.runtime.worker_route("T1", "tier"), ("gpt-6.1-sol", 100, "medium"))
-                self.assertEqual(self.runtime.worker_route("T2", "tier"), ("gpt-6.1-sol", 160, "high"))
+                self.assertEqual(self.runtime.worker_route("T1", "tier"), ("gpt-6.2-sol", 100, "medium"))
+                self.assertEqual(self.runtime.worker_route("T2", "tier"), ("gpt-6.2-sol", 160, "high"))
                 self.assertEqual(self.runtime.worker_route("T3", "tier"), ("gpt-6-astra", 120, "high"))
                 self.assertEqual(self.runtime.worker_route("T3", "flash-all")[0], "gpt-6-luna")
                 self.assertEqual(self.runtime.review_route("flash-all")[0], "gpt-6-astra")
@@ -274,7 +290,7 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             ok_models = {r["model"]: r for r in res["results"]}
             self.assertTrue(ok_models["gpt-6-luna"]["ok"])
             self.assertEqual(ok_models["gpt-6-luna"]["reply"], "PONG")
-            self.assertIn("429 rate limited", ok_models["gpt-6-astra"]["error"])
+            self.assertIn("429 rate limited", ok_models["gpt-6.2-astra"]["error"])
 
     def test_single_model_reviewer_explicit_route_override_wins(self):
         config = self.runtime.validate_config({
@@ -298,10 +314,10 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
 
     def test_explicit_escalation_improves_small_fast_tasks_without_drift_in_d(self):
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, {"CODEX_HOME": raw}):
-            self.assertEqual(self.runtime.worker_route("T1", "flash-all", True)[0], "gpt-6.1-sol")
-            self.assertEqual(self.runtime.worker_route("T2", "flash-everything", True)[0], "gpt-6-astra")
-            self.assertEqual(self.runtime.worker_route("T1", "tier", True)[0], "gpt-6-astra")
-            self.assertEqual(self.runtime.worker_route("T3", "single-model", True)[0], "gpt-6.1-sol")
+            self.assertEqual(self.runtime.worker_route("T1", "flash-all", True)[0], "gpt-6.2-sol")
+            self.assertEqual(self.runtime.worker_route("T2", "flash-everything", True)[0], "gpt-6.2-astra")
+            self.assertEqual(self.runtime.worker_route("T1", "tier", True)[0], "gpt-6.2-astra")
+            self.assertEqual(self.runtime.worker_route("T3", "single-model", True)[0], "gpt-6.2-sol")
 
     def test_role_overrides_persist_and_single_model_allows_reviewer_exception(self):
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, {"CODEX_HOME": raw}):
@@ -377,7 +393,7 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
             with mock.patch("sys.stderr", new_callable=io.StringIO) as notice:
                 cfg = self.runtime.load_config()
             self.assertEqual(cfg["fast_model"], "gpt-6-luna")
-            self.assertEqual(cfg["single_model"], "gpt-6.1-sol")
+            self.assertEqual(cfg["single_model"], "gpt-6.2-sol")
             self.assertIn("gpt-5.6", notice.getvalue())
             self.assertEqual(target.read_text(encoding="utf-8"), original)
             self.runtime.save_config({})
@@ -583,16 +599,16 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 reasoning="high", role="reviewer", popen=fake_popen,
             )
             self.assertEqual(rc, 0)
-            self.assertEqual([call[0][4] for call in calls], ["gpt-6-astra", "gpt-6.1-sol"])
+            self.assertEqual([call[0][4] for call in calls], ["gpt-6-astra", "gpt-6.2-sol"])
             self.assertEqual(calls[0][1], "review this")
             self.assertTrue(calls[1][1].startswith(
-                "[FALLBACK MODEL: gpt-6.1-sol]\n### T3 预审报告\n"
+                "[FALLBACK MODEL: gpt-6.2-sol]\n### T3 预审报告\n"
             ))
             self.assertIn("明确取消", calls[1][1])
             record = json.loads(runs.read_text(encoding="utf-8"))["1435-review-a"]
             self.assertEqual(record["status"], "completed")
-            self.assertEqual(record["model"], "gpt-6.1-sol")
-            self.assertEqual(record["model_cfg"], "gpt-6.1-sol")
+            self.assertEqual(record["model"], "gpt-6.2-sol")
+            self.assertEqual(record["model_cfg"], "gpt-6.2-sol")
             self.assertEqual(record["fallback_from"], "gpt-6-astra")
             self.assertEqual(
                 record["fallback_reason"],
@@ -678,14 +694,14 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 (root / "gpt-6-astra.stdin").read_text(encoding="utf-8"),
                 "review through a real pipe",
             )
-            fallback_prompt = (root / "gpt-6.1-sol.stdin").read_text(encoding="utf-8")
+            fallback_prompt = (root / "gpt-6.2-sol.stdin").read_text(encoding="utf-8")
             self.assertTrue(fallback_prompt.startswith(
-                "[FALLBACK MODEL: gpt-6.1-sol]\n### T3 预审报告\n"
+                "[FALLBACK MODEL: gpt-6.2-sol]\n### T3 预审报告\n"
             ))
             record = json.loads(runs.read_text(encoding="utf-8"))["1435-review-b"]
             self.assertEqual(record["status"], "completed")
-            self.assertEqual(record["model"], "gpt-6.1-sol")
-            self.assertEqual(record["model_cfg"], "gpt-6.1-sol")
+            self.assertEqual(record["model"], "gpt-6.2-sol")
+            self.assertEqual(record["model_cfg"], "gpt-6.2-sol")
             self.assertEqual(record["fallback_from"], "gpt-6-astra")
 
     def test_run_worker_records_sanitized_telemetry_and_aggregates_lan_hub(self):

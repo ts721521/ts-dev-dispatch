@@ -12,7 +12,7 @@ Project-specific build, knowledge-base and verification rules come from each pro
 - Dual-track orchestration: quickstart with `anyinit.py ready`; supports both Gitea ticket workflows (`spawn.py` + `api.py`) and ticketless local task card workflows (`local_task.py`) including repositories without a Gitea remote.
 - Version and package hashes: [catalog](../catalog.json).
 
-A/B/C/D support both Magpie local gateway routing (`mac/group/coding-fast`, `mac/group/coding-main`, `mac/group/coding-deep` and custom `magpie-models.json` entries) and OpenAI GPT-6 (`gpt-6-luna`, `gpt-6.1-sol`, `gpt-6-astra`), automatically following `~/.codex/config.toml` or explicit `dispatch.json` provider selection.
+B (flash-all, Golden Triangle) is the default; A/B/C/D support both Magpie local gateway routing (`mac/group/coding-fast`, `mac/group/coding-main`, `mac/group/coding-deep` and custom `magpie-models.json` entries) and OpenAI GPT-6 (`gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.2-astra`), automatically following `~/.codex/config.toml` or explicit `dispatch.json` provider selection.
 Every invocation first runs `source/model_check.py`, then checks current official model
 guidance against the Codex-visible catalog before dispatch. The read-only helper reports
 stale/missing catalogs, unknown models and old Sol configuration; it never claims global

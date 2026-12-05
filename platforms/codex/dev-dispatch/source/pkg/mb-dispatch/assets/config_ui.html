@@ -1012,7 +1012,7 @@ function createControls() {
     message('已填入本机 Magpie 推荐三档模型（' + shortModel(p.fast_model) + ' / ' + shortModel(p.standard_model) + ' / ' + shortModel(p.strong_model) + '），点击“应用此方案”即可生效。');
   });
   $('preset-openai').addEventListener('click',()=>{
-    const p = (state.presets && state.presets.openai) || {fast_model:'gpt-6-luna',standard_model:'gpt-6.1-sol',strong_model:'gpt-6-astra',single_model:'gpt-6.1-sol'};
+    const p = (state.presets && state.presets.openai) || {fast_model:'gpt-6-luna',standard_model:'gpt-6.2-sol',strong_model:'gpt-6.2-astra',single_model:'gpt-6.2-sol'};
     Object.assign(draft.config, p); draft.config.provider = 'openai'; clearModeModelOverrides(draft.config); draft.dirty = true; fill(); schedulePreview();
     message('已填入 OpenAI GPT-6 默认三档模型，点击“应用此方案”即可生效。');
   });
@@ -1042,7 +1042,7 @@ function createControls() {
     if(hm==='off')activeCfg.hub_dir='off';
     else if(hm==='custom')activeCfg.hub_dir=hd;
     else delete activeCfg.hub_dir;
-    const res=await api('/api/apply',{id:(state.active&&state.active.id)||'current',mode:(state.active&&state.active.mode)||'tier',config:activeCfg,hub_dir_edited:true});
+    const res=await api('/api/apply',{id:(state.active&&state.active.id)||'current',mode:(state.active&&state.active.mode)||'flash-all',config:activeCfg,hub_dir_edited:true});
     state=res.state;hubDirEdited=false;pendingHubDir='';pendingHubMode='';renderState();syncHubUI();
     if(state.deferred_external)refreshExternalAsync();
     if(token)await fetchTelemetry(teleScope);
@@ -1491,7 +1491,7 @@ $('recommended').addEventListener('click',()=>{
   draft.config=rec;draft.dirty=true;fill();schedulePreview();
   message('已还原此方案的完整推荐模型、思考强度和提示词，点击应用才生效。');
 });
-$('factory').addEventListener('click',()=>{drafts.delete('builtin:tier');choose('builtin:tier',{silent:true});message('已载入 A 出厂默认方案，点击应用才生效；个人方案库保留。');});
+$('factory').addEventListener('click',()=>{drafts.delete('builtin:flash-all');choose('builtin:flash-all',{silent:true});message('已载入 B 黄金三角出厂默认方案，点击应用才生效；个人方案库保留。');});
 $('current').addEventListener('click',()=>{ choose('current'); if(viewMode==='wizard')setWizardStep(3); });
 $('personal').addEventListener('change',()=>{if($('personal').value)choose($('personal').value);});
 window.addEventListener('beforeunload',event=>{if([...drafts.values()].some(d=>d.dirty)){event.preventDefault();event.returnValue='';}});

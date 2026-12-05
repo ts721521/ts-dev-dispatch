@@ -111,7 +111,7 @@ class CodexConfigUiTests(unittest.TestCase):
             self.get_json("/health"), {"app": "codex-dev-dispatch"}
         )
         state = self.get_json("/api/state")
-        self.assertEqual(state["active"]["mode"], "tier")
+        self.assertEqual(state["active"]["mode"], "flash-all")
         self.assertEqual([item["id"] for item in state["profiles"][:4]], [
             "builtin:tier", "builtin:flash-all",
             "builtin:flash-everything", "builtin:single-model",
@@ -134,7 +134,7 @@ class CodexConfigUiTests(unittest.TestCase):
         config_path, mode_path = self.preference_paths()
         self.assertFalse(config_path.exists())
         self.assertFalse(mode_path.exists())
-        self.assertEqual(self.get_json("/api/state")["active"]["mode"], "tier")
+        self.assertEqual(self.get_json("/api/state")["active"]["mode"], "flash-all")
 
         applied = self.post_json("/api/apply", {
             "id": saved["id"], "mode": saved["mode"], "config": saved["config"],
@@ -169,11 +169,11 @@ class CodexConfigUiTests(unittest.TestCase):
         }
         self.assertEqual(len(builtins), 4)
         self.assertTrue(all(set(item["config"]) == expected_slots for item in builtins))
-        default = next(item for item in builtins if item["id"] == "builtin:tier")
+        default = next(item for item in builtins if item["id"] == "builtin:flash-all")
         restored = self.post_json("/api/apply", {
             "id": default["id"], "mode": default["mode"], "config": default["config"],
         })["state"]
-        self.assertEqual(restored["active"]["id"], "builtin:tier")
+        self.assertEqual(restored["active"]["id"], "builtin:flash-all")
         self.assertEqual(restored["active"]["config"], self.factory())
         self.assertIn(saved["id"], {item["id"] for item in restored["profiles"]})
 
@@ -207,7 +207,7 @@ class CodexConfigUiTests(unittest.TestCase):
         saved = self.post_json("/api/profiles", {
             "name": "带提示词", "mode": "single-model", "config": config,
         })["profile"]
-        self.assertEqual(self.get_json("/api/state")["active"]["mode"], "tier")
+        self.assertEqual(self.get_json("/api/state")["active"]["mode"], "flash-all")
         for role in roles:
             self.assertEqual(
                 saved["config"]["modes"]["single-model"][role]["reasoning"],
@@ -1958,8 +1958,8 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
         )
         self.ui.dispatch_mode.set_mode("tier", note="profile:current")
         # Also seed a personal preset with legacy 'max' on coding-main AND a second preset combining
-        # a legacy model alias (gpt-5.6-sol -> gpt-6.1-sol) with an out-of-range effort ('high' when
-        # models_cache.json advertises only low/medium for gpt-6.1-sol).
+        # a legacy model alias (gpt-5.6-sol -> gpt-6.2-sol) with an out-of-range effort ('high' when
+        # models_cache.json advertises only low/medium for gpt-6.2-sol).
         (home / "models_cache.json").write_text(
             json.dumps({
                 "fetched_at": "2026-12-01T00:00:00Z",
@@ -1970,7 +1970,7 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
                         "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}],
                     },
                     {
-                        "slug": "gpt-6.1-sol",
+                        "slug": "gpt-6.2-sol",
                         "visibility": "list",
                         "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}],
                     },
@@ -2033,7 +2033,7 @@ globalThis.fetch = (url, opts) => origFetch(url.startsWith('http') ? url : (BASE
         self.assertEqual(pers["config"]["modes"]["single-model"]["complex"]["reasoning"], "high")
         self.assertEqual(pers["config"]["modes"]["single-model"]["worker"]["reasoning"], "high")
         pers_alias = next(p for p in st["profiles"] if p["id"] == "b" * 32)
-        self.assertEqual(pers_alias["config"]["single_model"], "gpt-6.1-sol")
+        self.assertEqual(pers_alias["config"]["single_model"], "gpt-6.2-sol")
         self.assertEqual(pers_alias["config"]["modes"]["single-model"]["complex"]["reasoning"], "medium")
         ap_alias = self.post_json(
             "/api/apply",

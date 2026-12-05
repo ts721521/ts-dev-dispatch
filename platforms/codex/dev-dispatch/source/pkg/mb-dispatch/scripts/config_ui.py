@@ -20,13 +20,13 @@ import dispatch_mode
 import dispatch_telemetry
 
 MODE_LABELS = {
-    "tier": "A · 阶梯精研（推荐）",
-    "flash-all": "B · 黄金三角（快工·主力协调·深审）",
+    "tier": "A · 阶梯精研",
+    "flash-all": "B · 黄金三角（默认·快工·主力协调·深审）",
     "flash-everything": "C · 极速试验（全快跑·可升级）",
     "single-model": "D · 固定单模型（可选异构审查）",
 }
 MODE_DESCRIPTIONS = {
-    "tier": "协调与主力写码用主力模型、简单用快速模型、复杂与高难审查用强模型；不确定选哪种时先选 A。",
+    "tier": "协调与主力写码用主力模型、简单用快速模型、复杂与高难审查用强模型。",
     "flash-all": "精准落位「fast 干活 + coding-main 协调统筹 + coding-deep 全量严审」，兼顾高速度与强把关。",
     "flash-everything": "协调、执行与独立审查均优先快速模型，适合低风险批量杂活；确诊能力不足再手动升档。",
     "single-model": "默认全角色统一锁定所选单模型，仍支持在下方单独指定跨家族强审查模型。",
