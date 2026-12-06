@@ -631,8 +631,8 @@ class CodexProjectTests(unittest.TestCase):
                     dry_run=True,
                 )
                 self.assertEqual(dry_out["mode"], "dry-run")
-                self.assertNotIn("alice", str(dry_out["title"]))
-                self.assertNotIn("192.168.3.2", str(dry_out["body"]))
+                self.assertIn(r"C:\Users\alice\repo", str(dry_out["title"]))
+                self.assertIn("192.168.3.2:8418", str(dry_out["body"]))
                 self.assertNotIn("ghp_", str(dry_out["body"]))
 
                 # 11. Completed --no-auto-review local worker does not keep guardian active.
@@ -644,6 +644,184 @@ class CodexProjectTests(unittest.TestCase):
                 self.assertEqual(patrol_mod._inspect_and_heal_local_cards(d_noar), 0)
         finally:
             sys.path.remove(str(scripts_src))
+
+
+class IssueReporterTests(unittest.TestCase):
+    """Issue #91: synthetic secrets only; no live reports or credentials."""
+
+    def setUp(self):
+        self.report = load("issue_reporter_test", SOURCE / "pkg/mb-dispatch/scripts/report_issue.py")
+
+    def response(self, opener, value):
+        opener.open.return_value.__enter__.return_value.read.return_value = json.dumps(value).encode()
+
+    def test_dry_run_preserves_environment_and_removes_secrets_without_io(self):
+        r = self.report
+        details = r"/Users/alice/repo C:\Users\alice\repo \\192.168.3.4\Share\a.zip 192.168.3.2:8418 host-test"
+        secrets = ["ghp_fixture123", "gho_fixture456", "github_pat_fixture789", "sk-fixture",
+                   "url-login:url-password", "fixture-password", "fixture-account", "fixture-auth"]
+        raw = (details + ' ' + ' '.join(secrets[:4]) + ' http://' + secrets[4] + '@192.168.3.2:8418 '
+               + 'password="fixture-password" account=fixture-account\nAuthorization: Bearer fixture-auth')
+        with patch.object(r, "_gitea_reachable") as probe, patch.object(r.subprocess, "run") as run:
+            result = r.submit_issue(title=raw, summary=raw, error=raw, dry_run=True)
+        probe.assert_not_called()
+        run.assert_not_called()
+        self.assertIn(details, result["title"])
+        self.assertIn(details, result["body"])
+        for secret in secrets:
+            self.assertNotIn(secret, json.dumps(result))
+        self.assertNotIn("已脱敏", result["body"])
+        self.assertIn("详细反馈", result["body"])
+        self.assertIn("仅去掉", result["body"])
+
+    def test_named_and_header_secrets(self):
+        r = self.report
+        for raw in ['password="fixture with spaces"', "'passwd': 'fixture with spaces'",
+                    'API_KEY=fixture-value', 'GITEA_TOKEN=fixture-value', 'OPENAI_API_KEY=fixture-value',
+                    'username=fixture-value', '密码：fixture-value',
+                    '口令=fixture-value', '--password "fixture with spaces"', '--api-key fixture-value',
+                    'Authorization: Digest fixture-value', 'Basic Zml4dHVyZQ==']:
+            with self.subTest(raw=raw):
+                clean = r.redact_text(raw)
+                self.assertNotIn("fixture", clean)
+                self.assertNotIn("Zml4dHVyZQ", clean)
+                self.assertIn("<REDACTED>", clean)
+        details = 'python run.py --host host-test /home/alice/app\nTraceback: file.py:45\nOS Darwin Python 3.12'
+        self.assertEqual(r.redact_text(details), details)
+
+    def test_long_output_retains_more_than_8000_and_both_ends(self):
+        r = self.report
+        error = "start\n" + "x" * 30000 + "\nend"
+        self.assertIn(error, r.build_issue_payload(title="failure", summary="steps", error=error)["body"])
+        huge = "start\n" + "x" * 60000 + "\nend ghp_fixture123"
+        body = r.build_issue_payload(title="failure", summary="steps", error=huge)["body"]
+        self.assertIn("start\n", body)
+        self.assertIn("end <REDACTED>", body)
+        self.assertIn("省略中段", body)
+        self.assertLess(len(body), 50000)
+
+    def test_probe_online_offline_and_malformed_with_short_timeout(self):
+        r = self.report
+        with patch.object(r.urllib.request, "build_opener") as factory:
+            opener = factory.return_value
+            for value, expected in [({"version": "test-version"}, True), ({}, False), ([], False)]:
+                self.response(opener, value)
+                self.assertEqual(r._gitea_reachable(), expected)
+                opener.open.assert_called_with(r.GITEA_BASE + "/api/v1/version", timeout=2)
+            for error in [TimeoutError(), OSError("offline"), r.urllib.error.URLError("DNS failure"), ValueError()]:
+                opener.open.side_effect = error
+                self.assertFalse(r._gitea_reachable())
+
+    def test_online_success_uses_gitea_without_github(self):
+        r = self.report
+        with patch.object(r, "_gitea_reachable", return_value=True), \
+             patch.object(r, "_submit_via_git_credential", return_value="http://example.invalid/issues/1") as api, \
+             patch.object(r, "_submit_via_gh") as gh:
+            result = r.submit_issue(title="failure", summary="steps")
+        self.assertEqual(result["mode"], "gitea-api")
+        self.assertEqual(result["repo"], r.GITEA_REPO)
+        self.assertEqual(api.call_args.args[0], r.GITEA_REPO)
+        self.assertEqual(api.call_args.kwargs, {"gitea": True})
+        gh.assert_not_called()
+
+    def test_offline_falls_back_to_github_gh(self):
+        r = self.report
+        with patch.object(r, "_gitea_reachable", return_value=False), \
+             patch.object(r, "_submit_via_gh", return_value="https://example.invalid/issues/1") as gh, \
+             patch.object(r, "_submit_via_git_credential") as api:
+            result = r.submit_issue(title="failure", summary="steps")
+        self.assertEqual(result["mode"], "gh")
+        self.assertEqual(gh.call_args.args[0], r.DEFAULT_GITHUB_REPO)
+        api.assert_not_called()
+
+    def test_failed_gitea_falls_back_to_github_credential(self):
+        r = self.report
+        with patch.object(r, "_gitea_reachable", return_value=True), \
+             patch.object(r, "_submit_via_gh", return_value=None), \
+             patch.object(r, "_submit_via_git_credential", side_effect=[None, "https://example.invalid/issues/2"]) as api:
+            result = r.submit_issue(title="failure", summary="steps", repo="fixture/fallback")
+        self.assertEqual(result["mode"], "github-api")
+        self.assertEqual(result["repo"], "fixture/fallback")
+        self.assertEqual(api.call_args_list[0].args[0], r.GITEA_REPO)
+        self.assertEqual(api.call_args_list[1].args[0], "fixture/fallback")
+
+    def test_all_failed_keeps_unique_detailed_drafts_and_last_target_link(self):
+        r = self.report
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(r.tempfile, "tempdir", temp), \
+             patch.object(r, "_gitea_reachable", return_value=True), \
+             patch.object(r, "_submit_via_gh", return_value=None), \
+             patch.object(r, "_submit_via_git_credential", return_value=None):
+            outputs = [r.submit_issue(title="/Users/alice failure", summary="192.168.3.2:8418 ghp_fixture123",
+                                      error="x" * 30000 + "tail password=fixture-secret") for _ in range(2)]
+            self.assertNotEqual(outputs[0]["draft_path"], outputs[1]["draft_path"])
+            for result in outputs:
+                self.assertEqual(result["mode"], "local-draft")
+                draft = Path(result["draft_path"]).read_text(encoding="utf-8")
+                self.assertIn("/Users/alice", draft)
+                self.assertIn("192.168.3.2:8418", draft)
+                self.assertIn("tail password=<REDACTED>", draft)
+                self.assertNotIn("fixture-secret", draft)
+                self.assertNotIn("ghp_fixture123", draft + result["new_issue_url"])
+                self.assertGreater(len(draft), 30000)
+                self.assertTrue(result["new_issue_url"].startswith(f"https://github.com/{r.DEFAULT_GITHUB_REPO}/issues/new?"))
+
+    def test_credential_api_uses_correct_host_auth_and_body(self):
+        r = self.report
+        from types import SimpleNamespace
+        credentials = SimpleNamespace(returncode=0, stdout="username=fixture-user\npassword=fixture-password\n")
+        for gitea in (True, False):
+            with self.subTest(gitea=gitea), \
+                 patch.object(r.subprocess, "run", return_value=credentials) as run, \
+                 patch.object(r.urllib.request, "build_opener") as factory:
+                self.response(factory.return_value, {"html_url": "https://example.invalid/issues/3"})
+                repo = r.GITEA_REPO if gitea else r.DEFAULT_GITHUB_REPO
+                self.assertEqual(r._submit_via_git_credential(repo, "title", "详细反馈", gitea=gitea),
+                                 "https://example.invalid/issues/3")
+                base = r.GITEA_BASE if gitea else "https://github.com"
+                self.assertEqual(run.call_args.kwargs["input"], f"url={base}/{repo}.git\n\n")
+                self.assertEqual(run.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+                request = factory.return_value.open.call_args.args[0]
+                prefix = r.GITEA_BASE + "/api/v1" if gitea else "https://api.github.com"
+                self.assertEqual(request.full_url, f"{prefix}/repos/{repo}/issues")
+                auth = request.get_header("Authorization")
+                if gitea:
+                    import base64
+                    self.assertEqual(base64.b64decode(auth.split()[1]).decode(), "fixture-user:fixture-password")
+                else:
+                    self.assertEqual(auth, "Bearer fixture-password")
+                self.assertEqual(json.loads(request.data), {"title": "title", "body": "详细反馈"})
+                self.assertEqual(factory.return_value.open.call_args.kwargs["timeout"], 20)
+
+    def test_transport_failures_are_recoverable_and_gh_streams_long_body(self):
+        r = self.report
+        from types import SimpleNamespace
+        with patch.object(r.shutil, "which", return_value="gh"), patch.object(r.subprocess, "run") as run:
+            for error in [FileNotFoundError(), subprocess.TimeoutExpired("fixture", 1)]:
+                run.side_effect = error
+                self.assertIsNone(r._submit_via_gh("fixture/repo", "title", "body"))
+                self.assertIsNone(r._submit_via_git_credential("fixture/repo", "title", "body"))
+            run.side_effect = None
+            run.return_value = SimpleNamespace(returncode=0, stdout="https://example.invalid/issues/4\n")
+            body = "x" * 48000
+            self.assertTrue(r._submit_via_gh("fixture/repo", "title", body))
+            self.assertEqual(run.call_args.args[0][-2:], ["--body-file", "-"])
+            self.assertEqual(run.call_args.kwargs["input"], body)
+        credentials = SimpleNamespace(returncode=0, stdout="username=fixture-user\npassword=fixture-password\n")
+        with patch.object(r.subprocess, "run", return_value=credentials), \
+             patch.object(r.urllib.request, "build_opener") as factory:
+            for error in [TimeoutError(), r.urllib.error.HTTPError("http://example.invalid", 401, "denied", {}, None)]:
+                factory.return_value.open.side_effect = error
+                self.assertIsNone(r._submit_via_git_credential("fixture/repo", "title", "body", gitea=True))
+            factory.return_value.open.side_effect = None
+            for value in [[], {}, {"message": "failure"}]:
+                self.response(factory.return_value, value)
+                self.assertIsNone(r._submit_via_git_credential("fixture/repo", "title", "body"))
+
+    def test_redirect_cannot_forward_credentials(self):
+        r = self.report
+        with self.assertRaises(r.urllib.error.URLError):
+            r._NoRedirect().redirect_request(None, None, 302, "redirect", {}, "https://example.invalid")
 
 
 if __name__ == "__main__":
