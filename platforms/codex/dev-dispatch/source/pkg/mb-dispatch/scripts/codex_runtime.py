@@ -312,11 +312,40 @@ def read_codex_toml_routing(home: Path | None = None) -> dict[str, object]:
 
 
 def resolve_provider(config: dict | None = None, home: Path | None = None) -> str:
-    """Resolve effective Codex model_provider ('openai', 'magpie', or custom)."""
+    """Resolve effective Codex model_provider ('openai', 'magpie', or custom).
+
+    When dispatch.json leaves provider as auto/缺省 and the configured seats are
+    Magpie slugs, prefer ``magpie`` if Codex has a ``model_providers.magpie``
+    block (or Magpie is otherwise active). This prevents silent deaths where
+    openai + mac/group/* fails validate_model inside a detached worker (#99).
+    """
     explicit = (config or {}).get("provider", "auto")
     if isinstance(explicit, str) and explicit != "auto" and _SAFE_PROVIDER_RE.fullmatch(explicit):
         return explicit
-    return str(read_codex_toml_routing(home).get("model_provider", "openai"))
+    toml_info = read_codex_toml_routing(home)
+    toml_provider = str(toml_info.get("model_provider") or "openai")
+    slots = [
+        (config or {}).get("fast_model"),
+        (config or {}).get("standard_model"),
+        (config or {}).get("strong_model"),
+        (config or {}).get("single_model"),
+    ]
+    wants_magpie = any(_is_magpie_slug(s) for s in slots if s)
+    if wants_magpie and toml_provider == "openai":
+        base = home or codex_home()
+        has_magpie_block = False
+        try:
+            raw = (base / "config.toml").read_text(encoding="utf-8")
+        except OSError:
+            raw = ""
+        for line in raw.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("[") and "model_providers.magpie" in stripped.replace(" ", ""):
+                has_magpie_block = True
+                break
+        if has_magpie_block or is_magpie_active(base, provider="magpie"):
+            return "magpie"
+    return toml_provider
 
 
 def is_magpie_active(home: Path | None = None, provider: str | None = None) -> bool:
