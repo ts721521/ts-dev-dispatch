@@ -178,8 +178,12 @@ def update(root: Path, home: Path, *, check: bool = False, bounded: bool = False
         if result.get("tree_sha256") and manifest["tree_sha256"] != result["tree_sha256"]:
             raise ValueError("发行包文件树摘要不匹配")
         # Reuse the installed deployer, not Python extracted from a downloaded ZIP.
-        deploy.install(archive, result["sha256"], root, expected_version=version,
-                       sync_desktop=False, forbid_downgrade=True)
+        with deploy._deploy_lock(root):
+            current = ds._detect_installed_version(root, strict_io=True)
+            if current and ds.version_order_key(current) >= ds.version_order_key(version):
+                return {"status": "current", "installed": current, "latest": version}
+            deploy.install(archive, result["sha256"], root, expected_version=version,
+                           sync_desktop=False, forbid_downgrade=True, _already_locked=True)
     return {**result, "status": "updated"}
 
 

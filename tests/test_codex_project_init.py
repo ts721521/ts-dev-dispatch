@@ -36,7 +36,7 @@ class CodexProjectTests(unittest.TestCase):
             manifest.write_text(json.dumps({"repo_local_path": str(repo)}), encoding="utf-8")
             scripts = workers / "skill/mb-dispatch/scripts"
             scripts.mkdir(parents=True)
-            for name in ("spawn.py", "codex_runtime.py", "dispatch_mode.py"):
+            for name in ("spawn.py", "codex_runtime.py", "dispatch_mode.py", "local_task.py", "model_check.py", "api.py"):
                 (scripts / name).write_text("# existing", encoding="utf-8")
             with patch.object(init, "_place_config_launcher"), patch.object(init, "_sync_desktop_and_hub"), \
                  patch("shutil.rmtree") as remove:

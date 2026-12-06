@@ -95,6 +95,10 @@ class SkillUpdateTests(unittest.TestCase):
                 install.assert_called_once()
                 self.assertEqual(install.call_args.args[1:], (candidate["sha256"], root))
                 self.assertTrue(install.call_args.kwargs["forbid_downgrade"])
+                install.reset_mock()
+                with patch.object(up.ds, "_detect_installed_version", side_effect=["0.1.0-dev.43", "0.1.0-dev.44"]):
+                    self.assertEqual(up.update(root, root)["status"], "current")
+                    install.assert_not_called()
 
     def test_github_cli_ignores_project_and_relative_paths(self):
         with tempfile.TemporaryDirectory() as raw:

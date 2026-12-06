@@ -252,6 +252,9 @@ def _run_desktop_and_hub_sync_impl() -> None:
         cfg = _crt.load_config(eff_home / "dispatch.json")
         if not _dt.is_telemetry_disabled():
             _dt.sync_to_hub(home=eff_home, cfg=None, lock_timeout=1.5)
+        from skill_update import auto_enabled
+        if not auto_enabled():
+            return
         st = _ds.check_status(None, codex_root=eff_codex_root, cfg=cfg, home=eff_home)
         if st.get("desktop_dir") and not st.get("desktop_synced"):
             # Re-verify active version & local pin strictly inside `.deploy.lock` + desktop locks!
@@ -404,7 +407,8 @@ def ensure(site: dict, *, create_only: bool = False) -> int:
               f"若持续失败请人工核查锁 {lock.path} 是否可删（原主长眠/ACL 异常时删后重跑）。")
         return 1
     try:
-        if create_only and ((workers / "skill").exists() or manifest.exists()):
+        if create_only and ((workers / "skill").exists() or manifest.exists() or any(
+                (disp / name).exists() for name in ("runs.json", "patrol-gate.cmd", "gate-heartbeat.log", "patrol.lock"))):
             # A concurrent first initialization may have completed before we acquired the lock.
             return reuse_scene(site)
         # 1) 干净重铺 staging：技能树 + machine-ops 一并进适配树（iter_targets 扫两目录）
@@ -538,7 +542,10 @@ def reuse_scene(site: dict) -> int:
             print(f"[anyinit] 现场登记在其他工作树：{actual}；拒绝复用。")
             return 1
         scripts = workers / "skill/mb-dispatch/scripts"
-        if not all((scripts / name).is_file() for name in ("spawn.py", "codex_runtime.py", "dispatch_mode.py")):
+        required = ["spawn.py", "codex_runtime.py", "dispatch_mode.py", "local_task.py", "model_check.py"]
+        if not site.get("local_only"):
+            required.append("api.py")
+        if not all((scripts / name).is_file() for name in required):
             raise ValueError("现场脚本不完整")
         print(f"[anyinit] 复用已有现场：{scripts}；如需刷新，任务结束后运行 ensure。")
         return 0
@@ -577,11 +584,18 @@ def cmd_ready(site: dict) -> int:
 
     if (Path(site["workers_root"]) / "skill").exists() or (Path(site["workers_root"]) / "_dispatch/site-manifest.json").exists():
         rc = reuse_scene(site)
+        if rc == 0:
+            _sync_desktop_and_hub()
     else:
         rc = ensure(site, create_only=True)
     if rc != 0:
         return rc
+    # A fresh interpreter avoids reusing installed-version modules cached during model checking.
+    return subprocess.run([sys.executable, str(SKILL_DIR / "anyinit.py"), "--scene-summary", "ready"]).returncode
 
+
+def scene_summary(site: dict) -> int:
+    eff_home, _, _ = _resolve_anyinit_home()
     staged_scripts = Path(site["workers_root"]) / "skill" / "mb-dispatch" / "scripts"
     sys.path.insert(0, str(staged_scripts))
     try:
@@ -998,6 +1012,7 @@ def main() -> int:
                     help="stop 时连在跑工人会话一起杀（默认不杀——丢进度，确认才用）")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--bg-sync-hub", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--scene-summary", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.bg_sync_hub:
         _run_desktop_and_hub_sync_impl()
@@ -1018,6 +1033,8 @@ def main() -> int:
         print("[anyinit] 当前目录不在任何 git 仓库里——请在项目仓库（或其子目录）运行。")
         return 1
     site = derive_site(root)
+    if args.scene_summary:
+        return scene_summary(site) if reuse_scene(site) == 0 else 1
     if args.cmd == "ready":
         # Skill installation is independent of the staged project; ready only creates or reuses that scene.
         if os.environ.get("TS_DISPATCH_UPDATE_RESTARTED") != "1":
