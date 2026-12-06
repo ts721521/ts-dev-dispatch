@@ -1259,18 +1259,30 @@ def verify_desktop_only(
             d_status = "update_available" if st.get("skill_update_available") else "up_to_date"
         else:
             d_status = "mismatch"
-    elif not st.get("pinned_exe_sha256"):
-        d_status = "unpinned"
-    elif st.get("desktop_verified"):
-        d_status = "update_available" if st.get("skill_update_available") else "up_to_date"
     else:
-        d_status = "mismatch"
+        app = str(st.get("desktop_app") or "")
+        if app.lower().endswith(".cmd"):
+            # Official CMD launcher: share status/verify semantics (not an EXE pin check).
+            if st.get("desktop_verified"):
+                d_status = "update_available" if st.get("skill_update_available") else "up_to_date"
+            else:
+                d_status = "mismatch"
+        elif not st.get("pinned_exe_sha256"):
+            d_status = "unpinned"
+        elif st.get("desktop_verified"):
+            d_status = "update_available" if st.get("skill_update_available") else "up_to_date"
+        else:
+            d_status = "mismatch"
     exe_label: str | None = "TS-Dispatch-Config.command" if is_mac else None
     if not is_mac and inst_ver:
-        try:
-            exe_label = desktop_exe_name(str(inst_ver))
-        except ValueError:
-            exe_label = Path(str(st["desktop_app"])).name if st.get("desktop_app") else None
+        app = str(st.get("desktop_app") or "")
+        if app.lower().endswith(".cmd"):
+            exe_label = "TS-Dispatch-Config.cmd"
+        else:
+            try:
+                exe_label = desktop_exe_name(str(inst_ver))
+            except ValueError:
+                exe_label = Path(app).name if app else None
     return {
         "ok": d_status in ("up_to_date", "update_available", "skipped"),
         "version": inst_ver,

@@ -597,6 +597,11 @@ def cmd_ready(site: dict) -> int:
                 print("  请打开绿色配置程序 TS-Dispatch-Config.exe（或运行 anyinit.py config）刷新/调整模型配置后再启动。")
             else:
                 print("  请双击桌面 TS-Dispatch-Config.command（或运行 python3 ~/.agents/skills/ts-dev-dispatch/anyinit.py config）刷新/调整模型配置后再启动。")
+            # Model-check failure must not skip independent hub/desktop auto-update.
+            try:
+                _sync_desktop_and_hub()
+            except Exception as sync_exc:  # noqa: BLE001
+                print(f"  [desktop][warn] 更新调度跳过：{sync_exc}")
             return 1
         print(
             f"[model_check] PASS · 通道={audit.get('catalog_kind')}/{audit.get('provider')} "
