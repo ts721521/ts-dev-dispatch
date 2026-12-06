@@ -92,17 +92,16 @@ def resolve_user_codex_root(codex_root: Path) -> Path:
     root = Path(codex_root)
     skills = root / "skills"
     try:
-        if skills.is_symlink():
+        home = Path.home()
+        default_roots = {(home / ".agents").resolve(), (home / ".codex").resolve()}
+        if root.expanduser().resolve() in default_roots and skills.is_symlink():
             real = skills.resolve()
-            parent = real.parent
-            home = Path.home().resolve()
-            if (
-                real.name == "skills"
-                and real.is_dir()
-                and parent.name in {".codex", ".agents"}
-                and parent.parent.resolve() == home
-            ):
-                return parent
+            allowed = {
+                (home / ".agents" / "skills").resolve(),
+                (home / ".codex" / "skills").resolve(),
+            }
+            if real in allowed and real.is_dir():
+                return real.parent
     except OSError:
         pass
     return root

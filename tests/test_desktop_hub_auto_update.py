@@ -221,5 +221,74 @@ class ReworkRegressionTests(unittest.TestCase):
             self.assertEqual(got, ["abc"])
 
 
+
+    def test_codex_home_symlink_to_external_disk_resolves(self) -> None:
+        """Field Mac: ~/.agents/skills -> ~/.codex/skills and ~/.codex -> external disk."""
+        if sys.platform != "darwin":
+            self.skipTest("macOS layout")
+        with tempfile.TemporaryDirectory(prefix="codex-ext-") as raw:
+            root = Path(raw)
+            external = root / "ExternalDisk" / "codex"
+            agents = root / ".agents"
+            desk = root / "Desktop"
+            (external / "skills").mkdir(parents=True)
+            agents.mkdir()
+            desk.mkdir()
+            (root / ".codex").symlink_to(external)
+            (agents / "skills").symlink_to(root / ".codex" / "skills")
+            skill = external / "skills" / "ts-dev-dispatch"
+            skill.mkdir()
+            (skill / "RELEASE.json").write_text(
+                json.dumps({"platform": "codex", "variant": "generic", "version": "0.1.0-dev.43"}),
+                encoding="utf-8",
+            )
+            scripts = skill / "pkg" / "mb-dispatch" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "config_ui.py").write_text("# config_ui.py\n", encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if k != "CODEX_SKILLS_ROOT"}
+            real_reject = dt.reject_reparse_chain
+
+            def _reject(path: Path, *, stop_at=None):  # type: ignore[no-untyped-def]
+                try:
+                    Path(path).resolve().relative_to(root.resolve())
+                    return None
+                except ValueError:
+                    return real_reject(path, stop_at=stop_at)
+
+            with mock.patch.object(Path, "home", return_value=root), mock.patch.dict(
+                os.environ, env, clear=True
+            ), mock.patch.object(dt, "reject_reparse_chain", side_effect=_reject), mock.patch.object(
+                ds.dispatch_telemetry, "reject_reparse_chain", side_effect=_reject
+            ):
+                eff_home, eff_root, is_def = ds._resolve_sync_roots(codex_root=None)
+                self.assertTrue(is_def)
+                self.assertEqual(eff_root.resolve(), external.resolve())
+                self.assertEqual(ds._detect_installed_version(eff_root), "0.1.0-dev.43")
+                # deploy resolver should also land on the real external root
+                sys.path.insert(0, str(ROOT / "tools"))
+                try:
+                    import codex_generic_deploy as deploy  # type: ignore
+                finally:
+                    sys.path.remove(str(ROOT / "tools"))
+                resolved = deploy.resolve_user_codex_root(agents)
+                self.assertEqual(resolved.resolve(), external.resolve())
+
+    def test_custom_project_root_skills_link_not_hijacked(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proj-link-") as raw:
+            root = Path(raw)
+            home = root / "home"
+            user_codex = home / ".codex"
+            project = root / "project"
+            (user_codex / "skills").mkdir(parents=True)
+            (project / "skills").mkdir(parents=True)
+            # Evil/custom: project/skills -> user skills
+            (project / "skills").rmdir()
+            (project / "skills").symlink_to(user_codex / "skills")
+            with mock.patch.object(Path, "home", return_value=home):
+                _eff_home, eff_root, is_def = ds._resolve_sync_roots(codex_root=project)
+            self.assertFalse(is_def)
+            self.assertEqual(eff_root.resolve(), project.resolve())
+
+
 if __name__ == "__main__":
     unittest.main()

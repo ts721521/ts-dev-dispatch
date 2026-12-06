@@ -197,15 +197,20 @@ def _resolve_sync_roots(
     # Common Mac layout: ~/.agents/skills -> ~/.codex/skills. Operate on the real
     # skills parent so reject_reparse_chain can read manifests without rejecting the link.
     try:
-        skills = eff_root / "skills"
-        if skills.is_symlink():
-            real_skills = skills.resolve()
-            if real_skills.name == "skills" and real_skills.is_dir():
-                parent = real_skills.parent
-                # Only known user layouts under $HOME: ~/.agents/skills -> ~/.codex/skills.
-                home_res = Path.home().resolve()
-                if parent.name in {".codex", ".agents"} and parent.parent.resolve() == home_res:
-                    eff_root = parent
+        home = Path.home()
+        default_roots = {(home / ".agents").resolve(), (home / ".codex").resolve()}
+        logical_res = Path(eff_root).expanduser().resolve()
+        # Only remap the default user install roots — never hijack a custom project root.
+        if logical_res in default_roots:
+            skills = Path(eff_root).expanduser() / "skills"
+            if skills.is_symlink():
+                real_skills = skills.resolve()
+                allowed_skills = {
+                    (home / ".agents" / "skills").resolve(),
+                    (home / ".codex" / "skills").resolve(),
+                }
+                if real_skills in allowed_skills and real_skills.is_dir():
+                    eff_root = real_skills.parent
     except OSError:
         pass
     is_default_root = False
@@ -1150,6 +1155,17 @@ def check_status(
                             and "--desktop" in txt
                             and "SCRIPT=" in txt
                         )
+                        if desktop_verified:
+                            expected_script = (
+                                eff_root
+                                / "skills"
+                                / "ts-dev-dispatch"
+                                / "pkg"
+                                / "mb-dispatch"
+                                / "scripts"
+                                / "config_ui.py"
+                            )
+                            desktop_verified = expected_script.is_file()
                     except OSError:
                         desktop_verified = False
                     desktop_synced = bool(desktop_verified and not pinned_exe_sha)
@@ -1324,6 +1340,13 @@ def sync_desktop_for_version(
         home=eff_home,
     )
     if src is None:
+        if eff_exp:
+            return {
+                "status": "unavailable",
+                "version": ver,
+                "desktop_dir": str(desk),
+                "reason": "expected_exe_missing",
+            }
         # No verified green EXE for this version: still place the official platform launcher
         # so AI install/upgrade never leaves the desktop on a stale or missing configurator.
         if os.name == "nt":
@@ -1558,6 +1581,18 @@ def place_for_active_skill(
         home=eff_home,
     )
     if src is None:
+        if eff_exp:
+            return {
+                "ok": False,
+                "version": inst_ver,
+                "skill_upgraded": False,
+                "desktop": {
+                    "status": "unavailable",
+                    "version": ver,
+                    "desktop_dir": str(desk),
+                    "reason": "expected_exe_missing",
+                },
+            }
         if os.name == "nt":
             dres = place_windows_cmd_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
             return {
