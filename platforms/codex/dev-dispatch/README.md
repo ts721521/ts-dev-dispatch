@@ -41,7 +41,7 @@ Save creates or updates a named personal scheme in `dispatch-presets.json`, with
 changing active dispatch. Apply alone changes future dispatch. Copy creates another
 personal scheme; deleting one never deletes the already-applied configuration.
 Recommendations restore complete factory model slots, role efforts and role prompts.
-Factory reset loads A into a draft and keeps personal schemes. Opening/upgrading never
+Factory reset loads B (flash-all, Golden Triangle) into a draft and keeps personal schemes. Opening/upgrading never
 resets saved preferences. Repeated desktop launches reuse one localhost service per
 Codex home instead of starting more servers. After a skill upgrade, restart an already
 running configuration service once to load the updated Python code.
