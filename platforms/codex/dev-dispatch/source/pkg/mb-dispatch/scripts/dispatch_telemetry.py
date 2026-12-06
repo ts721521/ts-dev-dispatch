@@ -466,16 +466,23 @@ def _looks_like_release_hub(path: Path) -> bool:
         return False
 
 
-def _resolve_auto_default_hub() -> Path | None:
-    """Resolve the LAN maintenance hub for auto mode (Windows Z: or macOS ExchangeData mounts)."""
+def _resolve_auto_default_hub(*, require_releases: bool = True) -> Path | None:
+    """Resolve the LAN maintenance hub for auto mode (Windows Z: or macOS ExchangeData mounts).
+
+    `require_releases=True` is for version discovery (needs `08_正式发布`).
+    Windows telemetry upload may set `require_releases=False` so a stats-capable
+    share remains usable even when the releases folder is temporarily absent.
+    """
     if os.name == "nt":
         resolved = _resolve_windows_unc(DEFAULT_Z_HUB)
         try:
-            if resolved.is_dir() and not _is_link_or_reparse(resolved) and _looks_like_release_hub(resolved):
-                return resolved
+            if not (resolved.is_dir() and not _is_link_or_reparse(resolved)):
+                return None
+            if require_releases and not _looks_like_release_hub(resolved):
+                return None
+            return resolved
         except OSError:
             return None
-        return None
     if sys.platform == "darwin":
         for raw in DEFAULT_MAC_HUB_CANDIDATES:
             cand = Path(raw)
@@ -484,9 +491,12 @@ def _resolve_auto_default_hub() -> Path | None:
                     cand.is_absolute()
                     and cand.is_dir()
                     and not _is_link_or_reparse(cand)
-                    and _looks_like_release_hub(cand)
+                    and (not require_releases or _looks_like_release_hub(cand))
                 ):
-                    return cand
+                    # Mac auto mounts stay release-read for discovery; telemetry still
+                    # refuses auto_default uploads elsewhere.
+                    if require_releases or _looks_like_release_hub(cand):
+                        return cand
             except OSError:
                 continue
     return None
@@ -1432,8 +1442,8 @@ def sync_to_hub(
             if init_intent == "explicit" and init_exp is not None:
                 target_hub: Path | None = init_exp
             elif init_intent == "auto_default" and os.name == "nt":
-                # Preserve Windows Z: auto ledger upload; Mac auto mounts are release-read only.
-                target_hub = _resolve_auto_default_hub()
+                # Preserve Windows Z: auto ledger upload even if releases dir is absent.
+                target_hub = _resolve_auto_default_hub(require_releases=False)
             elif init_intent == "auto_default":
                 return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "hub_unconfigured"}
             else:

@@ -1210,11 +1210,13 @@ def check_status(
                     txt = mac_cmd.read_text(encoding="utf-8", errors="replace")
                     expected_skill = (eff_root / "skills" / "ts-dev-dispatch").as_posix()
                     expected_script = f"{expected_skill}/pkg/mb-dispatch/scripts/config_ui.py"
+                    skill_m = re.search(r"(?m)^SKILL_DIR='([^']*)'\s*$", txt)
                     desktop_verified = (
                         bool(mode_bits & 0o111)
-                        and "config_ui.py" in txt
-                        and expected_skill in txt.replace("\\", "/")
+                        and skill_m is not None
+                        and skill_m.group(1) == expected_skill
                         and Path(expected_script).is_file()
+                        and 'SCRIPT="$SKILL_DIR/pkg/mb-dispatch/scripts/config_ui.py"' in txt
                     )
                     desktop_synced = desktop_verified
                 except OSError:
