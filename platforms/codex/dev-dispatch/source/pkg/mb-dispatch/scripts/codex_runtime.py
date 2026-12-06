@@ -343,7 +343,7 @@ def resolve_provider(config: dict | None = None, home: Path | None = None) -> st
             if stripped.startswith("[") and "model_providers.magpie" in stripped.replace(" ", ""):
                 has_magpie_block = True
                 break
-        if has_magpie_block or is_magpie_active(base, provider="magpie"):
+        if has_magpie_block:
             return "magpie"
     return toml_provider
 

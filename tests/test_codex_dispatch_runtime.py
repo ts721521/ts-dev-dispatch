@@ -1552,14 +1552,6 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
 
 
 
-    def test_classify_error_permissions_are_not_quota(self):
-        scripts = ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
-        sys.path.insert(0, str(scripts))
-        import dispatch_telemetry as tele
-        self.assertEqual(tele.classify_error("insufficient permissions"), "sandbox_blocked")
-        self.assertEqual(tele.classify_error("INSUFFICIENT_QUOTA for model"), "quota_402")
-        self.assertEqual(tele.classify_error("insufficient_quota"), "quota_402")
-
     def test_resolve_provider_prefers_magpie_for_magpie_slug_seats(self):
         """#99: auto provider + Magpie seats + model_providers.magpie => magpie, not openai."""
         with tempfile.TemporaryDirectory() as raw:

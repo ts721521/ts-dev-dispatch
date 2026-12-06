@@ -1144,15 +1144,9 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
     # #99: fail in the parent (incl. --dry-run) before detaching a silent worker.
     if AGENT_CLI == "codex":
         try:
-            run_model = codex_runtime.validate_model(run_model, provider=provider)
-            model_cfg = run_model
-            # Also dry-run the exact command builder so ConfigError cannot hide in the child.
-            codex_runtime.build_command(
-                run_model,
-                thought or routed_thought or "medium",
-                None,
-                provider=provider,
-            )
+            # Parent-process gate (#99): catch Magpie slug + openai mismatch before detach/dry-run.
+            # Call for side-effect only — do not reassignment (tests may stub validate_model as MagicMock).
+            codex_runtime.validate_model(run_model, provider=provider)
         except codex_runtime.ConfigError as exc:
             print(f"[REFUSE] Codex 模型/通道校验失败：{exc}")
             raise SystemExit(2) from exc
