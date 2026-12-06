@@ -482,9 +482,24 @@ def classify_error(
         return "capacity"
     if "rate limit" in low or "too many requests" in low:
         return "rate_limit_429"
-    if "insufficient_quota" in low or "insufficient" in low or "quota" in low or "payment required" in low or "billing" in low:
+    # Permission/authorization phrasing must not be counted as billing quota.
+    if (
+        "insufficient permission" in low
+        or "insufficient permissions" in low
+        or "permission denied" in low
+        or "access denied" in low
+    ):
+        return "sandbox_blocked"
+    if (
+        "insufficient_quota" in low
+        or "insufficient quota" in low
+        or ("quota" in low and "permission" not in low)
+        or "payment required" in low
+        or "billing" in low
+    ):
         return "quota_402"
-    if policy_rejections > 0 or "blocked by policy" in low or "permission denied" in low or "rejected by user approval" in low:
+    # Bare "insufficient" without quota/permission context stays generic below.
+    if policy_rejections > 0 or "blocked by policy" in low or "rejected by user approval" in low:
         return "sandbox_blocked"
     if "timeout" in low or "timed out" in low:
         return "timeout"

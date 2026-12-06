@@ -128,7 +128,7 @@ summary{cursor:pointer;font-weight:600}summary small{font-weight:400;margin-left
 .tele-hub-bar select{width:auto;min-width:190px;padding:5px 8px;font-size:12px}
 .toast{position:fixed;right:24px;bottom:24px;max-width:440px;padding:12px 16px;border-radius:11px;background:#16356d;color:#fff;font-size:13px;font-weight:500;box-shadow:0 10px 28px rgba(15,23,42,.24);z-index:999;line-height:1.5;border:1px solid rgba(255,255,255,.15)}
 .toast.error{background:#991b1b}
-.combo-card.combo-dim{opacity:.68}
+.combo-card.combo-dim{opacity:.68;cursor:not-allowed}
 button.magpie-btn{background:#fff7ed;border-color:#f59e0b;color:#9a3412;font-weight:600}
 button.magpie-btn:hover{background:#ffedd5;border-color:#d97706}
 [hidden]{display:none!important}
@@ -567,12 +567,14 @@ function renderCombos() {
     meta.append(st, rec);
     btn.append(head, slots, reason, meta);
     btn.addEventListener('click', () => {
-      applyCombo(combo);
+      // P2-40: unavailable/grey cards explain why and do not enter the draft.
       if (!combo.available && discoveredCount > 0) {
         message(hasMagpie
-          ? '提示：该组合包含本机 Magpie 尚未开通的模型，建议优先选标有「● 本机目录已就绪」的组合，或在 Magpie 中开通后再点刷新。'
-          : '提示：该组合需要接入 Magpie 网关并开通对应渠道后使用，建议优先选标有「● 本机目录已就绪」的组合。', true);
+          ? '该组合暂不可用：本机 Magpie 尚未开通所需模型。请先选「● 本机目录已就绪」的组合，或开通后再刷新。'
+          : '该组合暂不可用：需要接入 Magpie 并开通对应渠道。请先选「● 本机目录已就绪」的组合。', true);
+        return;
       }
+      applyCombo(combo);
     });
     host.append(btn);
   });
@@ -790,12 +792,13 @@ function renderState() {
   if (ch.magpie_codex_connected) {
     $('channel-pill').textContent = '通道：Magpie 已对接 · ' + discCount + ' 个模型';
     $('channel-desc').textContent = '已对接 Magpie 网关' + (ch.magpie_gateway_url ? ('（' + ch.magpie_gateway_url + '）') : '') + '，已实时读取 ' + discCount + ' 个可用模型；旧任务保持原配置。';
+  } else if (isMagpie) {
+    // P2-34: proxy/gateway already routing via Magpie counts as connected, even if CLI sync button still shows.
+    $('channel-pill').textContent = '通道：Magpie 网关' + (discCount ? (' · ' + discCount + ' 个模型') : '');
+    $('channel-desc').textContent = '本机 Codex 默认通道：' + (ch.toml_provider || 'magpie') + (discCount ? ('（已读取 ' + discCount + ' 个模型）') : '') + '；已启动的旧任务保持原配置。';
   } else if (ch.magpie_cli_installed) {
     $('channel-pill').textContent = '通道：发现本机 Magpie（待对接 Codex）';
     $('channel-desc').textContent = '已直接读取本机 Magpie 共 ' + discCount + ' 个可用模型，但本机 Codex 尚未接入 Magpie；点右侧「🔗 一键对接本机 Magpie 到 Codex」或直接点「应用此方案」即可自动对接。';
-  } else if (isMagpie) {
-    $('channel-pill').textContent = '通道：Magpie 网关' + (discCount ? (' · ' + discCount + ' 个模型') : '');
-    $('channel-desc').textContent = '本机 Codex 默认通道：' + (ch.toml_provider || 'magpie') + (discCount ? ('（已读取 ' + discCount + ' 个模型）') : '') + '；已启动的旧任务保持原配置。';
   } else if (!discCount) {
     $('channel-pill').textContent = '通道：' + provName + '（未发现模型目录）';
     $('channel-desc').textContent = '尚未检测到本机 Magpie 或 Codex 模型目录：请先在本机安装并打开 Magpie（或用 magpie agent config codex 接入局域网网关），再点右上角「同步 Magpie / 刷新模型目录」。';
@@ -1019,7 +1022,7 @@ function createControls() {
   [['wiz-sandbox-mode','sandbox-mode'],['wiz-auto-review','auto-review'],['wiz-gate-profile','gate-profile']].forEach(([wizId,advId])=>{
     if($(wizId))$(wizId).addEventListener('change',()=>{
       if($(advId))$(advId).value=$(wizId).value;
-      onDraftControlChanged('已调整运行规则，点上方“应用此方案”后生效。');
+      onDraftControlChanged(null);
     });
   });
   if($('wiz-jump-telemetry'))$('wiz-jump-telemetry').addEventListener('click',()=>setTab('telemetry'));
@@ -1038,11 +1041,11 @@ function createControls() {
     const hm=$('tele-hub-mode')?$('tele-hub-mode').value:'auto';
     const hd=$('tele-hub-dir')?$('tele-hub-dir').value.trim():'';
     if(hm==='custom'&&!hd)throw new Error('请先输入自定义共享目录路径（盘符或 UNC）');
-    const activeCfg=clone((state.active&&state.active.config)||{});
-    if(hm==='off')activeCfg.hub_dir='off';
-    else if(hm==='custom')activeCfg.hub_dir=hd;
-    else delete activeCfg.hub_dir;
-    const res=await api('/api/apply',{id:(state.active&&state.active.id)||'current',mode:(state.active&&state.active.mode)||'flash-all',config:activeCfg,hub_dir_edited:true});
+    let hubVal='auto';
+    if(hm==='off') hubVal='off';
+    else if(hm==='custom') hubVal=hd;
+    // P2-28: hub-only write — do not refresh scheme "启用自" via full apply/set_mode.
+    const res=await api('/api/apply',{hub_only:true,hub_dir:hubVal});
     state=res.state;hubDirEdited=false;pendingHubDir='';pendingHubMode='';renderState();syncHubUI();
     if(state.deferred_external)refreshExternalAsync();
     if(token)await fetchTelemetry(teleScope);
@@ -1077,12 +1080,13 @@ function updateSelectedTitle() {
   $('selected-name').textContent=(state.modes[draft.mode] || draft.name) + (mCombo ? ('  ｜  ' + mCombo.name + t3Suffix) : ('  ｜  自定义模型搭配' + t3Suffix));
 }
 function onDraftControlChanged(msg) {
+  // P2-26: draft control changes stay quiet; toast only for save/apply/delete/error paths.
   preferredComboId='';
   collect(); draft.dirty=true; refreshEffortSelects(); syncRuntimeControls(); syncHubUI(); syncSingleReasoning(); syncT3UI(); updateSelectedTitle();
   if($('wiz-single-model'))$('wiz-single-model').value=draft.config.single_model;
   if($('wiz-single-reviewer'))$('wiz-single-reviewer').value=((draft.config.modes['single-model']||{}).reviewer||{}).model||'auto';
   renderCombos(); renderQuickScenes(); updateSyncTag();
-  if(msg)message(msg);
+  void msg; // keep signature for callers; no toast on draft tweaks
   schedulePreview();
 }
 function syncRuntimeControls() {
@@ -1093,24 +1097,29 @@ function syncRuntimeControls() {
   if($('wiz-gate-profile'))$('wiz-gate-profile').value=gp;
 }
 function syncHubUI() {
-  const rawHub = hubDirEdited ? pendingHubDir : (((state.active && state.active.config && state.active.config.hub_dir) || ''));
-  const hubNorm = String(rawHub || '').trim();
-  const derived = hubNorm.toLowerCase() === 'off' ? 'off' : (hubNorm && hubNorm.toLowerCase() !== 'auto' ? 'custom' : 'auto');
-  const hMode = (hubDirEdited && pendingHubMode) ? pendingHubMode : derived;
+  // Advanced editor may show unpublished hub draft; telemetry tab always shows applied hub (P2-27).
+  const appliedHub = String((((state.active && state.active.config && state.active.config.hub_dir) || ''))).trim();
+  const draftHub = hubDirEdited ? pendingHubDir : appliedHub;
+  const advNorm = String(draftHub || '').trim();
+  const advDerived = advNorm.toLowerCase() === 'off' ? 'off' : (advNorm && advNorm.toLowerCase() !== 'auto' ? 'custom' : 'auto');
+  const hMode = (hubDirEdited && pendingHubMode) ? pendingHubMode : advDerived;
   if ($('hub-mode')) $('hub-mode').value = hMode;
   const editingHubDir = typeof document !== 'undefined' && $('hub-dir') && document.activeElement === $('hub-dir');
-  if ($('hub-dir') && !editingHubDir) $('hub-dir').value = hMode === 'custom' ? hubNorm : (hMode === 'off' ? 'off' : '');
+  if ($('hub-dir') && !editingHubDir) $('hub-dir').value = hMode === 'custom' ? advNorm : (hMode === 'off' ? 'off' : '');
   if ($('hub-dir-field')) $('hub-dir-field').hidden = (hMode !== 'custom');
-  if ($('tele-hub-mode')) $('tele-hub-mode').value = hMode;
-  if ($('tele-hub-dir')) {
-    $('tele-hub-dir').value = hMode === 'custom' ? hubNorm : '';
-    $('tele-hub-dir').hidden = (hMode !== 'custom');
+  const teleEditing = typeof document !== 'undefined' && (($('tele-hub-mode') && document.activeElement === $('tele-hub-mode')) || ($('tele-hub-dir') && document.activeElement === $('tele-hub-dir')));
+  const teleNorm = String(appliedHub || '').trim();
+  const teleMode = teleNorm.toLowerCase() === 'off' ? 'off' : (teleNorm && teleNorm.toLowerCase() !== 'auto' ? 'custom' : 'auto');
+  if ($('tele-hub-mode') && !teleEditing) $('tele-hub-mode').value = teleMode;
+  if ($('tele-hub-dir') && !teleEditing) {
+    $('tele-hub-dir').value = teleMode === 'custom' ? teleNorm : '';
+    $('tele-hub-dir').hidden = (teleMode !== 'custom');
   }
   const summaryTxt = hMode === 'off'
     ? '局域网共享：已关闭 (off)'
-    : (hMode === 'custom' ? ('局域网共享：自定义 (' + (fileBaseName(hubNorm) || hubNorm) + ')') : '局域网共享：自动识别');
+    : (hMode === 'custom' ? ('局域网共享：自定义 (' + (fileBaseName(advNorm) || advNorm) + ')') : '局域网共享：自动识别');
   if ($('wiz-hub-summary')) $('wiz-hub-summary').textContent = summaryTxt;
-  if ($('tele-hub-state')) $('tele-hub-state').textContent = hMode === 'off' ? '已关闭局域网写入，仅本机离线记录' : (hMode === 'custom' ? ('当前自定义目录：' + hubNorm) : '当前自动连接共享中心（可用时无感同步）');
+  if ($('tele-hub-state')) $('tele-hub-state').textContent = teleMode === 'off' ? '已关闭局域网写入，仅本机离线记录' : (teleMode === 'custom' ? ('当前自定义目录：' + teleNorm) : '当前自动连接共享中心（可用时无感同步）');
 }
 function switchFormation(mode) {
   selected = 'builtin:' + mode;
@@ -1278,7 +1287,7 @@ function renderPreview(rows){
     populateEffortSelect(esel, allowedEffortsForRole(draft && draft.config, draft && draft.mode, role), curRuleEffort, '按推荐');
     esel.addEventListener('change',()=>{
       if($(role+'-reasoning'))$(role+'-reasoning').value=esel.value;
-      onDraftControlChanged('已调整「'+label+'」思考强度，点上方“应用此方案”后生效。');
+      onDraftControlChanged(null);
     });
     erow.append(elab,esel);
     block.append(erow);
@@ -1336,13 +1345,15 @@ if($('connect-magpie'))$('connect-magpie').addEventListener('click',()=>perform(
 $('refresh-models').addEventListener('click',()=>perform(async()=>{
   collect();const result=await api('/api/refresh-models',{});state=result.state;renderState();fill();schedulePreview();
   if(state.deferred_external)refreshExternalAsync();
-  const disc=(state.channel&&state.channel.discovered_count)||(state.models||[]).length;
+  const chRef=state.channel||{};
+  const magpieN=Number(chRef.magpie_cli_models_count||chRef.catalog_disk_count||0);
+  const totalN=Number(chRef.discovered_count||(state.models||[]).length||0);
   const ms=result.magpie_sync;
   if(ms&&ms.ok===false){
     const errDetail=ms.probe_error||ms.sync_warning||'请确认 Magpie 已启动';
-    message('刷新 Magpie 目录未成功：'+errDetail+'（当前可见 '+disc+' 个型号）。',true);
+    message('刷新 Magpie 目录未成功：'+errDetail+'（Magpie 发现 '+magpieN+' 个，目录合计 '+totalN+' 个）。',true);
   }else{
-    message('已同步并刷新本机 Magpie / Codex 模型目录（共 '+disc+' 个实时可用型号）。');
+    message('已同步并刷新模型目录（Magpie 发现 '+magpieN+' 个；含内置合计 '+totalN+' 个）。');
   }
 }));
 $('install-skill').addEventListener('click',()=>perform(async()=>{

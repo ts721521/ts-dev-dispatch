@@ -51,6 +51,15 @@ class FakeProcess:
 
 
 class CodexDispatchRuntimeTests(unittest.TestCase):
+    def test_classify_error_permissions_are_not_quota(self):
+        scripts = ROOT / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
+        sys.path.insert(0, str(scripts))
+        import dispatch_telemetry as tele
+        self.assertEqual(tele.classify_error("insufficient permissions"), "sandbox_blocked")
+        self.assertEqual(tele.classify_error("INSUFFICIENT_QUOTA for model"), "quota_402")
+        self.assertEqual(tele.classify_error("insufficient_quota"), "quota_402")
+
+
     def setUp(self):
         self.isolated_home = tempfile.TemporaryDirectory()
         self.addCleanup(self.isolated_home.cleanup)
