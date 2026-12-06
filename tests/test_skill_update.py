@@ -102,11 +102,14 @@ class SkillUpdateTests(unittest.TestCase):
             project, trusted = root / "project", root / "trusted"
             project.mkdir()
             trusted.mkdir()
+            (project / ".git").mkdir()
+            child = project / "src"
+            child.mkdir()
             name = "gh.exe" if os.name == "nt" else "gh"
             for folder in (project, trusted):
                 (folder / name).touch()
                 (folder / name).chmod(0o755)
-            with patch.object(up.Path, "cwd", return_value=project),                  patch.object(up.os, "get_exec_path", return_value=[".", str(project), str(trusted)]):
+            with patch.object(up.Path, "cwd", return_value=child),                  patch.object(up.os, "get_exec_path", return_value=[".", str(project), str(trusted)]):
                 self.assertEqual(up._github_cli(), str(trusted / name))
 
     def test_download_failure_falls_back_to_hub(self):
@@ -116,7 +119,7 @@ class SkillUpdateTests(unittest.TestCase):
             name = f"ts-dev-dispatch-{version}.zip"
             archive = root / name
             archive.write_bytes(b"zip")
-            gh = {"source": "github", "version": version, "name": name, "gh": "gh", "tag": up.TAG_PREFIX + version}
+            gh = {"source": "github", "version": version, "name": name, "gh": "gh", "tag": up.TAG_PREFIX + version, "sha256": "a" * 64}
             hub = {"source": "hub", "version": version, "name": name, "sha256": "a" * 64, "path": archive}
             stage = root / "stage"
             stage.mkdir()
@@ -124,6 +127,9 @@ class SkillUpdateTests(unittest.TestCase):
                 result = up._prepare("0.1.0-dev.43", root, stage, False)
                 self.assertEqual(result["source"], "hub")
                 self.assertEqual((stage / name).read_bytes(), b"zip")
+                hub["sha256"] = "b" * 64
+                with self.assertRaises(ValueError):
+                    up._prepare("0.1.0-dev.43", root, stage, False)
 
     def test_tree_mismatch_never_installs(self):
         import codex_generic_deploy

@@ -20,6 +20,27 @@ def load(name, path):
 
 
 class CodexProjectTests(unittest.TestCase):
+    def test_busy_scene_reuses_only_same_checkout(self):
+        init = load("codex_busy_scene_test", SOURCE / "anyinit.py")
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            repo = root / "r"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            site = init.derive_site(repo)
+            workers = root / "w"
+            site["workers_root"] = str(workers)
+            disp = workers / "_dispatch"
+            disp.mkdir(parents=True)
+            manifest = disp / "site-manifest.json"
+            manifest.write_text(json.dumps({"repo_local_path": str(repo)}), encoding="utf-8")
+            with patch.object(init, "_place_config_launcher"), patch.object(init, "_sync_desktop_and_hub"), \
+                 patch.object(init, "_scene_busy", return_value=True), patch("shutil.rmtree") as remove:
+                self.assertEqual(init.ensure(site), 0)
+                manifest.write_text(json.dumps({"repo_local_path": str(root / "other")}), encoding="utf-8")
+                self.assertEqual(init.ensure(site), 1)
+                remove.assert_not_called()
+
     def test_generate_project_without_provider_config(self):
         for project in ("demo", "s3d-e3d-modelbridge"):
             with self.subTest(project=project):

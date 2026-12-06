@@ -403,8 +403,25 @@ def ensure(site: dict) -> int:
         print(f"[anyinit] 另一 ensure 正在本工人根运行（并发激活）——稍候几秒重跑即可，现场不会损坏；"
               f"若持续失败请人工核查锁 {lock.path} 是否可删（原主长眠/ACL 异常时删后重跑）。")
         return 1
+    ledger_lock = contextlib.ExitStack()
     try:
+        scripts_src = str(PKG / "mb-dispatch" / "scripts")
+        sys.path.insert(0, scripts_src)
+        try:
+            from dispatch_lock import file_lock
+        finally:
+            sys.path.remove(scripts_src)
+        try:
+            # Codex worker/reviewer registration uses this same runs ledger lock.
+            ledger_lock.enter_context(file_lock(disp / "runs.json.lock", timeout=0))
+        except TimeoutError:
+            print("[anyinit] 派工账本正在更新，保留现场，稍后重试 ready。")
+            return 1
         if manifest.is_file() and _scene_busy(site):
+            registered = json.loads(manifest.read_text(encoding="utf-8"))
+            if os.path.normcase(str(Path(registered.get("repo_local_path", "")).resolve())) != os.path.normcase(str(root.resolve())):
+                print(f"[anyinit] 现场仍被其他工作树占用：{registered.get('repo_local_path')}；拒绝复用。")
+                return 1
             print(f"[anyinit] 现场仍在工作，复用已有脚本：{workers / 'skill' / 'mb-dispatch' / 'scripts'}")
             return 0
         # 1) 干净重铺 staging：技能树 + machine-ops 一并进适配树（iter_targets 扫两目录）
@@ -507,6 +524,7 @@ def ensure(site: dict) -> int:
               "稍候重跑即自愈（已作废旧占用登记）。")
         return 1
     finally:
+        ledger_lock.close()
         lock.release()
 
     scripts_dir = workers / "skill" / "mb-dispatch" / "scripts"

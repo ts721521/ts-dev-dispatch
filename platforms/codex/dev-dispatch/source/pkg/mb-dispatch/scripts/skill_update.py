@@ -24,14 +24,17 @@ def auto_enabled() -> bool:
 def _github_cli() -> str | None:
     name = "gh.exe" if os.name == "nt" else "gh"
     cwd = Path.cwd().resolve()
+    project = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd)
     for entry in os.get_exec_path():
         directory = Path(entry)
         if not directory.is_absolute():
             continue
         directory = directory.resolve()
-        if directory == cwd or cwd in directory.parents:
+        if directory == project or project in directory.parents:
             continue
-        executable = directory / name
+        executable = (directory / name).resolve()
+        if project in executable.parents:
+            continue
         if executable.is_file() and os.access(executable, os.X_OK):
             return str(executable)
     return None
@@ -132,7 +135,10 @@ def _prepare(installed: str, home: Path, tmp: Path, check: bool) -> dict:
                                stderr=subprocess.DEVNULL)
             except (OSError, subprocess.SubprocessError):
                 archive.unlink(missing_ok=True)
-                candidate = lan_release(home)
+                fallback = lan_release(home)
+                if fallback and fallback["version"] == version and fallback["sha256"] != candidate["sha256"]:
+                    raise ValueError("局域网同版本发行包与 GitHub 摘要不一致")
+                candidate = fallback
                 continue
             if archive.stat().st_size != candidate["size"]:
                 raise ValueError("GitHub 发行包大小不匹配")
