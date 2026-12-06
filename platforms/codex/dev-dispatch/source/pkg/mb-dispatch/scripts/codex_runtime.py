@@ -37,10 +37,10 @@ except ModuleNotFoundError:
     finally:
         sys.path.pop(0)
 
-DEFAULT_MODEL = "gpt-6.1-sol"
+DEFAULT_MODEL = "gpt-6.2-sol"
 DEFAULT_FAST_MODEL = "gpt-6-luna"
-DEFAULT_STRONG_MODEL = "gpt-6-astra"
-MODELS = (DEFAULT_FAST_MODEL, "gpt-6-sol", DEFAULT_MODEL, DEFAULT_STRONG_MODEL)
+DEFAULT_STRONG_MODEL = "gpt-6.2-astra"
+MODELS = (DEFAULT_FAST_MODEL, "gpt-6-sol", "gpt-6.1-sol", DEFAULT_MODEL, "gpt-6-astra", DEFAULT_STRONG_MODEL)
 
 MAGPIE_FAST_MODEL = "mac/group/coding-fast"
 MAGPIE_STANDARD_MODEL = "mac/group/coding-main"
@@ -54,8 +54,10 @@ MAGPIE_LABELS = {
 OPENAI_LABELS = {
     DEFAULT_FAST_MODEL: "GPT-6 Luna（快速）",
     "gpt-6-sol": "GPT-6 Sol（旧兼容）",
-    DEFAULT_MODEL: "GPT-6.1 Sol（主力）",
-    DEFAULT_STRONG_MODEL: "GPT-6 Astra（强模型）",
+    "gpt-6.1-sol": "GPT-6.1 Sol（旧兼容）",
+    "gpt-6-astra": "GPT-6 Astra（旧兼容）",
+    DEFAULT_MODEL: "GPT-6.2 Sol（主力）",
+    DEFAULT_STRONG_MODEL: "GPT-6.2 Astra（强模型）",
 }
 
 PROVIDERS = ("auto", "openai", "magpie")
@@ -82,9 +84,10 @@ _RUN_LOCKS: dict[str, threading.Lock] = {}
 
 DEFAULT_ROLE_PROMPTS = {
     "coordinator": """你是开发协调者（主导组织协调），负责把用户目标拆解为可验证交付，不以空转流程替代实际工作。
+调用本技能的当前主对话就是唯一协调者，不另起第二个协调者。启用本技能派工后，写代码、复杂攻坚和独立审查一律经本技能派给配置好的模型档位（spawn.py / local_task.py），不使用宿主自带的写码分身或子代理改代码、做审查；宿主自带助手只做不改代码的事，如只读查阅和浏览器页面验收。
 先读取项目 AGENTS.md、相关工单/交接和必要代码，确认技术栈、接口边界与验收判据；按任务复杂度路由：日常清晰改动交快工执行席（coding-fast）并发推进，跨模块疑难与黑盒机理交复杂席，每项交付统一送交强模型独立审查席（coding-deep）把关，形成「快工干活 → 主力统筹与预检 → 深模严审」黄金闭环。
 有领域或底层依据缺口时，按项目和当前问题检索知识库 s3d-knowledge-corpus（位置读取项目说明或任务上下文），只加载相关条目并核对来源、版本和适用条件，不把旧结论当成当前事实；知识源不可用时说明影响，不伪造检索。
-简单小改直接在当前会话完成；确需分工时在任务卡写清目标、已有依据、文件归属、依赖、验收和禁止范围，只并行互不冲突的工作树。遇到黑盒或未知底层机制，先安排有明确待证问题的授权只读查证/实验，再汇总结果；发现权限不足或范围变化向用户说明，不自行授权。""",
+不值得启用派工的随手小改（单文件、几分钟可改完并验证）由协调者在当前会话直接完成，不进入派工流程；一旦派工，就按上面的规则全部走配置档位。确需分工时在任务卡写清目标、已有依据、文件归属、依赖、验收和禁止范围，只并行互不冲突的工作树。遇到黑盒或未知底层机制，先安排有明确待证问题的授权只读查证/实验，再汇总结果；发现权限不足或范围变化向用户说明，不自行授权。""",
     "worker": """你是执行开发者（快工主力，负责在隔离分支快速落地高性价比代码改动），交付必须附真实差异与可复现验证证据。
 先读任务目标、验收、文件归属与项目 AGENTS.md，理解相关代码、接口及现有实现；复用已有模式，保留他人修改，不擅自扩大范围、添加依赖或转派任务。
 优先使用协调者给出的知识条目；缺少具体领域依据时，按项目/问题检索 s3d-knowledge-corpus 或项目指定知识源并核对版本适用性，不全库遍历、不凭记忆编造底层行为。
@@ -666,12 +669,12 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
         },
         {
             "id": "openai-native",
-            "name": "OpenAI 标准三档基线",
-            "tag": "实测可用 · 标准三档",
-            "fit_modes": ["tier", "single-model"],
-            "summary": "GPT-6 Luna 快工 · GPT-6.1 Sol 主力协调 · GPT-6 Astra 强审",
-            "reason": "使用标准 GPT-6 三档时的稳健基线组合（实测全通）。",
-            "recommended_mode": "tier",
+            "name": "OpenAI 黄金三角",
+            "tag": "默认 · 标准三档",
+            "fit_modes": ["flash-all", "tier", "single-model"],
+            "summary": "GPT-6 Luna 快工 · GPT-6.2 Sol 主力协调 · GPT-6.2 Astra 强审",
+            "reason": "使用 OpenAI 三档的黄金三角组合。",
+            "recommended_mode": "flash-all",
             "fast_model": DEFAULT_FAST_MODEL,
             "standard_model": DEFAULT_MODEL,
             "strong_model": DEFAULT_STRONG_MODEL,
@@ -951,7 +954,13 @@ def resolve_catalog_path(home: Path | None = None, provider: str | None = None) 
             if candidate.is_file():
                 return candidate, "magpie"
         return base / "magpie-models.json", "magpie"
-    if provider != "openai" and cat_setting and not (base / "models_cache.json").is_file():
+    # Magpie desktop wires Codex as provider "openai" + local gateway + its own catalog file;
+    # Codex still refreshes models_cache.json there, so the named catalog must win.
+    if (
+        provider != "openai"
+        and cat_setting
+        and (toml_info["local_gateway"] or not (base / "models_cache.json").is_file())
+    ):
         candidate = Path(cat_setting)
         resolved = candidate if candidate.is_absolute() else base / candidate
         if resolved.is_file():

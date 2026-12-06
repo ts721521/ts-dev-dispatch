@@ -3,7 +3,7 @@ name: ts-dev-dispatch
 description: 多角色开发调度与双盲独立审查技能（支持 Magpie 网关与 OpenAI 直连，兼容 Gitea 工单与免开单本地任务卡双轨编排）。仅在接续/派发工单、多模块并行分工、需独立双盲审查把关、长任务后台推进或无人值守巡检时触发；单文件几分钟可完成的简单修改直接在当前会话完成，不启用本技能。
 metadata:
   platform: codex
-  version: 0.1.0-dev.38
+  version: 0.1.0-dev.41
 ---
 
 # TS-dev-dispatch 通用开发调度与双盲编排
@@ -19,6 +19,12 @@ metadata:
 - **不要滥用**：
   - 单文件、边界一目了然、几分钟内即可直接改完并跑通测试的随手小改，**直接在主会话完成**，不要拉起整套调度流水线空耗准备轮次。
 
+## 0.5 谁是协调者、模型从哪来
+
+- **调用本技能的当前主对话就是唯一协调者**（Antigravity、Claude Code、Codex 等宿主均如此）。技能只拉起执行席和审查席，不另起协调者；配置里的“协调”档位仅在纯命令行主窗口时使用。
+- **启用派工后，写代码、复杂攻坚和独立审查只走本技能**：经 `spawn.py` / `local_task.py` 派给配置好的模型档位，这样执行与审查模型来自配置的异构池，并经过预检门禁与 `diff-sha256` 指纹绑定。不值得启用派工的随手小改（见上方第 0 节）仍由主对话直接完成。
+- **不要用宿主自带的写码分身或子代理改代码、做审查**，否则会绕开门禁，且与本技能争用同一批分支。宿主自带助手只做不改代码的事：只读查阅资料、用浏览器打开页面验收界面。
+
 ## 1. 一键点火启动（四合一入口）
 
 进入目标 Git 仓库后，只需运行一条命令即可一次性完成「模型目录核验 + 项目隔离现场铺设 + 读取当前模式与编排开关 + 输出协调者职责守则」：
@@ -27,7 +33,7 @@ metadata:
 python <本技能目录>/anyinit.py ready
 ```
 
-- **禁止在业务会话中联网抓取官网模型表或自行改写技能源码/全局配置**；若提示模型不在当前可见目录，引导用户打开可视化配置中心：Windows 双击桌面 `TS-Dispatch-Config-v<版本号>.exe`，macOS 双击桌面 `TS-Dispatch-Config.command`（或运行 `python3 ~/.agents/skills/ts-dev-dispatch/anyinit.py config`）。
+- **禁止在业务会话中联网抓取官网模型表或自行改写技能源码/全局配置**；若提示模型不在当前可见目录，引导用户打开可视化配置中心：Windows 双击桌面 `TS-Dispatch-Config-v<版本号>.exe`（没有局域网发布中心的机器会放 `TS-Dispatch-Config.cmd`），macOS 双击桌面 `TS-Dispatch-Config.command`；任何平台都可直接运行 `python <本技能目录>/anyinit.py config`。桌面入口在首次 `ready` / `ensure` 时自动放置。
 - **跨平台按需巡检管家**：派单后自动在后台拉起当前项目唯一的纯 Python 巡检管家（无需 Windows `schtasks` 或 macOS `launchd`），连续空闲 15 分钟自动退出；随时可用 `anyinit.py status / start / stop` 查看或启停。
 - 现场 `<工人根>/skill/mb-dispatch/` 是每次 `ready` / `ensure` 自动重铺的生成物，切勿手工修改现场脚本。
 - **局域网集中 AI 复盘账本**：底层执行、预检门禁、独立盲审与合入收口均零 Token 无感落盘脱敏指标，并按机器名增量同步至局域网共享中心 `09_使用统计/machines/<machine>.jsonl`。对技能做集中复盘优化时，直接运行 `python <脚本目录>/dispatch_telemetry.py digest --scope lan` 获取跨机器成功率、返工率、门禁热点与异常处方。
@@ -49,7 +55,7 @@ python <本技能目录>/anyinit.py ready
 - **Magpie 黄金三分组与 9 套可选模型组合**：全局默认为 `mac/group/coding-fast`（快工干活）/ `mac/group/coding-main`（组织协调与复杂把关）/ `mac/group/coding-deep`（强审）；同时内置 9 套跨家族与分场景模型组合（含 Claude 写码+GPT 盲审、GPT 写码+Opus 深审、DeepSeek+GLM 高吞吐、1M 大窗重构、零额度演练等），可通过 `TS-Dispatch-Config.exe`、`spawn.py combos` 或 `codex_runtime.py config set --combo <id>` 与 A/B/C/D 自由搭配。
 - **A / B / C / D 四种调度方案**：
   - **A `tier`（阶梯精研）**：按 `T0`–`T3` 难度分级选快/主力/强模型（`T0/T1` 审走主力、`T2/T3` 审走强模型）；
-  - **B `flash-all`（黄金三角推荐）**：`fast` 快工隔离写码、`standard`（`coding-main`）统筹协调、`strong`（`coding-deep`）全量深度独立审查；
+  - **B `flash-all`（黄金三角默认）**：`fast` 快工隔离写码、`standard`（`coding-main`）统筹协调、`strong`（`coding-deep`）全量深度独立审查；
   - **C `flash-everything`（极速试验）**：全角色优先快速模型，确诊能力瓶颈时显式 `--escalate` 按“快→主力→强”升档；
   - **D `single-model`（固定单模型）**：全角色默认统一使用 `single_model`（跨家族组合仍支持单独指定强审查模型），不自动换模型。
 - **收口预检门禁分级（`gate_profile`）**：

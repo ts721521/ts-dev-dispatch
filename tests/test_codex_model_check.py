@@ -1,9 +1,11 @@
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 SOURCE = Path(__file__).resolve().parents[1] / "platforms/codex/dev-dispatch/source"
 spec = importlib.util.spec_from_file_location("dispatch_model_check_test", SOURCE / "model_check.py")
@@ -16,6 +18,10 @@ class CodexModelCheckTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
+        # Keep calls that default to codex_home() off the real ~/.codex of the machine running tests.
+        env = mock.patch.dict(os.environ, {"CODEX_HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
         self.now = datetime(2026, 10, 19, tzinfo=timezone.utc)
 
     def catalog(self, models=None, fetched=None):
@@ -56,7 +62,7 @@ class CodexModelCheckTests(unittest.TestCase):
         runtime = checker.runtime
         config = runtime.validate_config({"standard_model": "gpt-6-sol"})
         self.assertEqual(runtime.role_route("worker", "tier", "T1", config=config)[0], "gpt-6-sol")
-        self.assertEqual(runtime.role_route("worker", "tier", "T1", True, config)[0], "gpt-6-astra")
+        self.assertEqual(runtime.role_route("worker", "tier", "T1", True, config)[0], "gpt-6.2-astra")
 
     def test_magpie_catalog_checks_without_fetched_at_and_gates_visibility(self):
         (self.home / "config.toml").write_text(
@@ -112,6 +118,30 @@ class CodexModelCheckTests(unittest.TestCase):
         self.assertNotEqual(result["catalog_fetched_at"], "1970-01-01T00:00:00Z")
         checked = checker.require_models(self.home, "mac/cursor/claude-opus-5-5@1m")
         self.assertIn("mac/cursor/claude-opus-5-5@1m", checked["visible_models"])
+
+    def test_magpie_desktop_named_catalog_wins_over_openai_cache(self):
+        # Magpie desktop: provider "openai" + local gateway + its own catalog, with Codex's
+        # OpenAI-only models_cache.json beside it. ready's audit must read the named catalog.
+        (self.home / "config.toml").write_text(
+            'model_provider = "openai"\n'
+            'openai_base_url = "http://127.0.0.1:3425/backend-api/codex"\n'
+            'model_catalog_json = "magpie-desktop-models.json"\n',
+            encoding="utf-8",
+        )
+        slugs = ["mac/group/coding-fast", "mac/group/coding-main", "mac/group/coding-deep"]
+        (self.home / "magpie-desktop-models.json").write_text(
+            json.dumps({"models": [{"slug": s, "visibility": "list"} for s in slugs]}), encoding="utf-8"
+        )
+        self.catalog([checker.runtime.DEFAULT_MODEL])
+        (self.home / "dispatch.json").write_text(
+            json.dumps({"fast_model": slugs[0], "standard_model": slugs[1],
+                        "strong_model": slugs[2], "single_model": slugs[1]}),
+            encoding="utf-8",
+        )
+        result = checker.inspect_models(self.home, self.now)
+        self.assertEqual(Path(result["catalog"]).name, "magpie-desktop-models.json")
+        self.assertEqual(result["catalog_kind"], "magpie")
+        self.assertEqual(result["status"], "local-catalog-checked", result["warnings"])
 
     def test_explicit_reviewer_sol_is_advisory_and_visible_catalog_still_gates(self):
         runtime = checker.runtime
