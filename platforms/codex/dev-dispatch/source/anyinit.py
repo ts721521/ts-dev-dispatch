@@ -253,33 +253,10 @@ def _run_desktop_and_hub_sync_impl() -> None:
         if not _dt.is_telemetry_disabled():
             _dt.sync_to_hub(home=eff_home, cfg=None, lock_timeout=1.5)
         st = _ds.check_status(None, codex_root=eff_codex_root, cfg=cfg, home=eff_home)
-        if st.get("desktop_dir") and not st.get("desktop_synced"):
-            # Re-verify active version & local pin strictly inside `.deploy.lock` + desktop locks!
-            p_res = _ds.place_for_active_skill(
-                codex_root=eff_codex_root,
-                cfg=cfg,
-                home=eff_home,
-                only_if_pinned=True,
-            )
-            dres = p_res.get("desktop") if isinstance(p_res.get("desktop"), dict) else {}
-            if dres.get("status") not in ("updated", "up_to_date"):
-                # Zip-only / unpinned releases: still refresh the platform launcher.
-                if sys.platform == "darwin":
-                    dres = _ds.place_macos_desktop_launcher(eff_codex_root, home=eff_home)
-                elif os.name == "nt":
-                    dres = _ds.place_windows_cmd_launcher(eff_codex_root, home=eff_home)
-            if dres.get("status") == "updated":
-                print(f"  [desktop] 已自动投放/修复配置中心至桌面：{dres.get('path')}")
-        elif st.get("installed_version"):
-            # Opportunistically clean up any older Desktop EXE whose unlink was deferred while running.
-            _ds.retire_superseded_desktop_exes(
-                str(st["installed_version"]),
-                codex_root=eff_codex_root,
-                home=eff_home,
-            )
         hint_file = eff_home / "dispatch-update-hint.json"
+        upgraded = False
+        # Prefer trusted hub upgrades before repairing a possibly broken old desktop entry.
         if st.get("skill_update_available") and st.get("hub_latest_version"):
-            upgraded = False
             zip_sha = str(st.get("hub_latest_zip_sha256") or "").strip().lower()
             has_exe = bool(st.get("hub_latest_has_config_app"))
             exe_sha = str(st.get("hub_latest_exe_sha256") or "").strip().lower() if has_exe else ""
@@ -299,34 +276,62 @@ def _run_desktop_and_hub_sync_impl() -> None:
                             f"  [desktop] 已自动升级技能至 v{up.get('version')}"
                             f"（桌面：{(up.get('desktop') or {}).get('status')}）"
                         )
+                        st = _ds.check_status(None, codex_root=eff_codex_root, cfg=cfg, home=eff_home)
                 except Exception as up_exc:  # noqa: BLE001
                     print(f"  [desktop][warn] 自动升级未完成：{up_exc}")
-            if upgraded:
-                try:
-                    hint_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            else:
-                hint_payload = json.dumps(
-                    {
-                        "installed_version": str(st.get("installed_version") or ""),
-                        "hub_latest_version": str(st["hub_latest_version"]),
-                        "skill_update_available": True,
-                    },
-                    ensure_ascii=False,
-                )
-                try:
-                    _dt.reject_reparse_chain(hint_file)
-                    eff_home.mkdir(parents=True, exist_ok=True)
-                    tmp_hint = eff_home / f".dispatch-update-hint.{os.getpid()}.tmp"
-                    tmp_hint.write_text(hint_payload, encoding="utf-8")
-                    os.replace(tmp_hint, hint_file)
-                except (OSError, ValueError):
-                    pass
+        if upgraded:
+            try:
+                hint_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+        elif st.get("skill_update_available") and st.get("hub_latest_version"):
+            hint_payload = json.dumps(
+                {
+                    "installed_version": str(st.get("installed_version") or ""),
+                    "hub_latest_version": str(st["hub_latest_version"]),
+                    "skill_update_available": True,
+                },
+                ensure_ascii=False,
+            )
+            try:
+                _dt.reject_reparse_chain(hint_file)
+                eff_home.mkdir(parents=True, exist_ok=True)
+                tmp_hint = eff_home / f".dispatch-update-hint.{os.getpid()}.tmp"
+                tmp_hint.write_text(hint_payload, encoding="utf-8")
+                os.replace(tmp_hint, hint_file)
+            except (OSError, ValueError):
+                pass
         else:
             try:
                 hint_file.unlink(missing_ok=True)
             except OSError:
+                pass
+        if st.get("desktop_dir") and not st.get("desktop_synced"):
+            try:
+                p_res = _ds.place_for_active_skill(
+                    codex_root=eff_codex_root,
+                    cfg=cfg,
+                    home=eff_home,
+                    only_if_pinned=True,
+                )
+                dres = p_res.get("desktop") if isinstance(p_res.get("desktop"), dict) else {}
+                if dres.get("status") not in ("updated", "up_to_date"):
+                    if sys.platform == "darwin":
+                        dres = _ds.place_macos_desktop_launcher(eff_codex_root, home=eff_home)
+                    elif os.name == "nt":
+                        dres = _ds.place_windows_cmd_launcher(eff_codex_root, home=eff_home)
+                if dres.get("status") == "updated":
+                    print(f"  [desktop] 已自动投放/修复配置中心至桌面：{dres.get('path')}")
+            except Exception as place_exc:  # noqa: BLE001
+                print(f"  [desktop][warn] 桌面入口修复跳过：{place_exc}")
+        elif st.get("installed_version"):
+            try:
+                _ds.retire_superseded_desktop_exes(
+                    str(st["installed_version"]),
+                    codex_root=eff_codex_root,
+                    home=eff_home,
+                )
+            except Exception:
                 pass
     except Exception as exc:  # noqa: BLE001
         print(f"  [desktop][warn] 桌面配置中心同步跳过：{exc}")

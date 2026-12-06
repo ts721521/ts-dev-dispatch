@@ -287,12 +287,12 @@ class CodexProjectTests(unittest.TestCase):
                 self.assertNotIn("at %SCRIPT%", text)
                 res2 = ds.place_windows_cmd_launcher(codex_root=codex_root, desktop_dir=desk, python_exe=py)
                 self.assertEqual(res2["status"], "up_to_date")
-                # A hub-delivered EXE wins; no second entry is created.
+                # Unverified/stale EXE must not block the official CMD launcher.
                 (desk / "TS-Dispatch-Config.cmd").unlink()
                 (desk / "TS-Dispatch-Config-v0.1.0-dev.39.exe").write_bytes(b"MZ")
                 res3 = ds.place_windows_cmd_launcher(codex_root=codex_root, desktop_dir=desk, python_exe=py)
-                self.assertEqual(res3, {"status": "skipped", "reason": "desktop_exe_present"})
-                self.assertFalse((desk / "TS-Dispatch-Config.cmd").exists())
+                self.assertIn(res3.get("status"), ("updated", "up_to_date"))
+                self.assertTrue((desk / "TS-Dispatch-Config.cmd").is_file())
         finally:
             sys.path.remove(str(scripts))
 

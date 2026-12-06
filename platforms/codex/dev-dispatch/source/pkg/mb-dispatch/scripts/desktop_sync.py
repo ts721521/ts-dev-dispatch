@@ -202,8 +202,9 @@ def _resolve_sync_roots(
             real_skills = skills.resolve()
             if real_skills.name == "skills" and real_skills.is_dir():
                 parent = real_skills.parent
-                # Only known user layouts: ~/.agents/skills -> ~/.codex/skills (or .agents).
-                if parent.name in {".codex", ".agents"}:
+                # Only known user layouts under $HOME: ~/.agents/skills -> ~/.codex/skills.
+                home_res = Path.home().resolve()
+                if parent.name in {".codex", ".agents"} and parent.parent.resolve() == home_res:
                     eff_root = parent
     except OSError:
         pass
@@ -1128,24 +1129,26 @@ def check_status(
                     desktop_verified = False
         else:
             expected_path = desk / desktop_exe_name(inst_ver)
-            if expected_path.is_file() and not _is_link(expected_path):
+            exe_ok = False
+            if expected_path.is_file() and not _is_link(expected_path) and pinned_exe_sha:
+                try:
+                    exe_ok = _sha256_file(expected_path) == pinned_exe_sha
+                except (OSError, ValueError):
+                    exe_ok = False
+            if exe_ok:
                 desktop_app = str(expected_path)
-                if pinned_exe_sha:
-                    try:
-                        desktop_verified = _sha256_file(expected_path) == pinned_exe_sha
-                        desktop_synced = desktop_verified
-                    except (OSError, ValueError):
-                        desktop_verified = False
-            if not desktop_synced:
+                desktop_verified = True
+                desktop_synced = True
+            else:
                 win_cmd = desk / "TS-Dispatch-Config.cmd"
                 if win_cmd.is_file() and not _is_link(win_cmd):
                     desktop_app = str(win_cmd)
                     try:
                         txt = win_cmd.read_text(encoding="utf-8", errors="replace")
                         desktop_verified = "config_ui.py" in txt
-                        desktop_synced = desktop_verified
                     except OSError:
                         desktop_verified = False
+                    desktop_synced = bool(desktop_verified and not pinned_exe_sha)
 
     latest = find_latest_hub_release(hub_dir=hub_dir, cfg=cfg, home=eff_home)
     hub_ver = str(latest["version"]) if latest else None
@@ -1181,6 +1184,14 @@ def check_status(
         )
         if src:
             cand_exe_sha = src[1]
+
+    if (
+        not is_mac
+        and desktop_app
+        and str(desktop_app).lower().endswith(".cmd")
+        and (pinned_exe_sha or cand_exe_sha)
+    ):
+        desktop_synced = False
 
     return {
         "installed_version": inst_ver,
@@ -1522,6 +1533,15 @@ def place_for_active_skill(
     if pin_sha and eff_exp and pin_sha != eff_exp:
         raise ValueError(f"v{ver} 预期 EXE 摘要与本机固定摘要不一致")
 
+    if sys.platform == "darwin":
+        dres = place_macos_desktop_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
+        return {
+            "ok": dres.get("status") in ("updated", "up_to_date"),
+            "version": inst_ver,
+            "skill_upgraded": False,
+            "desktop": dres,
+        }
+
     src = find_verified_exe_source(
         ver,
         expected_exe_sha256=eff_exp or None,
@@ -1534,14 +1554,6 @@ def place_for_active_skill(
         home=eff_home,
     )
     if src is None:
-        if sys.platform == "darwin":
-            dres = place_macos_desktop_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
-            return {
-                "ok": dres.get("status") in ("updated", "up_to_date"),
-                "version": inst_ver,
-                "skill_upgraded": False,
-                "desktop": dres,
-            }
         if os.name == "nt":
             dres = place_windows_cmd_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
             return {
@@ -1917,6 +1929,18 @@ def place_windows_cmd_launcher(
     dispatch_telemetry.reject_reparse_chain(launcher_path, stop_at=target_desk)
     script = eff_root / "skills" / "ts-dev-dispatch" / "pkg" / "mb-dispatch" / "scripts" / "config_ui.py"
     py = python_exe or sys.executable
+    py_name = Path(str(py)).name
+    if python_exe is None and (
+        getattr(sys, "frozen", False)
+        or bool(DESKTOP_APP_RE.match(py_name))
+        or py_name.lower().endswith(".exe")
+    ):
+        import shutil as _shutil
+
+        found = _shutil.which("python") or _shutil.which("python3") or _shutil.which("py")
+        if not found:
+            return {"status": "skipped", "reason": "no_python_interpreter"}
+        py = found
     if any(ch in f"{py}{script}" for ch in '"%&|<>^\r\n'):
         return {"status": "skipped", "reason": "unsafe_path"}
     content = (
@@ -1962,6 +1986,8 @@ def main(argv: list[str] | None = None) -> int:
             sp.add_argument("--installed-version")
             if name == "upgrade":
                 sp.add_argument("--expected-version")
+                sp.add_argument("--expected-zip-sha256")
+                sp.add_argument("--expected-exe-sha256")
         sp.add_argument("--codex-root", type=Path)
         sp.add_argument("--desktop-dir", type=Path)
 
@@ -1987,9 +2013,31 @@ def main(argv: list[str] | None = None) -> int:
             )
             ok_exit = bool(out.get("ok"))
         elif cmd == "upgrade":
+            exp_ver = args.expected_version
+            exp_zip = (args.expected_zip_sha256 or "").strip().lower() or None
+            exp_exe = (args.expected_exe_sha256 or "").strip().lower() or None
+            if exp_ver:
+                eff_home, _eff_root, _ = _resolve_sync_roots(None, args.codex_root)
+                latest = find_latest_hub_release(home=eff_home)
+                if not latest or str(latest.get("version")) != validate_version(exp_ver):
+                    raise ValueError("发布中心最新版本与 --expected-version 不一致，请刷新后重试")
+                if exp_zip is None:
+                    exp_zip = str(latest["zip_sha256"]).strip().lower()
+                elif exp_zip != str(latest["zip_sha256"]).strip().lower():
+                    raise ValueError("发布中心技能包摘要与确认值不符")
+                if latest.get("has_config_app"):
+                    hub_exe = str(latest.get("exe_sha256") or "").strip().lower()
+                    if exp_exe is None:
+                        exp_exe = hub_exe or None
+                    elif exp_exe != hub_exe:
+                        raise ValueError("发布中心 EXE 摘要与确认值不符")
+                elif exp_exe:
+                    raise ValueError("发布中心最新版尚未提供配置程序 EXE，与确认值不符")
             out = upgrade_to_latest(
                 installed_version=args.installed_version,
-                expected_version=args.expected_version,
+                expected_version=exp_ver,
+                expected_zip_sha256=exp_zip,
+                expected_exe_sha256=exp_exe,
                 codex_root=args.codex_root,
                 desktop_dir=args.desktop_dir,
             )

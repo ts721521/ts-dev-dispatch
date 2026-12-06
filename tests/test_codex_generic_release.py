@@ -450,24 +450,35 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 res33 = deploy.install(
                     z33, str(m33["sha256"]), agents, exe_sha256=exe33_sha, desktop_dir=desk
                 )
-                self.assertEqual(res33["desktop"]["status"], "updated")
-                self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes(), exe33)
+                self.assertIn(res33["desktop"]["status"], ("updated", "up_to_date"))
+                if sys.platform == "darwin":
+                    self.assertTrue((desk / "TS-Dispatch-Config.command").is_file())
+                    self.assertFalse(any(p.suffix.lower() == ".exe" for p in desk.iterdir()))
+                else:
+                    self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes(), exe33)
 
                 # 2) Upgrade to v34 replaces v33 Desktop EXE & forbids subsequent downgrade without flag
                 res34 = deploy.install(
                     z34, str(m34["sha256"]), agents, exe_sha256=exe34_sha, desktop_dir=desk
                 )
-                self.assertEqual(res34["desktop"]["status"], "updated")
-                self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes(), exe34)
-                self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists())
+                self.assertIn(res34["desktop"]["status"], ("updated", "up_to_date"))
+                if sys.platform == "darwin":
+                    self.assertTrue((desk / "TS-Dispatch-Config.command").is_file())
+                    self.assertFalse(any(p.suffix.lower() == ".exe" for p in desk.iterdir()))
+                else:
+                    self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").read_bytes(), exe34)
+                    self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").exists())
                 with self.assertRaises(deploy.DeploymentError):
                     deploy.install(z33, str(m33["sha256"]), agents, sync_desktop=False)
 
                 # 3) Explicit rollback to v33 restores Desktop v33 & retires v34
                 rb33 = deploy.rollback(agents, "0.1.0-dev.33", desktop_dir=desk)
                 self.assertEqual(rb33["version"], "0.1.0-dev.33")
-                self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes(), exe33)
-                self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").exists())
+                if sys.platform == "darwin":
+                    self.assertTrue((desk / "TS-Dispatch-Config.command").is_file())
+                else:
+                    self.assertEqual((desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").read_bytes(), exe33)
+                    self.assertFalse((desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").exists())
 
                 # 4) Failed upgrade (v34 in .backup, v33 active -> failed v35) preserves BOTH v33 active AND v34 .backup!
                 z35 = temporary / "v35.zip"
@@ -592,7 +603,10 @@ class CodexGenericReleaseTests(unittest.TestCase):
             ):
                 on_res = config_ui.install_bundled_skill()
                 self.assertEqual(on_res["version"], "0.1.0-dev.33")
-                self.assertTrue((fake_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").is_file())
+                if sys.platform == "darwin":
+                    self.assertTrue((fake_desk / "TS-Dispatch-Config.command").is_file())
+                else:
+                    self.assertTrue((fake_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").is_file())
 
 
 if __name__ == "__main__":

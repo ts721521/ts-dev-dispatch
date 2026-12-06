@@ -94,8 +94,15 @@ def resolve_user_codex_root(codex_root: Path) -> Path:
     try:
         if skills.is_symlink():
             real = skills.resolve()
-            if real.name == "skills" and real.is_dir() and real.parent.name in {".codex", ".agents"}:
-                return real.parent
+            parent = real.parent
+            home = Path.home().resolve()
+            if (
+                real.name == "skills"
+                and real.is_dir()
+                and parent.name in {".codex", ".agents"}
+                and parent.parent.resolve() == home
+            ):
+                return parent
     except OSError:
         pass
     return root
@@ -1007,10 +1014,8 @@ def rollback(
         pinned_exe_sha = _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
         target_has_desktop_sync = (release / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
         desktop_enabled = bool(sync_desktop and _is_desktop_applicable(codex_root, desktop_dir))
-        if desktop_enabled and target_has_desktop_sync and not pinned_exe_sha:
-            raise DeploymentError(
-                f"cannot roll back Desktop EXE for v{version}: pinned build-manifest.json lacks a valid EXE digest"
-            )
+        # Zip-only / launcher-only releases may lack an EXE pin; still allow platform launcher sync.
+        require_pinned_exe = bool(desktop_enabled and target_has_desktop_sync and pinned_exe_sha)
 
         skills_dir = codex_root / "skills"
         active_skill = skills_dir / SKILL_NAME
@@ -1021,7 +1026,9 @@ def rollback(
             desktop_info: dict[str, object] = {"status": "skipped"}
             if desktop_enabled:
                 retire_only = not target_has_desktop_sync
-                helper = _find_verified_desktop_helper(codex_root, active_skill, previous)
+                helper = _find_verified_desktop_helper(
+                    codex_root, active_skill, previous, trusted_tree=active_skill
+                )
                 if helper is not None:
                     desktop_info = _run_desktop_sync(
                         helper,
@@ -1032,7 +1039,7 @@ def rollback(
                         pinned_exe_sha256=pinned_exe_sha,
                         expected_tree_sha256=str(manifest["tree_sha256"]),
                         allow_downgrade=True,
-                        require_pinned=True,
+                        require_pinned=require_pinned_exe,
                         retire_newer_only=retire_only,
                     )
                 elif desktop_dir is not None or target_has_desktop_sync:
