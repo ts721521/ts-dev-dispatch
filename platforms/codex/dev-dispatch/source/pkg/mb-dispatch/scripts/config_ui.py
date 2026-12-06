@@ -1129,6 +1129,41 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                 )
                                 base_st_after = _local_state()
                                 result = {"profile": record}
+                            elif data.get("hub_only") is True:
+                                # P2-28: only rewrite dispatch-hub.json; leave scheme/mode "since" untouched.
+                                hub_raw = data.get("hub_dir", "auto")
+                                if not isinstance(hub_raw, str):
+                                    raise ValueError("hub_dir 必须是字符串")
+                                cleaned = hub_raw.strip()
+                                home = codex_runtime.config_path().parent
+                                home.mkdir(parents=True, exist_ok=True)
+                                if cleaned.lower() not in ("", "auto"):
+                                    probe = dict(codex_runtime.load_config(strict_models=False))
+                                    probe["hub_dir"] = cleaned
+                                    cleaned = str(
+                                        codex_runtime.validate_config(
+                                            probe,
+                                            migrate=True,
+                                            home=home,
+                                            strict_models=False,
+                                            strict_efforts=False,
+                                        ).get("hub_dir")
+                                        or cleaned
+                                    )
+                                try:
+                                    with codex_runtime.file_lock(home / "dispatch-hub-setting.lock", timeout=3.0):
+                                        codex_runtime._write_hub_dir_file(
+                                            home,
+                                            None if cleaned.lower() in ("", "auto") else cleaned,
+                                        )
+                                except TimeoutError as exc:
+                                    raise RuntimeError(
+                                        "后台统计上传正在写入旧共享目录（超过 3 秒未完成）；为避免切流后仍误写旧目录，本次修改未生效，请稍后重试"
+                                    ) from exc
+                                except codex_runtime.ConfigError as exc:
+                                    raise ValueError(str(exc)) from exc
+                                base_st_after = _local_state()
+                                result = {"hub_only": True}
                             else:
                                 profile_id = data.get("id", "current")
                                 allowed = (
