@@ -4,7 +4,7 @@
 > 用途：交给 AI 调度席复用巡检、派单、独立审查、收口和异常处置规程。
 > **通用说明（0.1.0-dev.33）**：
 > 1. 日常项目启动优先运行 `anyinit.py ready` 一键完成核验、输出四角色分工矩阵并点火；
-> 2. 在 B（黄金三角）阵型下默认实现「`coding-fast` 隔离执行 → `coding-main` 统筹协调 → `coding-deep` 全量独立盲审」；A/B/C/D 均可通过配置中心或 `--combo` 切换 9 套异构/同构模型组合；
+> 2. 在 B（黄金三角）阵型下默认实现「`coding-fast` 隔离执行 → `coding-main` 统筹协调 → `coding-deep` 全量独立盲审」；A/B/C/D 均可通过配置中心或 `--combo` 切换 9 套精选异构/同构模型组合（另有 1 套实验组合 `neon-orchestrator`，未设为默认）；
 > 3. 默认开启 `auto_review`（工人交卷退出后自动触发 `precheck.py` 与全新独立审查席），无需依赖 20 分钟 Windows 计划任务即可自动串联到待终裁态；定时巡检（`patrol-gate`）仅在无人值守大盘推进时按需启用；
 > 4. 无 Gitea 远端或免建单场景直接使用 `local_task.py` 本地任务卡完成“隔离分支执行 → 双盲独立审查 → 指纹核验合入”；
 > 5. 普通仓库在 `gate_profile=auto/standard` 下默认启用通用核心门禁（①②③⑥⑦⑩⑪），仅在重型知识库项目（含 `knowledge/` + `tools/check_gate.py` 或显式 `strict`）下强制启用 ⑧ 渲染截图取证与 ⑨ 知识锚点红门。下文保留重型项目全量操作参考。

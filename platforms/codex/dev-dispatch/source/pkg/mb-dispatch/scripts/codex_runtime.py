@@ -513,6 +513,7 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
     cn_rev = pick("mac/auto/gpt-6.2-astra", MAGPIE_STRONG_MODEL)
     glm_rev = pick(MAGPIE_STRONG_MODEL, "mac/auto/gpt-6.2-astra")
     mil_rev = pick("mac/auto/gpt-6.2-astra", MAGPIE_STRONG_MODEL)
+    neon_rev = pick("mac/auto/gpt-6.2-astra", "mac/codex/gpt-6.2-astra", "mac/chatgpt-api/gpt-6.2-astra", MAGPIE_STRONG_MODEL)
 
     specs = [
         {
@@ -680,6 +681,27 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
             "strong_model": DEFAULT_STRONG_MODEL,
             "single_model": DEFAULT_MODEL,
             "mode_overrides": {},
+        },
+        {
+            "id": "neon-orchestrator",
+            "name": "实验组合：Gemini 4 Neon 统筹 + GPT-6.2 Sol 快工 + GPT-6.2 Astra 盲审",
+            "tag": "实验组合 · 未设为默认",
+            "fit_modes": ["flash-all", "tier", "single-model"],
+            "summary": "GPT-6.2 Sol 快工 · Gemini 4 Neon 统筹协调 · GPT-6.2 Astra 跨系盲审",
+            "reason": "实验性编排：Neon 只坐协调席（Google Gemini 通道关闭时回退 Copilot 通路），不改动任何默认前后端席位；写码与盲审仍由 GPT-6.2 Sol / Astra 承担。",
+            "recommended_mode": "flash-all",
+            "fast_model": pick("mac/auto/gpt-6.2-sol", "mac/openai/gpt-6.2-sol", "mac/codex/gpt-6.2-sol", MAGPIE_FAST_MODEL),
+            "standard_model": pick("mac/auto/gemini-4-neon", "mac/gs/copilot/gemini-4-neon", MAGPIE_STANDARD_MODEL),
+            "strong_model": neon_rev,
+            "single_model": pick("mac/auto/gemini-4-neon", "mac/gs/copilot/gemini-4-neon", MAGPIE_STANDARD_MODEL),
+            "mode_overrides": {
+                "single-model": {
+                    "reviewer": {
+                        "model": neon_rev,
+                        "reasoning": effort_for(neon_rev, "high"),
+                    },
+                },
+            },
         },
     ]
 

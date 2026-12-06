@@ -52,7 +52,7 @@ python <本技能目录>/anyinit.py ready
 
 全局配置保存在 `~/.codex`（或 `CODEX_HOME`）下的 `dispatch.json`、`dispatch-mode.json`、`dispatch-presets.json`，可通过 **`TS-Dispatch-Config.exe`** 一键管理：
 
-- **Magpie 黄金三分组与 9 套可选模型组合**：全局默认为 `mac/group/coding-fast`（快工干活）/ `mac/group/coding-main`（组织协调与复杂把关）/ `mac/group/coding-deep`（强审）；同时内置 9 套跨家族与分场景模型组合（含 Claude 写码+GPT 盲审、GPT 写码+Opus 深审、DeepSeek+GLM 高吞吐、1M 大窗重构、零额度演练等），可通过 `TS-Dispatch-Config.exe`、`spawn.py combos` 或 `codex_runtime.py config set --combo <id>` 与 A/B/C/D 自由搭配。
+- **Magpie 黄金三分组与 9 套精选 + 1 套实验模型组合**：全局默认为 `mac/group/coding-fast`（快工干活）/ `mac/group/coding-main`（组织协调与复杂把关）/ `mac/group/coding-deep`（强审）；同时内置 9 套跨家族与分场景精选模型组合（含 Claude 写码+GPT 盲审、GPT 写码+Opus 深审、DeepSeek+GLM 高吞吐、1M 大窗重构、零额度演练等），以及 1 套标注为「实验组合」的 `neon-orchestrator`（Gemini 4 Neon 只坐协调席，GPT-6.2 Sol 快工、GPT-6.2 Astra 盲审；未设为默认），可通过 `TS-Dispatch-Config.exe`、`spawn.py combos` 或 `codex_runtime.py config set --combo <id>` 与 A/B/C/D 自由搭配。
 - **A / B / C / D 四种调度方案**：
   - **A `tier`（阶梯精研）**：按 `T0`–`T3` 难度分级选快/主力/强模型（`T0/T1` 审走主力、`T2/T3` 审走强模型）；
   - **B `flash-all`（黄金三角默认）**：`fast` 快工隔离写码、`standard`（`coding-main`）统筹协调、`strong`（`coding-deep`）全量深度独立审查；
