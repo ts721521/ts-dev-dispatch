@@ -531,6 +531,61 @@ def _run_desktop_sync(
                 sys.path.remove(scripts_dir)
 
 
+def _persist_independent_tree_pin(
+    codex_root: Path,
+    version: str,
+    *,
+    tree_sha256: str,
+    archive_sha256: str,
+    archive_name: str | None = None,
+) -> None:
+    """Record an independent skill tree pin under skill-releases (ZIP-only safe)."""
+    tree_h = tree_sha256.strip().lower()
+    zip_h = archive_sha256.strip().lower()
+    if not SHA256_HEX_RE.fullmatch(tree_h) or not SHA256_HEX_RE.fullmatch(zip_h):
+        raise DeploymentError("invalid tree/archive sha256 for independent pin")
+    rel_dir = codex_root / "skill-releases" / SKILL_NAME / version
+    pin_path = rel_dir / "build-manifest.json"
+    if rel_dir.exists():
+        _reject_link(rel_dir)
+    rel_dir.mkdir(parents=True, exist_ok=True)
+    _reject_link(rel_dir)
+    if pin_path.exists():
+        _reject_link(pin_path)
+    existing: dict | None = None
+    if pin_path.is_file():
+        try:
+            existing = json.loads(_read_bounded_bytes(pin_path, 256 * 1024).decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise DeploymentError(f"corrupt build-manifest.json in {rel_dir}: {exc}") from exc
+        if not isinstance(existing, dict) or str(existing.get("version") or "").strip() != version:
+            raise DeploymentError(f"pinned build-manifest.json version mismatch: {pin_path}")
+        sa_old = existing.get("skill_archive") if isinstance(existing.get("skill_archive"), dict) else {}
+        old_tree = str(sa_old.get("tree_sha256") or "").strip().lower()
+        old_zip = str(sa_old.get("sha256") or "").strip().lower()
+        if old_tree and old_tree != tree_h:
+            raise DeploymentError(f"existing tree pin conflicts for v{version}")
+        if old_zip and old_zip != zip_h:
+            raise DeploymentError(f"existing archive pin conflicts for v{version}")
+    payload: dict[str, object] = dict(existing) if isinstance(existing, dict) else {"version": version}
+    payload["version"] = version
+    sa: dict[str, str] = {}
+    if isinstance(payload.get("skill_archive"), dict):
+        sa.update({k: str(v) for k, v in payload["skill_archive"].items() if isinstance(v, str)})
+    sa["sha256"] = zip_h
+    sa["tree_sha256"] = tree_h
+    if archive_name:
+        sa["filename"] = archive_name
+    payload["skill_archive"] = sa
+    raw = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    tmp = rel_dir / f".build-manifest.{os.getpid()}.tmp"
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, pin_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _verify_release_pins(
     codex_root: Path,
     version: str,
@@ -822,6 +877,14 @@ def _install_unlocked(
         previous = _publish_release(release, codex_root, _prior_backup_out=prior_baks)
         published = True
         active_skill = skills / SKILL_NAME
+        # Independent tree pin so later rollback helpers cannot skip integrity checks.
+        _persist_independent_tree_pin(
+            codex_root,
+            version,
+            tree_sha256=str(manifest["tree_sha256"]),
+            archive_sha256=archive_sha,
+            archive_name=Path(archive).name,
+        )
 
         desktop_info: dict[str, object] = {"status": "skipped"}
         if sync_desktop or require_desktop:
@@ -1058,8 +1121,10 @@ def _rollback_unlocked(
         desktop_info: dict[str, object] = {"status": "skipped"}
         if desktop_enabled:
             retire_only = not target_has_desktop_sync
+            # Never skip independent tree_sha256 checks on rollback helpers.
+            # The just-published active tree may be zip-only history without a pin.
             helper = _find_verified_desktop_helper(
-                codex_root, active_skill, previous, trusted_tree=active_skill
+                codex_root, active_skill, previous, trusted_tree=None
             )
             if helper is not None:
                 desktop_info = _run_desktop_sync(

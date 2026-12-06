@@ -761,32 +761,43 @@ def _cache_verified_exe_for_rollback(codex_root: Path, source_exe: Path, sha256:
         return
     try:
         cdir = _exe_cache_dir(codex_root)
+        # Check the cache dir itself (stop_at=parent) so a symlinked cache cannot escape.
+        dispatch_telemetry.reject_reparse_chain(cdir, stop_at=cdir.parent)
+        cdir.mkdir(parents=True, exist_ok=True)
+        dispatch_telemetry.reject_reparse_chain(cdir, stop_at=cdir.parent)
         target = cdir / f"{sha256}.exe"
         dispatch_telemetry.reject_reparse_chain(target, stop_at=cdir)
-        cdir.mkdir(parents=True, exist_ok=True)
-        dispatch_telemetry.reject_reparse_chain(target, stop_at=cdir)
+        wrote = False
         if target.is_file() and not _is_link(target):
             try:
                 if _sha256_file(target, max_bytes=MAX_EXE_BYTES) == sha256:
                     os.utime(target, None)
-                    return
+                    wrote = True
             except (OSError, ValueError):
                 pass
-        tmp_p: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="wb", dir=cdir, prefix=".exe-cache.", suffix=".tmp", delete=False
-            ) as tf:
-                tmp_p = Path(tf.name)
-            if _copy_bounded_file(source_exe, tmp_p, max_bytes=MAX_EXE_BYTES) == sha256:
-                os.replace(tmp_p, target)
-                tmp_p = None
-        finally:
-            if tmp_p is not None:
-                tmp_p.unlink(missing_ok=True)
+        if not wrote:
+            tmp_p: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="wb", dir=cdir, prefix=".exe-cache.", suffix=".tmp", delete=False
+                ) as tf:
+                    tmp_p = Path(tf.name)
+                if _copy_bounded_file(source_exe, tmp_p, max_bytes=MAX_EXE_BYTES) == sha256:
+                    os.replace(tmp_p, target)
+                    tmp_p = None
+                    wrote = True
+            finally:
+                if tmp_p is not None:
+                    tmp_p.unlink(missing_ok=True)
+        # Only prune managed content-addressed names; never delete arbitrary .exe next door.
         entries = [
             p for p in cdir.iterdir()
-            if p.is_file() and not _is_link(p) and p.suffix.lower() == ".exe"
+            if (
+                p.is_file()
+                and not _is_link(p)
+                and p.suffix.lower() == ".exe"
+                and SHA256_HEX_RE.fullmatch(p.stem or "")
+            )
         ]
         entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         for stale in entries[3:]:
@@ -1151,7 +1162,14 @@ def check_status(
                 try:
                     mode_bits = mac_cmd.stat().st_mode
                     txt = mac_cmd.read_text(encoding="utf-8", errors="replace")
-                    desktop_verified = bool(mode_bits & 0o111) and "config_ui.py" in txt
+                    expected_skill = (eff_root / "skills" / "ts-dev-dispatch").as_posix()
+                    expected_script = f"{expected_skill}/pkg/mb-dispatch/scripts/config_ui.py"
+                    desktop_verified = (
+                        bool(mode_bits & 0o111)
+                        and "config_ui.py" in txt
+                        and expected_skill in txt.replace("\\", "/")
+                        and Path(expected_script).is_file()
+                    )
                     desktop_synced = desktop_verified
                 except OSError:
                     desktop_verified = False
@@ -1287,8 +1305,10 @@ def verify_desktop_only(
     else:
         app = str(st.get("desktop_app") or "")
         if app.lower().endswith(".cmd"):
-            # Official CMD launcher: share status/verify semantics (not an EXE pin check).
-            if st.get("desktop_verified"):
+            # When a pinned/candidate EXE is expected, CMD alone is not "up_to_date".
+            if st.get("pinned_exe_sha256") or st.get("candidate_exe_sha256"):
+                d_status = "mismatch"
+            elif st.get("desktop_verified"):
                 d_status = "update_available" if st.get("skill_update_available") else "up_to_date"
             else:
                 d_status = "mismatch"
@@ -1729,7 +1749,9 @@ def upgrade_to_latest(
     latest_ver = str(latest["version"])
     latest_exe_sha = str(latest.get("exe_sha256") or "").strip().lower()
     latest_zip_sha = str(latest["zip_sha256"])
-    has_exe = bool(latest.get("has_config_app") and latest_exe_sha and latest.get("exe_path"))
+    # Mac only uses the .command launcher; do not stage/require the Windows EXE artifact.
+    hub_has_exe = bool(latest.get("has_config_app") and latest_exe_sha and latest.get("exe_path"))
+    has_exe = bool(hub_has_exe and sys.platform != "darwin")
     expected_hub_tree = str(latest.get("tree_sha256") or "").strip().lower()
 
     if expected_version and validate_version(expected_version) != latest_ver:
@@ -1739,7 +1761,7 @@ def upgrade_to_latest(
             raise ValueError("发布中心最新版含配置程序 EXE，请刷新确认摘要后再升级")
         if expected_exe_sha256.strip().lower() != latest_exe_sha:
             raise ValueError("发布中心 EXE 摘要与确认值不符")
-    elif expected_exe_sha256:
+    elif expected_exe_sha256 and sys.platform != "darwin":
         raise ValueError("发布中心最新版尚未提供配置程序 EXE，与确认值不符")
     if expected_zip_sha256 and expected_zip_sha256.strip().lower() != latest_zip_sha:
         raise ValueError("发布中心技能包摘要与确认值不符")
@@ -1779,8 +1801,9 @@ def upgrade_to_latest(
                     expected_version=latest_ver,
                     exe_sha256=latest_exe_sha if has_exe else None,
                     sync_desktop=desk is not None,
-                    # Only hard-require green EXE when the hub actually shipped one.
-                    require_desktop=bool(desk is not None and has_exe),
+                    # Desktop applicable => platform launcher (EXE/.command/.cmd) must succeed,
+                    # otherwise install rolls the skill back (including first-install empty restore).
+                    require_desktop=bool(desk is not None),
                     desktop_dir=desk,
                     forbid_downgrade=True,
                     _already_locked=True,
@@ -1807,8 +1830,19 @@ def upgrade_to_latest(
                     except (OSError, ValueError, TypeError):
                         prev_ver = None
                     if not prev_ver:
+                        # First install: restore empty skill state (install should already have
+                        # rolled back when require_desktop=True; this is a last-resort cleanup).
+                        try:
+                            active = eff_root / "skills" / "ts-dev-dispatch"
+                            bak = eff_root / "skills" / ".ts-dev-dispatch.backup"
+                            if active.exists() and not _is_link(active):
+                                shutil.rmtree(active, ignore_errors=True)
+                            if bak.exists() and not _is_link(bak):
+                                shutil.rmtree(bak, ignore_errors=True)
+                        except OSError:
+                            pass
                         raise ValueError(
-                            f"技能已安装至 v{latest_ver}，但桌面入口未就绪且无法回滚"
+                            f"技能安装已撤销：桌面入口未就绪"
                             f"（{desk_st}{(' / ' + str(desktop_info.get('reason'))) if desktop_info.get('reason') else ''}）"
                         )
                     try:

@@ -1427,10 +1427,12 @@ def sync_to_hub(
         reject_reparse_chain(sync_state_file, stop_at=eff_home)
         with file_lock(eff_home / "dispatch-telemetry-upload.lock", timeout=lock_timeout, poll=0.1):
             init_intent, init_exp, init_err = _locked_intent()
+            # Auto-discovered LAN mounts are for release *read* only. Uploading usage
+            # ledgers requires an explicit hub_dir (env / dispatch-hub.json / cfg).
             if init_intent == "explicit" and init_exp is not None:
                 target_hub: Path | None = init_exp
             elif init_intent == "auto_default":
-                target_hub = _resolve_auto_default_hub()
+                return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "hub_unconfigured"}
             else:
                 target_hub = None
             if target_hub is None or not target_hub.is_absolute():

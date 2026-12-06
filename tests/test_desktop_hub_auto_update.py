@@ -305,5 +305,84 @@ class ReworkRegressionTests(unittest.TestCase):
             self.assertEqual(eff.resolve(), agents.resolve())
 
 
+    def test_auto_default_hub_does_not_upload_telemetry(self) -> None:
+        """Auto-discovered release mounts must not become telemetry upload targets."""
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            home = root / "codex"
+            hub = root / "hub"
+            home.mkdir()
+            (hub / "08_正式发布").mkdir(parents=True)
+            (hub / "09_使用统计" / "machines").mkdir(parents=True)
+            os.environ["CODEX_HOME"] = str(home)
+            os.environ.pop("TS_DISPATCH_HUB_DIR", None)
+            os.environ.pop("TS_DISPATCH_TELEMETRY", None)
+            os.environ["TS_DISPATCH_MACHINE_ID"] = "fixture-mac"
+            with mock.patch.object(dt, "_is_default_codex_home", return_value=True), mock.patch.object(
+                dt, "DEFAULT_MAC_HUB_CANDIDATES", (str(hub),)
+            ), mock.patch.object(sys, "platform", "darwin"):
+                intent, _, _ = dt._read_local_hub_intent(home)
+                self.assertEqual(intent, "auto_default")
+                dt.record_event(
+                    "run_finished",
+                    {"project": "fixture", "task_id": "T1", "status": "completed", "exit_code": 0},
+                    home=home,
+                    sync=False,
+                )
+                out = dt.sync_to_hub(home=home)
+                self.assertEqual(out.get("reason"), "hub_unconfigured")
+                self.assertFalse(list((hub / "09_使用统计" / "machines").glob("*.jsonl")))
+
+    def test_exe_cache_only_prunes_content_addressed_names(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            agents = root / "agents"
+            cdir = agents / "skill-releases" / ".desktop-exe-cache"
+            cdir.mkdir(parents=True)
+            victim = cdir / "not-a-digest.exe"
+            victim.write_bytes(b"MZ-KEEP")
+            managed = []
+            for i in range(4):
+                data = f"MZ-{i}".encode()
+                h = hashlib.sha256(data).hexdigest()
+                fp = cdir / f"{h}.exe"
+                fp.write_bytes(data)
+                managed.append(fp)
+                os.utime(fp, (i + 1, i + 1))
+            src = managed[-1]
+            ds._cache_verified_exe_for_rollback(agents, src, src.stem)
+            self.assertTrue(victim.is_file())
+            self.assertEqual(victim.read_bytes(), b"MZ-KEEP")
+            left = [fp for fp in cdir.iterdir() if fp.suffix == ".exe" and fp.name != "not-a-digest.exe"]
+            self.assertLessEqual(len(left), 3)
+
+    def test_mac_command_verify_requires_current_skill_path(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            home = root / "codex"
+            agents = root / "agents"
+            desk = root / "Desktop"
+            scripts = agents / "skills" / "ts-dev-dispatch" / "pkg" / "mb-dispatch" / "scripts"
+            for d in (home, scripts, desk):
+                d.mkdir(parents=True, exist_ok=True)
+            (agents / "skills" / "ts-dev-dispatch" / "RELEASE.json").write_text(
+                json.dumps({"version": "0.1.0-dev.43"}), encoding="utf-8"
+            )
+            (scripts / "config_ui.py").write_text("print(1)\n", encoding="utf-8")
+            stale = desk / "TS-Dispatch-Config.command"
+            stale.write_text(
+                "#!/bin/bash\n"
+                "SKILL_DIR='/tmp/gone'\n"
+                'SCRIPT="$SKILL_DIR/pkg/mb-dispatch/scripts/config_ui.py"\n',
+                encoding="utf-8",
+            )
+            os.chmod(stale, 0o755)
+            with mock.patch.object(sys, "platform", "darwin"):
+                st = ds.check_status(codex_root=agents, desktop_dir=desk, home=home, hub_dir=root / "hub")
+                chk = ds.verify_desktop_only(codex_root=agents, desktop_dir=desk, home=home, hub_dir=root / "hub")
+            self.assertFalse(st.get("desktop_synced"))
+            self.assertEqual(chk["desktop"]["status"], "mismatch")
+
 if __name__ == "__main__":
     unittest.main()
+
