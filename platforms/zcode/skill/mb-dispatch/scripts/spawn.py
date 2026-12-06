@@ -30,9 +30,9 @@ def _ensure_import_paths() -> None:
 
 _ensure_import_paths()
 
-import dispatch_config
+import dispatch_config  # noqa: E402
 
-from mb_dispatch_core import provider_routing
+from mb_dispatch_core import provider_routing  # noqa: E402
 
 NATIVE_ERROR = "native dispatch operation failed"
 WORKER_COMMAND_ERROR = (

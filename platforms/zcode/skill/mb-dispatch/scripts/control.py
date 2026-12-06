@@ -29,7 +29,7 @@ def _ensure_import_paths() -> None:
 
 _ensure_import_paths()
 
-import dispatch_config
+import dispatch_config  # noqa: E402
 
 ASSET = Path(__file__).resolve().parents[1] / "assets" / "control.html"
 

@@ -31,7 +31,7 @@ def _ensure_import_paths() -> None:
 
 _ensure_import_paths()
 
-import api
+import api  # noqa: E402
 
 ERROR = "native host adapter failed"
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
