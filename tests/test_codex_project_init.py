@@ -20,6 +20,71 @@ def load(name, path):
 
 
 class CodexProjectTests(unittest.TestCase):
+    def test_ready_reuses_only_registered_scene_without_replacing_it(self):
+        init = load("codex_reuse_scene_test", SOURCE / "anyinit.py")
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            repo = root / "r"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            site = init.derive_site(repo)
+            workers = root / "w"
+            site["workers_root"] = str(workers)
+            disp = workers / "_dispatch"
+            disp.mkdir(parents=True)
+            manifest = disp / "site-manifest.json"
+            manifest.write_text(json.dumps({"repo_local_path": str(repo)}), encoding="utf-8")
+            scripts = workers / "skill/mb-dispatch/scripts"
+            scripts.mkdir(parents=True)
+            for name in ("spawn.py", "codex_runtime.py", "dispatch_mode.py", "local_task.py", "model_check.py", "api.py"):
+                (scripts / name).write_text("# existing", encoding="utf-8")
+            with patch.object(init, "_place_config_launcher"), patch.object(init, "_sync_desktop_and_hub"), \
+                 patch("shutil.rmtree") as remove:
+                self.assertEqual(init.ensure(site, create_only=True), 0)
+                self.assertEqual((scripts / "spawn.py").read_text(), "# existing")
+                manifest.write_text(json.dumps({"repo_local_path": str(root / "other")}), encoding="utf-8")
+                self.assertEqual(init.ensure(site, create_only=True), 1)
+                manifest.write_text("broken", encoding="utf-8")
+                self.assertEqual(init.ensure(site, create_only=True), 1)
+                self.assertEqual(manifest.read_text(), "broken")
+                remove.assert_not_called()
+
+    def test_opt_out_still_repairs_current_desktop(self):
+        import types
+        from unittest.mock import Mock
+        init = load("codex_opt_out_test", SOURCE / "anyinit.py")
+        current = Mock()
+        desktop = types.SimpleNamespace(check_status=Mock(), place_for_active_skill=current)
+        telemetry = types.SimpleNamespace(is_telemetry_disabled=lambda: True)
+        with patch.object(init, "_resolve_anyinit_home", return_value=(Path("home"), Path("root"), True)), \
+             patch.dict(sys.modules, {"codex_runtime": types.SimpleNamespace(load_config=lambda _path: {}),
+                                      "desktop_sync": desktop, "dispatch_telemetry": telemetry,
+                                      "skill_update": types.SimpleNamespace(auto_enabled=lambda: False)}):
+            init._run_desktop_and_hub_sync_impl()
+        current.assert_called_once_with(codex_root=Path("root"), cfg={}, home=Path("home"), only_if_pinned=True)
+        desktop.check_status.assert_not_called()
+
+    def test_scene_summary_supports_legacy_runtime_signature(self):
+        import types
+        init = load("codex_legacy_summary_test", SOURCE / "anyinit.py")
+        calls = []
+
+        def route(role, mode, tier, config):
+            calls.append(role)
+            return "legacy-model", 100, "medium"
+
+        runtime = types.SimpleNamespace(
+            load_config=lambda _path: {"fast_model": "legacy", "standard_model": "legacy",
+                                      "strong_model": "legacy", "single_model": "legacy"},
+            auto_review_enabled=lambda _cfg: False, default_gate_profile=lambda _cfg: "standard",
+            role_route=route, role_prompt=lambda role, mode, cfg: "legacy prompt",
+        )
+        with tempfile.TemporaryDirectory() as raw, \
+             patch.dict(sys.modules, {"codex_runtime": runtime,
+                                      "dispatch_mode": types.SimpleNamespace(load_mode=lambda _path: {"mode": "tier"})}):
+            self.assertEqual(init.scene_summary({"workers_root": raw, "repo_local_path": raw, "local_only": True}), 0)
+        self.assertEqual(calls, ["coordinator", "worker", "complex", "reviewer"])
+
     def test_generate_project_without_provider_config(self):
         for project in ("demo", "s3d-e3d-modelbridge"):
             with self.subTest(project=project):
