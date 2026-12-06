@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 from contextlib import contextmanager
 import hashlib
 import json
@@ -535,7 +536,11 @@ def _run_desktop_sync(
                     codex_root=codex_root,
                     desktop_dir=desktop_dir,
                 )
-            res = mod.sync_desktop_for_version(
+            cur_mod = _load_maintained_desktop_sync() or mod
+            # Mac: never run historical Windows EXE placement — go straight to .command.
+            if sys.platform == "darwin" and hasattr(cur_mod, "place_macos_desktop_launcher"):
+                return cur_mod.place_macos_desktop_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
+            res = cur_mod.sync_desktop_for_version(
                 version,
                 require_pinned=require_pinned,
                 allow_downgrade=allow_downgrade,
@@ -547,14 +552,6 @@ def _run_desktop_sync(
                 desktop_dir=desktop_dir,
                 _already_deploy_locked=True,
             )
-            # Prefer the maintained source tree's launcher helpers (not historical package copies).
-            cur_mod = _load_maintained_desktop_sync() or mod
-            if sys.platform == "darwin" and hasattr(cur_mod, "place_macos_desktop_launcher"):
-                mac = cur_mod.place_macos_desktop_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
-                if mac.get("status") in ("updated", "up_to_date"):
-                    return mac
-                if res.get("status") not in ("updated", "up_to_date", "retired_for_legacy"):
-                    return mac
             # CMD fallback only for zip-only installs (no required/pinned EXE digest).
             if (
                 os.name == "nt"
@@ -583,48 +580,47 @@ def _snapshot_desktop_launchers(desktop_dir: Path | None) -> dict[str, bytes | N
         return out
     try:
         for path in desktop_dir.iterdir():
-            if not path.name.startswith("TS-Dispatch-Config"):
-                continue
-            if path.is_symlink():
+            if path.is_symlink() or not _is_managed_desktop_launcher_name(path.name):
                 continue
             if path.is_file():
                 try:
                     out[path.name] = path.read_bytes()
                 except OSError:
                     out[path.name] = None
-            else:
-                out[path.name] = None
     except OSError:
         return out
     return out
 
 
-def _restore_desktop_launchers(desktop_dir: Path | None, before: dict[str, bytes | None]) -> None:
-    """Undo only launchers created/replaced in this attempt; never delete untouched user files."""
-    if desktop_dir is None or not desktop_dir.is_dir():
+def _is_managed_desktop_launcher_name(name: str) -> bool:
+    if name in {"TS-Dispatch-Config.command", "TS-Dispatch-Config.cmd", "TS-Dispatch-Config.exe"}:
+        return True
+    return bool(re.fullmatch(r"TS-Dispatch-Config-v[0-9A-Za-z._+-]+\.exe", name, flags=re.IGNORECASE))
+
+
+def _restore_desktop_launchers(desktop_dir: Path | None, before: dict[str, bytes | None] | None) -> None:
+    """Undo only managed launchers created/replaced in this attempt."""
+    if before is None or desktop_dir is None or not desktop_dir.is_dir():
         return
     try:
         current = list(desktop_dir.iterdir())
     except OSError:
         return
     for path in current:
-        if not path.name.startswith("TS-Dispatch-Config") or path.is_symlink():
+        if path.is_symlink() or not _is_managed_desktop_launcher_name(path.name):
             continue
         if path.name not in before:
             try:
                 if path.is_file():
                     path.unlink()
-                elif path.is_dir():
-                    import shutil as _shutil
-                    _shutil.rmtree(path, ignore_errors=True)
             except OSError:
                 continue
     for name, payload in before.items():
-        if payload is None:
+        if payload is None or not _is_managed_desktop_launcher_name(name):
             continue
         path = desktop_dir / name
         try:
-            if path.exists() and path.is_dir() and not path.is_symlink():
+            if path.exists() and not path.is_file():
                 continue
             path.write_bytes(payload)
         except OSError:
@@ -979,8 +975,16 @@ def _install_unlocked(
         active_skill = skills / SKILL_NAME
 
         desktop_info: dict[str, object] = {"status": "skipped"}
-        desk_snap = _snapshot_desktop_launchers(desktop_dir) if (sync_desktop or require_desktop) else {}
+        desk_snap: dict[str, bytes | None] | None = None
         if sync_desktop or require_desktop:
+            # Resolve the same desktop the helpers will use when caller omitted desktop_dir.
+            eff_desk = desktop_dir
+            if eff_desk is None:
+                cur = _load_maintained_desktop_sync()
+                if cur is not None and hasattr(cur, "resolve_desktop_dir"):
+                    with contextlib.suppress(Exception):
+                        eff_desk = cur.resolve_desktop_dir(None, codex_root=codex_root)
+            desk_snap = _snapshot_desktop_launchers(eff_desk)
             target_has_desktop_sync = (active_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
             helper = _find_verified_desktop_helper(
                 codex_root, active_skill, previous, trusted_tree=active_skill
@@ -991,18 +995,17 @@ def _install_unlocked(
                     version,
                     archive=archive,
                     codex_root=codex_root,
-                    desktop_dir=desktop_dir,
+                    desktop_dir=eff_desk if desktop_dir is None else desktop_dir,
                     pinned_exe_sha256=exe_sha256,
                     expected_zip_sha256=archive_sha,
                     expected_tree_sha256=str(manifest["tree_sha256"]),
                     allow_downgrade=is_downgrade or not forbid_downgrade,
                     retire_newer_only=is_downgrade and not target_has_desktop_sync,
-                    require_pinned=bool(exe_sha256),
                 )
             elif require_desktop:
                 desktop_info = {"status": "unavailable"}
             if require_desktop and desktop_info.get("status") not in ("updated", "up_to_date", "retired_for_legacy"):
-                _restore_desktop_launchers(desktop_dir, desk_snap)
+                _restore_desktop_launchers(eff_desk if desktop_dir is None else desktop_dir, desk_snap)
                 raise DeploymentError(f"desktop sync failed or unavailable: {desktop_info}")
         # Write independent tree pin only after desktop step succeeds (or is skipped),
         # so historical in-package desktop_sync readers that require EXE pins are not broken mid-install.
@@ -1022,7 +1025,7 @@ def _install_unlocked(
             )
             # Pin/desktop failures after launcher placement must not leave a dead entry.
             if previous is None:
-                _restore_desktop_launchers(desktop_dir, locals().get("desk_snap") or {})
+                _restore_desktop_launchers(desktop_dir, locals().get("desk_snap"))
         if created_new_release and _lstat_if_exists(release) is not None:
             try:
                 _remove_directory(release, store)
