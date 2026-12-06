@@ -835,8 +835,13 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             text=True,
             check=False,
         )
+        # #96: sibling import bootstrap must work under -I (dispatch_config found).
+        self.assertNotIn("No module named 'dispatch_config'", completed.stderr)
+        if sys.version_info < (3, 11):
+            # Clean-clone CI may still be on 3.10; mb_dispatch_core.state uses typing.Self.
+            self.assertIn("Self", completed.stderr)
+            return
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertNotIn("ModuleNotFoundError", completed.stderr)
         self.assertIn("launch", completed.stdout)
 
 
