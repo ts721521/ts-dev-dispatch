@@ -731,10 +731,16 @@ def _handle_desktop_sync_action(data: dict, cfg: dict, *, on_local_mutation=None
             cur_inst = desktop_sync._detect_installed_version(root)
             if not cur_inst or cur_inst != exp_ver:
                 raise ValueError("已安装技能版本与请求版本不一致，请刷新界面后重试")
-            dres = desktop_sync.place_macos_desktop_launcher(codex_root=root)
-            if callable(on_local_mutation):
-                on_local_mutation()
-            return {"version": exp_ver, "desktop": dres, "skill_upgraded": False}
+            # Re-check the active skill inside .deploy.lock so a concurrent rollback
+            # cannot sneak in after the unlocked pre-check (same contract as Windows place).
+            with codex_runtime.file_lock(root / ".deploy.lock"):
+                cur_inst = desktop_sync._detect_installed_version(root)
+                if not cur_inst or cur_inst != exp_ver:
+                    raise ValueError("已安装技能版本与请求版本不一致，请刷新界面后重试")
+                dres = desktop_sync.place_macos_desktop_launcher(codex_root=root)
+                if callable(on_local_mutation):
+                    on_local_mutation()
+                return {"version": exp_ver, "desktop": dres, "skill_upgraded": False}
         return desktop_sync.place_for_active_skill(
             expected_version=exp_ver,
             expected_exe_sha256=exp_exe or None,
