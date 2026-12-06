@@ -404,6 +404,9 @@ def ensure(site: dict) -> int:
               f"若持续失败请人工核查锁 {lock.path} 是否可删（原主长眠/ACL 异常时删后重跑）。")
         return 1
     try:
+        if manifest.is_file() and _scene_busy(site):
+            print(f"[anyinit] 现场仍在工作，复用已有脚本：{workers / 'skill' / 'mb-dispatch' / 'scripts'}")
+            return 0
         # 1) 干净重铺 staging：技能树 + machine-ops 一并进适配树（iter_targets 扫两目录）
         stage_skill = workers / "skill" / "mb-dispatch"
         stage_mops = workers / "skill" / "machine-ops"
@@ -944,6 +947,15 @@ def cmd_config() -> int:
     return subprocess.run([sys.executable, str(cfg_ui), "--desktop"]).returncode
 
 
+def _scene_busy(site: dict) -> bool:
+    workers = Path(site["workers_root"])
+    try:
+        patrol = _load_staged_patrol(workers)
+        return bool(patrol.guardian_status(workers / "_dispatch").get("running") or _runtime_procs(site, patrol))
+    except Exception:  # noqa: BLE001 — uncertain liveness must not trigger restaging
+        return True
+
+
 def cmd_skill_update(*, check: bool = False, automatic: bool = False) -> dict:
     home, root, installed = _resolve_anyinit_home()
     if not installed or root is None:
@@ -955,7 +967,7 @@ def cmd_skill_update(*, check: bool = False, automatic: bool = False) -> dict:
 
         if automatic and not skill_update.auto_enabled():
             return {"status": "skipped", "reason": "auto_update_disabled"}
-        return skill_update.update(root, home, check=check)
+        return skill_update.update(root, home, check=check, bounded=True)
     except Exception as exc:  # noqa: BLE001 — offline or failed updates must not replace the existing skill
         return {"status": "failed", "reason": type(exc).__name__}
     finally:
@@ -994,9 +1006,9 @@ def main() -> int:
         # A staged scene is separate from the installed skill. Never replace its scripts
         # while the guardian or workers still use them.
         disp = Path(site["workers_root"]) / "_dispatch"
-        if (disp / "site-manifest.json").is_file() and _runtime_procs(site):
-            print("[anyinit] 现场仍在工作，保留现有脚本；空闲后再运行 ready 更新。")
-            return 1
+        if (disp / "site-manifest.json").is_file() and _scene_busy(site):
+            print("[anyinit] 现场仍在工作，跳过更新，复用已有现场。")
+            return cmd_ready(site)
         if os.environ.get("TS_DISPATCH_UPDATE_RESTARTED") != "1":
             result = cmd_skill_update(automatic=True)
             if result["status"] == "updated":

@@ -33,7 +33,7 @@ class SkillUpdateTests(unittest.TestCase):
             release("0.1.0-dev.9"), release("0.1.0-dev.10"),
             release("0.1.0-dev.11", digest=False), release("0.1.0-dev.12", draft=True),
         ]).encode())
-        with patch.object(up.shutil, "which", return_value="gh"), patch.object(up.subprocess, "run", return_value=result):
+        with patch.object(up, "_github_cli", return_value="gh"), patch.object(up.subprocess, "run", return_value=result):
             self.assertEqual(up.github_release()["version"], "0.1.0-dev.10")
 
     def test_offline_hub_zip_only_and_no_downgrade(self):
@@ -95,6 +95,58 @@ class SkillUpdateTests(unittest.TestCase):
                 install.assert_called_once()
                 self.assertEqual(install.call_args.args[1:], (candidate["sha256"], root))
                 self.assertTrue(install.call_args.kwargs["forbid_downgrade"])
+
+    def test_github_cli_ignores_project_and_relative_paths(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            project, trusted = root / "project", root / "trusted"
+            project.mkdir()
+            trusted.mkdir()
+            name = "gh.exe" if os.name == "nt" else "gh"
+            for folder in (project, trusted):
+                (folder / name).touch()
+                (folder / name).chmod(0o755)
+            with patch.object(up.Path, "cwd", return_value=project),                  patch.object(up.os, "get_exec_path", return_value=[".", str(project), str(trusted)]):
+                self.assertEqual(up._github_cli(), str(trusted / name))
+
+    def test_download_failure_falls_back_to_hub(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            version = "0.1.0-dev.44"
+            name = f"ts-dev-dispatch-{version}.zip"
+            archive = root / name
+            archive.write_bytes(b"zip")
+            gh = {"source": "github", "version": version, "name": name, "gh": "gh", "tag": up.TAG_PREFIX + version}
+            hub = {"source": "hub", "version": version, "name": name, "sha256": "a" * 64, "path": archive}
+            stage = root / "stage"
+            stage.mkdir()
+            with patch.object(up, "github_release", return_value=gh),                  patch.object(up, "lan_release", return_value=hub),                  patch.object(up.subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 20)):
+                result = up._prepare("0.1.0-dev.43", root, stage, False)
+                self.assertEqual(result["source"], "hub")
+                self.assertEqual((stage / name).read_bytes(), b"zip")
+
+    def test_tree_mismatch_never_installs(self):
+        import codex_generic_deploy
+        import codex_release_packaging
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            archive = root / "ts-dev-dispatch-0.1.0-dev.44.zip"
+            archive.write_bytes(b"zip")
+            candidate = {"version": "0.1.0-dev.44", "source": "hub", "name": archive.name,
+                         "sha256": "a" * 64, "tree_sha256": "b" * 64, "path": archive}
+            manifest = {"version": candidate["version"], "platform": "codex", "variant": "generic",
+                        "tree_sha256": "c" * 64}
+            with patch.object(up, "github_release", return_value=None),                  patch.object(up, "lan_release", return_value=candidate),                  patch.object(up.ds, "_detect_installed_version", return_value="0.1.0-dev.43"),                  patch.object(codex_release_packaging, "audit_zip", return_value=(manifest, {})),                  patch.object(codex_generic_deploy, "install") as install:
+                with self.assertRaises(ValueError):
+                    up.update(root, root)
+                install.assert_not_called()
+
+    def test_bounded_timeout_never_reaches_installer(self):
+        import codex_generic_deploy
+        with patch.object(up.ds, "_detect_installed_version", return_value="0.1.0-dev.43"),              patch.object(up.subprocess, "run", side_effect=subprocess.TimeoutExpired("prepare", 45)),              patch.object(codex_generic_deploy, "install") as install:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                up.update(ROOT, ROOT, bounded=True)
+            install.assert_not_called()
 
     def test_auto_opt_out(self):
         with patch.dict(os.environ, {"TS_DISPATCH_AUTO_UPDATE": "off"}):

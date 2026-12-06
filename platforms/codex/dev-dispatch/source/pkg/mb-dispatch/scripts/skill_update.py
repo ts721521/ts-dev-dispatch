@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -21,8 +21,24 @@ def auto_enabled() -> bool:
     }
 
 
+def _github_cli() -> str | None:
+    name = "gh.exe" if os.name == "nt" else "gh"
+    cwd = Path.cwd().resolve()
+    for entry in os.get_exec_path():
+        directory = Path(entry)
+        if not directory.is_absolute():
+            continue
+        directory = directory.resolve()
+        if directory == cwd or cwd in directory.parents:
+            continue
+        executable = directory / name
+        if executable.is_file() and os.access(executable, os.X_OK):
+            return str(executable)
+    return None
+
+
 def github_release() -> dict | None:
-    gh = shutil.which("gh")
+    gh = _github_cli()
     if not gh:
         return None
     try:
@@ -82,11 +98,14 @@ def lan_release(home: Path) -> dict | None:
                 name = f"ts-dev-dispatch-{version}.zip"
                 asset = mf.get("skill_archive", {})
                 sha = asset.get("sha256", "")
+                tree_sha = asset.get("tree_sha256", "")
+                if tree_sha and not ds.SHA256_HEX_RE.fullmatch(tree_sha):
+                    continue
                 path = folder / name
                 if (mf.get("version") == version and asset.get("filename", name) == name
                         and ds.SHA256_HEX_RE.fullmatch(sha) and path.is_file() and not ds._is_link(path)):
                     candidates.append({"source": "hub", "version": version, "sha256": sha,
-                                       "name": name, "path": path})
+                                       "tree_sha256": tree_sha, "name": name, "path": path})
             except (OSError, ValueError, TypeError, AttributeError):
                 continue
     except (OSError, ValueError):
@@ -94,40 +113,69 @@ def lan_release(home: Path) -> dict | None:
     return max(candidates, key=lambda c: ds.version_order_key(c["version"]), default=None)
 
 
-def update(root: Path, home: Path, *, check: bool = False) -> dict:
-    """Return status; failed checks leave the active install untouched."""
+def _prepare(installed: str, home: Path, tmp: Path, check: bool) -> dict:
+    candidate = github_release() or lan_release(home)
+    while candidate is not None:
+        version = candidate["version"]
+        if ds.version_order_key(version) <= ds.version_order_key(installed):
+            return {"status": "current", "installed": installed, "latest": version}
+        result = {"status": "available", "installed": installed, "latest": version,
+                  "source": candidate["source"]}
+        if check:
+            return result
+        archive = tmp / candidate["name"]
+        if candidate["source"] == "github":
+            try:
+                subprocess.run([candidate["gh"], "release", "download", candidate["tag"],
+                                "--repo", f"github.com/{REPO}", "--pattern", candidate["name"],
+                                "--dir", str(tmp)], check=True, timeout=20, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                archive.unlink(missing_ok=True)
+                candidate = lan_release(home)
+                continue
+            if archive.stat().st_size != candidate["size"]:
+                raise ValueError("GitHub 发行包大小不匹配")
+        else:
+            ds._copy_bounded_file(candidate["path"], archive, max_bytes=ds.MAX_ZIP_BYTES)
+        return {**result, "sha256": candidate["sha256"], "tree_sha256": candidate.get("tree_sha256", "")}
+    return {"status": "unavailable", "installed": installed}
+
+
+def update(root: Path, home: Path, *, check: bool = False, bounded: bool = False) -> dict:
+    """Bound network/share I/O separately from the atomic installation."""
     import codex_generic_deploy as deploy
     import codex_release_packaging as packaging
 
     installed = ds._detect_installed_version(root, strict_io=True)
     if installed is None:
         raise ValueError("没有已安装技能；请先使用官方安装器")
-    candidate = github_release() or lan_release(home)
-    if candidate is None:
-        return {"status": "unavailable", "installed": installed}
-    version = candidate["version"]
-    if ds.version_order_key(version) <= ds.version_order_key(installed):
-        return {"status": "current", "installed": installed, "latest": version}
-    result = {"status": "available", "installed": installed, "latest": version,
-              "source": candidate["source"]}
-    if check:
-        return result
-    with tempfile.TemporaryDirectory(prefix="ts-skill-update-") as tmp:
-        archive = Path(tmp) / candidate["name"]
-        if candidate["source"] == "github":
-            subprocess.run([candidate["gh"], "release", "download", candidate["tag"],
-                            "--repo", f"github.com/{REPO}", "--pattern", candidate["name"],
-                            "--dir", tmp], check=True, timeout=120, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL)
-            if archive.stat().st_size != candidate["size"]:
-                raise ValueError("GitHub 发行包大小不匹配")
+    with tempfile.TemporaryDirectory(prefix="ts-skill-update-") as raw:
+        tmp = Path(raw)
+        if bounded:
+            # Only discovery and download may time out; never kill an in-progress deploy.
+            proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), installed,
+                                   str(home), str(tmp), "1" if check else "0"],
+                                  capture_output=True, check=True, timeout=45)
+            result = json.loads(proc.stdout)
         else:
-            ds._copy_bounded_file(candidate["path"], archive, max_bytes=ds.MAX_ZIP_BYTES)
+            result = _prepare(installed, home, tmp, check)
+        if check or result["status"] != "available":
+            return result
+        version = ds.validate_version(result["latest"])
+        archive = tmp / f"ts-dev-dispatch-{version}.zip"
         if archive.stat().st_size > ds.MAX_ZIP_BYTES:
             raise ValueError("发行包超出大小上限")
-        manifest, _ = packaging.audit_zip(archive.read_bytes(), candidate["sha256"])
+        manifest, _ = packaging.audit_zip(archive.read_bytes(), result["sha256"])
         if manifest["version"] != version or manifest["platform"] != "codex" or manifest["variant"] != "generic":
             raise ValueError("发行包清单与发布版本不符")
+        if result.get("tree_sha256") and manifest["tree_sha256"] != result["tree_sha256"]:
+            raise ValueError("发行包文件树摘要不匹配")
         # Reuse the installed deployer, not Python extracted from a downloaded ZIP.
-        deploy.install(archive, candidate["sha256"], root, sync_desktop=False, forbid_downgrade=True)
+        deploy.install(archive, result["sha256"], root, expected_version=version,
+                       sync_desktop=False, forbid_downgrade=True)
     return {**result, "status": "updated"}
+
+
+if __name__ == "__main__":
+    print(json.dumps(_prepare(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4] == "1")))
