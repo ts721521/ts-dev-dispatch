@@ -49,6 +49,7 @@ PORTABLE_TEST_MODULES = (
     "test_codex_c003_plan",
     "test_codex_config_ui",
     "test_codex_generic_release",
+    "test_desktop_hub_auto_update",
     "test_codex_model_check",
     "test_codex_dispatch_defaults",
     "test_codex_precheck_budget",
