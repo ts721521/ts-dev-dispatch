@@ -12,8 +12,26 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+import sys
 
-import api
+def _ensure_import_paths() -> None:
+    """Make sibling scripts (and repo src) importable under ``python -I`` (#96)."""
+    scripts = Path(__file__).resolve().parent
+    ordered: list[Path] = [scripts]
+    for parent in scripts.parents:
+        candidate = parent / "src"
+        if (candidate / "mb_dispatch_core").is_dir():
+            ordered.append(candidate)
+            break
+    for path in ordered:
+        text = str(path)
+        if text not in sys.path:
+            sys.path.insert(0, text)
+
+
+_ensure_import_paths()
+
+import api  # noqa: E402
 
 ERROR = "native host adapter failed"
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")

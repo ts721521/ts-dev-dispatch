@@ -187,37 +187,41 @@ def main(argv: list[str] | None = None, *, client: ApiClient | None = None) -> i
         command.add_argument("value")
     close = commands.add_parser("close")
     close.add_argument("number")
+    # Parse before any factory/network load so ``api.py --help`` stays offline (#98).
     args = parser.parse_args(argv)
-    active = client or _load_client()
-    base = f"/repos/{active.repository}"
-    if args.command == "board":
-        status, body = active.get(f"{base}/issues?state=all&type=issues&limit=50")
-    elif args.command == "comment":
-        status, body = active.mutate(
-            "POST", f"{base}/issues/{args.number}/comments", {"body": args.value}
-        )
-    elif args.command == "label":
-        status, body = active.mutate(
-            "PUT",
-            f"{base}/issues/{args.number}/labels",
-            {"labels": [active.label_id(args.value)]},
-        )
-    else:
-        status, body = active.mutate(
-            "PATCH", f"{base}/issues/{args.number}", {"state": "closed"}
-        )
-    print(json.dumps({"status": status, "body": body}, ensure_ascii=False))
-    return 0 if 200 <= status < 300 else 1
+    active = client
+    owned = False
+    if active is None:
+        active = _load_client()
+        owned = True
+    try:
+        base = f"/repos/{active.repository}"
+        if args.command == "board":
+            status, body = active.get(f"{base}/issues?state=all&type=issues&limit=50")
+        elif args.command == "comment":
+            status, body = active.mutate(
+                "POST", f"{base}/issues/{args.number}/comments", {"body": args.value}
+            )
+        elif args.command == "label":
+            status, body = active.mutate(
+                "PUT",
+                f"{base}/issues/{args.number}/labels",
+                {"labels": [active.label_id(args.value)]},
+            )
+        else:
+            status, body = active.mutate(
+                "PATCH", f"{base}/issues/{args.number}", {"state": "closed"}
+            )
+        print(json.dumps({"status": status, "body": body}, ensure_ascii=False))
+        return 0 if 200 <= status < 300 else 1
+    finally:
+        if owned:
+            active.close()
 
 
 if __name__ == "__main__":
-    client = None
     try:
-        client = _load_client()
-        raise SystemExit(main(client=client))
+        raise SystemExit(main())
     except NativeApiError:
         print(ERROR, file=sys.stderr)
         raise SystemExit(2) from None
-    finally:
-        if client is not None:
-            client.close()
