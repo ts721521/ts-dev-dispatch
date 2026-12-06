@@ -238,19 +238,18 @@ def _resolve_sync_roots(
         pass
     is_default_root = False
     try:
-        is_default_root = os.path.normcase(str(eff_root.resolve())) == os.path.normcase(
-            str(logical_agents.resolve())
+        home = Path.home()
+        default_roots = {
+            os.path.normcase(str((home / ".agents").resolve())),
+            os.path.normcase(str((home / ".codex").resolve())),
+        }
+        # Only the original user install roots (or their remapped skills parents above)
+        # enable personal Desktop placement — never a custom project that merely links skills.
+        is_default_root = os.path.normcase(str(eff_root.resolve())) in default_roots or (
+            os.path.normcase(str(eff_root.resolve())) == os.path.normcase(str(logical_agents.resolve()))
         )
     except OSError:
         is_default_root = False
-    if not is_default_root:
-        # Still treat as the user install root when skills resolve to ~/.agents/skills.
-        try:
-            is_default_root = os.path.normcase(str((eff_root / "skills").resolve())) == os.path.normcase(
-                str((logical_agents / "skills").resolve())
-            )
-        except OSError:
-            is_default_root = False
     return eff_home, eff_root, is_default_root
 
 
@@ -487,7 +486,7 @@ def load_pinned_release_manifest(
         if st is None:
             continue
         try:
-            mf = _read_json_bounded(p, max_bytes=MAX_PIN_MANIFEST_BYTES)
+            mf = _read_json_bounded(p, max_bytes=MAX_PIN_MANIFEST_BYTES, stop_at=p.parent)
             if str(mf.get("version") or "").strip() != ver:
                 if strict_io:
                     raise ValueError(f"本机固定摘要文件版本不匹配: {p}")
@@ -555,6 +554,11 @@ def load_pinned_release_manifest(
         if seen_tree:
             sa_out["tree_sha256"] = seen_tree
         merged["skill_archive"] = sa_out
+    if seen_exe:
+        cfg_out = dict(merged.get("config_app")) if isinstance(merged.get("config_app"), dict) else {}
+        cfg_out.setdefault("filename", "TS-Dispatch-Config.exe")
+        cfg_out["sha256"] = seen_exe
+        merged["config_app"] = cfg_out
     return merged
 
 

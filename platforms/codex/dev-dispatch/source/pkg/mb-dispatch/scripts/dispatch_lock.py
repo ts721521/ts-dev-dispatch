@@ -31,6 +31,7 @@ def reject_reparse_chain(path: Path, *, stop_at: Path | None = None) -> None:
         except OSError:
             pass
         if stop_keys and (cur_keys & stop_keys):
+            chain.append(cur)  # still inspect the trusted boundary itself
             break
         chain.append(cur)
         parent = cur.parent

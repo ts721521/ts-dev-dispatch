@@ -513,12 +513,20 @@ def _run_desktop_sync(
                 desktop_dir=desktop_dir,
                 _already_deploy_locked=True,
             )
+            # Historical packages may place the wrong platform artifact. Always let the
+            # current helper reinforce the official Mac .command / Windows CMD entry.
+            if sys.platform == "darwin" and hasattr(mod, "place_macos_desktop_launcher"):
+                mac = mod.place_macos_desktop_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
+                if mac.get("status") in ("updated", "up_to_date"):
+                    return mac
+                if res.get("status") not in ("updated", "up_to_date", "retired_for_legacy"):
+                    return mac
             if (
-                sys.platform == "darwin"
+                os.name == "nt"
                 and res.get("status") in ("skipped", "unavailable", "no_exe_source")
-                and hasattr(mod, "place_macos_desktop_launcher")
+                and hasattr(mod, "place_windows_cmd_launcher")
             ):
-                return mod.place_macos_desktop_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
+                return mod.place_windows_cmd_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
             return res
         finally:
             sys.dont_write_bytecode = prev_dont_write
@@ -529,6 +537,25 @@ def _run_desktop_sync(
                     sys.modules[m] = prev
             if added and scripts_dir in sys.path:
                 sys.path.remove(scripts_dir)
+
+
+def _cleanup_desktop_after_failed_install(desktop_dir: Path | None, version: str) -> None:
+    """Best-effort removal of launchers created for a rolled-back first install."""
+    if desktop_dir is None or not desktop_dir.is_dir():
+        return
+    names = [
+        "TS-Dispatch-Config.command",
+        "TS-Dispatch-Config.cmd",
+        "TS-Dispatch-Config.exe",
+        f"TS-Dispatch-Config-v{version}.exe",
+    ]
+    for name in names:
+        path = desktop_dir / name
+        try:
+            if path.is_file() and not path.is_symlink():
+                path.unlink()
+        except OSError:
+            continue
 
 
 def _persist_independent_tree_pin(
@@ -917,6 +944,9 @@ def _install_unlocked(
             _restore_active_skill_after_failure(
                 skills, active_skill, previous, backup_slot, prior_baks, orig_exc
             )
+            # Pin/desktop failures after launcher placement must not leave a dead entry.
+            if previous is None:
+                _cleanup_desktop_after_failed_install(desktop_dir, version)
         if created_new_release and _lstat_if_exists(release) is not None:
             try:
                 _remove_directory(release, store)
