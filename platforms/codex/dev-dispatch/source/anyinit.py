@@ -254,6 +254,7 @@ def _run_desktop_and_hub_sync_impl() -> None:
             _dt.sync_to_hub(home=eff_home, cfg=None, lock_timeout=1.5)
         from skill_update import auto_enabled
         if not auto_enabled():
+            _ds.place_for_active_skill(codex_root=eff_codex_root, cfg=cfg, home=eff_home, only_if_pinned=True)
             return
         st = _ds.check_status(None, codex_root=eff_codex_root, cfg=cfg, home=eff_home)
         if st.get("desktop_dir") and not st.get("desktop_synced"):
@@ -623,11 +624,14 @@ def scene_summary(site: dict) -> int:
             )
         else:
             eff_gate = raw_profile
-        coord_route = rt.role_route("coordinator", mode, "T1", config=cfg, home=eff_home)
-        worker_route = rt.role_route("worker", mode, "T1", config=cfg, home=eff_home)
-        complex_route = rt.role_route("complex", mode, "T3", config=cfg, home=eff_home)
-        review_route = rt.role_route("reviewer", mode, "T1", config=cfg, home=eff_home)
-        coord_prompt = rt.role_prompt("coordinator", mode, cfg, home=eff_home)
+        import inspect
+        route_home = {"home": eff_home} if "home" in inspect.signature(rt.role_route).parameters else {}
+        prompt_home = {"home": eff_home} if "home" in inspect.signature(rt.role_prompt).parameters else {}
+        coord_route = rt.role_route("coordinator", mode, "T1", config=cfg, **route_home)
+        worker_route = rt.role_route("worker", mode, "T1", config=cfg, **route_home)
+        complex_route = rt.role_route("complex", mode, "T3", config=cfg, **route_home)
+        review_route = rt.role_route("reviewer", mode, "T1", config=cfg, **route_home)
+        coord_prompt = rt.role_prompt("coordinator", mode, cfg, **prompt_home)
     finally:
         sys.path.remove(str(staged_scripts))
 
