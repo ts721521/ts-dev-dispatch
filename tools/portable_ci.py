@@ -65,7 +65,6 @@ PORTABLE_TEST_MODULES = (
     "test_dispatch_boundaries",
     "test_patrol_preservation",
     "test_config_corpus_preservation",
-    "test_hud_preservation",
     "test_zcode_lean_install",
     "test_zcode_skill_runtime",
 )
@@ -107,7 +106,6 @@ CODEX_TEST_MODULES = frozenset(
         "test_dispatch_preservation",
         "test_dispatch_boundaries",
         "test_patrol_preservation",
-        "test_hud_preservation",
         "test_t1511_archive",
         "test_t1511_dispatch",
     }

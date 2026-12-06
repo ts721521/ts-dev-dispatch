@@ -20,7 +20,7 @@
 - 有一个实际工作的 Git 产品仓，且 `origin` 是可访问的 Gitea HTTP(S) 远端；本地目录/`file://`/SSH 专用地址不能直接作为 Gitea API 地址。
 - 已配置 Git 凭据（执行席通过 `git credential fill` 在内存取用）；**不要把 token、密码或 Cookie 写入技能目录、命令记录、文档或工单**。
 - 需要无人值守巡检时才配置机械巡检；普通使用只跑 `anyinit.py ensure` 与按工单派席即可。
-- macOS/Linux 的本包完整安装与 HUD/计划任务行为**未验证**，不得据此宣称跨平台可用。
+- macOS/Linux 的本包完整安装与计划任务行为**未验证**，不得据此宣称跨平台可用。
 
 `kb-access` 是独立技能/服务，不随本包安装。若使用知识库三层通道，应另按 `~/.agents/skills/kb-access/SKILL.md` 接入；不可用时按规则回退项目 `knowledge/` 检索并如实登记，不能伪造“已查询知识库”。
 

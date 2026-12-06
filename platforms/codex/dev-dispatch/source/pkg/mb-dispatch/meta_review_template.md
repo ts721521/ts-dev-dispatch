@@ -86,7 +86,7 @@ Python 解释器：`C:/Github/s3d-e3d-modelbridge/.venv/Scripts/python.exe`（�
 
 每项改进一短分支（`t<本单号>-meta-<主题>`），改动+前后对比证据（改前行为 vs 改后
 行为，实测或单测断言），一次 PR 可含多项但须逐项分节说明。只改工具脚本
-（patrol.py/api.py/spawn.py/hud.py 等）与文档；不动 knowledge/（只读）。改码必须：
+（patrol.py/api.py/spawn.py 等）与文档；不动 knowledge/（只读）。改码必须：
 `patrol.py --self-test` 全过（含既有断言回归）+ 对改动文件显式 ruff check 通过。
 
 **同文件改进件必须串行（元复盘新规，两起会车实证）**：多项改进落在**同一个
