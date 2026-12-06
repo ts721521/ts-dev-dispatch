@@ -14,6 +14,7 @@ import secrets
 import shutil
 import stat
 import sys
+import tempfile
 import threading
 import time
 
@@ -80,6 +81,47 @@ def _version_order_key(version: str) -> tuple:
         return (1, core, pre_flag, pre_ids, 0, ())
     b_ids = tuple((0, int(t), "") if t.isdigit() else (1, 0, t) for t in build.split("."))
     return (1, core, pre_flag, pre_ids, 1, b_ids)
+
+
+def _canonical_user_skills_dirs(home: Path | None = None) -> set[Path]:
+    home = Path.home() if home is None else home
+    out: set[Path] = set()
+    for name in (".codex", ".agents"):
+        base = home / name
+        try:
+            skills = base / "skills"
+            if skills.is_dir() and not skills.is_symlink():
+                out.add(skills.resolve())
+                continue
+            if base.exists():
+                real_base = base.resolve()
+                real_skills = real_base / "skills"
+                if real_skills.is_dir() and not real_skills.is_symlink():
+                    out.add(real_skills.resolve())
+        except OSError:
+            continue
+    return out
+
+
+def resolve_user_codex_root(codex_root: Path) -> Path:
+    """Allow the known ~/.agents/skills -> ~/.codex/skills layout.
+
+    When `codex_root/skills` is a symlink whose target is a real `skills` directory
+    under `.codex` or `.agents`, operate on that parent so install/status/deploy share
+    one root. Other link layouts remain rejected by `_reject_link`.
+    """
+    root = Path(codex_root)
+    skills = root / "skills"
+    try:
+        home = Path.home()
+        default_roots = {(home / ".agents").resolve(), (home / ".codex").resolve()}
+        if root.expanduser().resolve() in default_roots and skills.is_symlink():
+            real = skills.resolve()
+            if real in _canonical_user_skills_dirs(home) and real.is_dir():
+                return real.parent
+    except OSError:
+        pass
+    return root
 
 
 def _reject_link(path: Path) -> None:
@@ -412,6 +454,43 @@ def _find_verified_desktop_helper(
     return None
 
 
+def _load_maintained_desktop_sync(helper_tree: Path | None = None):
+    """Load desktop_sync from the maintained repo source (next to this deploy tool)."""
+    try:
+        scripts = (
+            Path(__file__).resolve().parents[1]
+            / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
+        )
+        path = scripts / "desktop_sync.py"
+        if not path.is_file() and helper_tree is not None:
+            scripts = helper_tree / "pkg/mb-dispatch/scripts"
+            path = scripts / "desktop_sync.py"
+        if not path.is_file():
+            return None
+        import types
+        for name in ("dispatch_lock", "dispatch_telemetry", "desktop_sync"):
+            # Keep import local to avoid clobbering helper-loaded modules permanently.
+            pass
+        # Lightweight: exec into a throwaway module namespace.
+        src = path.read_bytes()
+        mod = types.ModuleType("_maintained_desktop_sync")
+        mod.__file__ = str(path)
+        # Ensure sibling imports resolve
+        scripts_s = str(scripts)
+        added = False
+        if scripts_s not in sys.path:
+            sys.path.insert(0, scripts_s)
+            added = True
+        try:
+            exec(compile(src, str(path), "exec"), mod.__dict__)
+            return mod
+        finally:
+            if added and scripts_s in sys.path:
+                sys.path.remove(scripts_s)
+    except Exception:
+        return None
+
+
 def _run_desktop_sync(
     helper_tree: Path,
     version: str,
@@ -425,6 +504,7 @@ def _run_desktop_sync(
     allow_downgrade: bool = False,
     require_pinned: bool = False,
     retire_newer_only: bool = False,
+    mutation_log: set[str] | dict[str, tuple[int, ...] | None] | None = None,
 ) -> dict[str, object]:
     script = helper_tree / "pkg/mb-dispatch/scripts/desktop_sync.py"
     if not script.is_file():
@@ -454,31 +534,20 @@ def _run_desktop_sync(
                 sys.modules[mod_name] = loaded
                 exec(code, loaded.__dict__)
             mod = sys.modules["desktop_sync"]
-            if retire_newer_only:
-                return mod.retire_newer_desktop_exes(
-                    version,
-                    codex_root=codex_root,
-                    desktop_dir=desktop_dir,
-                )
-            res = mod.sync_desktop_for_version(
+            return _invoke_desktop_sync_helper(
+                mod,
                 version,
-                require_pinned=require_pinned,
-                allow_downgrade=allow_downgrade,
+                archive=archive,
+                codex_root=codex_root,
+                desktop_dir=desktop_dir,
                 pinned_exe_sha256=pinned_exe_sha256,
                 expected_zip_sha256=expected_zip_sha256,
                 expected_tree_sha256=expected_tree_sha256,
-                archive_path=archive,
-                codex_root=codex_root,
-                desktop_dir=desktop_dir,
-                _already_deploy_locked=True,
+                allow_downgrade=allow_downgrade,
+                require_pinned=require_pinned,
+                retire_newer_only=retire_newer_only,
+                mutation_log=mutation_log,
             )
-            if (
-                sys.platform == "darwin"
-                and res.get("status") in ("skipped", "unavailable", "no_exe_source")
-                and hasattr(mod, "place_macos_desktop_launcher")
-            ):
-                return mod.place_macos_desktop_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
-            return res
         finally:
             sys.dont_write_bytecode = prev_dont_write
             for m, prev in saved_mods.items():
@@ -488,6 +557,245 @@ def _run_desktop_sync(
                     sys.modules[m] = prev
             if added and scripts_dir in sys.path:
                 sys.path.remove(scripts_dir)
+
+
+def _bind_desktop_mutation_log(mod, mutation_log) -> object | None:
+    if mutation_log is None or not hasattr(mod, "_DESKTOP_MUTATIONS"):
+        return None
+    return mod._DESKTOP_MUTATIONS.set(mutation_log)
+
+
+def _desktop_entry_identity(entry) -> tuple[int, ...] | None:
+    if entry is None:
+        return None
+    if isinstance(entry, tuple) and entry and isinstance(entry[0], tuple):
+        return entry[0]
+    if isinstance(entry, tuple) and entry and isinstance(entry[0], int):
+        return entry
+    return None
+
+
+def _same_desktop_entry(current, placed) -> bool:
+    return _desktop_entry_identity(current) == _desktop_entry_identity(placed)
+
+
+def _is_nonregular_desktop_entry(entry) -> bool:
+    return (
+        isinstance(entry, tuple)
+        and len(entry) == 2
+        and isinstance(entry[0], tuple)
+        and entry[1] is None
+    )
+
+
+def _invoke_desktop_sync_helper(
+    mod,
+    version: str,
+    *,
+    archive: Path | None,
+    codex_root: Path,
+    desktop_dir: Path | None,
+    pinned_exe_sha256: str | None,
+    expected_zip_sha256: str | None,
+    expected_tree_sha256: str | None,
+    allow_downgrade: bool,
+    require_pinned: bool,
+    retire_newer_only: bool,
+    mutation_log: set[str] | dict[str, tuple[int, ...] | None] | None = None,
+) -> dict[str, object]:
+    cur_mod = mod if retire_newer_only else (_load_maintained_desktop_sync() or mod)
+    tokens = []
+    seen: list = []
+    for item in (mod, cur_mod):
+        if item is None or item in seen:
+            continue
+        seen.append(item)
+        token = _bind_desktop_mutation_log(item, mutation_log)
+        if token is not None:
+            tokens.append((item, token))
+    try:
+        if retire_newer_only:
+            return mod.retire_newer_desktop_exes(
+                version,
+                codex_root=codex_root,
+                desktop_dir=desktop_dir,
+            )
+    # Mac: never run historical Windows EXE placement — go straight to .command.
+        if sys.platform == "darwin" and hasattr(cur_mod, "place_macos_desktop_launcher"):
+            return cur_mod.place_macos_desktop_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
+        res = cur_mod.sync_desktop_for_version(
+            version,
+            require_pinned=require_pinned,
+            allow_downgrade=allow_downgrade,
+            pinned_exe_sha256=pinned_exe_sha256,
+            expected_zip_sha256=expected_zip_sha256,
+            expected_tree_sha256=expected_tree_sha256,
+            archive_path=archive,
+            codex_root=codex_root,
+            desktop_dir=desktop_dir,
+            _already_deploy_locked=True,
+        )
+        # CMD fallback only for zip-only installs (no required/pinned EXE digest).
+        if (
+            os.name == "nt"
+            and not pinned_exe_sha256
+            and not require_pinned
+            and res.get("status") in ("skipped", "unavailable", "no_exe_source")
+            and hasattr(cur_mod, "place_windows_cmd_launcher")
+        ):
+            return cur_mod.place_windows_cmd_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
+        return res
+    finally:
+        for item, token in reversed(tokens):
+            item._DESKTOP_MUTATIONS.reset(token)
+
+
+def _file_identity(info: os.stat_result) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _desktop_entry(path: Path) -> tuple[tuple[int, ...], bytes | None] | None:
+    info = _lstat_if_exists(path)
+    if info is None:
+        return None
+    identity = _file_identity(info)
+    if packaging._is_link_or_reparse(info) or not stat.S_ISREG(info.st_mode):
+        return identity, None
+    with path.open("rb") as fh:
+        if _file_identity(os.fstat(fh.fileno())) != identity:
+            raise DeploymentError(f"desktop entry changed during snapshot: {path}")
+        payload = fh.read()
+    if _file_identity(path.lstat()) != identity:
+        raise DeploymentError(f"desktop entry changed during snapshot: {path}")
+    return identity, payload
+
+
+def _snapshot_desktop_launchers(desktop_dir: Path) -> tuple[tuple[int, int], dict]:
+    """Capture identity, bytes and permissions of managed desktop entries."""
+    _reject_link(desktop_dir)
+    info = desktop_dir.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise DeploymentError(f"desktop is not a directory: {desktop_dir}")
+    entries = {
+        path.name: _desktop_entry(path)
+        for path in desktop_dir.iterdir()
+        if _is_managed_desktop_launcher_name(path.name)
+    }
+    return (info.st_dev, info.st_ino), entries
+
+
+def _is_managed_desktop_launcher_name(name: str) -> bool:
+    if name in {"TS-Dispatch-Config.command", "TS-Dispatch-Config.cmd", "TS-Dispatch-Config.exe"}:
+        return True
+    return bool(re.fullmatch(r"TS-Dispatch-Config-v[0-9A-Za-z._+-]+\.exe", name, flags=re.IGNORECASE))
+
+
+def _restore_desktop_launchers(desktop_dir: Path, before: tuple, after: tuple) -> None:
+    """Undo only entries changed by placement, without following replacement links."""
+    desk_id, old = before
+    after_id, new = after
+
+    def check_directory() -> None:
+        _reject_link(desktop_dir)
+        info = desktop_dir.lstat()
+        if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != desk_id or after_id != desk_id:
+            raise DeploymentError(f"desktop identity changed: {desktop_dir}")
+
+    try:
+        check_directory()
+    except (OSError, DeploymentError) as exc:
+        raise DeploymentError(f"desktop restore failed: {exc}") from exc
+    failures = []
+    for name in sorted(old.keys() | new.keys()):
+        prior, placed = old.get(name), new.get(name)
+        if _same_desktop_entry(prior, placed):
+            continue
+        path = desktop_dir / name
+        tmp_name = None
+        try:
+            check_directory()
+            if _is_nonregular_desktop_entry(prior) or _is_nonregular_desktop_entry(placed):
+                raise DeploymentError("refusing to restore a non-regular desktop entry")
+            if not _same_desktop_entry(_desktop_entry(path), placed):
+                raise DeploymentError("desktop entry identity changed after placement")
+            if prior is None:
+                path.unlink()
+            else:
+                fd, tmp_name = tempfile.mkstemp(prefix=".TS-Dispatch-restore.", suffix=".tmp", dir=desktop_dir)
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(prior[1])
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.chmod(tmp_name, stat.S_IMODE(prior[0][2]))
+                check_directory()
+                if not _same_desktop_entry(_desktop_entry(path), placed):
+                    raise DeploymentError("desktop entry identity changed during restore")
+                os.replace(tmp_name, path)
+        except (OSError, DeploymentError) as exc:
+            failures.append(f"{name}: {exc}")
+        finally:
+            if tmp_name is not None:
+                try:
+                    Path(tmp_name).unlink(missing_ok=True)
+                except OSError as exc:
+                    failures.append(f"{name}: temporary file cleanup failed: {exc}")
+    if failures:
+        raise DeploymentError("desktop restore failed: " + "; ".join(failures))
+
+
+def _persist_independent_tree_pin(
+    codex_root: Path,
+    version: str,
+    *,
+    tree_sha256: str,
+    archive_sha256: str,
+    archive_name: str | None = None,
+) -> None:
+    """Record an independent skill tree pin under skill-releases (ZIP-only safe)."""
+    tree_h = tree_sha256.strip().lower()
+    zip_h = archive_sha256.strip().lower()
+    if not SHA256_HEX_RE.fullmatch(tree_h) or not SHA256_HEX_RE.fullmatch(zip_h):
+        raise DeploymentError("invalid tree/archive sha256 for independent pin")
+    rel_dir = codex_root / "skill-releases" / SKILL_NAME / version
+    pin_path = rel_dir / "build-manifest.json"
+    if rel_dir.exists():
+        _reject_link(rel_dir)
+    rel_dir.mkdir(parents=True, exist_ok=True)
+    _reject_link(rel_dir)
+    if pin_path.exists():
+        _reject_link(pin_path)
+    existing: dict | None = None
+    if pin_path.is_file():
+        try:
+            existing = json.loads(_read_bounded_bytes(pin_path, 256 * 1024).decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise DeploymentError(f"corrupt build-manifest.json in {rel_dir}: {exc}") from exc
+        if not isinstance(existing, dict) or str(existing.get("version") or "").strip() != version:
+            raise DeploymentError(f"pinned build-manifest.json version mismatch: {pin_path}")
+        sa_old = existing.get("skill_archive") if isinstance(existing.get("skill_archive"), dict) else {}
+        old_tree = str(sa_old.get("tree_sha256") or "").strip().lower()
+        old_zip = str(sa_old.get("sha256") or "").strip().lower()
+        if old_tree and old_tree != tree_h:
+            raise DeploymentError(f"existing tree pin conflicts for v{version}")
+        if old_zip and old_zip != zip_h:
+            raise DeploymentError(f"existing archive pin conflicts for v{version}")
+    payload: dict[str, object] = dict(existing) if isinstance(existing, dict) else {"version": version}
+    payload["version"] = version
+    sa: dict[str, str] = {}
+    if isinstance(payload.get("skill_archive"), dict):
+        sa.update({k: str(v) for k, v in payload["skill_archive"].items() if isinstance(v, str)})
+    sa["sha256"] = zip_h
+    sa["tree_sha256"] = tree_h
+    if archive_name:
+        sa["filename"] = archive_name
+    payload["skill_archive"] = sa
+    raw = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    tmp = rel_dir / f".build-manifest.{os.getpid()}.tmp"
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, pin_path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _verify_release_pins(
@@ -677,6 +985,7 @@ def _install_unlocked(
     desktop_dir: Path | None = None,
     forbid_downgrade: bool = True,
 ) -> dict[str, object]:
+    codex_root = resolve_user_codex_root(codex_root)
     skills = codex_root / "skills"
     release_root = codex_root / "skill-releases"
     store = release_root / SKILL_NAME
@@ -776,6 +1085,9 @@ def _install_unlocked(
     prior_baks: list[Path] = []
     previous: Path | None = None
     published = False
+    eff_desk: Path | None = None
+    desk_snap = desk_after = None
+    desktop_changes: dict[str, tuple[int, ...] | None] | set[str] | None = None
     try:
         previous = _publish_release(release, codex_root, _prior_backup_out=prior_baks)
         published = True
@@ -787,30 +1099,107 @@ def _install_unlocked(
             helper = _find_verified_desktop_helper(
                 codex_root, active_skill, previous, trusted_tree=active_skill
             )
-            if helper is not None:
-                desktop_info = _run_desktop_sync(
-                    helper,
-                    version,
-                    archive=archive,
-                    codex_root=codex_root,
-                    desktop_dir=desktop_dir,
-                    pinned_exe_sha256=exe_sha256,
-                    expected_zip_sha256=archive_sha,
-                    expected_tree_sha256=str(manifest["tree_sha256"]),
-                    allow_downgrade=is_downgrade or not forbid_downgrade,
-                    retire_newer_only=is_downgrade and not target_has_desktop_sync,
-                )
-            elif require_desktop:
-                desktop_info = {"status": "unavailable"}
-            if require_desktop and desktop_info.get("status") not in ("updated", "up_to_date", "retired_for_legacy"):
+            # Resolve once using the maintained or verified bundled helper. Explicit
+            # desktop requests must not silently succeed when the directory is invalid.
+            cur = _load_maintained_desktop_sync(helper)
+            if cur is not None and hasattr(cur, "resolve_desktop_dir"):
+                eff_desk = cur.resolve_desktop_dir(desktop_dir, codex_root=codex_root)
+            elif desktop_dir is not None and desktop_dir.is_dir():
+                eff_desk = desktop_dir
+            elif helper is not None and cur is None:
+                raise DeploymentError("desktop resolver unavailable")
+            if desktop_dir is not None and eff_desk is None:
+                raise DeploymentError(f"desktop directory unavailable: {desktop_dir}")
+            if eff_desk is None:
+                desktop_info = {"status": "skipped", "reason": "desktop_unavailable"}
+            else:
+                desk_snap = _snapshot_desktop_launchers(eff_desk)
+                desktop_changes: dict[str, tuple[int, ...] | None] = {}
+                try:
+                    if helper is not None:
+                        desktop_info = _run_desktop_sync(
+                            helper,
+                            version,
+                            archive=archive,
+                            codex_root=codex_root,
+                            desktop_dir=eff_desk,
+                            pinned_exe_sha256=exe_sha256,
+                            expected_zip_sha256=archive_sha,
+                            expected_tree_sha256=str(manifest["tree_sha256"]),
+                            allow_downgrade=is_downgrade or not forbid_downgrade,
+                            retire_newer_only=is_downgrade and not target_has_desktop_sync,
+                            mutation_log=desktop_changes,
+                        )
+                    else:
+                        desktop_info = {"status": "unavailable", "reason": "no_verified_helper"}
+                    # Official helpers record writes as they happen, including file
+                    # identity. Names reported only in the success payload are recorded
+                    # immediately as a fallback for helpers that do not journal, and
+                    # never overwrite an identity already captured at write time.
+                    if isinstance(desktop_changes, dict) and desktop_info.get("status") in (
+                        "updated", "up_to_date", "retired_for_legacy"
+                    ):
+                        fallback_names: list[str] = []
+                        if desktop_info.get("path"):
+                            fallback_names.append(Path(str(desktop_info["path"])).name)
+                        for key in ("removed_old", "removed_newer"):
+                            fallback_names.extend(str(name) for name in desktop_info.get(key, []))
+                        for name in fallback_names:
+                            if name in desktop_changes:
+                                continue
+                            desktop_changes[name] = _desktop_entry_identity(_desktop_entry(eff_desk / name))
+                finally:
+                    desk_after = _snapshot_desktop_launchers(eff_desk)
+            if (require_desktop or eff_desk is not None) and desktop_info.get("status") not in (
+                "updated", "up_to_date", "retired_for_legacy"
+            ):
                 raise DeploymentError(f"desktop sync failed or unavailable: {desktop_info}")
+        # Write independent tree pin only after desktop step succeeds (or is skipped),
+        # so historical in-package desktop_sync readers that require EXE pins are not broken mid-install.
+        _persist_independent_tree_pin(
+            codex_root,
+            version,
+            tree_sha256=str(manifest["tree_sha256"]),
+            archive_sha256=archive_sha,
+            archive_name=Path(archive).name,
+        )
     except BaseException as orig_exc:
         active_skill = skills / SKILL_NAME
         backup_slot = skills / f".{SKILL_NAME}.backup"
+        skill_restore_error = None
         if published:
-            _restore_active_skill_after_failure(
-                skills, active_skill, previous, backup_slot, prior_baks, orig_exc
-            )
+            try:
+                _restore_active_skill_after_failure(
+                    skills, active_skill, previous, backup_slot, prior_baks, orig_exc
+                )
+            except (DeploymentError, OSError) as rb_exc:
+                skill_restore_error = rb_exc
+        desktop_restore_error = None
+        if eff_desk is not None and desk_snap is not None:
+            try:
+                if desk_after is None:
+                    raise DeploymentError("desktop restore failed: placement snapshot unavailable")
+                if desktop_changes is not None:
+                    # Compare only names the helper actually reported mutating,
+                    # using the identity recorded at write time when available.
+                    names = set(desktop_changes)
+                    desk_snap = (desk_snap[0], {k: v for k, v in desk_snap[1].items() if k in names})
+                    if isinstance(desktop_changes, dict):
+                        placed = {
+                            name: identity
+                            for name, identity in desktop_changes.items()
+                            if identity is not None
+                        }
+                        desk_after = (desk_after[0], placed)
+                    else:
+                        desk_after = (desk_after[0], {k: v for k, v in desk_after[1].items() if k in names})
+                _restore_desktop_launchers(eff_desk, desk_snap, desk_after)
+            except (DeploymentError, OSError) as rb_exc:
+                desktop_restore_error = rb_exc
+        if skill_restore_error is not None:
+            if desktop_restore_error is not None:
+                raise DeploymentError(f"{skill_restore_error}; {desktop_restore_error}") from orig_exc
+            raise skill_restore_error from orig_exc
         if created_new_release and _lstat_if_exists(release) is not None:
             try:
                 _remove_directory(release, store)
@@ -818,6 +1207,8 @@ def _install_unlocked(
                 pass
         elif replaced_pin_only and pin_only_manifest is not None and _lstat_if_exists(release) is not None:
             _restore_pin_only_release(store, version, release, pin_only_manifest)
+        if desktop_restore_error is not None:
+            raise DeploymentError(f"{orig_exc}; {desktop_restore_error}") from orig_exc
         raise
 
     # Post-commit cleanup: legacy retirement and stale backup deletion never roll back a committed install.
@@ -855,7 +1246,7 @@ def install(
     forbid_downgrade: bool = True,
     _already_locked: bool = False,
 ) -> dict[str, object]:
-    codex_root = codex_root.resolve()
+    codex_root = resolve_user_codex_root(codex_root).resolve()
     if _already_locked:
         return _install_unlocked(
             archive,
@@ -970,83 +1361,102 @@ def rollback(
     *,
     sync_desktop: bool = True,
     desktop_dir: Path | None = None,
+    _already_locked: bool = False,
 ) -> dict[str, object]:
-    codex_root = codex_root.resolve()
+    codex_root = resolve_user_codex_root(codex_root).resolve()
+    if _already_locked:
+        return _rollback_unlocked(
+            codex_root, version, sync_desktop=sync_desktop, desktop_dir=desktop_dir
+        )
     with _deploy_lock(codex_root):
-        release: Path | None = None
-        for store_name in (SKILL_NAME, PREVIOUS_SKILL_NAME):
-            cand = codex_root / "skill-releases" / store_name / version
-            if cand.is_dir() and (cand / packaging.MANIFEST_NAME).is_file():
-                release = cand
-                break
-        if release is None:
-            raise DeploymentError("requested rollback release is unavailable")
-        manifest = _verify_release_tree(release, expected_version=version, allow_pin=True, ignore_pycache=True)
-        if manifest.get("platform") != "codex" or manifest.get("variant") != "generic":
-            raise DeploymentError("rollback release has the wrong platform")
-        pinned_exe_sha = _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
-        target_has_desktop_sync = (release / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
-        desktop_enabled = bool(sync_desktop and _is_desktop_applicable(codex_root, desktop_dir))
-        if desktop_enabled and target_has_desktop_sync and not pinned_exe_sha:
-            raise DeploymentError(
-                f"cannot roll back Desktop EXE for v{version}: pinned build-manifest.json lacks a valid EXE digest"
-            )
+        return _rollback_unlocked(
+            codex_root, version, sync_desktop=sync_desktop, desktop_dir=desktop_dir
+        )
 
-        skills_dir = codex_root / "skills"
-        active_skill = skills_dir / SKILL_NAME
-        backup_slot = skills_dir / f".{SKILL_NAME}.backup"
-        rb_prior_baks: list[Path] = []
-        previous = _publish_release(release, codex_root, _prior_backup_out=rb_prior_baks)
-        try:
-            desktop_info: dict[str, object] = {"status": "skipped"}
-            if desktop_enabled:
-                retire_only = not target_has_desktop_sync
-                helper = _find_verified_desktop_helper(codex_root, active_skill, previous)
-                if helper is not None:
-                    desktop_info = _run_desktop_sync(
-                        helper,
-                        version,
-                        archive=None,
-                        codex_root=codex_root,
-                        desktop_dir=desktop_dir,
-                        pinned_exe_sha256=pinned_exe_sha,
-                        expected_tree_sha256=str(manifest["tree_sha256"]),
-                        allow_downgrade=True,
-                        require_pinned=True,
-                        retire_newer_only=retire_only,
-                    )
-                elif desktop_dir is not None or target_has_desktop_sync:
-                    raise DeploymentError("no verified desktop_sync helper available for Desktop rollback")
-                allowed_statuses = (
-                    ("retired_for_legacy", "skipped")
-                    if retire_only
-                    else ("updated", "up_to_date", "skipped")
+
+def _rollback_unlocked(
+    codex_root: Path,
+    version: str,
+    *,
+    sync_desktop: bool = True,
+    desktop_dir: Path | None = None,
+) -> dict[str, object]:
+    release: Path | None = None
+    for store_name in (SKILL_NAME, PREVIOUS_SKILL_NAME):
+        cand = codex_root / "skill-releases" / store_name / version
+        if cand.is_dir() and (cand / packaging.MANIFEST_NAME).is_file():
+            release = cand
+            break
+    if release is None:
+        raise DeploymentError("requested rollback release is unavailable")
+    manifest = _verify_release_tree(release, expected_version=version, allow_pin=True, ignore_pycache=True)
+    if manifest.get("platform") != "codex" or manifest.get("variant") != "generic":
+        raise DeploymentError("rollback release has the wrong platform")
+    pinned_exe_sha = _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
+    target_has_desktop_sync = (release / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
+    desktop_enabled = bool(sync_desktop and _is_desktop_applicable(codex_root, desktop_dir))
+    # Zip-only / launcher-only releases may lack an EXE pin; still allow platform launcher sync.
+    require_pinned_exe = bool(desktop_enabled and target_has_desktop_sync and pinned_exe_sha)
+
+    skills_dir = codex_root / "skills"
+    active_skill = skills_dir / SKILL_NAME
+    backup_slot = skills_dir / f".{SKILL_NAME}.backup"
+    rb_prior_baks: list[Path] = []
+    previous = _publish_release(release, codex_root, _prior_backup_out=rb_prior_baks)
+    try:
+        desktop_info: dict[str, object] = {"status": "skipped"}
+        if desktop_enabled:
+            retire_only = not target_has_desktop_sync
+            # Never skip independent tree_sha256 checks on rollback helpers.
+            # The just-published active tree may be zip-only history without a pin.
+            helper = _find_verified_desktop_helper(
+                codex_root, active_skill, previous, trusted_tree=None
+            )
+            if helper is not None:
+                desktop_info = _run_desktop_sync(
+                    helper,
+                    version,
+                    archive=None,
+                    codex_root=codex_root,
+                    desktop_dir=desktop_dir,
+                    pinned_exe_sha256=pinned_exe_sha,
+                    expected_tree_sha256=str(manifest["tree_sha256"]),
+                    allow_downgrade=True,
+                    require_pinned=require_pinned_exe,
+                    retire_newer_only=retire_only,
                 )
-                if desktop_info.get("status") not in allowed_statuses:
-                    raise DeploymentError(f"desktop rollback failed: {desktop_info}")
-                if desktop_info.get("status") == "skipped":
-                    if desktop_dir is not None or (
-                        target_has_desktop_sync and desktop_info.get("reason") != "desktop_unavailable"
-                    ):
-                        raise DeploymentError(f"desktop rollback failed: {desktop_info}")
-        except BaseException as orig_exc:
-            _restore_active_skill_after_failure(
-                skills_dir, active_skill, previous, backup_slot, rb_prior_baks, orig_exc
+            elif desktop_dir is not None or target_has_desktop_sync:
+                raise DeploymentError("no verified desktop_sync helper available for Desktop rollback")
+            allowed_statuses = (
+                ("retired_for_legacy", "skipped")
+                if retire_only
+                else ("updated", "up_to_date", "skipped")
             )
-            raise
+            if desktop_info.get("status") not in allowed_statuses:
+                raise DeploymentError(f"desktop rollback failed: {desktop_info}")
+            if desktop_info.get("status") == "skipped":
+                if desktop_dir is not None or (
+                    target_has_desktop_sync and desktop_info.get("reason") != "desktop_unavailable"
+                ):
+                    raise DeploymentError(f"desktop rollback failed: {desktop_info}")
+    except BaseException as orig_exc:
+        _restore_active_skill_after_failure(
+            skills_dir, active_skill, previous, backup_slot, rb_prior_baks, orig_exc
+        )
+        raise
 
-        if rb_prior_baks:
-            try:
-                _remove_directory(rb_prior_baks[0], skills_dir)
-            except (DeploymentError, OSError):
-                pass
-        return {
-            "version": version,
-            "tree_sha256": manifest["tree_sha256"],
-            "directory": str(active_skill),
-            "backup": str(previous) if previous else None,
-            "desktop": desktop_info,
-        }
+    if rb_prior_baks:
+        try:
+            _remove_directory(rb_prior_baks[0], skills_dir)
+        except (DeploymentError, OSError):
+            pass
+    return {
+        "version": version,
+        "tree_sha256": manifest["tree_sha256"],
+        "directory": str(active_skill),
+        "backup": str(previous) if previous else None,
+        "desktop": desktop_info,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

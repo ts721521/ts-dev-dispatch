@@ -28,7 +28,8 @@
       "source": "platforms/codex/dev-dispatch/source",
       "loader_path": null,
       "public_name": "ts-dev-dispatch",
-      "source_version": "0.1.0-dev.44",
+      "source_version": "0.1.0-dev.45",
+
       "legacy_loader_path": "C:\\Users\\admin\\.agents\\skills\\dev-dispatch\\SKILL.md",
       "identity_migration": "canonical install identity ts-dev-dispatch; legacy paths retained as historical evidence"
     }

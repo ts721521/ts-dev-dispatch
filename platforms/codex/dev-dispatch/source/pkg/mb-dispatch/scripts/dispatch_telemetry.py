@@ -32,6 +32,11 @@ from dispatch_lock import file_lock, open_verified_local_fd as _lock_open_verifi
 TELEMETRY_SUBDIR = "09_使用统计"
 MACHINES_SUBDIR = "machines"
 DEFAULT_Z_HUB = r"Z:\10_Projects\mb-dispatch-maintenance"
+# macOS LAN mounts of the same ExchangeData share used as Z: on Windows.
+DEFAULT_MAC_HUB_CANDIDATES = (
+    "/Volumes/ExchangeData/10_Projects/mb-dispatch-maintenance",
+    "/Volumes/团队文件-ExchangeData/10_Projects/mb-dispatch-maintenance",
+)
 LOCAL_LEDGER_NAME = "dispatch-telemetry.jsonl"
 SYNC_STATE_NAME = "dispatch-telemetry.sync.json"
 HUB_CONFIG_NAME = "dispatch-hub.json"
@@ -444,9 +449,57 @@ def _read_local_hub_intent(
                     if is_explicit_hub_path_str(t_mem)
                     else ("disabled", None, "hub_unconfigured")
                 )
-    if not _is_default_codex_home(eff_home) or os.name != "nt":
+    if not _is_default_codex_home(eff_home):
         return "disabled", None, "hub_unconfigured"
-    return "auto_default", None, None
+    # Windows Z: share and macOS ExchangeData mounts share the same LAN hub layout.
+    if os.name == "nt" or sys.platform == "darwin":
+        return "auto_default", None, None
+    return "disabled", None, "hub_unconfigured"
+
+
+def _looks_like_release_hub(path: Path) -> bool:
+    """True when `path` has the official `08_正式发布` layout (zip/exe version folders)."""
+    try:
+        rel = path / "08_正式发布"
+        return rel.is_dir() and not _is_link_or_reparse(rel)
+    except OSError:
+        return False
+
+
+def _resolve_auto_default_hub(*, require_releases: bool = True) -> Path | None:
+    """Resolve the LAN maintenance hub for auto mode (Windows Z: or macOS ExchangeData mounts).
+
+    `require_releases=True` is for version discovery (needs `08_正式发布`).
+    Windows telemetry upload may set `require_releases=False` so a stats-capable
+    share remains usable even when the releases folder is temporarily absent.
+    """
+    if os.name == "nt":
+        resolved = _resolve_windows_unc(DEFAULT_Z_HUB)
+        try:
+            if not (resolved.is_dir() and not _is_link_or_reparse(resolved)):
+                return None
+            if require_releases and not _looks_like_release_hub(resolved):
+                return None
+            return resolved
+        except OSError:
+            return None
+    if sys.platform == "darwin":
+        for raw in DEFAULT_MAC_HUB_CANDIDATES:
+            cand = Path(raw)
+            try:
+                if (
+                    cand.is_absolute()
+                    and cand.is_dir()
+                    and not _is_link_or_reparse(cand)
+                    and (not require_releases or _looks_like_release_hub(cand))
+                ):
+                    # Mac auto mounts stay release-read for discovery; telemetry still
+                    # refuses auto_default uploads elsewhere.
+                    if require_releases or _looks_like_release_hub(cand):
+                        return cand
+            except OSError:
+                continue
+    return None
 
 
 def resolve_hub_dir(cfg: dict | None = None, home: Path | None = None) -> Path | None:
@@ -454,13 +507,8 @@ def resolve_hub_dir(cfg: dict | None = None, home: Path | None = None) -> Path |
     intent, exp_p, _ = _read_local_hub_intent(eff_home, cfg=cfg)
     if intent == "explicit" and exp_p is not None and exp_p.is_absolute():
         return exp_p
-    if intent == "auto_default" and os.name == "nt":
-        resolved = _resolve_windows_unc(DEFAULT_Z_HUB)
-        try:
-            if resolved.is_dir() and not _is_link_or_reparse(resolved):
-                return resolved
-        except OSError:
-            pass
+    if intent == "auto_default":
+        return _resolve_auto_default_hub()
     return None
 
 
@@ -845,9 +893,9 @@ def _write_all_fd(fd: int, data: bytes) -> None:
         view = view[written:]
 
 
-def _read_bounded_checkpoint(path: Path) -> dict | None:
+def _read_bounded_checkpoint(path: Path, *, stop_at: Path | None = None) -> dict | None:
     try:
-        fd = open_verified_local_fd(path, os.O_RDONLY)
+        fd = open_verified_local_fd(path, os.O_RDONLY, stop_at=stop_at or path.parent)
     except (FileNotFoundError, OSError, ValueError):
         return None
     try:
@@ -1054,10 +1102,10 @@ def _validate_record_for_sync(raw_line: bytes) -> tuple[str, bytes] | None:
     ).encode("utf-8")
 
 
-def _ensure_newline_prefix(path: Path) -> bytes:
+def _ensure_newline_prefix(path: Path, *, stop_at: Path | None = None) -> bytes:
     """Return `b'\\n'` if `path` exists, is non-empty, and does not end with a newline."""
     try:
-        rfd = open_verified_local_fd(path, os.O_RDONLY)
+        rfd = open_verified_local_fd(path, os.O_RDONLY, stop_at=stop_at or path.parent)
     except FileNotFoundError:
         return b""
     with os.fdopen(rfd, "rb") as rfh:
@@ -1075,7 +1123,7 @@ MAX_RECENT_EIDS = 512
 
 def _read_recent_eids(path: Path) -> list[str]:
     try:
-        fd = open_verified_local_fd(path, os.O_RDONLY)
+        fd = open_verified_local_fd(path, os.O_RDONLY, stop_at=path.parent)
     except FileNotFoundError:
         return []
     except (OSError, ValueError):
@@ -1162,7 +1210,7 @@ def record_event(
         return None
     line = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     try:
-        reject_reparse_chain(eff_home)
+        reject_reparse_chain(eff_home, stop_at=eff_home.parent)
         eff_home.mkdir(parents=True, exist_ok=True)
         ledger = eff_home / LOCAL_LEDGER_NAME
         recent_file = eff_home / RECENT_EIDS_NAME
@@ -1173,7 +1221,7 @@ def record_event(
                 if eid.lower() in recent_eids:
                     return record
             prefix_nl = _ensure_newline_prefix(ledger)
-            fd = open_verified_local_fd(ledger, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+            fd = open_verified_local_fd(ledger, os.O_WRONLY | os.O_CREAT | os.O_APPEND, stop_at=ledger.parent)
             try:
                 _write_all_fd(fd, prefix_nl + line)
                 os.fsync(fd)
@@ -1206,10 +1254,10 @@ def _file_prefix_fingerprint_fh(fh, upto_offset: int) -> tuple[int, str]:
     return upto_offset, h.hexdigest()[:16]
 
 
-def _hub_file_fingerprint(hub_file: Path) -> tuple[int, str]:
+def _hub_file_fingerprint(hub_file: Path, *, stop_at: Path | None = None) -> tuple[int, str]:
     """Return `(byte_size, sha256_prefix_of_head_and_last_4KiB)` for `hub_file`, or `(0, '')` if absent/empty."""
     try:
-        fd = open_verified_local_fd(hub_file, os.O_RDONLY)
+        fd = open_verified_local_fd(hub_file, os.O_RDONLY, stop_at=stop_at or hub_file.parent)
     except FileNotFoundError:
         return 0, ""
     with os.fdopen(fd, "rb") as fh:
@@ -1219,7 +1267,7 @@ def _hub_file_fingerprint(hub_file: Path) -> tuple[int, str]:
 
 def _local_prefix_fingerprint(local_file: Path, upto_offset: int) -> tuple[int, str]:
     try:
-        fd = open_verified_local_fd(local_file, os.O_RDONLY)
+        fd = open_verified_local_fd(local_file, os.O_RDONLY, stop_at=local_file.parent)
     except FileNotFoundError:
         return -1, ""
     with os.fdopen(fd, "rb") as fh:
@@ -1234,7 +1282,7 @@ def _find_hub_existing_eids(
     if not needle_eids or (max_bytes is not None and max_bytes <= 0):
         return found
     try:
-        fd = open_verified_local_fd(hub_file, os.O_RDONLY)
+        fd = open_verified_local_fd(hub_file, os.O_RDONLY, stop_at=hub_file.parent)
     except FileNotFoundError:
         return found
     with os.fdopen(fd, "rb") as fh:
@@ -1304,7 +1352,7 @@ def _collect_local_eids(
     pos = max(0, start_offset)
     if end_offset <= pos:
         return eids, pos
-    with os.fdopen(open_verified_local_fd(local_file, os.O_RDONLY), "rb") as lf:
+    with os.fdopen(open_verified_local_fd(local_file, os.O_RDONLY, stop_at=local_file.parent), "rb") as lf:
         total_len = min(os.fstat(lf.fileno()).st_size, end_offset)
         if total_len <= pos:
             return eids, pos
@@ -1385,21 +1433,25 @@ def sync_to_hub(
             return _read_local_hub_intent(eff_home, cfg=cfg, hub_dir=hub_dir)
 
     try:
-        reject_reparse_chain(local_file)
-        reject_reparse_chain(sync_state_file)
+        reject_reparse_chain(local_file, stop_at=eff_home)
+        reject_reparse_chain(sync_state_file, stop_at=eff_home)
         with file_lock(eff_home / "dispatch-telemetry-upload.lock", timeout=lock_timeout, poll=0.1):
             init_intent, init_exp, init_err = _locked_intent()
+            # Auto-discovered LAN mounts are for release *read* only. Uploading usage
+            # ledgers requires an explicit hub_dir (env / dispatch-hub.json / cfg).
             if init_intent == "explicit" and init_exp is not None:
                 target_hub: Path | None = init_exp
             elif init_intent == "auto_default" and os.name == "nt":
-                cand = _resolve_windows_unc(DEFAULT_Z_HUB)
-                target_hub = cand if (cand.is_dir() and not _is_link_or_reparse(cand)) else None
+                # Preserve Windows Z: auto ledger upload even if releases dir is absent.
+                target_hub = _resolve_auto_default_hub(require_releases=False)
+            elif init_intent == "auto_default":
+                return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "hub_unconfigured"}
             else:
                 target_hub = None
             if target_hub is None or not target_hub.is_absolute():
                 return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": init_err or "hub_unconfigured"}
 
-            reject_reparse_chain(target_hub)
+            reject_reparse_chain(target_hub, stop_at=target_hub.parent)
             machines_dir = target_hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR
             hub_file = machines_dir / f"{machine_id(eff_home)}.jsonl"
 
@@ -1409,8 +1461,8 @@ def sync_to_hub(
                     return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": re_err or "hub_changed_or_disabled"}
 
             machines_dir.mkdir(parents=True, exist_ok=True)
-            reject_reparse_chain(machines_dir)
-            reject_reparse_chain(hub_file)
+            reject_reparse_chain(machines_dir, stop_at=target_hub)
+            reject_reparse_chain(hub_file, stop_at=machines_dir)
 
             hub_sz, hub_tail = _hub_file_fingerprint(hub_file)
             st_data = _read_bounded_checkpoint(sync_state_file) if (not full_resync and sync_state_file.is_file()) else None
@@ -1427,7 +1479,7 @@ def sync_to_hub(
             gap_mach = machine_id(eff_home)
             gap_skill_ver = _skill_version()
             skip_to_nl = False
-            with os.fdopen(open_verified_local_fd(local_file, os.O_RDONLY), "rb") as lf:
+            with os.fdopen(open_verified_local_fd(local_file, os.O_RDONLY, stop_at=local_file.parent), "rb") as lf:
                 total_len = os.fstat(lf.fileno()).st_size
                 if (
                     isinstance(st_data, dict)
@@ -1617,7 +1669,7 @@ def sync_to_hub(
                             "reason": "hub_rotated_before_append",
                         }
                     prefix_nl = _ensure_newline_prefix(hub_file)
-                    hfd = open_verified_local_fd(hub_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+                    hfd = open_verified_local_fd(hub_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, stop_at=hub_file.parent)
                     try:
                         _write_all_fd(hfd, prefix_nl + bytes(batch))
                         os.fsync(hfd)
@@ -1631,7 +1683,7 @@ def sync_to_hub(
                 batch_present = False
                 if hub_tail and hub_sz >= prev_hub_sz + len(batch):
                     try:
-                        vfd = open_verified_local_fd(hub_file, os.O_RDONLY)
+                        vfd = open_verified_local_fd(hub_file, os.O_RDONLY, stop_at=hub_file.parent)
                         with os.fdopen(vfd, "rb") as vfh:
                             vsz = os.fstat(vfh.fileno()).st_size
                             prefix_ok = True
@@ -1712,10 +1764,11 @@ def _iter_jsonl(
     max_scan_bytes: int | None = None,
     scan_stats: dict[str, int] | None = None,
     min_start_off: int = 0,
+    stop_at: Path | None = None,
 ):
     """Stream validated JSONL records bounded by `max_scan_bytes`, recording any read errors."""
     try:
-        fd = open_verified_local_fd(path, os.O_RDONLY)
+        fd = open_verified_local_fd(path, os.O_RDONLY, stop_at=stop_at or path.parent)
         with os.fdopen(fd, "rb") as fh:
             size = os.fstat(fh.fileno()).st_size
             base_off = max(0, int(min_start_off))
@@ -1817,7 +1870,7 @@ def _discover_ledger_files(
     if scope == "lan" and target_hub is not None:
         machines_dir = target_hub / TELEMETRY_SUBDIR / MACHINES_SUBDIR
         try:
-            reject_reparse_chain(machines_dir)
+            reject_reparse_chain(machines_dir, stop_at=target_hub)
             if machines_dir.is_dir():
                 hub_connected = True
                 with os.scandir(machines_dir) as it:
@@ -2281,6 +2334,7 @@ def summarize_telemetry(
 
 
 def atomic_write_export_json(output_path: Path, summary: dict[str, object]) -> None:
+    # Keep full ancestor checks for user-chosen export paths (do not stop at parent).
     reject_reparse_chain(output_path)
     if _is_link_or_reparse(output_path):
         raise ValueError("导出目标路径不能是符号链接或重解析点")

@@ -1,5 +1,16 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.45 — 2026-12-06
+
+- 合并已发布的 0.1.0-dev.44（GitHub Release 自动升级与共享盘离线镜像，#10 / Gitea #108）与本分支「技能升级时同步桌面配置程序」（#101 / ts721521/ts-dev-dispatch#7）。不得覆盖已发布的 0.1.0-dev.42 / .43 / .44。
+- Auto-discover the LAN release hub on macOS (`/Volumes/ExchangeData/...` / `团队文件-ExchangeData`) the same way Windows uses `Z:\10_Projects\mb-dispatch-maintenance`, so `hub_latest_version` is no longer null when the share is mounted.
+- Discover zip-only hub releases (skill ZIP without Windows EXE) and still upgrade the skill; place macOS `TS-Dispatch-Config.command` or Windows `TS-Dispatch-Config.cmd` when EXE is absent, and keep EXE sync when the hub ships `config_app`.
+- Treat `~/.agents/skills` → `~/.codex/skills` symlink layouts as the default user install root so status/install/desktop placement can read the active skill and refresh the desktop configurator.
+- Config UI / CLI / ready path: one-click and background upgrade work for zip-only releases; Mac never places Windows EXE; Windows CMD is not blocked by stale EXE and does not embed a frozen EXE as the interpreter.
+- 桌面投放失败时回滚只撤销本次实际写入，不删除投放期间独立出现的桌面文件。
+- 已失效的 Windows CMD（仅在注释中保留正确脚本路径、启动命令缺失）不再被判定为已同步。
+- Refresh `docs/CODEX-INSTALL.md` / platform README so AI installers no longer follow the stale 0.1.0-dev.37-only configurator path. **This release still has no matching Windows EXE built on macOS** — publish official-path artifacts only.
+
 ## Codex ts-dev-dispatch 0.1.0-dev.44 — 2026-12-06
 
 - GitHub Release 版本发现与校验安装，支持 `ready` 检查自动升级、`upgrade` / `check-update`、共享盘 ZIP-only 离线回退（#10）。

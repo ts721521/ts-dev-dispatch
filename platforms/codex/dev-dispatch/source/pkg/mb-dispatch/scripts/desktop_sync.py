@@ -7,6 +7,7 @@ no-downgrade guards, and clean rollback on failure.
 from __future__ import annotations
 
 import argparse
+import contextvars
 from contextlib import nullcontext
 import hashlib
 import json
@@ -35,6 +36,31 @@ MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 MAX_PIN_MANIFEST_BYTES = 256 * 1024
 MAX_EXE_BYTES = 256 * 1024 * 1024
 MAX_ZIP_BYTES = 64 * 1024 * 1024
+DesktopMutationLog = dict[str, tuple[int, ...] | None]
+_DESKTOP_MUTATIONS: contextvars.ContextVar[DesktopMutationLog | set[str] | None] = contextvars.ContextVar(
+    "ts_dispatch_desktop_mutations", default=None
+)
+
+
+def _placement_identity(path: Path) -> tuple[int, ...] | None:
+    """Identity of a path immediately after an official write or delete."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _note_desktop_mutation(path: Path | str) -> None:
+    acc = _DESKTOP_MUTATIONS.get()
+    if acc is None:
+        return
+    target = Path(path)
+    identity = _placement_identity(target)
+    if isinstance(acc, dict):
+        acc[target.name] = identity
+    else:
+        acc.add(target.name)
 
 
 def validate_version(version: str) -> str:
@@ -98,8 +124,9 @@ def _lstat_if_exists(path: Path) -> os.stat_result | None:
 
 
 def _sha256_file(path: Path, *, max_bytes: int = MAX_EXE_BYTES) -> str:
-    dispatch_telemetry.reject_reparse_chain(path)
-    fd = dispatch_telemetry.open_verified_local_fd(path, os.O_RDONLY)
+    # Verify the file leaf (not macOS /var temp ancestors).
+    dispatch_telemetry.reject_reparse_chain(path, stop_at=path.parent)
+    fd = dispatch_telemetry.open_verified_local_fd(path, os.O_RDONLY, stop_at=path.parent)
     h = hashlib.sha256()
     total = 0
     with os.fdopen(fd, "rb") as fh:
@@ -113,9 +140,11 @@ def _sha256_file(path: Path, *, max_bytes: int = MAX_EXE_BYTES) -> str:
     return h.hexdigest()
 
 
-def _read_json_bounded(path: Path, *, max_bytes: int = MAX_MANIFEST_BYTES) -> dict:
-    dispatch_telemetry.reject_reparse_chain(path)
-    fd = dispatch_telemetry.open_verified_local_fd(path, os.O_RDONLY)
+def _read_json_bounded(
+    path: Path, *, max_bytes: int = MAX_MANIFEST_BYTES, stop_at: Path | None = None
+) -> dict:
+    dispatch_telemetry.reject_reparse_chain(path, stop_at=stop_at)
+    fd = dispatch_telemetry.open_verified_local_fd(path, os.O_RDONLY, stop_at=stop_at)
     with os.fdopen(fd, "rb") as fh:
         if os.fstat(fh.fileno()).st_size > max_bytes:
             raise ValueError(f"JSON 文件超过安全上限: {path}")
@@ -129,7 +158,7 @@ def _read_json_bounded(path: Path, *, max_bytes: int = MAX_MANIFEST_BYTES) -> di
 
 
 def _copy_bounded_file(src_path: Path, dst_path: Path, *, max_bytes: int) -> str:
-    dispatch_telemetry.reject_reparse_chain(src_path)
+    dispatch_telemetry.reject_reparse_chain(src_path, stop_at=src_path.parent)
     hasher = hashlib.sha256()
     total = 0
     with src_path.open("rb") as sfh:
@@ -149,7 +178,7 @@ def _copy_bounded_file(src_path: Path, dst_path: Path, *, max_bytes: int) -> str
 
 def _restore_file_atomically(bak_path: Path, target: Path, *, max_bytes: int = MAX_EXE_BYTES) -> None:
     """Restore `target` from `bak_path` via an exclusively created temp handle (never truncates existing files)."""
-    dispatch_telemetry.reject_reparse_chain(bak_path)
+    dispatch_telemetry.reject_reparse_chain(bak_path, stop_at=bak_path.parent)
     tmp_name = ""
     try:
         total = 0
@@ -181,19 +210,69 @@ def _restore_file_atomically(bak_path: Path, target: Path, *, max_bytes: int = M
                 pass
 
 
+def _canonical_user_skills_dirs(home: Path | None = None) -> set[Path]:
+    """Real `skills` directories for the default user Codex/agents layout only.
+
+    Importantly this does NOT treat `~/.agents/skills` itself as canonical when that
+    path is a symlink — otherwise a link to an arbitrary `other/skills` would whitelist
+    itself. External-disk `~/.codex -> /Volumes/.../codex` is supported when the resolved
+    base contains a non-symlink `skills` directory.
+    """
+    home = Path.home() if home is None else home
+    out: set[Path] = set()
+    for name in (".codex", ".agents"):
+        base = home / name
+        try:
+            skills = base / "skills"
+            if skills.is_dir() and not skills.is_symlink():
+                out.add(skills.resolve())
+                continue
+            if base.exists():
+                real_base = base.resolve()
+                real_skills = real_base / "skills"
+                if real_skills.is_dir() and not real_skills.is_symlink():
+                    out.add(real_skills.resolve())
+        except OSError:
+            continue
+    return out
+
+
 def _resolve_sync_roots(
     home: Path | None = None, codex_root: Path | None = None
 ) -> tuple[Path, Path, bool]:
     eff_home = dispatch_telemetry._codex_home(home)
+    logical_agents = Path.home() / ".agents"
     if codex_root is not None:
         eff_root = codex_root
     else:
         env_root = os.environ.get("CODEX_SKILLS_ROOT")
-        eff_root = Path(env_root).expanduser() if env_root else (Path.home() / ".agents")
+        eff_root = Path(env_root).expanduser() if env_root else logical_agents
+    # Common Mac layout: ~/.agents/skills -> ~/.codex/skills. Operate on the real
+    # skills parent so reject_reparse_chain can read manifests without rejecting the link.
+    try:
+        home = Path.home()
+        default_roots = {(home / ".agents").resolve(), (home / ".codex").resolve()}
+        logical_res = Path(eff_root).expanduser().resolve()
+        # Only remap the default user install roots — never hijack a custom project root.
+        if logical_res in default_roots:
+            skills = Path(eff_root).expanduser() / "skills"
+            if skills.is_symlink():
+                real_skills = skills.resolve()
+                if real_skills in _canonical_user_skills_dirs(home) and real_skills.is_dir():
+                    eff_root = real_skills.parent
+    except OSError:
+        pass
     is_default_root = False
     try:
-        is_default_root = os.path.normcase(str(eff_root.resolve())) == os.path.normcase(
-            str((Path.home() / ".agents").resolve())
+        home = Path.home()
+        default_roots = {
+            os.path.normcase(str((home / ".agents").resolve())),
+            os.path.normcase(str((home / ".codex").resolve())),
+        }
+        # Only the original user install roots (or their remapped skills parents above)
+        # enable personal Desktop placement — never a custom project that merely links skills.
+        is_default_root = os.path.normcase(str(eff_root.resolve())) in default_roots or (
+            os.path.normcase(str(eff_root.resolve())) == os.path.normcase(str(logical_agents.resolve()))
         )
     except OSError:
         is_default_root = False
@@ -234,7 +313,8 @@ def resolve_desktop_dir(
     home: Path | None = None,
 ) -> Path | None:
     if desktop_dir is not None:
-        dispatch_telemetry.reject_reparse_chain(desktop_dir)
+        # Check the directory itself, not OS temp ancestors (macOS /var -> /private/var).
+        dispatch_telemetry.reject_reparse_chain(desktop_dir, stop_at=desktop_dir.parent)
         return desktop_dir if desktop_dir.is_dir() else None
     env_desk = os.environ.get("TS_DISPATCH_DESKTOP_DIR")
     if env_desk is not None:
@@ -242,7 +322,7 @@ def resolve_desktop_dir(
         if not trimmed or trimmed.lower() in ("off", "none", "0", "false"):
             return None
         p = Path(trimmed).expanduser()
-        dispatch_telemetry.reject_reparse_chain(p)
+        dispatch_telemetry.reject_reparse_chain(p, stop_at=p.parent)
         return p if p.is_dir() else None
     eff_home, _, is_def_root = _resolve_sync_roots(home, codex_root)
     if not is_def_root or not dispatch_telemetry._is_default_codex_home(eff_home):
@@ -256,7 +336,7 @@ def resolve_desktop_dir(
     if desk is None:
         return None
     try:
-        dispatch_telemetry.reject_reparse_chain(desk)
+        dispatch_telemetry.reject_reparse_chain(desk, stop_at=desk.parent)
         return desk if desk.is_dir() else None
     except (OSError, ValueError):
         return None
@@ -298,7 +378,7 @@ def _detect_installed_version(codex_root: Path, *, strict_io: bool = False) -> s
         try:
             if _lstat_if_exists(p) is None:
                 continue
-            data = _read_json_bounded(p)
+            data = _read_json_bounded(p, stop_at=codex_root)
             ver = str(data.get("version") or "").strip()
             if ver:
                 return _validate_installed_version(ver)
@@ -320,7 +400,7 @@ def _active_skill_tree_sha(codex_root: Path, expected_version: str | None = None
     if not mf_path.is_file() or _is_link(skill_dir) or _is_link(mf_path):
         return False, None
     try:
-        mf = _read_json_bounded(mf_path)
+        mf = _read_json_bounded(mf_path, stop_at=codex_root)
         required = {"schema", "platform", "variant", "source_commit", "tree_sha256", "version", "files"}
         if set(mf.keys()) != required or type(mf.get("schema")) is not int or mf["schema"] != 1:
             return False, None
@@ -432,20 +512,24 @@ def load_pinned_release_manifest(
         if st is None:
             continue
         try:
-            mf = _read_json_bounded(p, max_bytes=MAX_PIN_MANIFEST_BYTES)
+            mf = _read_json_bounded(p, max_bytes=MAX_PIN_MANIFEST_BYTES, stop_at=p.parent)
             if str(mf.get("version") or "").strip() != ver:
                 if strict_io:
                     raise ValueError(f"本机固定摘要文件版本不匹配: {p}")
                 return None
             cfg_app = mf.get("config_app")
+            if cfg_app is not None and not isinstance(cfg_app, dict):
+                if strict_io:
+                    raise ValueError(f"本机固定摘要文件 config_app 格式无效: {p}")
+                return None
             exe_h = (
                 str(cfg_app.get("sha256") or "").strip().lower()
                 if isinstance(cfg_app, dict)
                 else ""
             )
-            if not SHA256_HEX_RE.fullmatch(exe_h):
+            if exe_h and not SHA256_HEX_RE.fullmatch(exe_h):
                 if strict_io:
-                    raise ValueError(f"本机固定摘要文件缺少有效 config_app.sha256: {p}")
+                    raise ValueError(f"本机固定摘要文件 config_app.sha256 无效: {p}")
                 return None
             sa = mf.get("skill_archive")
             if sa is not None and not isinstance(sa, dict):
@@ -454,7 +538,15 @@ def load_pinned_release_manifest(
                 return None
             zip_h = str((sa or {}).get("sha256") or "").strip().lower()
             tree_h = str((sa or {}).get("tree_sha256") or "").strip().lower()
-            if seen_exe is not None and seen_exe != exe_h:
+            # Zip-only / tree-only pins are valid; EXE pin remains optional.
+            if not exe_h and not (
+                (zip_h and SHA256_HEX_RE.fullmatch(zip_h))
+                or (tree_h and SHA256_HEX_RE.fullmatch(tree_h))
+            ):
+                if strict_io:
+                    raise ValueError(f"本机固定摘要文件缺少有效 skill_archive 或 config_app.sha256: {p}")
+                return None
+            if exe_h and seen_exe is not None and seen_exe != exe_h:
                 if strict_io:
                     raise ValueError(f"本机多个发布存储目录中 v{ver} 的固定 EXE 摘要冲突")
                 return None
@@ -466,7 +558,8 @@ def load_pinned_release_manifest(
                 if strict_io:
                     raise ValueError(f"本机多个发布存储目录中 v{ver} 的固定技能树摘要冲突")
                 return None
-            seen_exe = exe_h
+            if exe_h:
+                seen_exe = exe_h
             if zip_h:
                 seen_zip = zip_h
             if tree_h:
@@ -487,6 +580,11 @@ def load_pinned_release_manifest(
         if seen_tree:
             sa_out["tree_sha256"] = seen_tree
         merged["skill_archive"] = sa_out
+    if seen_exe:
+        cfg_out = dict(merged.get("config_app")) if isinstance(merged.get("config_app"), dict) else {}
+        cfg_out.setdefault("filename", "TS-Dispatch-Config.exe")
+        cfg_out["sha256"] = seen_exe
+        merged["config_app"] = cfg_out
     return merged
 
 
@@ -504,9 +602,9 @@ def save_pinned_release_manifest(
         raise ValueError("无效的 EXE SHA-256")
     rel_dir = _release_dir_for_pin(codex_root, ver)
     pin_path = rel_dir / "build-manifest.json"
-    dispatch_telemetry.reject_reparse_chain(pin_path)
+    dispatch_telemetry.reject_reparse_chain(pin_path, stop_at=pin_path.parent)
     rel_dir.mkdir(parents=True, exist_ok=True)
-    dispatch_telemetry.reject_reparse_chain(pin_path)
+    dispatch_telemetry.reject_reparse_chain(pin_path, stop_at=pin_path.parent)
     existing = load_pinned_release_manifest(codex_root, ver, strict_io=True)
     old_zip = ""
     old_tree = ""
@@ -612,12 +710,20 @@ def _load_trusted_deploy_modules():
 def find_latest_hub_release(
     *, hub_dir: Path | None = None, cfg: dict | None = None, home: Path | None = None
 ) -> dict[str, object] | None:
+    """Return the newest hub release that has a verified skill ZIP.
+
+    Windows green EXE (`config_app`) is optional: zip-only releases must still be
+    discoverable so clients can upgrade the skill and place platform launchers.
+    When two folders share the same version (should not happen), prefer the one with EXE.
+    """
     target_hub = hub_dir if hub_dir is not None else dispatch_telemetry.resolve_hub_dir(cfg, home)
     if target_hub is None:
         return None
     rel_root = target_hub / RELEASES_SUBDIR
     try:
-        dispatch_telemetry.reject_reparse_chain(rel_root)
+        # Only refuse reparse points under the hub itself. Walking to filesystem root
+        # falsely rejects macOS temp dirs (/var -> /private/var) and some SMB mounts.
+        dispatch_telemetry.reject_reparse_chain(rel_root, stop_at=target_hub)
         if not rel_root.is_dir():
             return None
         best: tuple[tuple, dict[str, object]] | None = None
@@ -628,16 +734,16 @@ def find_latest_hub_release(
             if not mf_path.is_file() or _is_link(mf_path):
                 continue
             try:
-                mf = _read_json_bounded(mf_path)
+                mf = _read_json_bounded(mf_path, stop_at=target_hub)
                 ver = validate_version(str(mf.get("version") or ""))
                 if entry.name != f"v{ver}":
                     continue
-                cfg_app = mf.get("config_app")
                 sk_arc = mf.get("skill_archive")
-                if not isinstance(cfg_app, dict) or not isinstance(sk_arc, dict):
+                if not isinstance(sk_arc, dict):
                     continue
-                exe_sha = str(cfg_app.get("sha256") or "").strip().lower()
                 zip_sha = str(sk_arc.get("sha256") or "").strip().lower()
+                if not SHA256_HEX_RE.fullmatch(zip_sha):
+                    continue
                 if "tree_sha256" in sk_arc:
                     tree_raw = sk_arc.get("tree_sha256")
                     if not isinstance(tree_raw, str) or not SHA256_HEX_RE.fullmatch(tree_raw.strip().lower()):
@@ -645,24 +751,69 @@ def find_latest_hub_release(
                     tree_sha = tree_raw.strip().lower()
                 else:
                     tree_sha = ""
-                exe_name = str(cfg_app.get("filename") or "TS-Dispatch-Config.exe")
-                zip_name = str(sk_arc.get("filename") or f"ts-dev-dispatch-{ver}.zip")
-                if not (SHA256_HEX_RE.fullmatch(exe_sha) and SHA256_HEX_RE.fullmatch(zip_sha)):
+                zip_name = str(sk_arc.get("filename") or f"ts-dev-dispatch-{ver}.zip").strip()
+                # Only bare filenames inside the trusted version directory.
+                if (
+                    not zip_name
+                    or zip_name != Path(zip_name).name
+                    or "/" in zip_name
+                    or "\\" in zip_name
+                    or zip_name in (".", "..")
+                ):
                     continue
-                exe_p = entry / exe_name
                 zip_p = entry / zip_name
-                if not (exe_p.is_file() and zip_p.is_file() and not _is_link(exe_p) and not _is_link(zip_p)):
+                try:
+                    if os.path.normcase(str(zip_p.resolve().parent)) != os.path.normcase(str(entry.resolve())):
+                        continue
+                except OSError:
                     continue
+                if not (zip_p.is_file() and not _is_link(zip_p)):
+                    continue
+
+                has_exe = False
+                exe_sha = ""
+                exe_path = ""
+                cfg_app = mf.get("config_app")
+                if isinstance(cfg_app, dict):
+                    cand_exe_sha = str(cfg_app.get("sha256") or "").strip().lower()
+                    exe_name = str(cfg_app.get("filename") or "TS-Dispatch-Config.exe").strip()
+                    if (
+                        not exe_name
+                        or exe_name != Path(exe_name).name
+                        or "/" in exe_name
+                        or "\\" in exe_name
+                        or exe_name in (".", "..")
+                    ):
+                        exe_name = ""
+                    exe_p = (entry / exe_name) if exe_name else entry / "__missing_exe__"
+                    if exe_name:
+                        try:
+                            if os.path.normcase(str(exe_p.resolve().parent)) != os.path.normcase(str(entry.resolve())):
+                                exe_name = ""
+                        except OSError:
+                            exe_name = ""
+                    if (
+                        exe_name
+                        and SHA256_HEX_RE.fullmatch(cand_exe_sha)
+                        and exe_p.is_file()
+                        and not _is_link(exe_p)
+                    ):
+                        has_exe = True
+                        exe_sha = cand_exe_sha
+                        exe_path = str(exe_p)
+
                 rec: dict[str, object] = {
                     "version": ver,
                     "dir": str(entry),
-                    "exe_path": str(exe_p),
+                    "exe_path": exe_path,
                     "exe_sha256": exe_sha,
+                    "has_config_app": has_exe,
                     "zip_path": str(zip_p),
                     "zip_sha256": zip_sha,
                     "tree_sha256": tree_sha if SHA256_HEX_RE.fullmatch(tree_sha) else "",
                 }
-                key = version_order_key(ver)
+                # Prefer higher version; at equal version prefer the folder that ships EXE.
+                key = (*version_order_key(ver), 1 if has_exe else 0)
                 if best is None or key > best[0]:
                     best = (key, rec)
             except (OSError, ValueError, TypeError, AttributeError):
@@ -682,32 +833,43 @@ def _cache_verified_exe_for_rollback(codex_root: Path, source_exe: Path, sha256:
         return
     try:
         cdir = _exe_cache_dir(codex_root)
-        target = cdir / f"{sha256}.exe"
-        dispatch_telemetry.reject_reparse_chain(target)
+        # Check the cache dir itself (stop_at=parent) so a symlinked cache cannot escape.
+        dispatch_telemetry.reject_reparse_chain(cdir, stop_at=cdir.parent)
         cdir.mkdir(parents=True, exist_ok=True)
-        dispatch_telemetry.reject_reparse_chain(target)
+        dispatch_telemetry.reject_reparse_chain(cdir, stop_at=cdir.parent)
+        target = cdir / f"{sha256}.exe"
+        dispatch_telemetry.reject_reparse_chain(target, stop_at=cdir)
+        wrote = False
         if target.is_file() and not _is_link(target):
             try:
                 if _sha256_file(target, max_bytes=MAX_EXE_BYTES) == sha256:
                     os.utime(target, None)
-                    return
+                    wrote = True
             except (OSError, ValueError):
                 pass
-        tmp_p: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="wb", dir=cdir, prefix=".exe-cache.", suffix=".tmp", delete=False
-            ) as tf:
-                tmp_p = Path(tf.name)
-            if _copy_bounded_file(source_exe, tmp_p, max_bytes=MAX_EXE_BYTES) == sha256:
-                os.replace(tmp_p, target)
-                tmp_p = None
-        finally:
-            if tmp_p is not None:
-                tmp_p.unlink(missing_ok=True)
+        if not wrote:
+            tmp_p: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="wb", dir=cdir, prefix=".exe-cache.", suffix=".tmp", delete=False
+                ) as tf:
+                    tmp_p = Path(tf.name)
+                if _copy_bounded_file(source_exe, tmp_p, max_bytes=MAX_EXE_BYTES) == sha256:
+                    os.replace(tmp_p, target)
+                    tmp_p = None
+                    wrote = True
+            finally:
+                if tmp_p is not None:
+                    tmp_p.unlink(missing_ok=True)
+        # Only prune managed content-addressed names; never delete arbitrary .exe next door.
         entries = [
             p for p in cdir.iterdir()
-            if p.is_file() and not _is_link(p) and p.suffix.lower() == ".exe"
+            if (
+                p.is_file()
+                and not _is_link(p)
+                and p.suffix.lower() == ".exe"
+                and SHA256_HEX_RE.fullmatch(p.stem or "")
+            )
         ]
         entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         for stale in entries[3:]:
@@ -776,7 +938,7 @@ def find_verified_exe_source(
             hub_build_matches = True
             if (hub_sha is None or exp_zip or exp_tree) and hub_mf.is_file() and not _is_link(hub_mf):
                 try:
-                    mf = _read_json_bounded(hub_mf)
+                    mf = _read_json_bounded(hub_mf, stop_at=target_hub)
                     if str(mf.get("version") or "").strip() != ver:
                         hub_build_matches = False
                     else:
@@ -864,10 +1026,10 @@ def place_versioned_desktop_exe(
     exp_sha = expected_sha256.strip().lower()
     if not SHA256_HEX_RE.fullmatch(exp_sha):
         raise ValueError("缺少有效的 EXE SHA-256 校验值")
-    dispatch_telemetry.reject_reparse_chain(desktop_dir)
+    dispatch_telemetry.reject_reparse_chain(desktop_dir, stop_at=desktop_dir.parent)
     if not desktop_dir.is_dir():
         raise ValueError(f"桌面目录不可用: {desktop_dir}")
-    dispatch_telemetry.reject_reparse_chain(source_exe)
+    dispatch_telemetry.reject_reparse_chain(source_exe, stop_at=source_exe.parent)
 
     target_name = desktop_exe_name(ver)
     target = desktop_dir / target_name
@@ -879,6 +1041,7 @@ def place_versioned_desktop_exe(
     target_bak: Path | None = None
     copied = False
     tmp_path: Path | None = None
+    placed_identity: tuple[int, ...] | None = None
     try:
         existing_sha = ""
         if _lstat_if_exists(target) is not None:
@@ -894,7 +1057,7 @@ def place_versioned_desktop_exe(
             if _lstat_if_exists(target) is None or _sha256_file(target) != exp_sha:
                 raise OSError(f"桌面目标文件 {target.name} 在校验期间被移除或修改")
         else:
-            dispatch_telemetry.reject_reparse_chain(source_exe)
+            dispatch_telemetry.reject_reparse_chain(source_exe, stop_at=source_exe.parent)
             hasher = hashlib.sha256()
             total_b = 0
             with source_exe.open("rb") as sfh:
@@ -920,6 +1083,8 @@ def place_versioned_desktop_exe(
             os.replace(tmp_path, target)
             tmp_path = None
             copied = True
+            placed_identity = _placement_identity(target)
+            _note_desktop_mutation(target)
 
         target_key = version_order_key(ver)
         removed: list[str] = []
@@ -947,6 +1112,7 @@ def place_versioned_desktop_exe(
                     _copy_bounded_file(item, bak_new, max_bytes=MAX_EXE_BYTES)
                     try:
                         item.unlink()
+                        _note_desktop_mutation(item)
                     except PermissionError as exc:
                         raise PermissionError(
                             f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚"
@@ -965,15 +1131,21 @@ def place_versioned_desktop_exe(
                     preserve_rb = True
                     comp_errors.append(f"restore {old_item.name}: {exc}")
             if copied:
-                if target_bak is not None and target_bak.is_file():
+                current_identity = _placement_identity(target)
+                if placed_identity is not None and current_identity != placed_identity:
+                    # Same-path replacement is not the official write; leave it in place.
+                    pass
+                elif target_bak is not None and target_bak.is_file():
                     try:
-                        _restore_file_atomically(target_bak, target, max_bytes=MAX_EXE_BYTES)
+                        if _placement_identity(target) == placed_identity or placed_identity is None:
+                            _restore_file_atomically(target_bak, target, max_bytes=MAX_EXE_BYTES)
                     except OSError as exc:
                         preserve_rb = True
                         comp_errors.append(f"restore {target.name}: {exc}")
                 else:
                     try:
-                        target.unlink(missing_ok=True)
+                        if placed_identity is None or _placement_identity(target) == placed_identity:
+                            target.unlink(missing_ok=True)
                     except OSError as exc:
                         comp_errors.append(f"remove uncommitted {target}: {exc}")
             if comp_errors:
@@ -1010,6 +1182,7 @@ def place_versioned_desktop_exe(
                     if _sha256_file(item, max_bytes=MAX_EXE_BYTES) not in allowed_unver:
                         continue
                 item.unlink()
+                _note_desktop_mutation(item)
                 removed.append(item.name)
             except (OSError, ValueError):
                 deferred.append(item.name)
@@ -1070,22 +1243,36 @@ def check_status(
             if mac_cmd.is_file() and not _is_link(mac_cmd):
                 desktop_app = str(mac_cmd)
                 try:
-                    mode_bits = mac_cmd.stat().st_mode
-                    txt = mac_cmd.read_text(encoding="utf-8", errors="replace")
-                    desktop_verified = bool(mode_bits & 0o111) and "config_ui.py" in txt
+                    expected_script = eff_root / "skills/ts-dev-dispatch/pkg/mb-dispatch/scripts/config_ui.py"
+                    desktop_verified = (
+                        bool(mac_cmd.stat().st_mode & stat.S_IXUSR)
+                        and mac_cmd.read_bytes() == _macos_launcher_content(eff_root).encode("utf-8")
+                        and expected_script.is_file()
+                    )
                     desktop_synced = desktop_verified
                 except OSError:
                     desktop_verified = False
         else:
             expected_path = desk / desktop_exe_name(inst_ver)
-            if expected_path.is_file() and not _is_link(expected_path):
+            exe_ok = False
+            if expected_path.is_file() and not _is_link(expected_path) and pinned_exe_sha:
+                try:
+                    exe_ok = _sha256_file(expected_path) == pinned_exe_sha
+                except (OSError, ValueError):
+                    exe_ok = False
+            if exe_ok:
                 desktop_app = str(expected_path)
-                if pinned_exe_sha:
+                desktop_verified = True
+                desktop_synced = True
+            else:
+                win_cmd = desk / "TS-Dispatch-Config.cmd"
+                if win_cmd.is_file() and not _is_link(win_cmd):
+                    desktop_app = str(win_cmd)
                     try:
-                        desktop_verified = _sha256_file(expected_path) == pinned_exe_sha
-                        desktop_synced = desktop_verified
-                    except (OSError, ValueError):
+                        desktop_verified = _windows_cmd_matches_official(win_cmd, eff_root)
+                    except OSError:
                         desktop_verified = False
+                    desktop_synced = bool(desktop_verified and not pinned_exe_sha)
 
     latest = find_latest_hub_release(hub_dir=hub_dir, cfg=cfg, home=eff_home)
     hub_ver = str(latest["version"]) if latest else None
@@ -1122,6 +1309,14 @@ def check_status(
         if src:
             cand_exe_sha = src[1]
 
+    if (
+        not is_mac
+        and desktop_app
+        and str(desktop_app).lower().endswith(".cmd")
+        and (pinned_exe_sha or cand_exe_sha)
+    ):
+        desktop_synced = False
+
     return {
         "installed_version": inst_ver,
         "desktop_kind": "macos_command" if is_mac else "windows_exe",
@@ -1132,8 +1327,9 @@ def check_status(
         "pinned_exe_sha256": pinned_exe_sha or None,
         "candidate_exe_sha256": cand_exe_sha or None,
         "hub_latest_version": hub_ver,
-        "hub_latest_exe_sha256": str(latest["exe_sha256"]) if latest else None,
+        "hub_latest_exe_sha256": (str(latest["exe_sha256"]) or None) if latest else None,
         "hub_latest_zip_sha256": str(latest["zip_sha256"]) if latest else None,
+        "hub_latest_has_config_app": bool(latest.get("has_config_app")) if latest else False,
         "skill_update_available": update_avail,
         "can_sync_or_upgrade": bool(update_avail or (desk is not None and inst_ver and not desktop_synced)),
     }
@@ -1167,18 +1363,32 @@ def verify_desktop_only(
             d_status = "update_available" if st.get("skill_update_available") else "up_to_date"
         else:
             d_status = "mismatch"
-    elif not st.get("pinned_exe_sha256"):
-        d_status = "unpinned"
-    elif st.get("desktop_verified"):
-        d_status = "update_available" if st.get("skill_update_available") else "up_to_date"
     else:
-        d_status = "mismatch"
+        app = str(st.get("desktop_app") or "")
+        if app.lower().endswith(".cmd"):
+            # When a pinned/candidate EXE is expected, CMD alone is not "up_to_date".
+            if st.get("pinned_exe_sha256") or st.get("candidate_exe_sha256"):
+                d_status = "mismatch"
+            elif st.get("desktop_verified"):
+                d_status = "update_available" if st.get("skill_update_available") else "up_to_date"
+            else:
+                d_status = "mismatch"
+        elif not st.get("pinned_exe_sha256"):
+            d_status = "unpinned"
+        elif st.get("desktop_verified"):
+            d_status = "update_available" if st.get("skill_update_available") else "up_to_date"
+        else:
+            d_status = "mismatch"
     exe_label: str | None = "TS-Dispatch-Config.command" if is_mac else None
     if not is_mac and inst_ver:
-        try:
-            exe_label = desktop_exe_name(str(inst_ver))
-        except ValueError:
-            exe_label = Path(str(st["desktop_app"])).name if st.get("desktop_app") else None
+        app = str(st.get("desktop_app") or "")
+        if app.lower().endswith(".cmd"):
+            exe_label = "TS-Dispatch-Config.cmd"
+        else:
+            try:
+                exe_label = desktop_exe_name(str(inst_ver))
+            except ValueError:
+                exe_label = Path(app).name if app else None
     return {
         "ok": d_status in ("up_to_date", "update_available", "skipped"),
         "version": inst_ver,
@@ -1231,6 +1441,10 @@ def sync_desktop_for_version(
     if pin_sha and eff_exp and pin_sha != eff_exp:
         raise ValueError(f"v{ver} 预期 EXE 摘要与本机固定摘要不一致")
 
+    # Mac desktop entry is always the official .command launcher — never drop a Windows EXE here.
+    if sys.platform == "darwin":
+        return place_macos_desktop_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
+
     src = find_verified_exe_source(
         ver,
         expected_exe_sha256=eff_exp or None,
@@ -1244,6 +1458,17 @@ def sync_desktop_for_version(
         home=eff_home,
     )
     if src is None:
+        if eff_exp:
+            return {
+                "status": "unavailable",
+                "version": ver,
+                "desktop_dir": str(desk),
+                "reason": "expected_exe_missing",
+            }
+        # No verified green EXE for this version: still place the official platform launcher
+        # so AI install/upgrade never leaves the desktop on a stale or missing configurator.
+        if os.name == "nt":
+            return place_windows_cmd_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
         return {"status": "unavailable", "version": ver, "desktop_dir": str(desk)}
     src_path, actual_sha = src
     # Stage verified EXE bytes locally BEFORE entering the local mutation guard or Desktop lock
@@ -1299,7 +1524,7 @@ def retire_superseded_desktop_exes(
     managed_shas = _known_pinned_exe_shas(eff_root, max_version=ver)
     removed: list[str] = []
     try:
-        dispatch_telemetry.reject_reparse_chain(desk)
+        dispatch_telemetry.reject_reparse_chain(desk, stop_at=desk.parent)
         with file_lock(desk / ".ts-dispatch-desktop.lock"):
             if not (desk / target_name).is_file():
                 return []
@@ -1343,7 +1568,7 @@ def retire_newer_desktop_exes(
     desk = resolve_desktop_dir(desktop_dir, codex_root=eff_root, home=eff_home)
     if desk is None:
         return {"status": "skipped", "version": str(version or "").strip(), "reason": "desktop_unavailable"}
-    dispatch_telemetry.reject_reparse_chain(desk)
+    dispatch_telemetry.reject_reparse_chain(desk, stop_at=desk.parent)
     if not desk.is_dir():
         raise ValueError(f"桌面目录不可用: {desk}")
     try:
@@ -1407,6 +1632,7 @@ def place_for_active_skill(
     expected_exe_sha256: str | None = None,
     archive_path: Path | None = None,
     only_if_pinned: bool = False,
+    launcher_only: bool = False,
     codex_root: Path | None = None,
     desktop_dir: Path | None = None,
     cfg: dict | None = None,
@@ -1453,6 +1679,32 @@ def place_for_active_skill(
     if pin_sha and eff_exp and pin_sha != eff_exp:
         raise ValueError(f"v{ver} 预期 EXE 摘要与本机固定摘要不一致")
 
+    if sys.platform == "darwin":
+        dres = place_macos_desktop_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
+        return {
+            "ok": dres.get("status") in ("updated", "up_to_date"),
+            "version": inst_ver,
+            "skill_upgraded": False,
+            "desktop": dres,
+        }
+
+    if launcher_only:
+        mut_ctx = on_local_mutation() if on_local_mutation is not None else nullcontext()
+        with mut_ctx, file_lock(eff_root / ".deploy.lock"):
+            if _detect_installed_version(eff_root, strict_io=True) != inst_ver:
+                raise ValueError("本机技能版本已变更，请刷新后重试")
+            if _active_skill_tree_sha(eff_root, inst_ver) != (healthy, tree_sha):
+                raise ValueError("本机技能文件完整性校验未通过")
+            dres = place_windows_cmd_launcher(
+                codex_root=eff_root, desktop_dir=desk, home=eff_home, launcher_only=True
+            )
+        return {
+            "ok": dres.get("status") in ("updated", "up_to_date"),
+            "version": inst_ver,
+            "skill_upgraded": False,
+            "desktop": dres,
+        }
+
     src = find_verified_exe_source(
         ver,
         expected_exe_sha256=eff_exp or None,
@@ -1465,6 +1717,26 @@ def place_for_active_skill(
         home=eff_home,
     )
     if src is None:
+        if eff_exp:
+            return {
+                "ok": False,
+                "version": inst_ver,
+                "skill_upgraded": False,
+                "desktop": {
+                    "status": "unavailable",
+                    "version": ver,
+                    "desktop_dir": str(desk),
+                    "reason": "expected_exe_missing",
+                },
+            }
+        if os.name == "nt":
+            dres = place_windows_cmd_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
+            return {
+                "ok": dres.get("status") in ("updated", "up_to_date"),
+                "version": inst_ver,
+                "skill_upgraded": False,
+                "desktop": dres,
+            }
         return {
             "ok": False,
             "version": inst_ver,
@@ -1554,14 +1826,22 @@ def upgrade_to_latest(
     if not latest:
         raise ValueError("未连接局域网发布中心或未找到有效发布版本")
     latest_ver = str(latest["version"])
-    latest_exe_sha = str(latest["exe_sha256"])
+    latest_exe_sha = str(latest.get("exe_sha256") or "").strip().lower()
     latest_zip_sha = str(latest["zip_sha256"])
+    # Mac only uses the .command launcher; do not stage/require the Windows EXE artifact.
+    hub_has_exe = bool(latest.get("has_config_app") and latest_exe_sha and latest.get("exe_path"))
+    has_exe = bool(hub_has_exe and sys.platform != "darwin")
     expected_hub_tree = str(latest.get("tree_sha256") or "").strip().lower()
 
     if expected_version and validate_version(expected_version) != latest_ver:
         raise ValueError(f"发布中心最新版本已变更为 v{latest_ver}，请刷新确认")
-    if expected_exe_sha256 and expected_exe_sha256.strip().lower() != latest_exe_sha:
-        raise ValueError("发布中心 EXE 摘要与确认值不符")
+    if has_exe:
+        if not expected_exe_sha256:
+            raise ValueError("发布中心最新版含配置程序 EXE，请刷新确认摘要后再升级")
+        if expected_exe_sha256.strip().lower() != latest_exe_sha:
+            raise ValueError("发布中心 EXE 摘要与确认值不符")
+    elif expected_exe_sha256 and sys.platform != "darwin":
+        raise ValueError("发布中心最新版尚未提供配置程序 EXE，与确认值不符")
     if expected_zip_sha256 and expected_zip_sha256.strip().lower() != latest_zip_sha:
         raise ValueError("发布中心技能包摘要与确认值不符")
 
@@ -1571,11 +1851,12 @@ def upgrade_to_latest(
     stg_dir = Path(tempfile.mkdtemp(prefix="ts-upgrade-stg-"))
     try:
         stg_zip = stg_dir / Path(str(latest["zip_path"])).name
-        stg_exe = stg_dir / "TS-Dispatch-Config.exe"
         if _copy_bounded_file(Path(str(latest["zip_path"])), stg_zip, max_bytes=MAX_ZIP_BYTES) != latest_zip_sha:
             raise ValueError("发布中心技能包 SHA-256 校验失败")
-        if _copy_bounded_file(Path(str(latest["exe_path"])), stg_exe, max_bytes=MAX_EXE_BYTES) != latest_exe_sha:
-            raise ValueError("发布中心桌面程序 SHA-256 校验失败")
+        if has_exe:
+            stg_exe = stg_dir / "TS-Dispatch-Config.exe"
+            if _copy_bounded_file(Path(str(latest["exe_path"])), stg_exe, max_bytes=MAX_EXE_BYTES) != latest_exe_sha:
+                raise ValueError("发布中心桌面程序 SHA-256 校验失败")
         if expected_hub_tree:
             zip_mf, _ = codex_release_packaging.audit_zip(stg_zip.read_bytes(), latest_zip_sha)
             actual_zip_tree = str(zip_mf.get("tree_sha256") or "").strip().lower()
@@ -1597,20 +1878,68 @@ def upgrade_to_latest(
                     latest_zip_sha,
                     eff_root,
                     expected_version=latest_ver,
-                    exe_sha256=latest_exe_sha,
+                    exe_sha256=latest_exe_sha if has_exe else None,
                     sync_desktop=desk is not None,
-                    require_desktop=desk is not None,
+                    # Desktop applicable => platform launcher (EXE/.command/.cmd) must succeed,
+                    # otherwise install rolls the skill back (including first-install empty restore).
+                    require_desktop=bool(desk is not None),
                     desktop_dir=desk,
                     forbid_downgrade=True,
                     _already_locked=True,
                 )
             except codex_generic_deploy.DeploymentError as exc:
                 raise ValueError(str(exc)) from exc
+            desktop_info = inst_res.get("desktop") if isinstance(inst_res.get("desktop"), dict) else {"status": "skipped"}
+            # Zip-only hub release: install already falls back to platform launchers via
+            # sync_desktop_for_version; reinforce here if desktop still missing.
+            if desk is not None and desktop_info.get("status") in (None, "skipped", "unavailable", "no_exe_source"):
+                if sys.platform == "darwin":
+                    desktop_info = place_macos_desktop_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
+                elif os.name == "nt":
+                    desktop_info = place_windows_cmd_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
+            desktop_info = desktop_info or {"status": "skipped"}
+            if desk is not None:
+                desk_st = str(desktop_info.get("status") or "")
+                if desk_st not in ("updated", "up_to_date", "retired_for_legacy"):
+                    prev_ver = None
+                    try:
+                        bak_rel = eff_root / "skills" / ".ts-dev-dispatch.backup" / "RELEASE.json"
+                        if bak_rel.is_file() and not bak_rel.is_symlink():
+                            prev_ver = str(json.loads(bak_rel.read_text(encoding="utf-8")).get("version") or "").strip() or None
+                    except (OSError, ValueError, TypeError):
+                        prev_ver = None
+                    if not prev_ver:
+                        # First install: restore empty skill state (install should already have
+                        # rolled back when require_desktop=True; this is a last-resort cleanup).
+                        try:
+                            active = eff_root / "skills" / "ts-dev-dispatch"
+                            bak = eff_root / "skills" / ".ts-dev-dispatch.backup"
+                            if active.exists() and not _is_link(active):
+                                shutil.rmtree(active, ignore_errors=True)
+                            if bak.exists() and not _is_link(bak):
+                                shutil.rmtree(bak, ignore_errors=True)
+                        except OSError:
+                            pass
+                        raise ValueError(
+                            f"技能安装已撤销：桌面入口未就绪"
+                            f"（{desk_st}{(' / ' + str(desktop_info.get('reason'))) if desktop_info.get('reason') else ''}）"
+                        )
+                    try:
+                        codex_generic_deploy.rollback(
+                            eff_root, prev_ver, sync_desktop=False, _already_locked=True
+                        )
+                    except TypeError:
+                        codex_generic_deploy.rollback(eff_root, prev_ver, sync_desktop=False)
+                    raise ValueError(
+                        f"技能升级已回滚至 v{prev_ver}：桌面入口未就绪（{desk_st}"
+                        f"{(' / ' + str(desktop_info.get('reason'))) if desktop_info.get('reason') else ''}）"
+                    )
             return {
                 "ok": True,
                 "version": latest_ver,
                 "skill_upgraded": True,
-                "desktop": inst_res.get("desktop") or {"status": "skipped"},
+                "desktop": desktop_info,
+                "hub_has_config_app": has_exe,
             }
     finally:
         shutil.rmtree(stg_dir, ignore_errors=True)
@@ -1686,38 +2015,10 @@ def _self_test() -> tuple[bool, str]:
     return True, "SemVer 2.0, atomic placement, rollback, and pin isolation passed"
 
 
-def place_macos_desktop_launcher(
-    codex_root: Path | None = None,
-    *,
-    desktop_dir: Path | None = None,
-    home: Path | None = None,
-) -> dict[str, object]:
-    """Generate a double-clickable macOS `TS-Dispatch-Config.command` launcher atomically."""
-    eff_home, eff_root, is_def_root = _resolve_sync_roots(home, codex_root)
-    target_desk: Path | None = None
-    if desktop_dir is not None:
-        dispatch_telemetry.reject_reparse_chain(desktop_dir)
-        target_desk = desktop_dir if desktop_dir.is_dir() else None
-    else:
-        env_desk = os.environ.get("TS_DISPATCH_DESKTOP_DIR")
-        if env_desk is not None:
-            trimmed = env_desk.strip()
-            if trimmed and trimmed.lower() not in ("off", "none", "0", "false"):
-                p = Path(trimmed).expanduser()
-                dispatch_telemetry.reject_reparse_chain(p)
-                target_desk = p if p.is_dir() else None
-        elif sys.platform == "darwin" and is_def_root and dispatch_telemetry._is_default_codex_home(eff_home):
-            cand = Path.home() / "Desktop"
-            dispatch_telemetry.reject_reparse_chain(cand)
-            target_desk = cand if cand.is_dir() else None
-    if target_desk is None:
-        return {"status": "skipped", "reason": "desktop_not_applicable"}
-
-    launcher_path = target_desk / "TS-Dispatch-Config.command"
-    dispatch_telemetry.reject_reparse_chain(launcher_path)
+def _macos_launcher_content(eff_root: Path) -> str:
     skill_dir = eff_root / "skills" / "ts-dev-dispatch"
     skill_posix = skill_dir.as_posix().replace("'", "'\"'\"'")
-    content = (
+    return (
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
         f"SKILL_DIR='{skill_posix}'\n"
@@ -1737,18 +2038,47 @@ def place_macos_desktop_launcher(
         'echo "Python 3.11+ is required (brew install python@3.12)." >&2\n'
         "exit 1\n"
     )
-    existing = ""
+
+
+def place_macos_desktop_launcher(
+    codex_root: Path | None = None,
+    *,
+    desktop_dir: Path | None = None,
+    home: Path | None = None,
+) -> dict[str, object]:
+    """Generate a double-clickable macOS `TS-Dispatch-Config.command` launcher atomically."""
+    eff_home, eff_root, is_def_root = _resolve_sync_roots(home, codex_root)
+    target_desk: Path | None = None
+    if desktop_dir is not None:
+        dispatch_telemetry.reject_reparse_chain(desktop_dir, stop_at=desktop_dir.parent)
+        target_desk = desktop_dir if desktop_dir.is_dir() else None
+    else:
+        env_desk = os.environ.get("TS_DISPATCH_DESKTOP_DIR")
+        if env_desk is not None:
+            trimmed = env_desk.strip()
+            if trimmed and trimmed.lower() not in ("off", "none", "0", "false"):
+                p = Path(trimmed).expanduser()
+                dispatch_telemetry.reject_reparse_chain(p, stop_at=p.parent)
+                target_desk = p if p.is_dir() else None
+        elif sys.platform == "darwin" and is_def_root and dispatch_telemetry._is_default_codex_home(eff_home):
+            cand = Path.home() / "Desktop"
+            dispatch_telemetry.reject_reparse_chain(cand, stop_at=cand.parent)
+            target_desk = cand if cand.is_dir() else None
+    if target_desk is None:
+        return {"status": "skipped", "reason": "desktop_not_applicable"}
+
+    launcher_path = target_desk / "TS-Dispatch-Config.command"
+    dispatch_telemetry.reject_reparse_chain(launcher_path, stop_at=target_desk)
+    content = _macos_launcher_content(eff_root)
     if launcher_path.is_file():
         try:
-            existing = launcher_path.read_text(encoding="utf-8")
+            existing = launcher_path.read_bytes()
         except OSError:
-            existing = ""
-    if existing == content:
-        try:
-            os.chmod(launcher_path, 0o755)
-        except OSError:
-            pass
-        return {"status": "up_to_date", "path": str(launcher_path)}
+            existing = b""
+        if existing == content.encode("utf-8"):
+            if stat.S_IMODE(launcher_path.stat().st_mode) != 0o755:
+                os.chmod(launcher_path, 0o755)
+            return {"status": "up_to_date", "path": str(launcher_path)}
 
     fd, tmp_name = tempfile.mkstemp(prefix=".TS-Dispatch-Config.", suffix=".tmp", dir=str(target_desk))
     try:
@@ -1756,11 +2086,9 @@ def place_macos_desktop_launcher(
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
-        try:
-            os.chmod(tmp_name, 0o755)
-        except OSError:
-            pass
+        os.chmod(tmp_name, 0o755)
         os.replace(tmp_name, launcher_path)
+        _note_desktop_mutation(launcher_path)
     except BaseException:
         try:
             Path(tmp_name).unlink(missing_ok=True)
@@ -1770,12 +2098,64 @@ def place_macos_desktop_launcher(
     return {"status": "updated", "path": str(launcher_path)}
 
 
+def _windows_cmd_script_path(eff_root: Path) -> Path:
+    return eff_root / "skills" / "ts-dev-dispatch" / "pkg" / "mb-dispatch" / "scripts" / "config_ui.py"
+
+
+def _windows_cmd_python(python_exe: str | None = None) -> str | None:
+    py = python_exe or sys.executable
+    py_name = Path(str(py)).name
+    # Only reject frozen/desktop configurator EXEs — never ordinary python.exe / py.exe.
+    if python_exe is None and (
+        getattr(sys, "frozen", False) or bool(DESKTOP_APP_RE.match(py_name))
+    ):
+        import shutil as _shutil
+
+        found = _shutil.which("python") or _shutil.which("python3") or _shutil.which("py")
+        if not found:
+            return None
+        py = found
+    return str(py)
+
+
+def _windows_cmd_launcher_content(eff_root: Path, python_exe: str) -> str | None:
+    script = _windows_cmd_script_path(eff_root)
+    # Quoted paths can contain ampersands and carets; percent expansion is
+    # still rejected and delayed expansion disabled for literal exclamation marks.
+    if any(ch in f"{python_exe}{script}" for ch in '"%|<>\r\n'):
+        return None
+    return (
+        "@echo off\r\n"
+        "setlocal DisableDelayedExpansion\r\n"
+        "chcp 65001 >nul\r\n"
+        f'set "SCRIPT={script}"\r\n'
+        'if not exist "%SCRIPT%" (echo TS-dev-dispatch config_ui.py not found. & pause & exit /b 1)\r\n'
+        f'if exist "{python_exe}" ("{python_exe}" "%SCRIPT%" --desktop) else (python "%SCRIPT%" --desktop)\r\n'
+        "if errorlevel 1 pause\r\n"
+    )
+
+
+def _windows_cmd_matches_official(win_cmd: Path, eff_root: Path, python_exe: str | None = None) -> bool:
+    py = _windows_cmd_python(python_exe)
+    if not py:
+        return False
+    content = _windows_cmd_launcher_content(eff_root, py)
+    if content is None:
+        return False
+    script = _windows_cmd_script_path(eff_root)
+    try:
+        return script.is_file() and (not _is_link(win_cmd)) and win_cmd.read_bytes() == content.encode("utf-8")
+    except OSError:
+        return False
+
+
 def place_windows_cmd_launcher(
     codex_root: Path | None = None,
     *,
     desktop_dir: Path | None = None,
     home: Path | None = None,
     python_exe: str | None = None,
+    launcher_only: bool = False,
 ) -> dict[str, object]:
     """Place a `TS-Dispatch-Config.cmd` that runs the Python config UI when no Desktop EXE exists.
 
@@ -1786,22 +2166,31 @@ def place_windows_cmd_launcher(
     target_desk = resolve_desktop_dir(desktop_dir, codex_root=codex_root, home=home)
     if target_desk is None:
         return {"status": "skipped", "reason": "desktop_not_applicable"}
-    if any(DESKTOP_APP_RE.match(p.name) for p in target_desk.iterdir() if p.is_file()):
-        return {"status": "skipped", "reason": "desktop_exe_present"}
+    # Only a verified same-version EXE satisfies the desktop entry; stale/other EXEs must not block CMD.
+    inst_ver = _detect_installed_version(eff_root)
+    if inst_ver and not launcher_only:
+        try:
+            ver = validate_version(inst_ver)
+            expected = target_desk / desktop_exe_name(ver)
+            pinned = load_pinned_release_manifest(eff_root, ver)
+            pin_sha = (
+                str((pinned.get("config_app") or {}).get("sha256") or "").strip().lower()
+                if isinstance(pinned, dict)
+                else ""
+            )
+            if expected.is_file() and not _is_link(expected) and pin_sha:
+                if _sha256_file(expected) == pin_sha:
+                    return {"status": "up_to_date", "reason": "desktop_exe_present", "path": str(expected)}
+        except (OSError, ValueError):
+            pass
     launcher_path = target_desk / "TS-Dispatch-Config.cmd"
-    dispatch_telemetry.reject_reparse_chain(launcher_path)
-    script = eff_root / "skills" / "ts-dev-dispatch" / "pkg" / "mb-dispatch" / "scripts" / "config_ui.py"
-    py = python_exe or sys.executable
-    if any(ch in f"{py}{script}" for ch in '"%&|<>^\r\n'):
+    dispatch_telemetry.reject_reparse_chain(launcher_path, stop_at=target_desk)
+    py = _windows_cmd_python(python_exe)
+    if not py:
+        return {"status": "skipped", "reason": "no_python_interpreter"}
+    content = _windows_cmd_launcher_content(eff_root, py)
+    if content is None:
         return {"status": "skipped", "reason": "unsafe_path"}
-    content = (
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        f'set "SCRIPT={script}"\r\n'
-        'if not exist "%SCRIPT%" (echo TS-dev-dispatch config_ui.py not found. & pause & exit /b 1)\r\n'
-        f'if exist "{py}" ("{py}" "%SCRIPT%" --desktop) else (python "%SCRIPT%" --desktop)\r\n'
-        "if errorlevel 1 pause\r\n"
-    )
     try:
         if launcher_path.read_bytes() == content.encode("utf-8"):
             return {"status": "up_to_date", "path": str(launcher_path)}
@@ -1812,6 +2201,7 @@ def place_windows_cmd_launcher(
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(content)
         os.replace(tmp_name, launcher_path)
+        _note_desktop_mutation(launcher_path)
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise
@@ -1837,6 +2227,8 @@ def main(argv: list[str] | None = None) -> int:
             sp.add_argument("--installed-version")
             if name == "upgrade":
                 sp.add_argument("--expected-version")
+                sp.add_argument("--expected-zip-sha256")
+                sp.add_argument("--expected-exe-sha256")
         sp.add_argument("--codex-root", type=Path)
         sp.add_argument("--desktop-dir", type=Path)
 
@@ -1862,9 +2254,35 @@ def main(argv: list[str] | None = None) -> int:
             )
             ok_exit = bool(out.get("ok"))
         elif cmd == "upgrade":
+            exp_ver = args.expected_version
+            exp_zip = (args.expected_zip_sha256 or "").strip().lower() or None
+            exp_exe = (args.expected_exe_sha256 or "").strip().lower() or None
+            eff_home, _eff_root, _ = _resolve_sync_roots(None, args.codex_root)
+            latest = find_latest_hub_release(home=eff_home)
+            if not latest:
+                raise ValueError("未连接局域网发布中心或未找到有效发布版本")
+            if exp_ver:
+                if str(latest.get("version")) != validate_version(exp_ver):
+                    raise ValueError("发布中心最新版本与 --expected-version 不一致，请刷新后重试")
+            else:
+                exp_ver = str(latest["version"])
+            if exp_zip is None:
+                exp_zip = str(latest["zip_sha256"]).strip().lower()
+            elif exp_zip != str(latest["zip_sha256"]).strip().lower():
+                raise ValueError("发布中心技能包摘要与确认值不符")
+            if latest.get("has_config_app"):
+                hub_exe = str(latest.get("exe_sha256") or "").strip().lower()
+                if exp_exe is None:
+                    exp_exe = hub_exe or None
+                elif exp_exe != hub_exe:
+                    raise ValueError("发布中心 EXE 摘要与确认值不符")
+            elif exp_exe:
+                raise ValueError("发布中心最新版尚未提供配置程序 EXE，与确认值不符")
             out = upgrade_to_latest(
                 installed_version=args.installed_version,
-                expected_version=args.expected_version,
+                expected_version=exp_ver,
+                expected_zip_sha256=exp_zip,
+                expected_exe_sha256=exp_exe,
                 codex_root=args.codex_root,
                 desktop_dir=args.desktop_dir,
             )

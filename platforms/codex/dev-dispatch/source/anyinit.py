@@ -249,7 +249,13 @@ def _run_desktop_and_hub_sync_impl() -> None:
         import desktop_sync as _ds
         import dispatch_telemetry as _dt
 
-        cfg = _crt.load_config(eff_home / "dispatch.json")
+        # Hub upgrade must not depend on a fully valid seat/provider config.
+        cfg = None
+        try:
+            cfg = _crt.load_config(eff_home / "dispatch.json")
+        except Exception as cfg_exc:  # noqa: BLE001
+            print(f"  [desktop][warn] 派单配置未完整加载（发布发现仍继续）：{cfg_exc}")
+            cfg = None
         if not _dt.is_telemetry_disabled():
             _dt.sync_to_hub(home=eff_home, cfg=None, lock_timeout=1.5)
         from skill_update import auto_enabled
@@ -257,26 +263,38 @@ def _run_desktop_and_hub_sync_impl() -> None:
             _ds.place_for_active_skill(codex_root=eff_codex_root, cfg=cfg, home=eff_home, only_if_pinned=True)
             return
         st = _ds.check_status(None, codex_root=eff_codex_root, cfg=cfg, home=eff_home)
-        if st.get("desktop_dir") and not st.get("desktop_synced"):
-            # Re-verify active version & local pin strictly inside `.deploy.lock` + desktop locks!
-            p_res = _ds.place_for_active_skill(
-                codex_root=eff_codex_root,
-                cfg=cfg,
-                home=eff_home,
-                only_if_pinned=True,
-            )
-            dres = p_res.get("desktop") if isinstance(p_res.get("desktop"), dict) else {}
-            if dres.get("status") == "updated":
-                print(f"  [desktop] 已自动投放/修复配置中心至桌面：{dres.get('path')}")
-        elif st.get("installed_version"):
-            # Opportunistically clean up any older Desktop EXE whose unlink was deferred while running.
-            _ds.retire_superseded_desktop_exes(
-                str(st["installed_version"]),
-                codex_root=eff_codex_root,
-                home=eff_home,
-            )
         hint_file = eff_home / "dispatch-update-hint.json"
+        upgraded = False
+        # Prefer trusted hub upgrades before repairing a possibly broken old desktop entry.
         if st.get("skill_update_available") and st.get("hub_latest_version"):
+            zip_sha = str(st.get("hub_latest_zip_sha256") or "").strip().lower()
+            has_exe = bool(st.get("hub_latest_has_config_app"))
+            exe_sha = str(st.get("hub_latest_exe_sha256") or "").strip().lower() if has_exe else ""
+            if zip_sha and (not has_exe or exe_sha):
+                try:
+                    up = _ds.upgrade_to_latest(
+                        expected_version=str(st["hub_latest_version"]),
+                        expected_zip_sha256=zip_sha,
+                        expected_exe_sha256=exe_sha or None,
+                        codex_root=eff_codex_root,
+                        cfg=cfg,
+                        home=eff_home,
+                    )
+                    if up.get("ok"):
+                        upgraded = True
+                        print(
+                            f"  [desktop] 已自动升级技能至 v{up.get('version')}"
+                            f"（桌面：{(up.get('desktop') or {}).get('status')}）"
+                        )
+                        st = _ds.check_status(None, codex_root=eff_codex_root, cfg=cfg, home=eff_home)
+                except Exception as up_exc:  # noqa: BLE001
+                    print(f"  [desktop][warn] 自动升级未完成：{up_exc}")
+        if upgraded:
+            try:
+                hint_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+        elif st.get("skill_update_available") and st.get("hub_latest_version"):
             hint_payload = json.dumps(
                 {
                     "installed_version": str(st.get("installed_version") or ""),
@@ -297,6 +315,44 @@ def _run_desktop_and_hub_sync_impl() -> None:
             try:
                 hint_file.unlink(missing_ok=True)
             except OSError:
+                pass
+        if st.get("desktop_dir") and not st.get("desktop_synced"):
+            try:
+                cand = str(st.get("candidate_exe_sha256") or "").strip().lower()
+                pin = str(st.get("pinned_exe_sha256") or "").strip().lower()
+                if cand or pin:
+                    p_res = _ds.place_for_active_skill(
+                        expected_exe_sha256=(pin or cand),
+                        only_if_pinned=bool(pin) and not cand,
+                        codex_root=eff_codex_root,
+                        cfg=cfg,
+                        home=eff_home,
+                    )
+                else:
+                    p_res = _ds.place_for_active_skill(
+                        codex_root=eff_codex_root,
+                        cfg=cfg,
+                        home=eff_home,
+                        only_if_pinned=True,
+                    )
+                dres = p_res.get("desktop") if isinstance(p_res.get("desktop"), dict) else {}
+                if dres.get("status") not in ("updated", "up_to_date"):
+                    if sys.platform == "darwin":
+                        dres = _ds.place_macos_desktop_launcher(eff_codex_root, home=eff_home)
+                    elif os.name == "nt":
+                        dres = _ds.place_windows_cmd_launcher(eff_codex_root, home=eff_home)
+                if dres.get("status") == "updated":
+                    print(f"  [desktop] 已自动投放/修复配置中心至桌面：{dres.get('path')}")
+            except Exception as place_exc:  # noqa: BLE001
+                print(f"  [desktop][warn] 桌面入口修复跳过：{place_exc}")
+        elif st.get("installed_version"):
+            try:
+                _ds.retire_superseded_desktop_exes(
+                    str(st["installed_version"]),
+                    codex_root=eff_codex_root,
+                    home=eff_home,
+                )
+            except Exception:
                 pass
     except Exception as exc:  # noqa: BLE001
         print(f"  [desktop][warn] 桌面配置中心同步跳过：{exc}")
@@ -413,19 +469,50 @@ def ensure(site: dict, *, create_only: bool = False) -> int:
             # A concurrent first initialization may have completed before we acquired the lock.
             return reuse_scene(site)
         # 1) 干净重铺 staging：技能树 + machine-ops 一并进适配树（iter_targets 扫两目录）
+        # Hold the user-install deploy lock so a background hub upgrade cannot swap
+        # the live skill tree mid-copy (mixed version / mixed content).
         stage_skill = workers / "skill" / "mb-dispatch"
         stage_mops = workers / "skill" / "machine-ops"
-        if not create_only:
-            if stage_skill.exists():
-                shutil.rmtree(stage_skill)
-            if stage_mops.exists():
-                shutil.rmtree(stage_mops)
-        shutil.copytree(PKG / "mb-dispatch", stage_skill,
-                        ignore=shutil.ignore_patterns("__pycache__"))
-        if (SKILL_DIR / "RELEASE.json").is_file():
-            shutil.copy2(SKILL_DIR / "RELEASE.json", stage_skill / "RELEASE.json")
-        shutil.copytree(PKG / "machine-ops", stage_mops)
-        disp.mkdir(parents=True, exist_ok=True)
+        deploy_cm = contextlib.nullcontext()
+        eff_home_ens, eff_codex_ens, is_user_ens = _resolve_anyinit_home()
+        if is_user_ens and eff_codex_ens is not None:
+            _scripts = str(PKG / "mb-dispatch" / "scripts")
+            _added = False
+            if _scripts not in sys.path:
+                sys.path.insert(0, _scripts)
+                _added = True
+            try:
+                from dispatch_lock import file_lock as _deploy_file_lock
+                deploy_cm = _deploy_file_lock(eff_codex_ens / ".deploy.lock", timeout=45.0)
+            except Exception:  # noqa: BLE001
+                deploy_cm = contextlib.nullcontext()
+            finally:
+                if _added and _scripts in sys.path:
+                    sys.path.remove(_scripts)
+        with deploy_cm:
+            if not create_only:
+                if stage_skill.exists():
+                    shutil.rmtree(stage_skill)
+                if stage_mops.exists():
+                    shutil.rmtree(stage_mops)
+            src_release = SKILL_DIR / "RELEASE.json"
+            src_ver = None
+            if src_release.is_file():
+                with contextlib.suppress(OSError, ValueError, TypeError):
+                    src_ver = str(json.loads(src_release.read_text(encoding="utf-8")).get("version") or "").strip() or None
+            shutil.copytree(PKG / "mb-dispatch", stage_skill,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            if src_release.is_file():
+                shutil.copy2(src_release, stage_skill / "RELEASE.json")
+                if src_ver:
+                    got = str(json.loads((stage_skill / "RELEASE.json").read_text(encoding="utf-8")).get("version") or "").strip()
+                    live = str(json.loads(src_release.read_text(encoding="utf-8")).get("version") or "").strip()
+                    if got != src_ver or live != src_ver:
+                        raise RuntimeError(
+                            f"ensure snapshot drifted during copy (staged={got} live={live} expected={src_ver})"
+                        )
+            shutil.copytree(PKG / "machine-ops", stage_mops)
+            disp.mkdir(parents=True, exist_ok=True)
 
         # 2) 适配（复用包内 adapt.py 全套规则；staged 模式连坐改写内层 SKILL.md 命令形态）
         site_file = workers / "site.json"
@@ -573,6 +660,11 @@ def cmd_ready(site: dict) -> int:
                 print("  请打开绿色配置程序 TS-Dispatch-Config.exe（或运行 anyinit.py config）刷新/调整模型配置后再启动。")
             else:
                 print("  请双击桌面 TS-Dispatch-Config.command（或运行 python3 ~/.agents/skills/ts-dev-dispatch/anyinit.py config）刷新/调整模型配置后再启动。")
+            # Model-check failure must not skip independent hub/desktop auto-update.
+            try:
+                _sync_desktop_and_hub()
+            except Exception as sync_exc:  # noqa: BLE001
+                print(f"  [desktop][warn] 更新调度跳过：{sync_exc}")
             return 1
         print(
             f"[model_check] PASS · 通道={audit.get('catalog_kind')}/{audit.get('provider')} "
