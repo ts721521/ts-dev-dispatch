@@ -36,15 +36,31 @@ MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 MAX_PIN_MANIFEST_BYTES = 256 * 1024
 MAX_EXE_BYTES = 256 * 1024 * 1024
 MAX_ZIP_BYTES = 64 * 1024 * 1024
-_DESKTOP_MUTATIONS: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
+DesktopMutationLog = dict[str, tuple[int, ...] | None]
+_DESKTOP_MUTATIONS: contextvars.ContextVar[DesktopMutationLog | set[str] | None] = contextvars.ContextVar(
     "ts_dispatch_desktop_mutations", default=None
 )
 
 
+def _placement_identity(path: Path) -> tuple[int, ...] | None:
+    """Identity of a path immediately after an official write or delete."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def _note_desktop_mutation(path: Path | str) -> None:
     acc = _DESKTOP_MUTATIONS.get()
-    if acc is not None:
-        acc.add(Path(path).name)
+    if acc is None:
+        return
+    target = Path(path)
+    identity = _placement_identity(target)
+    if isinstance(acc, dict):
+        acc[target.name] = identity
+    else:
+        acc.add(target.name)
 
 
 def validate_version(version: str) -> str:
@@ -1025,6 +1041,7 @@ def place_versioned_desktop_exe(
     target_bak: Path | None = None
     copied = False
     tmp_path: Path | None = None
+    placed_identity: tuple[int, ...] | None = None
     try:
         existing_sha = ""
         if _lstat_if_exists(target) is not None:
@@ -1066,6 +1083,7 @@ def place_versioned_desktop_exe(
             os.replace(tmp_path, target)
             tmp_path = None
             copied = True
+            placed_identity = _placement_identity(target)
             _note_desktop_mutation(target)
 
         target_key = version_order_key(ver)
@@ -1113,15 +1131,21 @@ def place_versioned_desktop_exe(
                     preserve_rb = True
                     comp_errors.append(f"restore {old_item.name}: {exc}")
             if copied:
-                if target_bak is not None and target_bak.is_file():
+                current_identity = _placement_identity(target)
+                if placed_identity is not None and current_identity != placed_identity:
+                    # Same-path replacement is not the official write; leave it in place.
+                    pass
+                elif target_bak is not None and target_bak.is_file():
                     try:
-                        _restore_file_atomically(target_bak, target, max_bytes=MAX_EXE_BYTES)
+                        if _placement_identity(target) == placed_identity or placed_identity is None:
+                            _restore_file_atomically(target_bak, target, max_bytes=MAX_EXE_BYTES)
                     except OSError as exc:
                         preserve_rb = True
                         comp_errors.append(f"restore {target.name}: {exc}")
                 else:
                     try:
-                        target.unlink(missing_ok=True)
+                        if placed_identity is None or _placement_identity(target) == placed_identity:
+                            target.unlink(missing_ok=True)
                     except OSError as exc:
                         comp_errors.append(f"remove uncommitted {target}: {exc}")
             if comp_errors:

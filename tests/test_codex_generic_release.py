@@ -485,6 +485,69 @@ class CodexGenericReleaseTests(unittest.TestCase):
             self.assertEqual(unrelated.read_bytes(), b"concurrent unrelated")
             self.assertFalse((codex / "skills" / deploy.SKILL_NAME).exists())
 
+
+    def test_pin_failure_keeps_same_path_replacement_after_helper_returns(self):
+        with tempfile.TemporaryDirectory(dir="/private/tmp" if sys.platform == "darwin" else None) as raw:
+            root = Path(raw)
+            repo, commit = create_source_repo(root, include_desktop_sync=True)
+            archive = root / "v45.zip"
+            manifest = builder.build(repo, archive, version="0.1.0-dev.45", source_commit=commit)
+            codex = root / "codex"
+            desk = root / "Desktop"
+            desk.mkdir()
+            target = desk / "TS-Dispatch-Config.command"
+            original = deploy._run_desktop_sync
+
+            def place(*args, **kwargs):
+                result = original(*args, **kwargs)
+                incoming = desk / "temporary-user-copy"
+                incoming.write_bytes(b"independent replacement")
+                os.replace(incoming, target)
+                return result
+
+            with patch.object(deploy, "_run_desktop_sync", side_effect=place), patch.object(
+                deploy, "_persist_independent_tree_pin", side_effect=OSError("pin write failed")
+            ):
+                with self.assertRaises((OSError, deploy.DeploymentError)) as ctx:
+                    deploy.install(archive, manifest["sha256"], codex, desktop_dir=desk)
+            self.assertIn("pin write failed", str(ctx.exception))
+            self.assertTrue(target.exists(), "same-path replacement should survive failed rollback")
+            self.assertEqual(target.read_bytes(), b"independent replacement")
+
+    def test_place_versioned_exe_keeps_same_path_replacement_on_pin_failure(self):
+        sys.path.insert(0, str(SCRIPTS))
+        try:
+            ds = load("desktop_sync_r8_identity_test", SCRIPTS / "desktop_sync.py")
+            with tempfile.TemporaryDirectory(dir="/private/tmp" if sys.platform == "darwin" else None) as raw:
+                root = Path(raw)
+                desktop = root / "Desktop"
+                desktop.mkdir()
+                src = root / "source.exe"
+                src.write_bytes(b"official fixture")
+                version = "0.1.0-dev.45"
+                target = desktop / ds.desktop_exe_name(version)
+
+                def pin():
+                    incoming = root / "independent"
+                    incoming.write_bytes(b"independent replacement")
+                    os.replace(incoming, target)
+                    raise OSError("pin write failed")
+
+                with self.assertRaises(OSError) as ctx:
+                    ds.place_versioned_desktop_exe(
+                        src,
+                        hashlib.sha256(src.read_bytes()).hexdigest(),
+                        version,
+                        desktop,
+                        post_place_hook=pin,
+                    )
+                self.assertIn("pin write failed", str(ctx.exception))
+                self.assertTrue(target.exists(), "same-path replacement should survive failed EXE rollback")
+                self.assertEqual(target.read_bytes(), b"independent replacement")
+        finally:
+            if str(SCRIPTS) in sys.path:
+                sys.path.remove(str(SCRIPTS))
+
     def test_desktop_restore_refuses_replaced_entry_identity(self):
         with tempfile.TemporaryDirectory() as raw:
             desk = Path(raw)

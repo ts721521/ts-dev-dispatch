@@ -504,7 +504,7 @@ def _run_desktop_sync(
     allow_downgrade: bool = False,
     require_pinned: bool = False,
     retire_newer_only: bool = False,
-    mutation_log: set[str] | None = None,
+    mutation_log: set[str] | dict[str, tuple[int, ...] | None] | None = None,
 ) -> dict[str, object]:
     script = helper_tree / "pkg/mb-dispatch/scripts/desktop_sync.py"
     if not script.is_file():
@@ -534,26 +534,20 @@ def _run_desktop_sync(
                 sys.modules[mod_name] = loaded
                 exec(code, loaded.__dict__)
             mod = sys.modules["desktop_sync"]
-            token = None
-            if mutation_log is not None and hasattr(mod, "_DESKTOP_MUTATIONS"):
-                token = mod._DESKTOP_MUTATIONS.set(mutation_log)
-            try:
-                return _invoke_desktop_sync_helper(
-                    mod,
-                    version,
-                    archive=archive,
-                    codex_root=codex_root,
-                    desktop_dir=desktop_dir,
-                    pinned_exe_sha256=pinned_exe_sha256,
-                    expected_zip_sha256=expected_zip_sha256,
-                    expected_tree_sha256=expected_tree_sha256,
-                    allow_downgrade=allow_downgrade,
-                    require_pinned=require_pinned,
-                    retire_newer_only=retire_newer_only,
-                )
-            finally:
-                if token is not None:
-                    mod._DESKTOP_MUTATIONS.reset(token)
+            return _invoke_desktop_sync_helper(
+                mod,
+                version,
+                archive=archive,
+                codex_root=codex_root,
+                desktop_dir=desktop_dir,
+                pinned_exe_sha256=pinned_exe_sha256,
+                expected_zip_sha256=expected_zip_sha256,
+                expected_tree_sha256=expected_tree_sha256,
+                allow_downgrade=allow_downgrade,
+                require_pinned=require_pinned,
+                retire_newer_only=retire_newer_only,
+                mutation_log=mutation_log,
+            )
         finally:
             sys.dont_write_bytecode = prev_dont_write
             for m, prev in saved_mods.items():
@@ -563,6 +557,35 @@ def _run_desktop_sync(
                     sys.modules[m] = prev
             if added and scripts_dir in sys.path:
                 sys.path.remove(scripts_dir)
+
+
+def _bind_desktop_mutation_log(mod, mutation_log) -> object | None:
+    if mutation_log is None or not hasattr(mod, "_DESKTOP_MUTATIONS"):
+        return None
+    return mod._DESKTOP_MUTATIONS.set(mutation_log)
+
+
+def _desktop_entry_identity(entry) -> tuple[int, ...] | None:
+    if entry is None:
+        return None
+    if isinstance(entry, tuple) and entry and isinstance(entry[0], tuple):
+        return entry[0]
+    if isinstance(entry, tuple) and entry and isinstance(entry[0], int):
+        return entry
+    return None
+
+
+def _same_desktop_entry(current, placed) -> bool:
+    return _desktop_entry_identity(current) == _desktop_entry_identity(placed)
+
+
+def _is_nonregular_desktop_entry(entry) -> bool:
+    return (
+        isinstance(entry, tuple)
+        and len(entry) == 2
+        and isinstance(entry[0], tuple)
+        and entry[1] is None
+    )
 
 
 def _invoke_desktop_sync_helper(
@@ -578,39 +601,54 @@ def _invoke_desktop_sync_helper(
     allow_downgrade: bool,
     require_pinned: bool,
     retire_newer_only: bool,
+    mutation_log: set[str] | dict[str, tuple[int, ...] | None] | None = None,
 ) -> dict[str, object]:
-    if retire_newer_only:
-        return mod.retire_newer_desktop_exes(
+    cur_mod = mod if retire_newer_only else (_load_maintained_desktop_sync() or mod)
+    tokens = []
+    seen: list = []
+    for item in (mod, cur_mod):
+        if item is None or item in seen:
+            continue
+        seen.append(item)
+        token = _bind_desktop_mutation_log(item, mutation_log)
+        if token is not None:
+            tokens.append((item, token))
+    try:
+        if retire_newer_only:
+            return mod.retire_newer_desktop_exes(
+                version,
+                codex_root=codex_root,
+                desktop_dir=desktop_dir,
+            )
+    # Mac: never run historical Windows EXE placement — go straight to .command.
+        if sys.platform == "darwin" and hasattr(cur_mod, "place_macos_desktop_launcher"):
+            return cur_mod.place_macos_desktop_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
+        res = cur_mod.sync_desktop_for_version(
             version,
+            require_pinned=require_pinned,
+            allow_downgrade=allow_downgrade,
+            pinned_exe_sha256=pinned_exe_sha256,
+            expected_zip_sha256=expected_zip_sha256,
+            expected_tree_sha256=expected_tree_sha256,
+            archive_path=archive,
             codex_root=codex_root,
             desktop_dir=desktop_dir,
+            _already_deploy_locked=True,
         )
-    cur_mod = _load_maintained_desktop_sync() or mod
-    # Mac: never run historical Windows EXE placement — go straight to .command.
-    if sys.platform == "darwin" and hasattr(cur_mod, "place_macos_desktop_launcher"):
-        return cur_mod.place_macos_desktop_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
-    res = cur_mod.sync_desktop_for_version(
-        version,
-        require_pinned=require_pinned,
-        allow_downgrade=allow_downgrade,
-        pinned_exe_sha256=pinned_exe_sha256,
-        expected_zip_sha256=expected_zip_sha256,
-        expected_tree_sha256=expected_tree_sha256,
-        archive_path=archive,
-        codex_root=codex_root,
-        desktop_dir=desktop_dir,
-        _already_deploy_locked=True,
-    )
-    # CMD fallback only for zip-only installs (no required/pinned EXE digest).
-    if (
-        os.name == "nt"
-        and not pinned_exe_sha256
-        and not require_pinned
-        and res.get("status") in ("skipped", "unavailable", "no_exe_source")
-        and hasattr(cur_mod, "place_windows_cmd_launcher")
-    ):
-        return cur_mod.place_windows_cmd_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
-    return res
+        # CMD fallback only for zip-only installs (no required/pinned EXE digest).
+        if (
+            os.name == "nt"
+            and not pinned_exe_sha256
+            and not require_pinned
+            and res.get("status") in ("skipped", "unavailable", "no_exe_source")
+            and hasattr(cur_mod, "place_windows_cmd_launcher")
+        ):
+            return cur_mod.place_windows_cmd_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
+        return res
+    finally:
+        for item, token in reversed(tokens):
+            item._DESKTOP_MUTATIONS.reset(token)
+
 
 def _file_identity(info: os.stat_result) -> tuple[int, ...]:
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
@@ -670,15 +708,15 @@ def _restore_desktop_launchers(desktop_dir: Path, before: tuple, after: tuple) -
     failures = []
     for name in sorted(old.keys() | new.keys()):
         prior, placed = old.get(name), new.get(name)
-        if prior == placed:
+        if _same_desktop_entry(prior, placed):
             continue
         path = desktop_dir / name
         tmp_name = None
         try:
             check_directory()
-            if (prior is not None and prior[1] is None) or (placed is not None and placed[1] is None):
+            if _is_nonregular_desktop_entry(prior) or _is_nonregular_desktop_entry(placed):
                 raise DeploymentError("refusing to restore a non-regular desktop entry")
-            if _desktop_entry(path) != placed:
+            if not _same_desktop_entry(_desktop_entry(path), placed):
                 raise DeploymentError("desktop entry identity changed after placement")
             if prior is None:
                 path.unlink()
@@ -690,7 +728,7 @@ def _restore_desktop_launchers(desktop_dir: Path, before: tuple, after: tuple) -
                     os.fsync(fh.fileno())
                 os.chmod(tmp_name, stat.S_IMODE(prior[0][2]))
                 check_directory()
-                if _desktop_entry(path) != placed:
+                if not _same_desktop_entry(_desktop_entry(path), placed):
                     raise DeploymentError("desktop entry identity changed during restore")
                 os.replace(tmp_name, path)
         except (OSError, DeploymentError) as exc:
@@ -1049,7 +1087,7 @@ def _install_unlocked(
     published = False
     eff_desk: Path | None = None
     desk_snap = desk_after = None
-    desktop_changes: set[str] | None = None
+    desktop_changes: dict[str, tuple[int, ...] | None] | set[str] | None = None
     try:
         previous = _publish_release(release, codex_root, _prior_backup_out=prior_baks)
         published = True
@@ -1076,7 +1114,7 @@ def _install_unlocked(
                 desktop_info = {"status": "skipped", "reason": "desktop_unavailable"}
             else:
                 desk_snap = _snapshot_desktop_launchers(eff_desk)
-                desktop_changes = set()
+                desktop_changes: dict[str, tuple[int, ...] | None] = {}
                 try:
                     if helper is not None:
                         desktop_info = _run_desktop_sync(
@@ -1094,13 +1132,22 @@ def _install_unlocked(
                         )
                     else:
                         desktop_info = {"status": "unavailable", "reason": "no_verified_helper"}
-                    # Official helpers record writes as they happen. Also keep names
-                    # the helper reports on success. Concurrent unrelated entries stay out.
-                    if desktop_info.get("status") in ("updated", "up_to_date", "retired_for_legacy"):
+                    # Official helpers record writes as they happen, including file
+                    # identity. Names reported only in the success payload are recorded
+                    # immediately as a fallback for helpers that do not journal, and
+                    # never overwrite an identity already captured at write time.
+                    if isinstance(desktop_changes, dict) and desktop_info.get("status") in (
+                        "updated", "up_to_date", "retired_for_legacy"
+                    ):
+                        fallback_names: list[str] = []
                         if desktop_info.get("path"):
-                            desktop_changes.add(Path(str(desktop_info["path"])).name)
+                            fallback_names.append(Path(str(desktop_info["path"])).name)
                         for key in ("removed_old", "removed_newer"):
-                            desktop_changes.update(str(name) for name in desktop_info.get(key, []))
+                            fallback_names.extend(str(name) for name in desktop_info.get(key, []))
+                        for name in fallback_names:
+                            if name in desktop_changes:
+                                continue
+                            desktop_changes[name] = _desktop_entry_identity(_desktop_entry(eff_desk / name))
                 finally:
                     desk_after = _snapshot_desktop_launchers(eff_desk)
             if (require_desktop or eff_desk is not None) and desktop_info.get("status") not in (
@@ -1133,9 +1180,19 @@ def _install_unlocked(
                 if desk_after is None:
                     raise DeploymentError("desktop restore failed: placement snapshot unavailable")
                 if desktop_changes is not None:
-                    # Compare only names the helper actually reported mutating.
-                    desk_snap = (desk_snap[0], {k: v for k, v in desk_snap[1].items() if k in desktop_changes})
-                    desk_after = (desk_after[0], {k: v for k, v in desk_after[1].items() if k in desktop_changes})
+                    # Compare only names the helper actually reported mutating,
+                    # using the identity recorded at write time when available.
+                    names = set(desktop_changes)
+                    desk_snap = (desk_snap[0], {k: v for k, v in desk_snap[1].items() if k in names})
+                    if isinstance(desktop_changes, dict):
+                        placed = {
+                            name: identity
+                            for name, identity in desktop_changes.items()
+                            if identity is not None
+                        }
+                        desk_after = (desk_after[0], placed)
+                    else:
+                        desk_after = (desk_after[0], {k: v for k, v in desk_after[1].items() if k in names})
                 _restore_desktop_launchers(eff_desk, desk_snap, desk_after)
             except (DeploymentError, OSError) as rb_exc:
                 desktop_restore_error = rb_exc
