@@ -258,6 +258,10 @@ def _run_desktop_and_hub_sync_impl() -> None:
             cfg = None
         if not _dt.is_telemetry_disabled():
             _dt.sync_to_hub(home=eff_home, cfg=None, lock_timeout=1.5)
+        from skill_update import auto_enabled
+        if not auto_enabled():
+            _ds.place_for_active_skill(codex_root=eff_codex_root, cfg=cfg, home=eff_home, only_if_pinned=True)
+            return
         st = _ds.check_status(None, codex_root=eff_codex_root, cfg=cfg, home=eff_home)
         hint_file = eff_home / "dispatch-update-hint.json"
         upgraded = False
@@ -429,7 +433,7 @@ def _place_config_launcher() -> None:
 
 
 # ---------- 现场落位（幂等；硬错即拒） ----------
-def ensure(site: dict) -> int:
+def ensure(site: dict, *, create_only: bool = False) -> int:
     _place_config_launcher()
     _sync_desktop_and_hub()
     root = Path(site["repo_local_path"])
@@ -460,6 +464,10 @@ def ensure(site: dict) -> int:
               f"若持续失败请人工核查锁 {lock.path} 是否可删（原主长眠/ACL 异常时删后重跑）。")
         return 1
     try:
+        if create_only and ((workers / "skill").exists() or manifest.exists() or any(
+                (disp / name).exists() for name in ("runs.json", "patrol-gate.cmd", "gate-heartbeat.log", "patrol.lock"))):
+            # A concurrent first initialization may have completed before we acquired the lock.
+            return reuse_scene(site)
         # 1) 干净重铺 staging：技能树 + machine-ops 一并进适配树（iter_targets 扫两目录）
         # Hold the user-install deploy lock so a background hub upgrade cannot swap
         # the live skill tree mid-copy (mixed version / mixed content).
@@ -482,10 +490,11 @@ def ensure(site: dict) -> int:
                 if _added and _scripts in sys.path:
                     sys.path.remove(_scripts)
         with deploy_cm:
-            if stage_skill.exists():
-                shutil.rmtree(stage_skill)
-            if stage_mops.exists():
-                shutil.rmtree(stage_mops)
+            if not create_only:
+                if stage_skill.exists():
+                    shutil.rmtree(stage_skill)
+                if stage_mops.exists():
+                    shutil.rmtree(stage_mops)
             src_release = SKILL_DIR / "RELEASE.json"
             src_ver = None
             if src_release.is_file():
@@ -539,13 +548,6 @@ def ensure(site: dict) -> int:
                 ps1.write_text(t.replace("mb-patrol-sentinel", f"{site['repo_name']}-patrol-sentinel"),
                                encoding="utf-8", newline="")
 
-        # 4.5) HUD 多开预置：staged 项目默认**自由悬浮**（docked=false，不跟对话切换——
-        #      多项目双 HUD 各摆半屏；已有用户偏好不覆盖；🧲 可随时切回停靠且被记住）
-        hud_pref = disp / "hud-pref.json"
-        if not hud_pref.exists():
-            hud_pref.write_text(json.dumps({"docked": False}), encoding="utf-8")
-            print("  [anyinit] HUD 预置自由悬浮（🧲 可切停靠；拖到哪边重启记哪边）")
-
         # 5) 清理 staging 内 .orig（每次整树重铺、无需重放基准；防源机标识随树外发）
         n_orig = 0
         for f in (workers / "skill").rglob("*.orig"):
@@ -592,8 +594,9 @@ def ensure(site: dict) -> int:
             "tool": "dev-dispatch(user-level)"}, ensure_ascii=False, indent=2),
             encoding="utf-8")
     except (OSError, shutil.Error) as exc:
-        with contextlib.suppress(OSError):
-            manifest.unlink(missing_ok=True)   # 中途崩作废旧登记——防半损现场"声称就绪"（O 席 P2；suppress 防占用时二次抛，Q 席 P3）
+        if not create_only:
+            with contextlib.suppress(OSError):
+                manifest.unlink(missing_ok=True)   # 中途崩作废旧登记，防半损现场声称就绪
         print(f"[anyinit] 现场落位失败（{type(exc).__name__}: {exc}）——若与并发 ensure 撞车，"
               "稍候重跑即自愈（已作废旧占用登记）。")
         return 1
@@ -604,16 +607,39 @@ def ensure(site: dict) -> int:
     print("== 现场就绪 ==")
     if site.get("local_only"):
         print(f"  项目：{root.name}（纯本地 Git 模式 · 免远端工单）")
-        print(f"  工人根：{workers}（skill\\ 为生成物，每次 ensure/ready 重铺——手改会丢）")
+        print(f"  工人根：{workers}（skill\\ 为生成物，ensure 重铺——手改会丢；ready 仅新建或复用）")
         print(f"  脚本：{scripts_dir}")
         print(f"  编排入口：python {scripts_dir / 'local_task.py'} create / spawn / board / accept")
     else:
         print(f"  项目：{sig}（{site['gitea_base']}）")
-        print(f"  工人根：{workers}（skill\\ 为生成物，每次 ensure/ready 重铺——手改会丢）")
+        print(f"  工人根：{workers}（skill\\ 为生成物，ensure 重铺——手改会丢；ready 仅新建或复用）")
         print(f"  脚本：{scripts_dir}")
         print(f"  双轨编排：远端工单走 spawn.py + api.py；免开单本地拆解走 local_task.py；流程见 {workers / 'skill' / 'mb-dispatch' / 'WORKFLOW.md'}")
         print("  后台巡检管家：随派单自动拉起，空闲 15 分钟自动退出（跨平台纯 Python，无需注册系统计划任务）")
     return 0
+
+
+def reuse_scene(site: dict) -> int:
+    """Reuse only a complete scene registered to this checkout; never modify it."""
+    workers = Path(site["workers_root"])
+    try:
+        registration = json.loads((workers / "_dispatch/site-manifest.json").read_text(encoding="utf-8"))
+        actual = Path(registration["repo_local_path"]).resolve()
+        expected = Path(site["repo_local_path"]).resolve()
+        if actual != expected:
+            print(f"[anyinit] 现场登记在其他工作树：{actual}；拒绝复用。")
+            return 1
+        scripts = workers / "skill/mb-dispatch/scripts"
+        required = ["spawn.py", "codex_runtime.py", "dispatch_mode.py", "local_task.py", "model_check.py"]
+        if not site.get("local_only"):
+            required.append("api.py")
+        if not all((scripts / name).is_file() for name in required):
+            raise ValueError("现场脚本不完整")
+        print(f"[anyinit] 复用已有现场：{scripts}；如需刷新，任务结束后运行 ensure。")
+        return 0
+    except (OSError, ValueError, KeyError, TypeError):
+        print("[anyinit] 现场登记或脚本不完整，已保留；确认空闲后运行 ensure 修复。")
+        return 1
 
 
 def cmd_ready(site: dict) -> int:
@@ -649,10 +675,20 @@ def cmd_ready(site: dict) -> int:
     finally:
         sys.path.remove(str(scripts_src))
 
-    rc = ensure(site)
+    if (Path(site["workers_root"]) / "skill").exists() or (Path(site["workers_root"]) / "_dispatch/site-manifest.json").exists():
+        rc = reuse_scene(site)
+        if rc == 0:
+            _sync_desktop_and_hub()
+    else:
+        rc = ensure(site, create_only=True)
     if rc != 0:
         return rc
+    # A fresh interpreter avoids reusing installed-version modules cached during model checking.
+    return subprocess.run([sys.executable, str(SKILL_DIR / "anyinit.py"), "--scene-summary", "ready"]).returncode
 
+
+def scene_summary(site: dict) -> int:
+    eff_home, _, _ = _resolve_anyinit_home()
     staged_scripts = Path(site["workers_root"]) / "skill" / "mb-dispatch" / "scripts"
     sys.path.insert(0, str(staged_scripts))
     try:
@@ -680,11 +716,14 @@ def cmd_ready(site: dict) -> int:
             )
         else:
             eff_gate = raw_profile
-        coord_route = rt.role_route("coordinator", mode, "T1", config=cfg, home=eff_home)
-        worker_route = rt.role_route("worker", mode, "T1", config=cfg, home=eff_home)
-        complex_route = rt.role_route("complex", mode, "T3", config=cfg, home=eff_home)
-        review_route = rt.role_route("reviewer", mode, "T1", config=cfg, home=eff_home)
-        coord_prompt = rt.role_prompt("coordinator", mode, cfg, home=eff_home)
+        import inspect
+        route_home = {"home": eff_home} if "home" in inspect.signature(rt.role_route).parameters else {}
+        prompt_home = {"home": eff_home} if "home" in inspect.signature(rt.role_prompt).parameters else {}
+        coord_route = rt.role_route("coordinator", mode, "T1", config=cfg, **route_home)
+        worker_route = rt.role_route("worker", mode, "T1", config=cfg, **route_home)
+        complex_route = rt.role_route("complex", mode, "T3", config=cfg, **route_home)
+        review_route = rt.role_route("reviewer", mode, "T1", config=cfg, **route_home)
+        coord_prompt = rt.role_prompt("coordinator", mode, cfg, **prompt_home)
     finally:
         sys.path.remove(str(staged_scripts))
 
@@ -800,6 +839,8 @@ def _terminate_pid(pid: int | None) -> bool:
         return False
 
 
+
+
 def _hud_pid_from_dispatch(disp: Path, patrol_mod) -> int | None:
     if os.name != "nt":
         return None
@@ -832,19 +873,20 @@ def _hud_pid_from_dispatch(disp: Path, patrol_mod) -> int | None:
     return None
 
 
+
 def _runtime_procs(site: dict, patrol_mod=None) -> list[dict]:
-    """本项目运行件盘点（跨平台无 PowerShell）：守护管家 + Windows HUD + 在跑工人。"""
+    """本项目运行件盘点（跨平台无 PowerShell）：守护管家 + 在跑工人 + 旧版 HUD（仅用于停掉升级前的遗留实例；dev.43 起不再随包发布或拉起）。"""
     out: list[dict] = []
     workers = Path(site["workers_root"])
     disp = workers / "_dispatch"
     if patrol_mod is None:
         patrol_mod = _load_staged_patrol(workers)
+    hud_pid = _hud_pid_from_dispatch(disp, patrol_mod)
+    if hud_pid:
+        out.append({"kind": "hud", "pid": hud_pid, "name": "旧版 HUD"})
     gst = patrol_mod.guardian_status(disp)
     if gst.get("running") and gst.get("pid"):
         out.append({"kind": "guardian", "pid": int(gst["pid"]), "name": "巡检管家"})
-    hud_pid = _hud_pid_from_dispatch(disp, patrol_mod)
-    if hud_pid:
-        out.append({"kind": "hud", "pid": hud_pid, "name": "HUD"})
     try:
         runs = json.loads((disp / "runs.json").read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
@@ -903,6 +945,7 @@ def cmd_stop(site: dict, kill_workers: bool) -> int:
         stopped.append("巡检管家")
     for pr in procs:
         if pr["kind"] == "hud":
+            # dev.43 起不再随包发布 HUD；这里只负责停掉升级前遗留的旧实例
             _terminate_pid(pr["pid"])
             stopped.append(pr["name"])
         elif pr["kind"] == "worker" and kill_workers:
@@ -919,7 +962,7 @@ def cmd_stop(site: dict, kill_workers: bool) -> int:
                 run(["schtasks", "/Change", "/TN", tn, "/DISABLE"])
                 disabled_legacy.append(tn)
     alive_w = [p["name"] for p in procs if p["kind"] == "worker"]
-    print(f"[stop] 已停：{stopped or '（无守护/HUD 在跑）'}")
+    print(f"[stop] 已停：{stopped or '（无守护/工人/旧版 HUD 在跑）'}")
     if disabled_legacy:
         print(f"[stop] 已顺手禁用旧版 Windows 计划任务：{disabled_legacy}")
     if alive_w and not kill_workers:
@@ -1028,21 +1071,6 @@ def cmd_start(site: dict) -> int:
         if restored_hbs:
             print(f"[start] 已恢复单卡心跳守护：{restored_hbs}")
 
-    if os.name == "nt":
-        hud = workers / "skill" / "mb-dispatch" / "scripts" / "hud.py"
-        pyw = Path(sys.executable).with_name("pythonw.exe")
-        if not pyw.is_file():
-            pyw = Path(sys.executable)
-        if hud.is_file() and _hud_pid_from_dispatch(disp, patrol_mod) is None:
-            subprocess.Popen([str(pyw), str(hud)], cwd=str(hud.parent),
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, close_fds=True,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            print(f"[start] HUD 悬浮窗已拉起（{hud}）")
-        elif hud.is_file():
-            print("[start] HUD 悬浮窗已在跑——不双开")
-    else:
-        print("[start] Mac/Linux 环境已跳过 Windows 专属 HUD 悬浮窗；可用 anyinit.py status / local_task.py board 查看进度")
     return 0
 
 
@@ -1054,14 +1082,33 @@ def cmd_config() -> int:
     return subprocess.run([sys.executable, str(cfg_ui), "--desktop"]).returncode
 
 
+def cmd_skill_update(*, check: bool = False, automatic: bool = False) -> dict:
+    home, root, installed = _resolve_anyinit_home()
+    if not installed or root is None:
+        return {"status": "skipped", "reason": "not_user_install"}
+    scripts = str(PKG / "mb-dispatch" / "scripts")
+    sys.path.insert(0, scripts)
+    try:
+        import skill_update
+
+        if automatic and not skill_update.auto_enabled():
+            return {"status": "skipped", "reason": "auto_update_disabled"}
+        return skill_update.update(root, home, check=check, bounded=True)
+    except Exception as exc:  # noqa: BLE001 — offline or failed updates must not replace the existing skill
+        return {"status": "failed", "reason": type(exc).__name__}
+    finally:
+        sys.path.remove(scripts)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="dev-dispatch 项目自适应初始化器")
-    ap.add_argument("cmd", nargs="?", choices=("ready", "ensure", "status", "stop", "start", "config"),
-                    help="ready=四合一点火就绪；ensure=初始化/校验现场；status=只读状态；stop=停运行件；start=恢复运行；config=打开可视化配置中心")
+    ap.add_argument("cmd", nargs="?", choices=("ready", "ensure", "status", "stop", "start", "config", "upgrade", "check-update"),
+                    help="ready=四合一点火就绪；ensure=初始化/校验现场；status=只读状态；stop=停运行件；start=恢复运行；config=打开可视化配置中心；upgrade=升级；check-update=只查新版")
     ap.add_argument("--kill-workers", action="store_true",
                     help="stop 时连在跑工人会话一起杀（默认不杀——丢进度，确认才用）")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--bg-sync-hub", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--scene-summary", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.bg_sync_hub:
         _run_desktop_and_hub_sync_impl()
@@ -1073,12 +1120,27 @@ def main() -> int:
         return 0 if good else 1
     if args.cmd == "config":
         return cmd_config()
+    if args.cmd in ("upgrade", "check-update"):
+        result = cmd_skill_update(check=args.cmd == "check-update")
+        print(json.dumps(result, ensure_ascii=False))
+        return 1 if result["status"] in ("failed", "unavailable", "skipped") else 0
     root = repo_root()
     if root is None:
         print("[anyinit] 当前目录不在任何 git 仓库里——请在项目仓库（或其子目录）运行。")
         return 1
     site = derive_site(root)
+    if args.scene_summary:
+        return scene_summary(site) if reuse_scene(site) == 0 else 1
     if args.cmd == "ready":
+        # Skill installation is independent of the staged project; ready only creates or reuses that scene.
+        if os.environ.get("TS_DISPATCH_UPDATE_RESTARTED") != "1":
+            result = cmd_skill_update(automatic=True)
+            if result["status"] == "updated":
+                print(f"[update] 已升级到 {result['latest']}，使用新版继续初始化。", flush=True)
+                return subprocess.run([sys.executable, str(SKILL_DIR / "anyinit.py"), "ready"],
+                                      env={**os.environ, "TS_DISPATCH_UPDATE_RESTARTED": "1"}).returncode
+            if result["status"] == "failed":
+                print(f"[update] 更新失败，继续使用现有版本（{result['reason']}）")
         return cmd_ready(site)
     if args.cmd == "status":
         w = Path(site["workers_root"])

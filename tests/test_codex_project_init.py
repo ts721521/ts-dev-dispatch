@@ -20,6 +20,71 @@ def load(name, path):
 
 
 class CodexProjectTests(unittest.TestCase):
+    def test_ready_reuses_only_registered_scene_without_replacing_it(self):
+        init = load("codex_reuse_scene_test", SOURCE / "anyinit.py")
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            repo = root / "r"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            site = init.derive_site(repo)
+            workers = root / "w"
+            site["workers_root"] = str(workers)
+            disp = workers / "_dispatch"
+            disp.mkdir(parents=True)
+            manifest = disp / "site-manifest.json"
+            manifest.write_text(json.dumps({"repo_local_path": str(repo)}), encoding="utf-8")
+            scripts = workers / "skill/mb-dispatch/scripts"
+            scripts.mkdir(parents=True)
+            for name in ("spawn.py", "codex_runtime.py", "dispatch_mode.py", "local_task.py", "model_check.py", "api.py"):
+                (scripts / name).write_text("# existing", encoding="utf-8")
+            with patch.object(init, "_place_config_launcher"), patch.object(init, "_sync_desktop_and_hub"), \
+                 patch("shutil.rmtree") as remove:
+                self.assertEqual(init.ensure(site, create_only=True), 0)
+                self.assertEqual((scripts / "spawn.py").read_text(), "# existing")
+                manifest.write_text(json.dumps({"repo_local_path": str(root / "other")}), encoding="utf-8")
+                self.assertEqual(init.ensure(site, create_only=True), 1)
+                manifest.write_text("broken", encoding="utf-8")
+                self.assertEqual(init.ensure(site, create_only=True), 1)
+                self.assertEqual(manifest.read_text(), "broken")
+                remove.assert_not_called()
+
+    def test_opt_out_still_repairs_current_desktop(self):
+        import types
+        from unittest.mock import Mock
+        init = load("codex_opt_out_test", SOURCE / "anyinit.py")
+        current = Mock()
+        desktop = types.SimpleNamespace(check_status=Mock(), place_for_active_skill=current)
+        telemetry = types.SimpleNamespace(is_telemetry_disabled=lambda: True)
+        with patch.object(init, "_resolve_anyinit_home", return_value=(Path("home"), Path("root"), True)), \
+             patch.dict(sys.modules, {"codex_runtime": types.SimpleNamespace(load_config=lambda _path: {}),
+                                      "desktop_sync": desktop, "dispatch_telemetry": telemetry,
+                                      "skill_update": types.SimpleNamespace(auto_enabled=lambda: False)}):
+            init._run_desktop_and_hub_sync_impl()
+        current.assert_called_once_with(codex_root=Path("root"), cfg={}, home=Path("home"), only_if_pinned=True)
+        desktop.check_status.assert_not_called()
+
+    def test_scene_summary_supports_legacy_runtime_signature(self):
+        import types
+        init = load("codex_legacy_summary_test", SOURCE / "anyinit.py")
+        calls = []
+
+        def route(role, mode, tier, config):
+            calls.append(role)
+            return "legacy-model", 100, "medium"
+
+        runtime = types.SimpleNamespace(
+            load_config=lambda _path: {"fast_model": "legacy", "standard_model": "legacy",
+                                      "strong_model": "legacy", "single_model": "legacy"},
+            auto_review_enabled=lambda _cfg: False, default_gate_profile=lambda _cfg: "standard",
+            role_route=route, role_prompt=lambda role, mode, cfg: "legacy prompt",
+        )
+        with tempfile.TemporaryDirectory() as raw, \
+             patch.dict(sys.modules, {"codex_runtime": runtime,
+                                      "dispatch_mode": types.SimpleNamespace(load_mode=lambda _path: {"mode": "tier"})}):
+            self.assertEqual(init.scene_summary({"workers_root": raw, "repo_local_path": raw, "local_only": True}), 0)
+        self.assertEqual(calls, ["coordinator", "worker", "complex", "reviewer"])
+
     def test_generate_project_without_provider_config(self):
         for project in ("demo", "s3d-e3d-modelbridge"):
             with self.subTest(project=project):
@@ -227,17 +292,14 @@ class CodexProjectTests(unittest.TestCase):
             patrol_mod = init._load_staged_patrol(temp / "w")
             env_clear = {k: v for k, v in os.environ.items() if k != "TS_DISPATCH_NO_GUARDIAN"}
             with patch.dict(os.environ, env_clear, clear=True), \
-                 patch.object(init, "_hud_pid_from_dispatch", return_value=12345), \
                  patch.object(init, "_schtask_exists", return_value=False):
-                # Pretending HUD is already running prevents spawning a Tk window during test
                 self.assertEqual(init.cmd_start(site), 0)
                 import time as _t
                 deadline = _t.monotonic() + 5.0
                 while _t.monotonic() < deadline and not patrol_mod.guardian_status(disp).get("running"):
                     _t.sleep(0.05)
                 self.assertTrue(patrol_mod.guardian_status(disp).get("running"))
-                with patch.object(init, "_hud_pid_from_dispatch", return_value=None):
-                    self.assertEqual(init.cmd_stop(site, False), 0)
+                self.assertEqual(init.cmd_stop(site, False), 0)
                 self.assertTrue((disp / "stopped.flag").is_file())
                 self.assertFalse(patrol_mod.guardian_status(disp).get("running"))
 
@@ -340,8 +402,7 @@ class CodexProjectTests(unittest.TestCase):
         finally:
             sys.path.remove(str(pkg_dir))
 
-    def test_dev37_staged_upgrade_and_hud_json_lock_and_heartbeat_link_guard(self):
-        import time as _t
+    def test_dev37_staged_upgrade_and_heartbeat_link_guard(self):
 
         init = load("codex_init_upgrade_test", SOURCE / "anyinit.py")
         with tempfile.TemporaryDirectory() as raw:
@@ -376,8 +437,7 @@ class CodexProjectTests(unittest.TestCase):
                     site = init.derive_site(repo_u)
                     site["workers_root"] = str(workers)
                     with patch.dict(os.environ, {"TS_DISPATCH_NO_GUARDIAN": "1"}), \
-                         patch.object(init, "_schtask_exists", return_value=False), \
-                         patch.object(init, "_hud_pid_from_dispatch", return_value=12345):
+                         patch.object(init, "_schtask_exists", return_value=False):
                         self.assertEqual(init.cmd_stop(site, False), 0)
                         self.assertTrue((disp / "stopped.flag").is_file())
                         self.assertEqual(init.cmd_start(site), 0)
@@ -388,20 +448,6 @@ class CodexProjectTests(unittest.TestCase):
             finally:
                 sys.path.remove(str(pkg_dir))
 
-            # Real hud.lock JSON parsing with PID + ts verification
-            (disp / "hud.lock").write_text(
-                json.dumps({"pid": os.getpid(), "born": 0, "ts": _t.strftime("%Y-%m-%d %H:%M:%S")}),
-                encoding="utf-8",
-            )
-            if os.name == "nt":
-                self.assertEqual(init._hud_pid_from_dispatch(disp, patrol_mod), os.getpid())
-                (disp / "hud.lock").write_text(
-                    json.dumps({"pid": 999999, "born": 0, "ts": "2020-01-01 00:00:00"}),
-                    encoding="utf-8",
-                )
-                self.assertIsNone(init._hud_pid_from_dispatch(disp, patrol_mod))
-            else:
-                self.assertIsNone(init._hud_pid_from_dispatch(disp, patrol_mod))
 
             # Heartbeat log hardlink refusal + bounded tail truncation
             victim = temp / "victim.txt"
@@ -526,7 +572,6 @@ class CodexProjectTests(unittest.TestCase):
                 with patch.dict(os.environ, env_clean, clear=True), \
                      patch.object(init_mod, "_load_staged_patrol", return_value=staged_p), \
                      patch.object(staged_p, "ensure_guardian", return_value={"started": True, "running": True, "pid": 777}), \
-                     patch.object(init_mod, "_hud_pid_from_dispatch", return_value=12345), \
                      patch.object(init_mod.subprocess, "Popen", side_effect=lambda cmd, **_kw: hbs.append(list(cmd)) or MagicMock(pid=8801)), \
                      dlock_mod.file_lock(disp_s / ".heartbeat-43.lock", timeout=0), \
                      contextlib.redirect_stdout(io.StringIO()):

@@ -351,7 +351,6 @@ class HeartbeatTests(unittest.TestCase):
             stack.enter_context(patch.object(self.spawn.model_check, "require_models"))
             stack.enter_context(patch.object(self.spawn.codex_runtime, "load_config", return_value={"standard_model": "gpt-6.1-sol"}))
             stack.enter_context(patch.object(self.spawn, "_mark_dispatched"))
-            stack.enter_context(patch.object(self.spawn, "_ensure_hud"))
             worker = stack.enter_context(patch.object(self.spawn, "_popen_detached", return_value=SimpleNamespace(pid=456)))
             self.spawn._cmd_spawn_locked(42, False, None, "gpt-6-astra", "high", None, recovery=True)
         cmd = worker.call_args_list[0].args[0]

@@ -7,6 +7,7 @@ no-downgrade guards, and clean rollback on failure.
 from __future__ import annotations
 
 import argparse
+import contextvars
 from contextlib import nullcontext
 import hashlib
 import json
@@ -35,6 +36,15 @@ MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 MAX_PIN_MANIFEST_BYTES = 256 * 1024
 MAX_EXE_BYTES = 256 * 1024 * 1024
 MAX_ZIP_BYTES = 64 * 1024 * 1024
+_DESKTOP_MUTATIONS: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
+    "ts_dispatch_desktop_mutations", default=None
+)
+
+
+def _note_desktop_mutation(path: Path | str) -> None:
+    acc = _DESKTOP_MUTATIONS.get()
+    if acc is not None:
+        acc.add(Path(path).name)
 
 
 def validate_version(version: str) -> str:
@@ -1056,6 +1066,7 @@ def place_versioned_desktop_exe(
             os.replace(tmp_path, target)
             tmp_path = None
             copied = True
+            _note_desktop_mutation(target)
 
         target_key = version_order_key(ver)
         removed: list[str] = []
@@ -1083,6 +1094,7 @@ def place_versioned_desktop_exe(
                     _copy_bounded_file(item, bak_new, max_bytes=MAX_EXE_BYTES)
                     try:
                         item.unlink()
+                        _note_desktop_mutation(item)
                     except PermissionError as exc:
                         raise PermissionError(
                             f"高版本桌面程序 {item.name} 正在运行或被占用，请先关闭后再回滚"
@@ -1146,6 +1158,7 @@ def place_versioned_desktop_exe(
                     if _sha256_file(item, max_bytes=MAX_EXE_BYTES) not in allowed_unver:
                         continue
                 item.unlink()
+                _note_desktop_mutation(item)
                 removed.append(item.name)
             except (OSError, ValueError):
                 deferred.append(item.name)
@@ -1232,25 +1245,7 @@ def check_status(
                 if win_cmd.is_file() and not _is_link(win_cmd):
                     desktop_app = str(win_cmd)
                     try:
-                        txt = win_cmd.read_text(encoding="utf-8", errors="replace")
-                        desktop_verified = (
-                            "config_ui.py" in txt
-                            and "--desktop" in txt
-                            and "SCRIPT=" in txt
-                        )
-                        if desktop_verified:
-                            expected_script = (
-                                eff_root
-                                / "skills"
-                                / "ts-dev-dispatch"
-                                / "pkg"
-                                / "mb-dispatch"
-                                / "scripts"
-                                / "config_ui.py"
-                            )
-                            norm_txt = txt.replace("\\", "/").lower()
-                            norm_script = str(expected_script).replace("\\", "/").lower()
-                            desktop_verified = expected_script.is_file() and norm_script in norm_txt
+                        desktop_verified = _windows_cmd_matches_official(win_cmd, eff_root)
                     except OSError:
                         desktop_verified = False
                     desktop_synced = bool(desktop_verified and not pinned_exe_sha)
@@ -2069,6 +2064,7 @@ def place_macos_desktop_launcher(
             os.fsync(fh.fileno())
         os.chmod(tmp_name, 0o755)
         os.replace(tmp_name, launcher_path)
+        _note_desktop_mutation(launcher_path)
     except BaseException:
         try:
             Path(tmp_name).unlink(missing_ok=True)
@@ -2076,6 +2072,57 @@ def place_macos_desktop_launcher(
             pass
         raise
     return {"status": "updated", "path": str(launcher_path)}
+
+
+def _windows_cmd_script_path(eff_root: Path) -> Path:
+    return eff_root / "skills" / "ts-dev-dispatch" / "pkg" / "mb-dispatch" / "scripts" / "config_ui.py"
+
+
+def _windows_cmd_python(python_exe: str | None = None) -> str | None:
+    py = python_exe or sys.executable
+    py_name = Path(str(py)).name
+    # Only reject frozen/desktop configurator EXEs — never ordinary python.exe / py.exe.
+    if python_exe is None and (
+        getattr(sys, "frozen", False) or bool(DESKTOP_APP_RE.match(py_name))
+    ):
+        import shutil as _shutil
+
+        found = _shutil.which("python") or _shutil.which("python3") or _shutil.which("py")
+        if not found:
+            return None
+        py = found
+    return str(py)
+
+
+def _windows_cmd_launcher_content(eff_root: Path, python_exe: str) -> str | None:
+    script = _windows_cmd_script_path(eff_root)
+    # Quoted paths can contain ampersands and carets; percent expansion is
+    # still rejected and delayed expansion disabled for literal exclamation marks.
+    if any(ch in f"{python_exe}{script}" for ch in '"%|<>\r\n'):
+        return None
+    return (
+        "@echo off\r\n"
+        "setlocal DisableDelayedExpansion\r\n"
+        "chcp 65001 >nul\r\n"
+        f'set "SCRIPT={script}"\r\n'
+        'if not exist "%SCRIPT%" (echo TS-dev-dispatch config_ui.py not found. & pause & exit /b 1)\r\n'
+        f'if exist "{python_exe}" ("{python_exe}" "%SCRIPT%" --desktop) else (python "%SCRIPT%" --desktop)\r\n'
+        "if errorlevel 1 pause\r\n"
+    )
+
+
+def _windows_cmd_matches_official(win_cmd: Path, eff_root: Path, python_exe: str | None = None) -> bool:
+    py = _windows_cmd_python(python_exe)
+    if not py:
+        return False
+    content = _windows_cmd_launcher_content(eff_root, py)
+    if content is None:
+        return False
+    script = _windows_cmd_script_path(eff_root)
+    try:
+        return script.is_file() and (not _is_link(win_cmd)) and win_cmd.read_bytes() == content.encode("utf-8")
+    except OSError:
+        return False
 
 
 def place_windows_cmd_launcher(
@@ -2114,32 +2161,12 @@ def place_windows_cmd_launcher(
             pass
     launcher_path = target_desk / "TS-Dispatch-Config.cmd"
     dispatch_telemetry.reject_reparse_chain(launcher_path, stop_at=target_desk)
-    script = eff_root / "skills" / "ts-dev-dispatch" / "pkg" / "mb-dispatch" / "scripts" / "config_ui.py"
-    py = python_exe or sys.executable
-    py_name = Path(str(py)).name
-    # Only reject frozen/desktop configurator EXEs — never ordinary python.exe / py.exe.
-    if python_exe is None and (
-        getattr(sys, "frozen", False) or bool(DESKTOP_APP_RE.match(py_name))
-    ):
-        import shutil as _shutil
-
-        found = _shutil.which("python") or _shutil.which("python3") or _shutil.which("py")
-        if not found:
-            return {"status": "skipped", "reason": "no_python_interpreter"}
-        py = found
-    # Quoted paths can contain ampersands and carets; percent expansion is
-    # still rejected and delayed expansion disabled for literal exclamation marks.
-    if any(ch in f"{py}{script}" for ch in '"%|<>\r\n'):
+    py = _windows_cmd_python(python_exe)
+    if not py:
+        return {"status": "skipped", "reason": "no_python_interpreter"}
+    content = _windows_cmd_launcher_content(eff_root, py)
+    if content is None:
         return {"status": "skipped", "reason": "unsafe_path"}
-    content = (
-        "@echo off\r\n"
-        "setlocal DisableDelayedExpansion\r\n"
-        "chcp 65001 >nul\r\n"
-        f'set "SCRIPT={script}"\r\n'
-        'if not exist "%SCRIPT%" (echo TS-dev-dispatch config_ui.py not found. & pause & exit /b 1)\r\n'
-        f'if exist "{py}" ("{py}" "%SCRIPT%" --desktop) else (python "%SCRIPT%" --desktop)\r\n'
-        "if errorlevel 1 pause\r\n"
-    )
     try:
         if launcher_path.read_bytes() == content.encode("utf-8"):
             return {"status": "up_to_date", "path": str(launcher_path)}
@@ -2150,6 +2177,7 @@ def place_windows_cmd_launcher(
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(content)
         os.replace(tmp_name, launcher_path)
+        _note_desktop_mutation(launcher_path)
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise

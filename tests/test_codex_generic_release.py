@@ -461,6 +461,30 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertTrue((desk / "TS-Dispatch-Config-v0.1.0-dev.45.exe").exists())
                 self.assertEqual(deploy._installed_version_if_any(codex), "0.1.0-dev.42")
 
+    def test_helper_exception_does_not_delete_unrelated_desktop_entry(self):
+        with tempfile.TemporaryDirectory(dir="/private/tmp" if sys.platform == "darwin" else None) as raw:
+            root = Path(raw)
+            repo, commit = create_source_repo(root, include_desktop_sync=True)
+            archive = root / "v45.zip"
+            manifest = builder.build(repo, archive, version="0.1.0-dev.45", source_commit=commit)
+            codex = root / "codex"
+            desk = root / "Desktop"
+            desk.mkdir()
+            unrelated = desk / "TS-Dispatch-Config-v0.1.0-dev.45.exe"
+
+            def boom(*args, **kwargs):
+                unrelated.write_bytes(b"concurrent unrelated")
+                raise OSError("placement failed")
+
+            with patch.dict(os.environ, {"TS_DISPATCH_DESKTOP_DIR": str(desk)}), patch.object(
+                deploy, "_run_desktop_sync", side_effect=boom
+            ):
+                with self.assertRaisesRegex(OSError, "placement failed"):
+                    deploy.install(archive, manifest["sha256"], codex)
+            self.assertTrue(unrelated.exists(), "unrelated entry should survive helper failure")
+            self.assertEqual(unrelated.read_bytes(), b"concurrent unrelated")
+            self.assertFalse((codex / "skills" / deploy.SKILL_NAME).exists())
+
     def test_desktop_restore_refuses_replaced_entry_identity(self):
         with tempfile.TemporaryDirectory() as raw:
             desk = Path(raw)

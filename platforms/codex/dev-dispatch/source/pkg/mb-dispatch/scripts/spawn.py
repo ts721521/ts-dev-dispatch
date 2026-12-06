@@ -94,7 +94,7 @@ MODEL_THOUGHT = {"GLM-5.3": "max", "GLM-5.3-Flash": "max", "GLM-5.2": "无", "GL
 # #271 池级熔断/缺位跳过（无凭据/禁用 enabled=false）护栏复用；未来增删主力只改
 # quota_state.GLM_POOLS 名册一处。opencodego/DeepSeek 已退场归档（增补 B）。
 # #131/#135/#184：游标持久化 _dispatch/provider-state.json（flash_next+#325 lane53_next
-# 两独立键，旧 next_idx 键兼容保留不读）；池名单唯一事实源=quota_state（账本/HUD/巡检共用）。
+# 两独立键，旧 next_idx 键兼容保留不读）；池名单唯一事实源=quota_state（账本/巡检共用）。
 PROVIDER_POOL = quota_state.GLM_POOLS
 
 
@@ -167,8 +167,8 @@ def _save_flash_next(idx: int) -> None:
 
 
 def _pool_opts(provider: str, v2cfg: dict) -> dict | None:
-    """按池名取凭据 options——委托 quota_state.pool_opts 单源（#191：HUD 刷新余额
-    要读凭据但禁 import spawn——spawn 顶层 reconfigure stdio 在 pythonw 下炸；
+    """按池名取凭据 options——委托 quota_state.pool_opts 单源（#191：余额刷新
+    要读凭据但禁 import spawn——spawn 顶层 reconfigure stdio 在 pythonw 下会炸；
     原键/builtin: 前缀两形态，enabled=false 禁用池如实返回 None）。"""
     return quota_state.pool_opts(provider, v2cfg)
 
@@ -1379,17 +1379,13 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
         if escalate:
             entry["escalated"] = True
         if model_fell_back:
-            entry["flashFallback"] = True  # 本单 Flash 全灭自动降级（HUD/复盘可对账）
+            entry["flashFallback"] = True  # 本单 Flash 全灭自动降级（复盘可对账）
         runs[str(num)] = _clear_spawn_liveness(
             {**runs.get(str(num), {}), **entry})  # S3：合并保留 recoveries 等账务字段；#509 M-1 换代清活挂基线
         save_runs(runs)
     if AGENT_CLI != "codex" and not quota_state.observe_async(provider, log):  # #184 A1/A2：90s 后扫日志定真实态
         print("[WARN] quota 观察器拉起失败(不影响 worker)——本轮派单额度态不自动更新")
     _mark_dispatched(num)
-    try:
-        _ensure_hud()
-    except Exception as exc:  # noqa: BLE001 — HUD 故障不阻断派单（worker 已在跑）
-        print(f"[WARN] ensure_hud 失败(不影响 worker): {exc}")
     try:
         from patrol import ensure_guardian  # noqa: PLC0415
         ensure_guardian(WORKERS_ROOT)
@@ -1437,7 +1433,7 @@ def _review_quota_state() -> dict:
 
 def _review_quota_consume(num: int) -> bool:
     """E4 观测计数（协调人 2026-08-31 令解除日配额拦截）：恒放行返回 True——
-    不再超额拒绝/不再写 quota-deferred，count 仅供 HUD/审计看今天审了几张。
+    不再超额拒绝/不再写 quota-deferred，count 仅供审计看今天审了几张。
     口径（2026-08-30 修正沿袭）：按**单**计非按审次——同单返工复审/重派不重复计数
     （tickets 字段记已计单号；当日该单已计则免计直过）。原子写沿旧。"""
     st = _review_quota_state()
@@ -1806,7 +1802,7 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
                 "status": "running", "sessionId": None}
     runs = load_runs()  # 重读合并（P2 同口径：绝不覆盖并发写入）
     runs[f"{num}-review"] = sess
-    # F1/G 卡数据源：全链标记+指纹口径落账（HUD 徽标与 REVIEW-MANDATORY 判据读 runs[n]）
+    # F1/G 卡数据源：全链标记+指纹口径落账（REVIEW-MANDATORY 判据读 runs[n]）
     top = runs.get(str(num)) or {}
     top["chain"] = "全链"
     if diff_sha:
@@ -1820,14 +1816,6 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
           f"model={run_model} log={log}\n"
           f"  报告将以 `### T3 预审报告` 贴回 issue（六项逐项+建议 ACCEPT|REWORK）——"
           f"调度席只基于报告终裁（A1 两段式）")
-
-
-def _ensure_hud() -> None:
-    """派单时保障 HUD 常驻（Windows 专属悬浮窗；Mac/Linux 静默跳过）。"""
-    if os.name != "nt":
-        return
-    import hud
-    hud.ensure_hud()
 
 
 def _mark_dispatched(num: int) -> None:
@@ -1893,7 +1881,7 @@ def cmd_status(num: int | None) -> None:
 
 
 def cmd_providers() -> None:
-    """打印双泳道池序+两泳道游标+各池最近使用（读 runs 统计）——巡检 digest/HUD 额度
+    """打印双泳道池序+两泳道游标+各池最近使用（读 runs 统计）——巡检 digest 额度
     归因后用（#131；#301 增补 D 起按泳道展示；#325 起 5.3 泳道三池轮流带 lane53_next
     游标，Flash 交替不变——分账对账入口）。"""
     if AGENT_CLI == "codex":
@@ -3142,15 +3130,6 @@ def self_test() -> tuple[bool, str]:
            and _dur_min({"spawn_ts": "2026-09-04 19:00:00",
                          "deliver_ts": "2026-09-04 20:00:00"}) == 60.0
            and _dur_min({"spawn_ts": "", "deliver_ts": ""}) is None)
-        ck("#446 hud_snap：HUD 模式行使用 A/B/C/D 新名称；未切离默认不带时长段",
-           dispatch_mode.hud_snap({"mode": "flash-all", "since": "2026-09-04 19:00:00",
-                                   "note": "", "history": []},
-                                  now_ep=time.mktime(time.strptime(
-                                      "2026-09-04 20:30:00", "%Y-%m-%d %H:%M:%S")))
-           == {"mode": "flash-all", "since": "2026-09-04 19:00:00",
-               "label": "B · 黄金三角· 已跑 1.5h"}
-           and dispatch_mode.hud_snap({"mode": "tier", "since": "", "note": "",
-                                       "history": []})["label"] == "A · 均衡分级")
         globals()["gitea"] = fake_gitea446
         log446 = tmp446 / "s4461.log"
         log446.write_text("HTTP/1.1 429 Too Many Requests\nretry after 429s\nreq id=14293",

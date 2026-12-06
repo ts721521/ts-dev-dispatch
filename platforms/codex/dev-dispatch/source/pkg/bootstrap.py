@@ -230,7 +230,7 @@ def validate_site(site: dict, env: dict | None = None) -> tuple[list[str], list[
     ):
         errs.append(f"workers_root 过深：预留分支及仓内路径后会超过 Windows 路径预算 {WINDOWS_WORKTREE_PATH_BUDGET} 字符: {workers_root!r}")
     if not str(site.get("skill_name") or "").strip():
-        warns.append("skill_name 留空=沿用 mb- 前缀（任务名/HUD 互斥体与源项目同名）——"
+        warns.append("skill_name 留空=沿用 mb- 前缀（任务名与源项目同名）——"
                      "同机多项目必须显式设唯一 skill_name")
     for pk in ("zcode_cjs", "zcode_v2_config"):
         v = str(site.get(pk, ""))

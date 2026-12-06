@@ -50,6 +50,8 @@ PORTABLE_TEST_MODULES = (
     "test_codex_config_ui",
     "test_codex_generic_release",
     "test_desktop_hub_auto_update",
+    "test_skill_update",
+
     "test_codex_model_check",
     "test_codex_dispatch_defaults",
     "test_codex_precheck_budget",
@@ -66,7 +68,6 @@ PORTABLE_TEST_MODULES = (
     "test_dispatch_boundaries",
     "test_patrol_preservation",
     "test_config_corpus_preservation",
-    "test_hud_preservation",
     "test_zcode_lean_install",
     "test_zcode_skill_runtime",
 )
@@ -108,7 +109,6 @@ CODEX_TEST_MODULES = frozenset(
         "test_dispatch_preservation",
         "test_dispatch_boundaries",
         "test_patrol_preservation",
-        "test_hud_preservation",
         "test_t1511_archive",
         "test_t1511_dispatch",
     }

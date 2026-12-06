@@ -504,6 +504,7 @@ def _run_desktop_sync(
     allow_downgrade: bool = False,
     require_pinned: bool = False,
     retire_newer_only: bool = False,
+    mutation_log: set[str] | None = None,
 ) -> dict[str, object]:
     script = helper_tree / "pkg/mb-dispatch/scripts/desktop_sync.py"
     if not script.is_file():
@@ -533,38 +534,26 @@ def _run_desktop_sync(
                 sys.modules[mod_name] = loaded
                 exec(code, loaded.__dict__)
             mod = sys.modules["desktop_sync"]
-            if retire_newer_only:
-                return mod.retire_newer_desktop_exes(
+            token = None
+            if mutation_log is not None and hasattr(mod, "_DESKTOP_MUTATIONS"):
+                token = mod._DESKTOP_MUTATIONS.set(mutation_log)
+            try:
+                return _invoke_desktop_sync_helper(
+                    mod,
                     version,
+                    archive=archive,
                     codex_root=codex_root,
                     desktop_dir=desktop_dir,
+                    pinned_exe_sha256=pinned_exe_sha256,
+                    expected_zip_sha256=expected_zip_sha256,
+                    expected_tree_sha256=expected_tree_sha256,
+                    allow_downgrade=allow_downgrade,
+                    require_pinned=require_pinned,
+                    retire_newer_only=retire_newer_only,
                 )
-            cur_mod = _load_maintained_desktop_sync() or mod
-            # Mac: never run historical Windows EXE placement — go straight to .command.
-            if sys.platform == "darwin" and hasattr(cur_mod, "place_macos_desktop_launcher"):
-                return cur_mod.place_macos_desktop_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
-            res = cur_mod.sync_desktop_for_version(
-                version,
-                require_pinned=require_pinned,
-                allow_downgrade=allow_downgrade,
-                pinned_exe_sha256=pinned_exe_sha256,
-                expected_zip_sha256=expected_zip_sha256,
-                expected_tree_sha256=expected_tree_sha256,
-                archive_path=archive,
-                codex_root=codex_root,
-                desktop_dir=desktop_dir,
-                _already_deploy_locked=True,
-            )
-            # CMD fallback only for zip-only installs (no required/pinned EXE digest).
-            if (
-                os.name == "nt"
-                and not pinned_exe_sha256
-                and not require_pinned
-                and res.get("status") in ("skipped", "unavailable", "no_exe_source")
-                and hasattr(cur_mod, "place_windows_cmd_launcher")
-            ):
-                return cur_mod.place_windows_cmd_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
-            return res
+            finally:
+                if token is not None:
+                    mod._DESKTOP_MUTATIONS.reset(token)
         finally:
             sys.dont_write_bytecode = prev_dont_write
             for m, prev in saved_mods.items():
@@ -575,6 +564,53 @@ def _run_desktop_sync(
             if added and scripts_dir in sys.path:
                 sys.path.remove(scripts_dir)
 
+
+def _invoke_desktop_sync_helper(
+    mod,
+    version: str,
+    *,
+    archive: Path | None,
+    codex_root: Path,
+    desktop_dir: Path | None,
+    pinned_exe_sha256: str | None,
+    expected_zip_sha256: str | None,
+    expected_tree_sha256: str | None,
+    allow_downgrade: bool,
+    require_pinned: bool,
+    retire_newer_only: bool,
+) -> dict[str, object]:
+    if retire_newer_only:
+        return mod.retire_newer_desktop_exes(
+            version,
+            codex_root=codex_root,
+            desktop_dir=desktop_dir,
+        )
+    cur_mod = _load_maintained_desktop_sync() or mod
+    # Mac: never run historical Windows EXE placement — go straight to .command.
+    if sys.platform == "darwin" and hasattr(cur_mod, "place_macos_desktop_launcher"):
+        return cur_mod.place_macos_desktop_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
+    res = cur_mod.sync_desktop_for_version(
+        version,
+        require_pinned=require_pinned,
+        allow_downgrade=allow_downgrade,
+        pinned_exe_sha256=pinned_exe_sha256,
+        expected_zip_sha256=expected_zip_sha256,
+        expected_tree_sha256=expected_tree_sha256,
+        archive_path=archive,
+        codex_root=codex_root,
+        desktop_dir=desktop_dir,
+        _already_deploy_locked=True,
+    )
+    # CMD fallback only for zip-only installs (no required/pinned EXE digest).
+    if (
+        os.name == "nt"
+        and not pinned_exe_sha256
+        and not require_pinned
+        and res.get("status") in ("skipped", "unavailable", "no_exe_source")
+        and hasattr(cur_mod, "place_windows_cmd_launcher")
+    ):
+        return cur_mod.place_windows_cmd_launcher(codex_root=codex_root, desktop_dir=desktop_dir)
+    return res
 
 def _file_identity(info: os.stat_result) -> tuple[int, ...]:
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
@@ -1040,6 +1076,7 @@ def _install_unlocked(
                 desktop_info = {"status": "skipped", "reason": "desktop_unavailable"}
             else:
                 desk_snap = _snapshot_desktop_launchers(eff_desk)
+                desktop_changes = set()
                 try:
                     if helper is not None:
                         desktop_info = _run_desktop_sync(
@@ -1053,14 +1090,13 @@ def _install_unlocked(
                             expected_tree_sha256=str(manifest["tree_sha256"]),
                             allow_downgrade=is_downgrade or not forbid_downgrade,
                             retire_newer_only=is_downgrade and not target_has_desktop_sync,
+                            mutation_log=desktop_changes,
                         )
                     else:
                         desktop_info = {"status": "unavailable", "reason": "no_verified_helper"}
-                    # Successful helpers report exactly what they placed/retired.
-                    # Leave unrelated desktop entries alone even if they arrived
-                    # during the helper call.
+                    # Official helpers record writes as they happen. Also keep names
+                    # the helper reports on success. Concurrent unrelated entries stay out.
                     if desktop_info.get("status") in ("updated", "up_to_date", "retired_for_legacy"):
-                        desktop_changes = set()
                         if desktop_info.get("path"):
                             desktop_changes.add(Path(str(desktop_info["path"])).name)
                         for key in ("removed_old", "removed_newer"):

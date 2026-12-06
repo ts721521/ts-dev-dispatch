@@ -211,6 +211,45 @@ class ReworkRegressionTests(unittest.TestCase):
             self.assertTrue(st["desktop_synced"])
             self.assertTrue(str(st["desktop_app"]).endswith("TS-Dispatch-Config.cmd"))
 
+    def test_inert_windows_cmd_with_path_only_in_comment_is_not_synced(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="inert-cmd-") as raw:
+            root = Path(raw)
+            home = root / ".codex"
+            desk = root / "Desktop"
+            scripts = home / "skills" / "ts-dev-dispatch" / "pkg" / "mb-dispatch" / "scripts"
+            scripts.mkdir(parents=True)
+            script = scripts / "config_ui.py"
+            script.write_text("# config_ui.py\n", encoding="utf-8")
+            (home / "skills" / "ts-dev-dispatch" / "RELEASE.json").write_text(
+                json.dumps({"platform": "codex", "variant": "generic", "version": "0.1.0-dev.45"}),
+                encoding="utf-8",
+            )
+            desk.mkdir()
+            inert = desk / "TS-Dispatch-Config.cmd"
+            inert.write_text(
+                "@echo off\r\n"
+                f"rem SCRIPT={script} --desktop\r\n"
+                "exit /b 1\r\n",
+                encoding="utf-8",
+            )
+            real_reject = dt.reject_reparse_chain
+
+            def _reject(path: Path, *, stop_at=None):  # type: ignore[no-untyped-def]
+                try:
+                    Path(path).resolve().relative_to(root.resolve())
+                    return None
+                except ValueError:
+                    return real_reject(path, stop_at=stop_at)
+
+            with mock.patch.object(Path, "home", return_value=root), mock.patch.object(
+                dt, "reject_reparse_chain", side_effect=_reject
+            ), mock.patch.object(
+                ds.dispatch_telemetry, "reject_reparse_chain", side_effect=_reject
+            ), mock.patch.object(sys, "platform", "win32"):
+                st = ds.check_status(codex_root=home, desktop_dir=desk, home=home, hub_dir=root / "nohub")
+            self.assertFalse(st.get("desktop_verified"))
+            self.assertFalse(st.get("desktop_synced"))
+
     def test_read_recent_eids_no_nameerror(self) -> None:
         with tempfile.TemporaryDirectory(prefix="eid-") as raw:
             root = Path(raw)
