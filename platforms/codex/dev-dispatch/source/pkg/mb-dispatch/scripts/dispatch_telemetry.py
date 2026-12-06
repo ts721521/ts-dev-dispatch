@@ -1431,6 +1431,9 @@ def sync_to_hub(
             # ledgers requires an explicit hub_dir (env / dispatch-hub.json / cfg).
             if init_intent == "explicit" and init_exp is not None:
                 target_hub: Path | None = init_exp
+            elif init_intent == "auto_default" and os.name == "nt":
+                # Preserve Windows Z: auto ledger upload; Mac auto mounts are release-read only.
+                target_hub = _resolve_auto_default_hub()
             elif init_intent == "auto_default":
                 return {"ok": False, "synced_bytes": 0, "hub_file": None, "reason": "hub_unconfigured"}
             else:

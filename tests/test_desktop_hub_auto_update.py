@@ -306,7 +306,7 @@ class ReworkRegressionTests(unittest.TestCase):
 
 
     def test_auto_default_hub_does_not_upload_telemetry(self) -> None:
-        """Auto-discovered release mounts must not become telemetry upload targets."""
+        """Mac auto-discovered release mounts must not become telemetry upload targets."""
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             home = root / "codex"
@@ -314,24 +314,27 @@ class ReworkRegressionTests(unittest.TestCase):
             home.mkdir()
             (hub / "08_正式发布").mkdir(parents=True)
             (hub / "09_使用统计" / "machines").mkdir(parents=True)
-            os.environ["CODEX_HOME"] = str(home)
-            os.environ.pop("TS_DISPATCH_HUB_DIR", None)
-            os.environ.pop("TS_DISPATCH_TELEMETRY", None)
-            os.environ["TS_DISPATCH_MACHINE_ID"] = "fixture-mac"
-            with mock.patch.object(dt, "_is_default_codex_home", return_value=True), mock.patch.object(
-                dt, "DEFAULT_MAC_HUB_CANDIDATES", (str(hub),)
-            ), mock.patch.object(sys, "platform", "darwin"):
-                intent, _, _ = dt._read_local_hub_intent(home)
-                self.assertEqual(intent, "auto_default")
-                dt.record_event(
-                    "run_finished",
-                    {"project": "fixture", "task_id": "T1", "status": "completed", "exit_code": 0},
-                    home=home,
-                    sync=False,
-                )
-                out = dt.sync_to_hub(home=home)
-                self.assertEqual(out.get("reason"), "hub_unconfigured")
-                self.assertFalse(list((hub / "09_使用统计" / "machines").glob("*.jsonl")))
+            env = {
+                "CODEX_HOME": str(home),
+                "TS_DISPATCH_MACHINE_ID": "fixture-mac",
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                os.environ.pop("TS_DISPATCH_HUB_DIR", None)
+                os.environ.pop("TS_DISPATCH_TELEMETRY", None)
+                with mock.patch.object(dt, "_is_default_codex_home", return_value=True), mock.patch.object(
+                    dt, "DEFAULT_MAC_HUB_CANDIDATES", (str(hub),)
+                ), mock.patch.object(sys, "platform", "darwin"), mock.patch.object(os, "name", "posix"):
+                    intent, _, _ = dt._read_local_hub_intent(home)
+                    self.assertEqual(intent, "auto_default")
+                    dt.record_event(
+                        "run_finished",
+                        {"project": "fixture", "task_id": "T1", "status": "completed", "exit_code": 0},
+                        home=home,
+                        sync=False,
+                    )
+                    out = dt.sync_to_hub(home=home)
+                    self.assertEqual(out.get("reason"), "hub_unconfigured")
+                    self.assertFalse(list((hub / "09_使用统计" / "machines").glob("*.jsonl")))
 
     def test_exe_cache_only_prunes_content_addressed_names(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -385,4 +388,3 @@ class ReworkRegressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

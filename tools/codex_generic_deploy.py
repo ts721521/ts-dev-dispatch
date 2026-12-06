@@ -877,14 +877,6 @@ def _install_unlocked(
         previous = _publish_release(release, codex_root, _prior_backup_out=prior_baks)
         published = True
         active_skill = skills / SKILL_NAME
-        # Independent tree pin so later rollback helpers cannot skip integrity checks.
-        _persist_independent_tree_pin(
-            codex_root,
-            version,
-            tree_sha256=str(manifest["tree_sha256"]),
-            archive_sha256=archive_sha,
-            archive_name=Path(archive).name,
-        )
 
         desktop_info: dict[str, object] = {"status": "skipped"}
         if sync_desktop or require_desktop:
@@ -909,6 +901,15 @@ def _install_unlocked(
                 desktop_info = {"status": "unavailable"}
             if require_desktop and desktop_info.get("status") not in ("updated", "up_to_date", "retired_for_legacy"):
                 raise DeploymentError(f"desktop sync failed or unavailable: {desktop_info}")
+        # Write independent tree pin only after desktop step succeeds (or is skipped),
+        # so historical in-package desktop_sync readers that require EXE pins are not broken mid-install.
+        _persist_independent_tree_pin(
+            codex_root,
+            version,
+            tree_sha256=str(manifest["tree_sha256"]),
+            archive_sha256=archive_sha,
+            archive_name=Path(archive).name,
+        )
     except BaseException as orig_exc:
         active_skill = skills / SKILL_NAME
         backup_slot = skills / f".{SKILL_NAME}.backup"

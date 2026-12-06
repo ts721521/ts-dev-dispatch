@@ -493,14 +493,18 @@ def load_pinned_release_manifest(
                     raise ValueError(f"本机固定摘要文件版本不匹配: {p}")
                 return None
             cfg_app = mf.get("config_app")
+            if cfg_app is not None and not isinstance(cfg_app, dict):
+                if strict_io:
+                    raise ValueError(f"本机固定摘要文件 config_app 格式无效: {p}")
+                return None
             exe_h = (
                 str(cfg_app.get("sha256") or "").strip().lower()
                 if isinstance(cfg_app, dict)
                 else ""
             )
-            if not SHA256_HEX_RE.fullmatch(exe_h):
+            if exe_h and not SHA256_HEX_RE.fullmatch(exe_h):
                 if strict_io:
-                    raise ValueError(f"本机固定摘要文件缺少有效 config_app.sha256: {p}")
+                    raise ValueError(f"本机固定摘要文件 config_app.sha256 无效: {p}")
                 return None
             sa = mf.get("skill_archive")
             if sa is not None and not isinstance(sa, dict):
@@ -509,7 +513,15 @@ def load_pinned_release_manifest(
                 return None
             zip_h = str((sa or {}).get("sha256") or "").strip().lower()
             tree_h = str((sa or {}).get("tree_sha256") or "").strip().lower()
-            if seen_exe is not None and seen_exe != exe_h:
+            # Zip-only / tree-only pins are valid; EXE pin remains optional.
+            if not exe_h and not (
+                (zip_h and SHA256_HEX_RE.fullmatch(zip_h))
+                or (tree_h and SHA256_HEX_RE.fullmatch(tree_h))
+            ):
+                if strict_io:
+                    raise ValueError(f"本机固定摘要文件缺少有效 skill_archive 或 config_app.sha256: {p}")
+                return None
+            if exe_h and seen_exe is not None and seen_exe != exe_h:
                 if strict_io:
                     raise ValueError(f"本机多个发布存储目录中 v{ver} 的固定 EXE 摘要冲突")
                 return None
@@ -521,7 +533,8 @@ def load_pinned_release_manifest(
                 if strict_io:
                     raise ValueError(f"本机多个发布存储目录中 v{ver} 的固定技能树摘要冲突")
                 return None
-            seen_exe = exe_h
+            if exe_h:
+                seen_exe = exe_h
             if zip_h:
                 seen_zip = zip_h
             if tree_h:
@@ -708,8 +721,22 @@ def find_latest_hub_release(
                     tree_sha = tree_raw.strip().lower()
                 else:
                     tree_sha = ""
-                zip_name = str(sk_arc.get("filename") or f"ts-dev-dispatch-{ver}.zip")
+                zip_name = str(sk_arc.get("filename") or f"ts-dev-dispatch-{ver}.zip").strip()
+                # Only bare filenames inside the trusted version directory.
+                if (
+                    not zip_name
+                    or zip_name != Path(zip_name).name
+                    or "/" in zip_name
+                    or "\\" in zip_name
+                    or zip_name in (".", "..")
+                ):
+                    continue
                 zip_p = entry / zip_name
+                try:
+                    if os.path.normcase(str(zip_p.resolve().parent)) != os.path.normcase(str(entry.resolve())):
+                        continue
+                except OSError:
+                    continue
                 if not (zip_p.is_file() and not _is_link(zip_p)):
                     continue
 
@@ -719,10 +746,25 @@ def find_latest_hub_release(
                 cfg_app = mf.get("config_app")
                 if isinstance(cfg_app, dict):
                     cand_exe_sha = str(cfg_app.get("sha256") or "").strip().lower()
-                    exe_name = str(cfg_app.get("filename") or "TS-Dispatch-Config.exe")
-                    exe_p = entry / exe_name
+                    exe_name = str(cfg_app.get("filename") or "TS-Dispatch-Config.exe").strip()
                     if (
-                        SHA256_HEX_RE.fullmatch(cand_exe_sha)
+                        not exe_name
+                        or exe_name != Path(exe_name).name
+                        or "/" in exe_name
+                        or "\\" in exe_name
+                        or exe_name in (".", "..")
+                    ):
+                        exe_name = ""
+                    exe_p = (entry / exe_name) if exe_name else entry / "__missing_exe__"
+                    if exe_name:
+                        try:
+                            if os.path.normcase(str(exe_p.resolve().parent)) != os.path.normcase(str(entry.resolve())):
+                                exe_name = ""
+                        except OSError:
+                            exe_name = ""
+                    if (
+                        exe_name
+                        and SHA256_HEX_RE.fullmatch(cand_exe_sha)
                         and exe_p.is_file()
                         and not _is_link(exe_p)
                     ):
