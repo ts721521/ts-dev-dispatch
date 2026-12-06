@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
+import re
 import os
 import secrets
 import shutil
@@ -124,7 +125,11 @@ def _publish_release_artifacts(
                     except (OSError, ValueError):
                         old_mf_obj = None
         new_ver = str(new_mf_obj.get("version") or "").strip() if isinstance(new_mf_obj, dict) else ""
-        if new_ver and out_dir.name.startswith("v") and out_dir.name != f"v{new_ver}":
+        # Only treat names like v0.1.0 / v0.1.0-dev.41 as version dirs.
+        # Plain folders such as "versions" or "vendor" must not be blocked.
+        _VERSION_DIR_RE = re.compile(r"^v\d+(?:\.\d+){0,3}(?:[-+][0-9A-Za-z.-]+)?$")
+        out_is_version_dir = bool(_VERSION_DIR_RE.fullmatch(out_dir.name))
+        if new_ver and out_is_version_dir and out_dir.name != f"v{new_ver}":
             raise RuntimeError(
                 f"refusing to publish v{new_ver} into mismatched versioned directory {out_dir.name}"
             )
@@ -134,7 +139,7 @@ def _publish_release_artifacts(
             and bool(str(old_mf_obj.get("version") or "").strip())
             and bool(new_ver)
             and str(old_mf_obj.get("version") or "").strip() != new_ver
-            and not out_dir.name.startswith("v")
+            and not out_is_version_dir
         )
         if isinstance(new_mf_obj, dict) and not is_explicit_version_bump:
             for src, dst in publish_plan:
