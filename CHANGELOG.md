@@ -1,5 +1,13 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.43 — 2026-12-06
+
+- Auto-discover the LAN release hub on macOS (`/Volumes/ExchangeData/...` / `团队文件-ExchangeData`) the same way Windows uses `Z:\10_Projects\mb-dispatch-maintenance`, so `hub_latest_version` is no longer null when the share is mounted (#101 / ts721521/ts-dev-dispatch#7).
+- Discover zip-only hub releases (skill ZIP without Windows EXE) and still upgrade the skill; place macOS `TS-Dispatch-Config.command` or Windows `TS-Dispatch-Config.cmd` when EXE is absent, and keep EXE sync when the hub ships `config_app`.
+- Treat `~/.agents/skills` → `~/.codex/skills` symlink layouts as the default user install root so status/install/desktop placement can read the active skill and refresh the desktop configurator.
+- Config UI / CLI / ready path: one-click and background upgrade work for zip-only releases; Mac never places Windows EXE; Windows CMD is not blocked by stale EXE and does not embed a frozen EXE as the interpreter.
+- Refresh `docs/CODEX-INSTALL.md` / platform README so AI installers no longer follow the stale 0.1.0-dev.37-only configurator path. **This release still has no matching Windows EXE** — publish ZIP + docs/manifest only.
+
 ## Codex ts-dev-dispatch 0.1.0-dev.42 — 2026-12-06
 
 - Magpie/openai：席位为 Magpie slug 且存在 `model_providers.magpie` 时自动选 magpie；父进程 spawn 校验；续接 `sessionProvider` 不一致时新开会话保留 worktree/返工反馈（#99/#100）。
