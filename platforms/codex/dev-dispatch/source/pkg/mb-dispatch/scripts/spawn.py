@@ -1141,6 +1141,15 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
     # 三级 GLM 池皆经 v2 config 原生承接工单档位模型，无映射无降级
     run_model = model
     model_cfg = run_model   # 账本对账字段：v2 config 档位 id
+    # #99: fail in the parent (incl. --dry-run) before detaching a silent worker.
+    if AGENT_CLI == "codex":
+        try:
+            # Parent-process gate (#99): catch Magpie slug + openai mismatch before detach/dry-run.
+            # Call for side-effect only — do not reassignment (tests may stub validate_model as MagicMock).
+            codex_runtime.validate_model(run_model, provider=provider)
+        except codex_runtime.ConfigError as exc:
+            print(f"[REFUSE] Codex 模型/通道校验失败：{exc}")
+            raise SystemExit(2) from exc
 
     framing = add_role_prompt(
         build_prompt(issue, num, branch, turns, rework),
@@ -1201,8 +1210,13 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
     if AGENT_CLI == "codex":
         prev_entry = runs.get(str(num), {})
         prev_prov = prev_entry.get("provider")
+        session_prov = prev_entry.get("sessionProvider") or prev_prov
         if resume and prev_prov and prev_prov != provider:
             print(f"[INFO] 通道已从 {prev_prov} 切换为 {provider}；本次返工改用新会话启动，避免跨通道 resume 冲突")
+            resume = None
+        elif resume and session_prov and session_prov != provider:
+            # #100: ledger provider may match while the saved thread was created under another provider.
+            print(f"[INFO] 原会话实际通道为 {session_prov}，与本次 {provider} 不一致；保留工作树与审查反馈，改用新会话续作")
             resume = None
         prompt_file = WORKERS_ROOT / "_dispatch" / f".mb-prompt-{num}.txt"
         comments = seat_heartbeat.fetch_comments(gitea, REPO, num)
@@ -1221,6 +1235,7 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
                  "tier": tier, "role": "complex" if tier == "T3" else "worker",
                  "maxTurns": turns, "channel": "codex-exec",
                  "thought": thought or routed_thought, "provider": provider,
+                 "sessionProvider": (provider if not resume else (session_prov or provider)),
                  "reasoning": thought or routed_thought, "pid": None,
                  "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
                  "status": "running", "sessionId": resume if ((rework or recovery) and resume) else None,

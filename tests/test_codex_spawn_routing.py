@@ -159,7 +159,8 @@ class CodexSpawnRoutingTests(unittest.TestCase):
                 mode="single-model", model="gpt-6-astra",
                 explicit_escalate=True, route=route,
             )
-        validate.assert_not_called()
+        # #99 parent gate validates the final routed model once; override must still be ignored.
+        validate.assert_called_once_with("gpt-6-sol", provider="openai")
         self.assertEqual(calls, [False])
         self.assertEqual((plan["model"], plan["thought"]), ("gpt-6-sol", "medium"))
         self.assertIn("忽略 --escalate", output)

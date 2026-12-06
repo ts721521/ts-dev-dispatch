@@ -1551,5 +1551,31 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                     self.runtime.build_command("gpt-6-luna", "medium")
 
 
+
+    def test_resolve_provider_prefers_magpie_for_magpie_slug_seats(self):
+        """#99: auto provider + Magpie seats + model_providers.magpie => magpie, not openai."""
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                "\n".join([
+                    'model = "mac/group/coding-deep"',
+                    "",
+                    "[model_providers.magpie]",
+                    'name = "Magpie"',
+                    'base_url = "http://127.0.0.1:4319/v1"',
+                    "",
+                ]),
+                encoding="utf-8",
+            )
+            cfg = {
+                "fast_model": "mac/group/coding-fast",
+                "standard_model": "mac/group/coding-main",
+                "strong_model": "mac/group/coding-deep",
+                "single_model": "mac/group/coding-main",
+            }
+            self.assertEqual(self.runtime.resolve_provider(cfg, home), "magpie")
+            cfg_oai = {**cfg, "provider": "openai"}
+            self.assertEqual(self.runtime.resolve_provider(cfg_oai, home), "openai")
+
 if __name__ == "__main__":
     unittest.main()
