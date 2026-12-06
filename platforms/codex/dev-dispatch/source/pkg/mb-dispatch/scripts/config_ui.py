@@ -1099,37 +1099,7 @@ class ConfigHandler(BaseHTTPRequestHandler):
                             base_st_after = _local_state()
                             result = {}
                             result["installed"] = installed
-                        elif path in ("/api/apply", "/api/profiles", "/api/preview"):
-                            mode = data.get("mode")
-                            if mode not in codex_runtime.MODES:
-                                raise ValueError("请选择 A/B/C/D 调度方式")
-                            raw_cfg_in = _clean_channel_switch_overrides(
-                                data.get("config"), include_magpie_cli=use_cli
-                            )
-                            config = codex_runtime.validate_config(
-                                raw_cfg_in,
-                                include_magpie_cli=use_cli,
-                                allow_preview_presets=(path == "/api/preview"),
-                                strict_efforts=(path != "/api/preview"),
-                            )
-                            if path == "/api/preview":
-                                result = preview(
-                                    config,
-                                    mode,
-                                    include_magpie_cli=use_cli,
-                                    allow_preview_presets=True,
-                                )
-                            elif path == "/api/profiles":
-                                record = config_profiles.save_profile(
-                                    data.get("name"),
-                                    mode,
-                                    config,
-                                    data.get("id"),
-                                    include_magpie_cli=use_cli,
-                                )
-                                base_st_after = _local_state()
-                                result = {"profile": record}
-                            elif data.get("hub_only") is True:
+                        elif path == "/api/apply" and data.get("hub_only") is True:
                                 # P2-28: only rewrite dispatch-hub.json; leave scheme/mode "since" untouched.
                                 hub_raw = data.get("hub_dir", "auto")
                                 if not isinstance(hub_raw, str):
@@ -1164,6 +1134,36 @@ class ConfigHandler(BaseHTTPRequestHandler):
                                     raise ValueError(str(exc)) from exc
                                 base_st_after = _local_state()
                                 result = {"hub_only": True}
+                        elif path in ("/api/apply", "/api/profiles", "/api/preview"):
+                            mode = data.get("mode")
+                            if mode not in codex_runtime.MODES:
+                                raise ValueError("请选择 A/B/C/D 调度方式")
+                            raw_cfg_in = _clean_channel_switch_overrides(
+                                data.get("config"), include_magpie_cli=use_cli
+                            )
+                            config = codex_runtime.validate_config(
+                                raw_cfg_in,
+                                include_magpie_cli=use_cli,
+                                allow_preview_presets=(path == "/api/preview"),
+                                strict_efforts=(path != "/api/preview"),
+                            )
+                            if path == "/api/preview":
+                                result = preview(
+                                    config,
+                                    mode,
+                                    include_magpie_cli=use_cli,
+                                    allow_preview_presets=True,
+                                )
+                            elif path == "/api/profiles":
+                                record = config_profiles.save_profile(
+                                    data.get("name"),
+                                    mode,
+                                    config,
+                                    data.get("id"),
+                                    include_magpie_cli=use_cli,
+                                )
+                                base_st_after = _local_state()
+                                result = {"profile": record}
                             else:
                                 profile_id = data.get("id", "current")
                                 allowed = (
