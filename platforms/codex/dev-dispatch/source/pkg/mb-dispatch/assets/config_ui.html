@@ -1386,9 +1386,14 @@ if($('sync-desktop'))$('sync-desktop').addEventListener('click',()=>{
       payload={action:'place',expected_version:ds.installed_version,expected_exe_sha256:ds.pinned_exe_sha256,require_pinned:true};
     }else{
       const candSha=String(ds.candidate_exe_sha256||'');
-      if(!ds.installed_version||!candSha){message('当前版本尚未固定本机摘要且未发现匹配发布清单，请连接发布中心或使用绿色单文件程序安装。',true);return;}
-      if(!confirm('本机尚未固定当前版本桌面摘要，确认投放并固定 v'+ds.installed_version+' 桌面配置程序？\nEXE 摘要前缀：'+candSha.slice(0,12)))return;
-      payload={action:'place',expected_version:ds.installed_version,expected_exe_sha256:candSha};
+      if(!ds.installed_version){message('请先安装本机技能后再放置桌面配置程序。',true);return;}
+      if(candSha){
+        if(!confirm('本机尚未固定当前版本桌面摘要，确认投放并固定 v'+ds.installed_version+' 桌面配置程序？\nEXE 摘要前缀：'+candSha.slice(0,12)))return;
+        payload={action:'place',expected_version:ds.installed_version,expected_exe_sha256:candSha};
+      }else{
+        // Zip-only: rebuild platform launcher (.command / .cmd) without EXE digest.
+        payload={action:'place',expected_version:ds.installed_version};
+      }
     }
   }
   perform(async()=>{

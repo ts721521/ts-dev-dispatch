@@ -308,12 +308,23 @@ def _run_desktop_and_hub_sync_impl() -> None:
                 pass
         if st.get("desktop_dir") and not st.get("desktop_synced"):
             try:
-                p_res = _ds.place_for_active_skill(
-                    codex_root=eff_codex_root,
-                    cfg=cfg,
-                    home=eff_home,
-                    only_if_pinned=True,
-                )
+                cand = str(st.get("candidate_exe_sha256") or "").strip().lower()
+                pin = str(st.get("pinned_exe_sha256") or "").strip().lower()
+                if cand or pin:
+                    p_res = _ds.place_for_active_skill(
+                        expected_exe_sha256=(pin or cand),
+                        only_if_pinned=bool(pin) and not cand,
+                        codex_root=eff_codex_root,
+                        cfg=cfg,
+                        home=eff_home,
+                    )
+                else:
+                    p_res = _ds.place_for_active_skill(
+                        codex_root=eff_codex_root,
+                        cfg=cfg,
+                        home=eff_home,
+                        only_if_pinned=True,
+                    )
                 dres = p_res.get("desktop") if isinstance(p_res.get("desktop"), dict) else {}
                 if dres.get("status") not in ("updated", "up_to_date"):
                     if sys.platform == "darwin":

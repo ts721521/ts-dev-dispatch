@@ -1145,7 +1145,11 @@ def check_status(
                     desktop_app = str(win_cmd)
                     try:
                         txt = win_cmd.read_text(encoding="utf-8", errors="replace")
-                        desktop_verified = "config_ui.py" in txt
+                        desktop_verified = (
+                            "config_ui.py" in txt
+                            and "--desktop" in txt
+                            and "SCRIPT=" in txt
+                        )
                     except OSError:
                         desktop_verified = False
                     desktop_synced = bool(desktop_verified and not pinned_exe_sha)
@@ -1930,10 +1934,9 @@ def place_windows_cmd_launcher(
     script = eff_root / "skills" / "ts-dev-dispatch" / "pkg" / "mb-dispatch" / "scripts" / "config_ui.py"
     py = python_exe or sys.executable
     py_name = Path(str(py)).name
+    # Only reject frozen/desktop configurator EXEs — never ordinary python.exe / py.exe.
     if python_exe is None and (
-        getattr(sys, "frozen", False)
-        or bool(DESKTOP_APP_RE.match(py_name))
-        or py_name.lower().endswith(".exe")
+        getattr(sys, "frozen", False) or bool(DESKTOP_APP_RE.match(py_name))
     ):
         import shutil as _shutil
 
@@ -2016,23 +2019,27 @@ def main(argv: list[str] | None = None) -> int:
             exp_ver = args.expected_version
             exp_zip = (args.expected_zip_sha256 or "").strip().lower() or None
             exp_exe = (args.expected_exe_sha256 or "").strip().lower() or None
+            eff_home, _eff_root, _ = _resolve_sync_roots(None, args.codex_root)
+            latest = find_latest_hub_release(home=eff_home)
+            if not latest:
+                raise ValueError("未连接局域网发布中心或未找到有效发布版本")
             if exp_ver:
-                eff_home, _eff_root, _ = _resolve_sync_roots(None, args.codex_root)
-                latest = find_latest_hub_release(home=eff_home)
-                if not latest or str(latest.get("version")) != validate_version(exp_ver):
+                if str(latest.get("version")) != validate_version(exp_ver):
                     raise ValueError("发布中心最新版本与 --expected-version 不一致，请刷新后重试")
-                if exp_zip is None:
-                    exp_zip = str(latest["zip_sha256"]).strip().lower()
-                elif exp_zip != str(latest["zip_sha256"]).strip().lower():
-                    raise ValueError("发布中心技能包摘要与确认值不符")
-                if latest.get("has_config_app"):
-                    hub_exe = str(latest.get("exe_sha256") or "").strip().lower()
-                    if exp_exe is None:
-                        exp_exe = hub_exe or None
-                    elif exp_exe != hub_exe:
-                        raise ValueError("发布中心 EXE 摘要与确认值不符")
-                elif exp_exe:
-                    raise ValueError("发布中心最新版尚未提供配置程序 EXE，与确认值不符")
+            else:
+                exp_ver = str(latest["version"])
+            if exp_zip is None:
+                exp_zip = str(latest["zip_sha256"]).strip().lower()
+            elif exp_zip != str(latest["zip_sha256"]).strip().lower():
+                raise ValueError("发布中心技能包摘要与确认值不符")
+            if latest.get("has_config_app"):
+                hub_exe = str(latest.get("exe_sha256") or "").strip().lower()
+                if exp_exe is None:
+                    exp_exe = hub_exe or None
+                elif exp_exe != hub_exe:
+                    raise ValueError("发布中心 EXE 摘要与确认值不符")
+            elif exp_exe:
+                raise ValueError("发布中心最新版尚未提供配置程序 EXE，与确认值不符")
             out = upgrade_to_latest(
                 installed_version=args.installed_version,
                 expected_version=exp_ver,
