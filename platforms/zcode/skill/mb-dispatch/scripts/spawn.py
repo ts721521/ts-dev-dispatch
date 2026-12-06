@@ -33,6 +33,10 @@ BRIDGE_ENV_ALLOWLIST = (
     "APPDATA",
     "LOCALAPPDATA",
     "ZCODE_CLI_PATH",
+    # Provider config file locations passed by ZCode desktop hosts (see
+    # zcode_worker_bridge.ENV_ALLOWLIST); paths only, never credentials.
+    "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE",
+    "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE",
 )
 WORKTREE_PATH_LIMIT = 240
 WORKTREE_PATH_ERROR = (
@@ -119,6 +123,14 @@ def _task_input(raw: str) -> tuple[dict, str]:
     ):
         raise NativeDispatchError() from None
     return task, role
+
+
+def _decode_stream(stream: str | bytes | None) -> str:
+    if stream is None:
+        return ""
+    if isinstance(stream, str):
+        return stream
+    return stream.decode("utf-8", "replace")
 
 
 def _result(reported: dict) -> dict:
@@ -503,7 +515,8 @@ def main(argv: list[str] | None = None) -> int:
         completed = subprocess.run(
             tuple(worker_argv),
             cwd=cwd,
-            text=True,
+            # Bytes on purpose: decode with "replace" below so a stray non-UTF-8
+            # byte from a worker report never aborts an otherwise finished launch.
             capture_output=True,
             check=False,
             timeout=3600,
@@ -513,9 +526,11 @@ def main(argv: list[str] | None = None) -> int:
                 site_key=args.site_key,
             ),
         )
+        stdout_text = _decode_stream(completed.stdout)
+        stderr_text = _decode_stream(completed.stderr)
         reported = (
-            json.loads(completed.stdout.splitlines()[-1])
-            if completed.stdout.splitlines()
+            json.loads(stdout_text.splitlines()[-1])
+            if stdout_text.splitlines()
             else {}
         )
         if (
@@ -533,7 +548,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         ):
             if using_default_bridge:
-                safe_error = completed.stderr.strip()
+                safe_error = stderr_text.strip()
                 if safe_error.startswith(BRIDGE_ERROR_PREFIX):
                     print(safe_error.splitlines()[0], file=sys.stderr)
                     return 2
