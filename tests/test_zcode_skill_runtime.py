@@ -295,6 +295,55 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         self.assertNotIn("status", envelope)
         self.assertNotIn("https://api.example/v1", stdout.getvalue())
 
+    def test_launch_survives_bytes_output_and_a_stray_non_utf8_byte(self):
+        # A real worker report carried Chinese verification text; the old
+        # text=True capture decoded it strictly and aborted the launch after
+        # the worker had already committed.
+        task = {"role": "worker", "task": "t", "ownership": ["src/example.py"], "acceptance": ["a"]}
+        actual = {
+            "provider": "provider-a",
+            "model": "model-a",
+            "api": "https://api.example/v1",
+            "reasoning_effort": "high",
+            "service_tier": "standard",
+        }
+        result = {
+            "status": "complete",
+            "changed_files": ["src/example.py"],
+            "verification": ["py -3 smoke.py -> 通过 (exit 0)"],
+            "blockers": [],
+        }
+        reported = {"session_id": "sess-bytes", "result": result, **actual}
+        completed = SimpleNamespace(
+            returncode=0,
+            stdout=b"\xff\xfe noise\n" + json.dumps(reported, ensure_ascii=False).encode("utf-8") + b"\n",
+            stderr=b"zcode worker bridge error: \xa1 stray\n",
+        )
+        argv = [
+            "launch", "25", "--branch", "t25-bytes", "--worktrees-root", str(ROOT),
+            "--repository-root", str(ROOT), "--site-key", "b" * 64,
+            "--task-json", json.dumps(task), "--worker-argv-json", json.dumps(["fake-worker"]),
+        ]
+        for name, value in actual.items():
+            argv.extend((f"--{name.replace('_', '-')}", value))
+        stdout = io.StringIO()
+        with (
+            patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(
+                self.spawn.dispatch_config,
+                "load",
+                return_value=(self.config.default_config(), "default"),
+            ),
+            patch.object(self.spawn.subprocess, "run", return_value=completed) as run,
+            patch("sys.stdout", stdout),
+        ):
+            self.assertEqual(self.spawn.main(argv), 0)
+        self.assertNotIn("text", run.call_args.kwargs)
+        self.assertEqual(json.loads(stdout.getvalue())["result"], result)
+        self.assertEqual(self.spawn._decode_stream("plain"), "plain")
+        self.assertEqual(self.spawn._decode_stream(None), "")
+        self.assertEqual(self.spawn._decode_stream(b"\xa1ok"), "\ufffdok")
+
     def test_launch_defaults_to_bundled_zcode_worker_bridge(self):
         task = {
             "role": "worker", "task": "use native bridge",
@@ -390,6 +439,8 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             "SystemRoot": "safe-root",
             "LOCALAPPDATA": "safe-local",
             "ZCODE_CLI_PATH": "C:/safe/zcode.cjs",
+            "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE": "C:/safe/builtin.json",
+            "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE": "C:/safe/personal.json",
         }
         worker_input = '{"route":{}}'
         with patch.dict(self.spawn.os.environ, {**allowed, **sentinel}, clear=True):
@@ -445,6 +496,95 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
         }
         text = self.bridge._assistant_text(snapshot)
         self.assertEqual(self.bridge._result(text)["status"], "complete")
+
+    def test_bridge_answers_headless_host_requests_without_a_ui(self):
+        writes = io.StringIO()
+        reads = io.StringIO(json.dumps({"id": "1", "result": {}}) + "\n")
+        protocol = self.bridge.Protocol(writes, reads)
+        answered = list(self.bridge.HOST_REQUEST_RESULTS)
+        rejected = list(self.bridge.HOST_REQUEST_ERRORS)
+        for method in answered + rejected:
+            protocol._handle_server_request({"id": "srv-" + method, "method": method, "params": {}})
+        written = [json.loads(line) for line in writes.getvalue().splitlines()]
+        self.assertEqual([line["id"] for line in written], ["srv-" + m for m in answered + rejected])
+        for line, method in zip(written, answered + rejected):
+            if method in answered:
+                self.assertEqual(line["result"], self.bridge.HOST_REQUEST_RESULTS[method])
+            else:
+                self.assertEqual(line["error"]["code"], -32601)
+                self.assertNotIn("result", line)
+        self.assertEqual(
+            self.bridge.HOST_REQUEST_RESULTS["interaction/requestProviderRuntimeHeaders"],
+            {"headersApplied": True, "requestAuth": {}},
+        )
+        with self.assertRaises(self.bridge.BridgeError):
+            protocol._handle_server_request({"id": "srv-other", "method": "interaction/requestPermission"})
+
+    def test_bridge_declines_user_questions_instead_of_aborting_the_worker(self):
+        # The app-server validates the answer as {action: accept|decline|cancel,
+        # content?, reason?}; decline is its own "nobody answered" path.
+        answer = self.bridge.HOST_REQUEST_RESULTS["interaction/requestUserInput"]
+        self.assertEqual(answer["action"], "decline")
+        self.assertEqual(set(answer), {"action", "reason"})
+        writes = io.StringIO()
+        reads = io.StringIO("")
+        protocol = self.bridge.Protocol(writes, reads)
+        protocol._handle_server_request(
+            {"id": "srv-q", "method": "interaction/requestUserInput", "params": {"questions": []}}
+        )
+        self.assertEqual(json.loads(writes.getvalue()), {"id": "srv-q", "result": answer})
+
+    def test_bridge_result_line_is_ascii_and_stdio_is_utf8(self):
+        report = {
+            "session_id": "sess-u",
+            "result": {
+                "status": "complete",
+                "changed_files": ["tooling/schema_map/README.md"],
+                "verification": ["py -3 smoke.py -> 通过 (exit 0)"],
+                "blockers": [],
+            },
+        }
+        stdout = io.StringIO()
+        with (
+            patch.object(self.bridge, "_input", return_value={}),
+            patch.object(self.bridge, "run", return_value=report),
+            patch("sys.stdout", stdout),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            self.assertEqual(self.bridge.main(), 0)
+        line = stdout.getvalue()
+        self.assertTrue(line.isascii(), line)
+        self.assertEqual(json.loads(line), report)
+        calls = []
+        fake = SimpleNamespace(reconfigure=lambda **kwargs: calls.append(kwargs))
+        with patch("sys.stdout", fake), patch("sys.stderr", fake):
+            self.bridge._utf8_stdio()
+        self.assertEqual(calls, [{"encoding": "utf-8", "errors": "replace"}] * 2)
+
+    def test_bridge_create_carries_reasoning_level_inside_model_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            params = self.bridge._create_params(
+                {"provider": "p", "model": "m", "reasoning_effort": "high"}, Path(tmp)
+            )
+            self.assertEqual(
+                params["model"],
+                {"providerId": "p", "modelId": "m", "options": {"reasoningLevel": "high"}},
+            )
+            self.assertEqual(params["thoughtLevel"], "high")
+            plain = self.bridge._create_params({"provider": "p", "model": "m"}, Path(tmp))
+            self.assertEqual(plain["model"], {"providerId": "p", "modelId": "m"})
+            self.assertNotIn("thoughtLevel", plain)
+            self.assertEqual(params["workspace"]["workspaceKey"], plain["workspace"]["workspaceKey"])
+
+    def test_bridge_reports_only_the_session_error_code(self):
+        failed = {"projection": {"status": "error", "lastError": {
+            "code": "model_request_failed", "message": "private detail must-not-leak"}}}
+        self.assertEqual(self.bridge._error_code(failed), "model_request_failed")
+        leak = {"projection": {"status": "error", "lastError": {
+            "code": "private/path with spaces", "message": "x"}}}
+        self.assertIsNone(self.bridge._error_code(leak))
+        self.assertIsNone(self.bridge._error_code({"projection": {"status": "error"}}))
+        self.assertIsNone(self.bridge._error_code({}))
 
     def test_bridge_turns_missing_cli_model_config_into_safe_actionable_error(self):
         writes = io.StringIO()
