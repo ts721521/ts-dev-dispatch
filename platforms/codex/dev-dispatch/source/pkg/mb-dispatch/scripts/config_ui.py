@@ -20,13 +20,13 @@ import dispatch_mode
 import dispatch_telemetry
 
 MODE_LABELS = {
-    "tier": "A · 阶梯精研（推荐）",
-    "flash-all": "B · 黄金三角（快工·主力协调·深审）",
+    "tier": "A · 阶梯精研",
+    "flash-all": "B · 黄金三角（默认·快工·主力协调·深审）",
     "flash-everything": "C · 极速试验（全快跑·可升级）",
     "single-model": "D · 固定单模型（可选异构审查）",
 }
 MODE_DESCRIPTIONS = {
-    "tier": "协调与主力写码用主力模型、简单用快速模型、复杂与高难审查用强模型；不确定选哪种时先选 A。",
+    "tier": "协调与主力写码用主力模型、简单用快速模型、复杂与高难审查用强模型。",
     "flash-all": "精准落位「fast 干活 + coding-main 协调统筹 + coding-deep 全量严审」，兼顾高速度与强把关。",
     "flash-everything": "协调、执行与独立审查均优先快速模型，适合低风险批量杂活；确诊能力不足再手动升档。",
     "single-model": "默认全角色统一锁定所选单模型，仍支持在下方单独指定跨家族强审查模型。",
@@ -731,10 +731,16 @@ def _handle_desktop_sync_action(data: dict, cfg: dict, *, on_local_mutation=None
             cur_inst = desktop_sync._detect_installed_version(root)
             if not cur_inst or cur_inst != exp_ver:
                 raise ValueError("已安装技能版本与请求版本不一致，请刷新界面后重试")
-            dres = desktop_sync.place_macos_desktop_launcher(codex_root=root)
-            if callable(on_local_mutation):
-                on_local_mutation()
-            return {"version": exp_ver, "desktop": dres, "skill_upgraded": False}
+            # Re-check the active skill inside .deploy.lock so a concurrent rollback
+            # cannot sneak in after the unlocked pre-check (same contract as Windows place).
+            with codex_runtime.file_lock(root / ".deploy.lock"):
+                cur_inst = desktop_sync._detect_installed_version(root)
+                if not cur_inst or cur_inst != exp_ver:
+                    raise ValueError("已安装技能版本与请求版本不一致，请刷新界面后重试")
+                dres = desktop_sync.place_macos_desktop_launcher(codex_root=root)
+                if callable(on_local_mutation):
+                    on_local_mutation()
+                return {"version": exp_ver, "desktop": dres, "skill_upgraded": False}
         return desktop_sync.place_for_active_skill(
             expected_version=exp_ver,
             expected_exe_sha256=exp_exe or None,

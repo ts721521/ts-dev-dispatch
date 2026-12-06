@@ -1,6 +1,10 @@
 # Changelog
 
-## Codex ts-dev-dispatch 0.1.0-dev.40 — 2026-12-04
+## Codex ts-dev-dispatch 0.1.0-dev.41 — 2026-12-05
+
+- Default to B (flash-all, Golden Triangle), including the factory configuration. Refresh OpenAI fallback slots to GPT-6 Luna / GPT-6.2 Sol / GPT-6.2 Astra; keep Magpie coding-fast / coding-main / coding-deep routing and retain explicit legacy model selections. Reserve dev.40 for the separate experimental Neon branch (#92).
+
+## Unreleased — neon-orchestrator experimental (#89)
 
 - Add the experimental `neon-orchestrator` model combo (tianshuai/mb-dispatch-maintenance#89) as a tenth curated combo beside the existing nine, labelled `实验组合` in `spawn.py combos`, `codex_runtime.py config set --combo`, and `TS-Dispatch-Config`: Gemini 4 Neon as coordinator (`auto/gemini-4-neon` → `gs/copilot/gemini-4-neon` → `group/coding-main`), GPT-6.2 Sol as fast worker (`auto/gpt-6.2-sol` → `openai/` → `codex/` → `group/coding-fast`), and GPT-6.2 Astra as blind reviewer (`auto/gpt-6.2-astra` → `codex/` → `chatgpt-api/` → `group/coding-deep`). Default slots, default combos, and the Magpie Golden Triangle are unchanged.
 

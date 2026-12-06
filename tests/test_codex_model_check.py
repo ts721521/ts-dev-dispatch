@@ -62,7 +62,7 @@ class CodexModelCheckTests(unittest.TestCase):
         runtime = checker.runtime
         config = runtime.validate_config({"standard_model": "gpt-6-sol"})
         self.assertEqual(runtime.role_route("worker", "tier", "T1", config=config)[0], "gpt-6-sol")
-        self.assertEqual(runtime.role_route("worker", "tier", "T1", True, config)[0], "gpt-6-astra")
+        self.assertEqual(runtime.role_route("worker", "tier", "T1", True, config)[0], "gpt-6.2-astra")
 
     def test_magpie_catalog_checks_without_fetched_at_and_gates_visibility(self):
         (self.home / "config.toml").write_text(

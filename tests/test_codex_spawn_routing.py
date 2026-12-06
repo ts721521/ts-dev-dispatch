@@ -65,6 +65,26 @@ class CodexSpawnRoutingTests(unittest.TestCase):
             "body": "目标：做一项有界修改。\n分支 `t42-gpt6-routing`\n",
         }
 
+    def test_mode_report_preserves_legacy_attribution_across_default_change(self):
+        rows = [
+            {"issue": 1, "spawn_ts": "2026-12-01 10:00:00"},
+            {"issue": 2, "spawn_ts": "2026-12-01 11:00:00", "mode": "invalid"},
+            {"issue": 3, "mode": "tier"},
+            {"issue": 4, "mode": "flash-all"},
+        ]
+        reports = []
+        for default in ("tier", self.spawn.dispatch_mode.DEFAULT_MODE):
+            output = io.StringIO()
+            with mock.patch.object(self.spawn.dispatch_mode, "DEFAULT_MODE", default), \
+                 mock.patch.object(self.spawn, "_metrics_load", return_value=rows), \
+                 mock.patch.object(self.spawn, "load_runs", return_value={}), \
+                 contextlib.redirect_stdout(output):
+                self.spawn.cmd_mode_report()
+            reports.append(output.getvalue())
+        self.assertEqual(reports[0], reports[1])
+        self.assertIn(f"  {'tier':16} 样本 3", reports[1])
+        self.assertIn(f"  {'flash-all':16} 样本 1", reports[1])
+
     def spawn_dry(self, *, mode="tier", thought=None, rework_file=None,
                   model=None, explicit_escalate=False, route=None):
         route = route or (lambda tier, selected_mode, escalate: (
@@ -330,6 +350,25 @@ class CodexSpawnRoutingTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["spawn.py", "review", "42", *options]):
             return self.spawn.main()
 
+    def test_golden_triangle_review_example_uses_configured_magpie_group(self):
+        home = Path(self.isolated_home.name)
+        (home / "config.toml").write_text(
+            'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+            encoding="utf-8",
+        )
+        (home / "magpie-models.json").write_text(json.dumps({
+            "models": [{"slug": f"group/coding-{slot}", "visibility": "list"}
+                       for slot in ("fast", "main", "deep")],
+        }), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"MDD_MAGPIE_EXE": "off"}), \
+             self.review_fixture() as (output, launches), \
+             mock.patch.object(self.spawn.dispatch_mode, "load_mode",
+                               return_value={"mode": "flash-all"}):
+            self.review_cli("--thought", "high", "--dry-run")
+            plan = printed_plan(output.getvalue())
+            self.assertEqual((plan["model"], plan["thought"]), ("group/coding-deep", "high"))
+            launches.assert_not_called()
+
     def test_review_cli_overrides_single_model_and_configured_reviewer(self):
         self.spawn.codex_runtime.save_config({
             "single_model": "gpt-6-astra",
@@ -341,7 +380,7 @@ class CodexSpawnRoutingTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--model") + 1], "gpt-6-sol")
             self.assertEqual(cmd[cmd.index("--reasoning") + 1], "xhigh")
             self.assertEqual(cmd[cmd.index("--role") + 1], "reviewer")
-            self.assertEqual(cmd[cmd.index("--fallback-model") + 1], "gpt-6.1-sol")
+            self.assertEqual(cmd[cmd.index("--fallback-model") + 1], "gpt-6.2-sol")
             entry = self.spawn.load_runs()["42-review"]
             self.assertEqual((entry["model"], entry["thought"]), ("gpt-6-sol", "xhigh"))
 
@@ -362,7 +401,7 @@ class CodexSpawnRoutingTests(unittest.TestCase):
                 self.review_cli("--dry-run", *options)
                 plan = printed_plan(output.getvalue())
                 self.assertEqual((plan["model"], plan["thought"], plan["runs_key"]),
-                                 ("gpt-6.1-sol", "medium", "42-review"))
+                                 ("gpt-6.2-sol", "medium", "42-review"))
                 launches.assert_not_called()
 
     def test_review_cli_forwards_explicit_source_repo_and_branch(self):
@@ -395,7 +434,7 @@ class CodexSpawnRoutingTests(unittest.TestCase):
             self.assertEqual(launches.call_count, 2)
             records = self.spawn.load_runs()
             entries = [records[f"42-review-{seat}"] for seat in ("a", "b")]
-            self.assertEqual([e["model"] for e in entries], ["gpt-6-astra", "gpt-6.1-sol"])
+            self.assertEqual([e["model"] for e in entries], ["gpt-6.2-astra", "gpt-6.2-sol"])
             self.assertEqual([e["thought"] for e in entries], ["high", "high"])
             self.assertEqual(len({e["log"] for e in entries}), 2)
             self.assertEqual(len({c.args[1] for c in launches.call_args_list}), 2)
@@ -425,7 +464,7 @@ class CodexSpawnRoutingTests(unittest.TestCase):
                     self.review_cli("--dual")
                 launches.assert_not_called()
         with self.review_fixture(runs={}) as (_, launches):
-            self.spawn.codex_runtime.save_config({"standard_model": "gpt-6-astra"})
+            self.spawn.codex_runtime.save_config({"standard_model": "gpt-6.2-astra"})
             with self.assertRaises((ValueError, SystemExit)):
                 self.review_cli("--dual")
             launches.assert_not_called()

@@ -37,10 +37,10 @@ except ModuleNotFoundError:
     finally:
         sys.path.pop(0)
 
-DEFAULT_MODEL = "gpt-6.1-sol"
+DEFAULT_MODEL = "gpt-6.2-sol"
 DEFAULT_FAST_MODEL = "gpt-6-luna"
-DEFAULT_STRONG_MODEL = "gpt-6-astra"
-MODELS = (DEFAULT_FAST_MODEL, "gpt-6-sol", DEFAULT_MODEL, DEFAULT_STRONG_MODEL)
+DEFAULT_STRONG_MODEL = "gpt-6.2-astra"
+MODELS = (DEFAULT_FAST_MODEL, "gpt-6-sol", "gpt-6.1-sol", DEFAULT_MODEL, "gpt-6-astra", DEFAULT_STRONG_MODEL)
 
 MAGPIE_FAST_MODEL = "mac/group/coding-fast"
 MAGPIE_STANDARD_MODEL = "mac/group/coding-main"
@@ -54,8 +54,10 @@ MAGPIE_LABELS = {
 OPENAI_LABELS = {
     DEFAULT_FAST_MODEL: "GPT-6 Luna（快速）",
     "gpt-6-sol": "GPT-6 Sol（旧兼容）",
-    DEFAULT_MODEL: "GPT-6.1 Sol（主力）",
-    DEFAULT_STRONG_MODEL: "GPT-6 Astra（强模型）",
+    "gpt-6.1-sol": "GPT-6.1 Sol（旧兼容）",
+    "gpt-6-astra": "GPT-6 Astra（旧兼容）",
+    DEFAULT_MODEL: "GPT-6.2 Sol（主力）",
+    DEFAULT_STRONG_MODEL: "GPT-6.2 Astra（强模型）",
 }
 
 PROVIDERS = ("auto", "openai", "magpie")
@@ -668,12 +670,12 @@ def build_model_combos(home: Path | None = None, *, catalog: dict[str, dict] | N
         },
         {
             "id": "openai-native",
-            "name": "OpenAI 标准三档基线",
-            "tag": "实测可用 · 标准三档",
-            "fit_modes": ["tier", "single-model"],
-            "summary": "GPT-6 Luna 快工 · GPT-6.1 Sol 主力协调 · GPT-6 Astra 强审",
-            "reason": "使用标准 GPT-6 三档时的稳健基线组合（实测全通）。",
-            "recommended_mode": "tier",
+            "name": "OpenAI 黄金三角",
+            "tag": "默认 · 标准三档",
+            "fit_modes": ["flash-all", "tier", "single-model"],
+            "summary": "GPT-6 Luna 快工 · GPT-6.2 Sol 主力协调 · GPT-6.2 Astra 强审",
+            "reason": "使用 OpenAI 三档的黄金三角组合。",
+            "recommended_mode": "flash-all",
             "fast_model": DEFAULT_FAST_MODEL,
             "standard_model": DEFAULT_MODEL,
             "strong_model": DEFAULT_STRONG_MODEL,
