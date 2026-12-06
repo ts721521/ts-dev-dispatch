@@ -3,7 +3,7 @@ name: ts-dev-dispatch
 description: 多角色开发调度与双盲独立审查技能（支持 Magpie 网关与 OpenAI 直连，兼容 Gitea 工单与免开单本地任务卡双轨编排）。仅在接续/派发工单、多模块并行分工、需独立双盲审查把关、长任务后台推进或无人值守巡检时触发；单文件几分钟可完成的简单修改直接在当前会话完成，不启用本技能。
 metadata:
   platform: codex
-  version: 0.1.0-dev.43
+  version: 0.1.0-dev.44
 ---
 
 # TS-dev-dispatch 通用开发调度与双盲编排
@@ -34,6 +34,7 @@ python <本技能目录>/anyinit.py ready
 ```
 
 - **禁止在业务会话中联网抓取官网模型表或自行改写技能源码/全局配置**；若提示模型不在当前可见目录，引导用户打开可视化配置中心：Windows 双击桌面 `TS-Dispatch-Config-v<版本号>.exe`（没有局域网发布中心的机器会放 `TS-Dispatch-Config.cmd`），macOS 双击桌面 `TS-Dispatch-Config.command`；任何平台都可直接运行 `python <本技能目录>/anyinit.py config`。桌面入口在首次 `ready` / `ensure` 时自动放置。
+- **发行版自动更新**：首次安装支持此功能的版本后，`ready` 在空闲现场自动检查可信 GitHub Release（离线回退局域网发布目录），校验发行包摘要后使用官方安装器；`check-update` 只查询，`upgrade` 显式升级，`TS_DISPATCH_AUTO_UPDATE=off` 关闭自动检查。GitHub 私有仓需客户端已有 `gh` 登录态，失败保留现有技能。
 - **跨平台按需巡检管家**：派单后自动在后台拉起当前项目唯一的纯 Python 巡检管家（无需 Windows `schtasks` 或 macOS `launchd`），连续空闲 15 分钟自动退出；随时可用 `anyinit.py status / start / stop` 查看或启停。
 - 现场 `<工人根>/skill/mb-dispatch/` 是每次 `ready` / `ensure` 自动重铺的生成物，切勿手工修改现场脚本。
 - **局域网集中 AI 复盘账本**：底层执行、预检门禁、独立盲审与合入收口均零 Token 无感落盘脱敏指标，并按机器名增量同步至局域网共享中心 `09_使用统计/machines/<machine>.jsonl`。对技能做集中复盘优化时，直接运行 `python <脚本目录>/dispatch_telemetry.py digest --scope lan` 获取跨机器成功率、返工率、门禁热点与异常处方。

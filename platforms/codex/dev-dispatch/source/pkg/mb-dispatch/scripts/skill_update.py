@@ -1,0 +1,133 @@
+"""Discover official skill releases; reuse the existing verified atomic installer."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import desktop_sync as ds
+import dispatch_telemetry as telemetry
+
+REPO = "ts721521/ts-dev-dispatch"
+TAG_PREFIX = "codex-ts-dev-dispatch-v"
+
+
+def auto_enabled() -> bool:
+    return os.environ.get("TS_DISPATCH_AUTO_UPDATE", "1").strip().lower() not in {
+        "0", "off", "false", "no",
+    }
+
+
+def github_release() -> dict | None:
+    gh = shutil.which("gh")
+    if not gh:
+        return None
+    try:
+        result = subprocess.run(
+            [gh, "api", "--hostname", "github.com", f"repos/{REPO}/releases?per_page=30"],
+            capture_output=True, check=True, timeout=8,
+        )
+        releases = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if not isinstance(releases, list):
+        return None
+    candidates = []
+    for release in releases:
+        if not isinstance(release, dict):
+            continue
+        tag = release.get("tag_name", "")
+        if release.get("draft") or not isinstance(tag, str) or not tag.startswith(TAG_PREFIX):
+            continue
+        try:
+            version = ds.validate_version(tag[len(TAG_PREFIX):])
+        except ValueError:
+            continue
+        name = f"ts-dev-dispatch-{version}.zip"
+        assets = [a for a in (release.get("assets") or []) if isinstance(a, dict) and a.get("name") == name]
+        # Require GitHub's asset digest; never install an incomplete release.
+        if len(assets) != 1:
+            continue
+        asset = assets[0]
+        digest = str(asset.get("digest") or "")
+        if not digest.startswith("sha256:"):
+            continue
+        digest = digest.removeprefix("sha256:")
+        size = asset.get("size")
+        if not ds.SHA256_HEX_RE.fullmatch(digest) or type(size) is not int or not 0 < size <= ds.MAX_ZIP_BYTES:
+            continue
+        candidates.append({"source": "github", "version": version, "tag": tag,
+                           "sha256": digest, "size": size, "name": name, "gh": gh})
+    return max(candidates, key=lambda c: ds.version_order_key(c["version"]), default=None)
+
+
+def lan_release(home: Path) -> dict | None:
+    """Read the same hub manifest format; a ZIP-only release is sufficient."""
+    hub = telemetry.resolve_hub_dir(home=home)
+    if hub is None:
+        return None
+    root = hub / ds.RELEASES_SUBDIR
+    candidates = []
+    try:
+        telemetry.reject_reparse_chain(root)
+        for folder in root.iterdir():
+            try:
+                if not folder.is_dir() or ds._is_link(folder) or not folder.name.startswith("v"):
+                    continue
+                version = ds.validate_version(folder.name[1:])
+                mf = ds._read_json_bounded(folder / "build-manifest.json")
+                name = f"ts-dev-dispatch-{version}.zip"
+                asset = mf.get("skill_archive", {})
+                sha = asset.get("sha256", "")
+                path = folder / name
+                if (mf.get("version") == version and asset.get("filename", name) == name
+                        and ds.SHA256_HEX_RE.fullmatch(sha) and path.is_file() and not ds._is_link(path)):
+                    candidates.append({"source": "hub", "version": version, "sha256": sha,
+                                       "name": name, "path": path})
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+    except (OSError, ValueError):
+        return None
+    return max(candidates, key=lambda c: ds.version_order_key(c["version"]), default=None)
+
+
+def update(root: Path, home: Path, *, check: bool = False) -> dict:
+    """Return status; failed checks leave the active install untouched."""
+    import codex_generic_deploy as deploy
+    import codex_release_packaging as packaging
+
+    installed = ds._detect_installed_version(root, strict_io=True)
+    if installed is None:
+        raise ValueError("没有已安装技能；请先使用官方安装器")
+    candidate = github_release() or lan_release(home)
+    if candidate is None:
+        return {"status": "unavailable", "installed": installed}
+    version = candidate["version"]
+    if ds.version_order_key(version) <= ds.version_order_key(installed):
+        return {"status": "current", "installed": installed, "latest": version}
+    result = {"status": "available", "installed": installed, "latest": version,
+              "source": candidate["source"]}
+    if check:
+        return result
+    with tempfile.TemporaryDirectory(prefix="ts-skill-update-") as tmp:
+        archive = Path(tmp) / candidate["name"]
+        if candidate["source"] == "github":
+            subprocess.run([candidate["gh"], "release", "download", candidate["tag"],
+                            "--repo", f"github.com/{REPO}", "--pattern", candidate["name"],
+                            "--dir", tmp], check=True, timeout=120, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+            if archive.stat().st_size != candidate["size"]:
+                raise ValueError("GitHub 发行包大小不匹配")
+        else:
+            ds._copy_bounded_file(candidate["path"], archive, max_bytes=ds.MAX_ZIP_BYTES)
+        if archive.stat().st_size > ds.MAX_ZIP_BYTES:
+            raise ValueError("发行包超出大小上限")
+        manifest, _ = packaging.audit_zip(archive.read_bytes(), candidate["sha256"])
+        if manifest["version"] != version or manifest["platform"] != "codex" or manifest["variant"] != "generic":
+            raise ValueError("发行包清单与发布版本不符")
+        # Reuse the installed deployer, not Python extracted from a downloaded ZIP.
+        deploy.install(archive, candidate["sha256"], root, sync_desktop=False, forbid_downgrade=True)
+    return {**result, "status": "updated"}

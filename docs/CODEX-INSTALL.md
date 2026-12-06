@@ -142,15 +142,20 @@ python /c/Users/<你的用户名>/mcw/<project>-<hash>/skill/mb-dispatch/scripts
 
 ## 5. 升级
 
-升级就是重新构建并安装新版本：
+从 dev.44 起，已装新版客户端在 `anyinit.py ready` 时自动查询私有 GitHub 仓 `ts721521/ts-dev-dispatch` 的正式发行包；GitHub 不可用（例如未安装或未登录 `gh`）时尝试已配置的局域网发布中心。只安装更高版本、非草稿发行，复用现有 SHA-256 校验、包清单校验、原子部署和回滚。首次接入需手动安装一次支持自动更新的包；每台机器使用自己的 GitHub 登录态，勿共享 token。不会修改本地模型/模式配置，也不会在工人或巡检仍运行时重铺当前项目现场。
 
-1. 在维护仓取到目标 commit，确认工作树内容正是你要的；
-2. 提升 `RELEASE.json` 与 `SKILL.md` 的版本；
-3. 构建新 ZIP 并安装；
-4. 运行安装后自检；
-5. 检查在飞席位：安装新版本**不会改变已启动任务**，新派席才使用新逻辑。
+```bash
+python <技能目录>/anyinit.py check-update   # 只查询，不安装
+python <技能目录>/anyinit.py upgrade        # 显式升级已安装技能
+```
 
-不要在执行中的工作树上直接覆盖 `skill/`。若需要让在飞工作采用新版本，先记录其分支和回执，再安全续派。
+设置环境变量 `TS_DISPATCH_AUTO_UPDATE=off` 可关闭 `ready` 自动更新，显式 `upgrade` 仍可使用；离线或升级失败保留原版本。升级后下次 `ready` 重铺闲置现场。桌面配置程序的发布/同步仍使用现有机制，本次仅分发技能 ZIP。
+
+### 发布维护者：发布一次，客户端随后自动发现
+
+仅对审核并合入主线的提交发布，版本号不得重复使用。用 `tools/build_codex_generic.py` 从该 commit 构建对应的 `ts-dev-dispatch-<version>.zip`，记录输出 SHA-256 和 tree SHA-256；在 GitHub 上发布对应的 `codex-ts-dev-dispatch-v<version>` 标签（指向该已合入提交），通过 `gh release create <tag> --verify-tag --prerelease <zip> <build-manifest.json> --title <tag>` 上传正式产物。检查发行资产的 `digest` 是构建产物 SHA-256。局域网镜像使用原有 `08_正式发布/v<version>/` 目录，放入同一 ZIP 与 `build-manifest.json`（`version`、`skill_archive.filename`、`skill_archive.sha256`、`skill_archive.tree_sha256`）；先完整写入临时目录再重命名，勿覆盖既有版本。
+
+手工安装仍可依照第 3 节操作。不要在执行中的工作树上直接覆盖 `skill/`。若需要让在飞工作采用新版本，先记录其分支和回执，再安全续派。
 
 ## 6. 回滚
 

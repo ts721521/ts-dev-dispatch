@@ -944,10 +944,28 @@ def cmd_config() -> int:
     return subprocess.run([sys.executable, str(cfg_ui), "--desktop"]).returncode
 
 
+def cmd_skill_update(*, check: bool = False, automatic: bool = False) -> dict:
+    home, root, installed = _resolve_anyinit_home()
+    if not installed or root is None:
+        return {"status": "skipped", "reason": "not_user_install"}
+    scripts = str(PKG / "mb-dispatch" / "scripts")
+    sys.path.insert(0, scripts)
+    try:
+        import skill_update
+
+        if automatic and not skill_update.auto_enabled():
+            return {"status": "skipped", "reason": "auto_update_disabled"}
+        return skill_update.update(root, home, check=check)
+    except Exception as exc:  # noqa: BLE001 — offline or failed updates must not replace the existing skill
+        return {"status": "failed", "reason": type(exc).__name__}
+    finally:
+        sys.path.remove(scripts)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="dev-dispatch 项目自适应初始化器")
-    ap.add_argument("cmd", nargs="?", choices=("ready", "ensure", "status", "stop", "start", "config"),
-                    help="ready=四合一点火就绪；ensure=初始化/校验现场；status=只读状态；stop=停运行件；start=恢复运行；config=打开可视化配置中心")
+    ap.add_argument("cmd", nargs="?", choices=("ready", "ensure", "status", "stop", "start", "config", "upgrade", "check-update"),
+                    help="ready=四合一点火就绪；ensure=初始化/校验现场；status=只读状态；stop=停运行件；start=恢复运行；config=打开可视化配置中心；upgrade=升级；check-update=只查新版")
     ap.add_argument("--kill-workers", action="store_true",
                     help="stop 时连在跑工人会话一起杀（默认不杀——丢进度，确认才用）")
     ap.add_argument("--self-test", action="store_true")
@@ -963,12 +981,30 @@ def main() -> int:
         return 0 if good else 1
     if args.cmd == "config":
         return cmd_config()
+    if args.cmd in ("upgrade", "check-update"):
+        result = cmd_skill_update(check=args.cmd == "check-update")
+        print(json.dumps(result, ensure_ascii=False))
+        return 1 if result["status"] in ("failed", "unavailable", "skipped") else 0
     root = repo_root()
     if root is None:
         print("[anyinit] 当前目录不在任何 git 仓库里——请在项目仓库（或其子目录）运行。")
         return 1
     site = derive_site(root)
     if args.cmd == "ready":
+        # A staged scene is separate from the installed skill. Never replace its scripts
+        # while the guardian or workers still use them.
+        disp = Path(site["workers_root"]) / "_dispatch"
+        if (disp / "site-manifest.json").is_file() and _runtime_procs(site):
+            print("[anyinit] 现场仍在工作，保留现有脚本；空闲后再运行 ready 更新。")
+            return 1
+        if os.environ.get("TS_DISPATCH_UPDATE_RESTARTED") != "1":
+            result = cmd_skill_update(automatic=True)
+            if result["status"] == "updated":
+                print(f"[update] 已升级到 {result['latest']}，使用新版继续初始化。", flush=True)
+                return subprocess.run([sys.executable, str(SKILL_DIR / "anyinit.py"), "ready"],
+                                      env={**os.environ, "TS_DISPATCH_UPDATE_RESTARTED": "1"}).returncode
+            if result["status"] == "failed":
+                print(f"[update] 更新失败，继续使用现有版本（{result['reason']}）")
         return cmd_ready(site)
     if args.cmd == "status":
         w = Path(site["workers_root"])
