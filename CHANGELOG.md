@@ -1,5 +1,9 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.43 — 2026-12-06
+
+- 移除旧版 HUD 悬浮窗：删除 `hud.py` / `huddata.py` / `hud_smoke.py`，`spawn.py` 不再在派单时拉起 HUD，`anyinit.py` 去掉 HUD 预置/启停/盘点，`dispatch_mode.hud_snap` 与 `adapt.py` 的 HUD 互斥体改写一并删除；ZCode 候选的 legacy 冻结基线不受影响（ts721521/ts-dev-dispatch#9）。
+
 ## Codex ts-dev-dispatch 0.1.0-dev.42 — 2026-12-06
 
 - Magpie/openai：席位为 Magpie slug 且存在 `model_providers.magpie` 时自动选 magpie；父进程 spawn 校验；续接 `sessionProvider` 不一致时新开会话保留 worktree/返工反馈（#99/#100）。

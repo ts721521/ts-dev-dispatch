@@ -227,17 +227,14 @@ class CodexProjectTests(unittest.TestCase):
             patrol_mod = init._load_staged_patrol(temp / "w")
             env_clear = {k: v for k, v in os.environ.items() if k != "TS_DISPATCH_NO_GUARDIAN"}
             with patch.dict(os.environ, env_clear, clear=True), \
-                 patch.object(init, "_hud_pid_from_dispatch", return_value=12345), \
                  patch.object(init, "_schtask_exists", return_value=False):
-                # Pretending HUD is already running prevents spawning a Tk window during test
                 self.assertEqual(init.cmd_start(site), 0)
                 import time as _t
                 deadline = _t.monotonic() + 5.0
                 while _t.monotonic() < deadline and not patrol_mod.guardian_status(disp).get("running"):
                     _t.sleep(0.05)
                 self.assertTrue(patrol_mod.guardian_status(disp).get("running"))
-                with patch.object(init, "_hud_pid_from_dispatch", return_value=None):
-                    self.assertEqual(init.cmd_stop(site, False), 0)
+                self.assertEqual(init.cmd_stop(site, False), 0)
                 self.assertTrue((disp / "stopped.flag").is_file())
                 self.assertFalse(patrol_mod.guardian_status(disp).get("running"))
 
@@ -340,8 +337,7 @@ class CodexProjectTests(unittest.TestCase):
         finally:
             sys.path.remove(str(pkg_dir))
 
-    def test_dev37_staged_upgrade_and_hud_json_lock_and_heartbeat_link_guard(self):
-        import time as _t
+    def test_dev37_staged_upgrade_and_heartbeat_link_guard(self):
 
         init = load("codex_init_upgrade_test", SOURCE / "anyinit.py")
         with tempfile.TemporaryDirectory() as raw:
@@ -376,8 +372,7 @@ class CodexProjectTests(unittest.TestCase):
                     site = init.derive_site(repo_u)
                     site["workers_root"] = str(workers)
                     with patch.dict(os.environ, {"TS_DISPATCH_NO_GUARDIAN": "1"}), \
-                         patch.object(init, "_schtask_exists", return_value=False), \
-                         patch.object(init, "_hud_pid_from_dispatch", return_value=12345):
+                         patch.object(init, "_schtask_exists", return_value=False):
                         self.assertEqual(init.cmd_stop(site, False), 0)
                         self.assertTrue((disp / "stopped.flag").is_file())
                         self.assertEqual(init.cmd_start(site), 0)
@@ -388,20 +383,6 @@ class CodexProjectTests(unittest.TestCase):
             finally:
                 sys.path.remove(str(pkg_dir))
 
-            # Real hud.lock JSON parsing with PID + ts verification
-            (disp / "hud.lock").write_text(
-                json.dumps({"pid": os.getpid(), "born": 0, "ts": _t.strftime("%Y-%m-%d %H:%M:%S")}),
-                encoding="utf-8",
-            )
-            if os.name == "nt":
-                self.assertEqual(init._hud_pid_from_dispatch(disp, patrol_mod), os.getpid())
-                (disp / "hud.lock").write_text(
-                    json.dumps({"pid": 999999, "born": 0, "ts": "2020-01-01 00:00:00"}),
-                    encoding="utf-8",
-                )
-                self.assertIsNone(init._hud_pid_from_dispatch(disp, patrol_mod))
-            else:
-                self.assertIsNone(init._hud_pid_from_dispatch(disp, patrol_mod))
 
             # Heartbeat log hardlink refusal + bounded tail truncation
             victim = temp / "victim.txt"
@@ -526,7 +507,6 @@ class CodexProjectTests(unittest.TestCase):
                 with patch.dict(os.environ, env_clean, clear=True), \
                      patch.object(init_mod, "_load_staged_patrol", return_value=staged_p), \
                      patch.object(staged_p, "ensure_guardian", return_value={"started": True, "running": True, "pid": 777}), \
-                     patch.object(init_mod, "_hud_pid_from_dispatch", return_value=12345), \
                      patch.object(init_mod.subprocess, "Popen", side_effect=lambda cmd, **_kw: hbs.append(list(cmd)) or MagicMock(pid=8801)), \
                      dlock_mod.file_lock(disp_s / ".heartbeat-43.lock", timeout=0), \
                      contextlib.redirect_stdout(io.StringIO()):

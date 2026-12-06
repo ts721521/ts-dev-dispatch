@@ -452,13 +452,6 @@ def ensure(site: dict) -> int:
                 ps1.write_text(t.replace("mb-patrol-sentinel", f"{site['repo_name']}-patrol-sentinel"),
                                encoding="utf-8", newline="")
 
-        # 4.5) HUD 多开预置：staged 项目默认**自由悬浮**（docked=false，不跟对话切换——
-        #      多项目双 HUD 各摆半屏；已有用户偏好不覆盖；🧲 可随时切回停靠且被记住）
-        hud_pref = disp / "hud-pref.json"
-        if not hud_pref.exists():
-            hud_pref.write_text(json.dumps({"docked": False}), encoding="utf-8")
-            print("  [anyinit] HUD 预置自由悬浮（🧲 可切停靠；拖到哪边重启记哪边）")
-
         # 5) 清理 staging 内 .orig（每次整树重铺、无需重放基准；防源机标识随树外发）
         n_orig = 0
         for f in (workers / "skill").rglob("*.orig"):
@@ -708,6 +701,8 @@ def _terminate_pid(pid: int | None) -> bool:
         return False
 
 
+
+
 def _hud_pid_from_dispatch(disp: Path, patrol_mod) -> int | None:
     if os.name != "nt":
         return None
@@ -740,19 +735,20 @@ def _hud_pid_from_dispatch(disp: Path, patrol_mod) -> int | None:
     return None
 
 
+
 def _runtime_procs(site: dict, patrol_mod=None) -> list[dict]:
-    """本项目运行件盘点（跨平台无 PowerShell）：守护管家 + Windows HUD + 在跑工人。"""
+    """本项目运行件盘点（跨平台无 PowerShell）：守护管家 + 在跑工人 + 旧版 HUD（仅用于停掉升级前的遗留实例；dev.43 起不再随包发布或拉起）。"""
     out: list[dict] = []
     workers = Path(site["workers_root"])
     disp = workers / "_dispatch"
     if patrol_mod is None:
         patrol_mod = _load_staged_patrol(workers)
+    hud_pid = _hud_pid_from_dispatch(disp, patrol_mod)
+    if hud_pid:
+        out.append({"kind": "hud", "pid": hud_pid, "name": "旧版 HUD"})
     gst = patrol_mod.guardian_status(disp)
     if gst.get("running") and gst.get("pid"):
         out.append({"kind": "guardian", "pid": int(gst["pid"]), "name": "巡检管家"})
-    hud_pid = _hud_pid_from_dispatch(disp, patrol_mod)
-    if hud_pid:
-        out.append({"kind": "hud", "pid": hud_pid, "name": "HUD"})
     try:
         runs = json.loads((disp / "runs.json").read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
@@ -811,6 +807,7 @@ def cmd_stop(site: dict, kill_workers: bool) -> int:
         stopped.append("巡检管家")
     for pr in procs:
         if pr["kind"] == "hud":
+            # dev.43 起不再随包发布 HUD；这里只负责停掉升级前遗留的旧实例
             _terminate_pid(pr["pid"])
             stopped.append(pr["name"])
         elif pr["kind"] == "worker" and kill_workers:
@@ -827,7 +824,7 @@ def cmd_stop(site: dict, kill_workers: bool) -> int:
                 run(["schtasks", "/Change", "/TN", tn, "/DISABLE"])
                 disabled_legacy.append(tn)
     alive_w = [p["name"] for p in procs if p["kind"] == "worker"]
-    print(f"[stop] 已停：{stopped or '（无守护/HUD 在跑）'}")
+    print(f"[stop] 已停：{stopped or '（无守护/工人/旧版 HUD 在跑）'}")
     if disabled_legacy:
         print(f"[stop] 已顺手禁用旧版 Windows 计划任务：{disabled_legacy}")
     if alive_w and not kill_workers:
@@ -936,21 +933,6 @@ def cmd_start(site: dict) -> int:
         if restored_hbs:
             print(f"[start] 已恢复单卡心跳守护：{restored_hbs}")
 
-    if os.name == "nt":
-        hud = workers / "skill" / "mb-dispatch" / "scripts" / "hud.py"
-        pyw = Path(sys.executable).with_name("pythonw.exe")
-        if not pyw.is_file():
-            pyw = Path(sys.executable)
-        if hud.is_file() and _hud_pid_from_dispatch(disp, patrol_mod) is None:
-            subprocess.Popen([str(pyw), str(hud)], cwd=str(hud.parent),
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, close_fds=True,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            print(f"[start] HUD 悬浮窗已拉起（{hud}）")
-        elif hud.is_file():
-            print("[start] HUD 悬浮窗已在跑——不双开")
-    else:
-        print("[start] Mac/Linux 环境已跳过 Windows 专属 HUD 悬浮窗；可用 anyinit.py status / local_task.py board 查看进度")
     return 0
 
 

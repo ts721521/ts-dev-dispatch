@@ -5,7 +5,7 @@
 模型；模式只改变模型路由，不改变工人、复杂工人和审查角色的职责。
 
 被 spawn.py（派单路由 + mode set/show 子命令 + 度量账本）与 patrol.py（gate 模式横幅）
-共用——保持零本地依赖（仅标准库），严禁 import spawn/quota_state（HUD pythonw 链上
+共用——保持零本地依赖（仅标准库），严禁 import spawn/quota_state（pythonw 无 stdio 链上
 spawn 顶层 reconfigure stdio 会炸，同 #191 教训）。
 
 配置文件 _dispatch/dispatch-mode.json：
@@ -98,26 +98,3 @@ def banner(cfg: dict | None = None, now_ep: float | None = None) -> str:
     if note:
         note = f" · {note[:NOTE_MAX]}{'…' if len(note) > NOTE_MAX else ''}"
     return f"[MODE] {cfg.get('mode', DEFAULT_MODE)}（自 {since or '缺省'}{tail}）{note}"
-
-
-# 模式→HUD/gate 中文短标（#446 REWORK-1 必修①增补原文口径：「按难度分（A）/Flash 全干（B）」）
-MODE_CN = {"tier": "A · 均衡分级", "flash-all": "B · 黄金三角",
-           "flash-everything": "C · 全快速/可升级",
-           "single-model": "D · 固定单模型"}
-
-
-def hud_snap(cfg: dict | None = None, now_ep: float | None = None) -> dict:
-    """HUD 模式行数据源（#446 REWORK-1 必修①）：后台线程调用、渲染线程只读摘要。
-    与 banner() 同一 load_mode() 单源（禁两处口径）。返回 {"mode", "since", "label"}，
-    label 形态「按难度分（A）· 已跑 X.Xh」（未切离默认不带时长段）。"""
-    cfg = cfg if isinstance(cfg, dict) and cfg.get("mode") in MODES else load_mode()
-    label = MODE_CN.get(cfg["mode"], cfg["mode"])
-    since = str(cfg.get("since") or "")
-    if since:
-        try:
-            ep = time.mktime(time.strptime(since, "%Y-%m-%d %H:%M:%S"))
-            hours = max(0.0, ((now_ep if now_ep is not None else time.time()) - ep) / 3600.0)
-            label += f"· 已跑 {hours:.1f}h"
-        except ValueError:
-            pass
-    return {"mode": cfg["mode"], "since": since, "label": label}

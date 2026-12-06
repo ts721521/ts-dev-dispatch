@@ -119,7 +119,6 @@ class DispatchDefaultsTests(unittest.TestCase):
     def test_fallback_report_satisfies_precheck_enforce_t3_and_other_consumers(self):
         precheck = load_script("precheck")
         patrol = load_script("patrol")
-        huddata = load_script("huddata")
         sha = "a" * 64
         body = (
             "[FALLBACK MODEL: gpt-6.1-sol]\n"
@@ -160,8 +159,6 @@ class DispatchDefaultsTests(unittest.TestCase):
             self.assertFalse(patrol.is_receipt(
                 body + "工单 #1435 交付回执\n", 1435
             ))
-        with mock.patch.object(huddata, "_issue_pages", return_value=comments):
-            self.assertEqual(huddata.issue_comment_facts("1435"), (True, False))
 
     def test_patrol_reports_each_expected_dual_seat_failure_even_with_peer_or_report(self):
         patrol = load_script("patrol")
@@ -342,7 +339,6 @@ class DispatchDefaultsTests(unittest.TestCase):
                 "resolve_review_target": {"return_value": target},
                 "_freeze_review_target": {"return_value": snapshot},
                 "_popen_detached": {"side_effect": launch},
-                "_ensure_hud": {},
                 "_review_quota_state": {"return_value": {}},
                 "_review_quota_consume": {},
                 "build_review_prompt": {"return_value": "review"},
@@ -468,30 +464,6 @@ class DispatchDefaultsTests(unittest.TestCase):
         self.assertEqual(runs["1382-review-a"]["status"], "merged")
         self.assertEqual(runs["1382-review-b"]["status"], "merged")
         self.assertEqual(runs["1382-review-x"]["status"], "running")
-
-    def test_hud_treats_any_live_dual_reviewer_as_review_in_progress(self):
-        hud = load_script("huddata")
-        store = hud.Store()
-        store._board = {
-            "1382": {"state": "S-审查", "chain": "全链", "closed": False,
-                     "title": "dual review"},
-        }
-        runs = {
-            "1382": {"chain": "全链"},
-            "1382-review-a": {"kind": "t3-review", "status": "running",
-                              "pid": 201, "model": "gpt-6-astra"},
-            "1382-review-b": {"kind": "t3-review", "status": "running",
-                              "pid": 202, "model": "gpt-6.1-sol"},
-        }
-        with mock.patch.object(hud, "load_runs", return_value=runs), \
-             mock.patch.object(hud, "refresh_alive_batch"), \
-             mock.patch.object(hud, "pid_alive", side_effect=lambda pid: pid == 202):
-            store.poll_workers()
-        snapshot = store.snapshot()
-        self.assertEqual([row["num"] for row in snapshot["tickets"]["review_live"]],
-                         ["1382"])
-        self.assertEqual(snapshot["review_stat"]["running"], 1)
-        self.assertIn("审中", snapshot["tickets"]["review_live"][0]["badge"])
 
     def test_empty_and_non_json_success_bodies_preserve_http_status(self):
         for body in (b"", b"   ", b"OK"):

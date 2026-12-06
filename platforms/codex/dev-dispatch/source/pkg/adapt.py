@@ -153,17 +153,13 @@ def build_rules(site: dict) -> list[tuple[str, str, str]]:
     agent_cli = str(site.get("agent_cli") or "codex").strip().lower()
     if agent_cli != "codex":
         raise SystemExit("Codex 包仅支持 agent_cli=codex")
-    # 通用化改写（与源项目解耦）：技能目录名 / schtasks 任务前缀 / HUD 互斥体 / 项目显示名
+    # 通用化改写（与源项目解耦）：技能目录名 / schtasks 任务前缀 / 项目显示名
     # 任务名用**完整 skill_name**（首段作前缀时 alpha-dispatch 与 alpha-ops 会撞名互覆）
     skill = str(site.get("skill_name") or "").strip()
     if skill and skill != "mb-dispatch":
         rules.append(("SKILL-NAME", "mb-dispatch", skill))
         rules.append(("TASK-PREFIX", "mb-patrol", f"{skill}-patrol"))
     label = str(site.get("project_label") or "").strip() or repo
-    # HUD 互斥体掺 skill_name：label 留空退化 repo_name 时跨 Gitea 同名仓仍互不撞
-    mutex_new = f"{skill or 'mb-dispatch'}-{label}HUD-singleton"
-    if mutex_new != "ModelBridgeHUD-singleton":
-        rules.append(("HUD-MUTEX", "ModelBridgeHUD-singleton", mutex_new))
     if label != "ModelBridge":
         rules.append(("PROJECT-LABEL", "ModelBridge", label))
     if scheme != "http":
@@ -318,7 +314,6 @@ def iter_targets(root: Path):
 BLOCK_FILE_GATE = {  # 块改写只落在定义所在文件，防同名误伤
     "GLM_POOLS": {"quota_state.py"},
     "LANE_FLASH": {"quota_state.py"},
-    "PROD_LABELS": {"huddata.py"},
     "PRODUCT_POOLS": {"patrol.py"},
 }
 
@@ -627,7 +622,6 @@ def self_test() -> tuple[bool, str]:
     # 通用化改写：技能重命名 / 项目显示名 / 中性化
     utext = ('---\nname: mb-dispatch\ndescription: x\n---\n'
              'Register-ScheduledTask -TaskName "mb-patrol-sentinel" | Out-Null\n'
-             'HUD_MUTEX = "ModelBridgeHUD-singleton"\n'
              'self._t(SP4, 18, "ModelBridge 执行席", font=FT_TITLE)\n'
              'MAIN_REPO / ".agents/skills/mb-dispatch/scripts/corpus_auto_merge.py"\n'
              'NAS = "\\\\192.168.3.4\\ExchangeData"\n'
@@ -704,10 +698,6 @@ def self_test() -> tuple[bool, str]:
                                                    "corpus_clone": r"E:\kb"}) if n == "PATH-STAGE"]
     ck("㉔corpus 舞台缺省派生本站工人根（避开机器级全局路径）",
        r"D:\work\mb-workers\_dispatch\corpus-stage" in stage_news)
-    # HUD 互斥体掺 skill_name（E 席 P2）
-    ck("㉕HUD 互斥体掺技能名（label 退化仓库名也不跨项目撞）",
-       ("HUD-MUTEX", "ModelBridgeHUD-singleton", "dispatch-new-projHUD-singleton")
-       in build_rules(siteA))
     # Codex 后端单源守卫：非 codex 的 agent_cli 一律拒绝，codex 默认保持零 AGENT_CLI 改写
     non_codex_rejected = False
     try:
