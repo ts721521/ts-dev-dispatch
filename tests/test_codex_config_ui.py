@@ -593,9 +593,9 @@ class CodexConfigUiTests(unittest.TestCase):
                 self.assertTrue((fake_desk / "TS-Dispatch-Config-v0.1.0-dev.33.exe").is_file())
                 self.assertFalse((fake_desk / "TS-Dispatch-Config-v0.1.0-dev.34.exe").exists())
 
-                # Also verify skill_install_status() when already .34 > .33
+                # Also verify skill_install_status() when installed version is newer than bundled skill
                 (fake_agents / "skills/ts-dev-dispatch/RELEASE.json").write_text(
-                    json.dumps({"version": "0.1.0-dev.34"}), encoding="utf-8"
+                    json.dumps({"version": "0.1.0-dev.99"}), encoding="utf-8"
                 )
                 st_newer = self.ui.skill_install_status()
                 self.assertTrue(st_newer["installed_newer"])

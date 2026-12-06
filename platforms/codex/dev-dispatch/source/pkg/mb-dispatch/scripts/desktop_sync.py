@@ -321,7 +321,7 @@ def _detect_installed_version(codex_root: Path, *, strict_io: bool = False) -> s
         try:
             if _lstat_if_exists(p) is None:
                 continue
-            data = _read_json_bounded(p)
+            data = _read_json_bounded(p, stop_at=codex_root)
             ver = str(data.get("version") or "").strip()
             if ver:
                 return _validate_installed_version(ver)
@@ -343,7 +343,7 @@ def _active_skill_tree_sha(codex_root: Path, expected_version: str | None = None
     if not mf_path.is_file() or _is_link(skill_dir) or _is_link(mf_path):
         return False, None
     try:
-        mf = _read_json_bounded(mf_path)
+        mf = _read_json_bounded(mf_path, stop_at=codex_root)
         required = {"schema", "platform", "variant", "source_commit", "tree_sha256", "version", "files"}
         if set(mf.keys()) != required or type(mf.get("schema")) is not int or mf["schema"] != 1:
             return False, None
