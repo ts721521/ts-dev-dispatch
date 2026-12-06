@@ -1012,83 +1012,100 @@ def rollback(
     *,
     sync_desktop: bool = True,
     desktop_dir: Path | None = None,
+    _already_locked: bool = False,
 ) -> dict[str, object]:
     codex_root = resolve_user_codex_root(codex_root).resolve()
+    if _already_locked:
+        return _rollback_unlocked(
+            codex_root, version, sync_desktop=sync_desktop, desktop_dir=desktop_dir
+        )
     with _deploy_lock(codex_root):
-        release: Path | None = None
-        for store_name in (SKILL_NAME, PREVIOUS_SKILL_NAME):
-            cand = codex_root / "skill-releases" / store_name / version
-            if cand.is_dir() and (cand / packaging.MANIFEST_NAME).is_file():
-                release = cand
-                break
-        if release is None:
-            raise DeploymentError("requested rollback release is unavailable")
-        manifest = _verify_release_tree(release, expected_version=version, allow_pin=True, ignore_pycache=True)
-        if manifest.get("platform") != "codex" or manifest.get("variant") != "generic":
-            raise DeploymentError("rollback release has the wrong platform")
-        pinned_exe_sha = _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
-        target_has_desktop_sync = (release / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
-        desktop_enabled = bool(sync_desktop and _is_desktop_applicable(codex_root, desktop_dir))
-        # Zip-only / launcher-only releases may lack an EXE pin; still allow platform launcher sync.
-        require_pinned_exe = bool(desktop_enabled and target_has_desktop_sync and pinned_exe_sha)
+        return _rollback_unlocked(
+            codex_root, version, sync_desktop=sync_desktop, desktop_dir=desktop_dir
+        )
 
-        skills_dir = codex_root / "skills"
-        active_skill = skills_dir / SKILL_NAME
-        backup_slot = skills_dir / f".{SKILL_NAME}.backup"
-        rb_prior_baks: list[Path] = []
-        previous = _publish_release(release, codex_root, _prior_backup_out=rb_prior_baks)
-        try:
-            desktop_info: dict[str, object] = {"status": "skipped"}
-            if desktop_enabled:
-                retire_only = not target_has_desktop_sync
-                helper = _find_verified_desktop_helper(
-                    codex_root, active_skill, previous, trusted_tree=active_skill
-                )
-                if helper is not None:
-                    desktop_info = _run_desktop_sync(
-                        helper,
-                        version,
-                        archive=None,
-                        codex_root=codex_root,
-                        desktop_dir=desktop_dir,
-                        pinned_exe_sha256=pinned_exe_sha,
-                        expected_tree_sha256=str(manifest["tree_sha256"]),
-                        allow_downgrade=True,
-                        require_pinned=require_pinned_exe,
-                        retire_newer_only=retire_only,
-                    )
-                elif desktop_dir is not None or target_has_desktop_sync:
-                    raise DeploymentError("no verified desktop_sync helper available for Desktop rollback")
-                allowed_statuses = (
-                    ("retired_for_legacy", "skipped")
-                    if retire_only
-                    else ("updated", "up_to_date", "skipped")
-                )
-                if desktop_info.get("status") not in allowed_statuses:
-                    raise DeploymentError(f"desktop rollback failed: {desktop_info}")
-                if desktop_info.get("status") == "skipped":
-                    if desktop_dir is not None or (
-                        target_has_desktop_sync and desktop_info.get("reason") != "desktop_unavailable"
-                    ):
-                        raise DeploymentError(f"desktop rollback failed: {desktop_info}")
-        except BaseException as orig_exc:
-            _restore_active_skill_after_failure(
-                skills_dir, active_skill, previous, backup_slot, rb_prior_baks, orig_exc
+
+def _rollback_unlocked(
+    codex_root: Path,
+    version: str,
+    *,
+    sync_desktop: bool = True,
+    desktop_dir: Path | None = None,
+) -> dict[str, object]:
+    release: Path | None = None
+    for store_name in (SKILL_NAME, PREVIOUS_SKILL_NAME):
+        cand = codex_root / "skill-releases" / store_name / version
+        if cand.is_dir() and (cand / packaging.MANIFEST_NAME).is_file():
+            release = cand
+            break
+    if release is None:
+        raise DeploymentError("requested rollback release is unavailable")
+    manifest = _verify_release_tree(release, expected_version=version, allow_pin=True, ignore_pycache=True)
+    if manifest.get("platform") != "codex" or manifest.get("variant") != "generic":
+        raise DeploymentError("rollback release has the wrong platform")
+    pinned_exe_sha = _verify_release_pins(codex_root, version, str(manifest["tree_sha256"]))
+    target_has_desktop_sync = (release / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
+    desktop_enabled = bool(sync_desktop and _is_desktop_applicable(codex_root, desktop_dir))
+    # Zip-only / launcher-only releases may lack an EXE pin; still allow platform launcher sync.
+    require_pinned_exe = bool(desktop_enabled and target_has_desktop_sync and pinned_exe_sha)
+
+    skills_dir = codex_root / "skills"
+    active_skill = skills_dir / SKILL_NAME
+    backup_slot = skills_dir / f".{SKILL_NAME}.backup"
+    rb_prior_baks: list[Path] = []
+    previous = _publish_release(release, codex_root, _prior_backup_out=rb_prior_baks)
+    try:
+        desktop_info: dict[str, object] = {"status": "skipped"}
+        if desktop_enabled:
+            retire_only = not target_has_desktop_sync
+            helper = _find_verified_desktop_helper(
+                codex_root, active_skill, previous, trusted_tree=active_skill
             )
-            raise
+            if helper is not None:
+                desktop_info = _run_desktop_sync(
+                    helper,
+                    version,
+                    archive=None,
+                    codex_root=codex_root,
+                    desktop_dir=desktop_dir,
+                    pinned_exe_sha256=pinned_exe_sha,
+                    expected_tree_sha256=str(manifest["tree_sha256"]),
+                    allow_downgrade=True,
+                    require_pinned=require_pinned_exe,
+                    retire_newer_only=retire_only,
+                )
+            elif desktop_dir is not None or target_has_desktop_sync:
+                raise DeploymentError("no verified desktop_sync helper available for Desktop rollback")
+            allowed_statuses = (
+                ("retired_for_legacy", "skipped")
+                if retire_only
+                else ("updated", "up_to_date", "skipped")
+            )
+            if desktop_info.get("status") not in allowed_statuses:
+                raise DeploymentError(f"desktop rollback failed: {desktop_info}")
+            if desktop_info.get("status") == "skipped":
+                if desktop_dir is not None or (
+                    target_has_desktop_sync and desktop_info.get("reason") != "desktop_unavailable"
+                ):
+                    raise DeploymentError(f"desktop rollback failed: {desktop_info}")
+    except BaseException as orig_exc:
+        _restore_active_skill_after_failure(
+            skills_dir, active_skill, previous, backup_slot, rb_prior_baks, orig_exc
+        )
+        raise
 
-        if rb_prior_baks:
-            try:
-                _remove_directory(rb_prior_baks[0], skills_dir)
-            except (DeploymentError, OSError):
-                pass
-        return {
-            "version": version,
-            "tree_sha256": manifest["tree_sha256"],
-            "directory": str(active_skill),
-            "backup": str(previous) if previous else None,
-            "desktop": desktop_info,
-        }
+    if rb_prior_baks:
+        try:
+            _remove_directory(rb_prior_baks[0], skills_dir)
+        except (DeploymentError, OSError):
+            pass
+    return {
+        "version": version,
+        "tree_sha256": manifest["tree_sha256"],
+        "directory": str(active_skill),
+        "backup": str(previous) if previous else None,
+        "desktop": desktop_info,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

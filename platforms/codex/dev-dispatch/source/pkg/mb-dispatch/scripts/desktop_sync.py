@@ -1806,18 +1806,19 @@ def upgrade_to_latest(
                             prev_ver = str(json.loads(bak_rel.read_text(encoding="utf-8")).get("version") or "").strip() or None
                     except (OSError, ValueError, TypeError):
                         prev_ver = None
-                    if prev_ver:
-                        try:
-                            codex_generic_deploy.rollback(eff_root, prev_ver, sync_desktop=False, _already_locked=True)
-                        except TypeError:
-                            try:
-                                codex_generic_deploy.rollback(eff_root, prev_ver, sync_desktop=False)
-                            except Exception:
-                                pass
-                        except Exception:
-                            pass
+                    if not prev_ver:
+                        raise ValueError(
+                            f"技能已安装至 v{latest_ver}，但桌面入口未就绪且无法回滚"
+                            f"（{desk_st}{(' / ' + str(desktop_info.get('reason'))) if desktop_info.get('reason') else ''}）"
+                        )
+                    try:
+                        codex_generic_deploy.rollback(
+                            eff_root, prev_ver, sync_desktop=False, _already_locked=True
+                        )
+                    except TypeError:
+                        codex_generic_deploy.rollback(eff_root, prev_ver, sync_desktop=False)
                     raise ValueError(
-                        f"技能升级已回滚：桌面入口未就绪（{desk_st}"
+                        f"技能升级已回滚至 v{prev_ver}：桌面入口未就绪（{desk_st}"
                         f"{(' / ' + str(desktop_info.get('reason'))) if desktop_info.get('reason') else ''}）"
                     )
             return {
