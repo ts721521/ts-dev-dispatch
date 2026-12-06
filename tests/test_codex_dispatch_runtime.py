@@ -266,6 +266,108 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 self.assertEqual(self.runtime.worker_route("T3", "flash-all")[0], "mac/group/coding-main")
                 self.assertEqual(self.runtime.review_route("flash-all", "T1")[0], "mac/group/coding-deep")
 
+    def test_neon_orchestrator_experimental_combo_keeps_defaults(self):
+        """Issue #89: add an experimental Neon-coordinator combo without touching the 9 defaults."""
+        # Real local Magpie slugs observed via `magpie models` on 2026-12-04 (no mac/ prefix on this client).
+        local_slugs = [
+            "group/coding-fast", "group/coding-main", "group/coding-deep",
+            "auto/gpt-6.2-sol", "auto/gpt-6.2-astra", "auto/gemini-4-neon",
+            "openai/gpt-6.2-sol", "openai/gpt-6.2-astra",
+            "codex/gpt-6.2-sol", "codex/gpt-6.2-astra",
+            "chatgpt-api/gpt-6.2-sol", "chatgpt-api/gpt-6.2-astra",
+            "gs/copilot/gemini-4-neon",
+        ]
+        cat = {slug: {"efforts": ["low", "medium", "high", "xhigh"]} for slug in local_slugs}
+        legacy_ids = [
+            "magpie-triangle", "magpie-triangle-t3main", "cross-claude-gpt", "cross-gpt-claude",
+            "cn-speed-deep-guard", "glm-kimi-opus", "million-context", "zero-cost-drill", "openai-native",
+        ]
+        combos = self.runtime.build_model_combos(catalog=cat)
+        by_id = {c["id"]: c for c in combos}
+        self.assertEqual(len(combos), len(legacy_ids) + 1)
+        for legacy in legacy_ids:
+            self.assertIn(legacy, by_id)
+        neon = by_id["neon-orchestrator"]
+        self.assertIn("实验", neon["tag"])
+        self.assertIn("实验", neon["name"])
+        self.assertTrue(neon["available"])
+        self.assertEqual(neon["fast_model"], "auto/gpt-6.2-sol")
+        self.assertEqual(neon["standard_model"], "auto/gemini-4-neon")
+        self.assertEqual(neon["strong_model"], "auto/gpt-6.2-astra")
+        self.assertEqual(neon["single_model"], "auto/gemini-4-neon")
+        self.assertEqual(neon["mode_overrides"]["single-model"]["reviewer"]["model"], "auto/gpt-6.2-astra")
+        # Default backend slots are untouched by the new combo.
+        self.assertEqual(
+            self.runtime.default_slot_models("magpie", catalog=cat),
+            {
+                "fast_model": "group/coding-fast",
+                "standard_model": "group/coding-main",
+                "strong_model": "group/coding-deep",
+                "single_model": "group/coding-main",
+            },
+        )
+        # Default combos keep their curated picks (not hijacked by the Neon combo).
+        self.assertEqual(by_id["cross-gpt-claude"]["standard_model"], "auto/gpt-6.2-sol")
+        self.assertEqual(by_id["cross-gpt-claude"]["strong_model"], "group/coding-deep")
+        self.assertEqual(by_id["cross-claude-gpt"]["strong_model"], "auto/gpt-6.2-astra")
+        self.assertEqual(by_id["openai-native"]["fast_model"], self.runtime.DEFAULT_FAST_MODEL)
+
+        # Author-style catalog with mac/ prefixes resolves to the exact preferred slugs.
+        mac_cat = {"mac/" + slug: info for slug, info in cat.items()}
+        mac_neon = {c["id"]: c for c in self.runtime.build_model_combos(catalog=mac_cat)}["neon-orchestrator"]
+        self.assertTrue(mac_neon["available"])
+        self.assertEqual(mac_neon["fast_model"], "mac/auto/gpt-6.2-sol")
+        self.assertEqual(mac_neon["standard_model"], "mac/auto/gemini-4-neon")
+        self.assertEqual(mac_neon["strong_model"], "mac/auto/gpt-6.2-astra")
+
+        # Fallbacks: Neon via Copilot when the auto/ aggregate is absent; Sol via openai/; Astra via chatgpt-api/.
+        no_auto_neon = {k: v for k, v in cat.items() if k != "auto/gemini-4-neon"}
+        self.assertEqual(
+            {c["id"]: c for c in self.runtime.build_model_combos(catalog=no_auto_neon)}["neon-orchestrator"]["standard_model"],
+            "gs/copilot/gemini-4-neon",
+        )
+        only_alt = {
+            slug: {"efforts": ["high"]}
+            for slug in ("auto/gemini-4-neon", "openai/gpt-6.2-sol", "chatgpt-api/gpt-6.2-astra")
+        }
+        alt_neon = {c["id"]: c for c in self.runtime.build_model_combos(catalog=only_alt)}["neon-orchestrator"]
+        self.assertEqual(alt_neon["fast_model"], "openai/gpt-6.2-sol")
+        self.assertEqual(alt_neon["strong_model"], "chatgpt-api/gpt-6.2-astra")
+        # Nothing from the Neon stack present: fall back to the Magpie coding-* groups, marked unavailable.
+        bare = {slug: {} for slug in ("group/coding-fast", "group/coding-main", "group/coding-deep")}
+        bare_neon = {c["id"]: c for c in self.runtime.build_model_combos(catalog=bare)}["neon-orchestrator"]
+        self.assertEqual(
+            (bare_neon["fast_model"], bare_neon["standard_model"], bare_neon["strong_model"]),
+            ("group/coding-fast", "group/coding-main", "group/coding-deep"),
+        )
+        self.assertFalse(bare_neon["available"])
+
+        # CLI apply works and routes coordinator -> Neon, worker -> Sol, reviewer -> Astra under Mode B.
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            (home / "config.toml").write_text(
+                'model_provider = "magpie"\nmodel_catalog_json = "magpie-models.json"\n',
+                encoding="utf-8",
+            )
+            (home / "magpie-models.json").write_text(
+                json.dumps({"models": [{"slug": slug, "visibility": "list", **info} for slug, info in cat.items()]}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                rc = self.runtime.main(["config", "set", "--combo", "neon-orchestrator", "--mode", "flash-all"])
+                self.assertEqual(rc, 0)
+                self.assertEqual(self.runtime.role_route("coordinator", "flash-all", "T1")[0], "auto/gemini-4-neon")
+                self.assertEqual(self.runtime.worker_route("T1", "flash-all")[0], "auto/gpt-6.2-sol")
+                self.assertEqual(self.runtime.review_route("flash-all", "T1")[0], "auto/gpt-6.2-astra")
+                applied = self.runtime.load_config()
+                self.assertEqual(applied["standard_model"], "auto/gemini-4-neon")
+                self.assertEqual(applied["single_model"], "auto/gemini-4-neon")
+                # A fresh config (no combo) still defaults to the coding-* tiers, not Neon.
+                (home / "dispatch.json").unlink()
+                fresh = self.runtime.load_config()
+                self.assertEqual(fresh["standard_model"], "group/coding-main")
+                self.assertEqual(fresh["fast_model"], "group/coding-fast")
+
     def test_probe_scheme_models_parses_live_json_and_errors(self):
         with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ, {"CODEX_HOME": raw}):
             cfg = self.runtime.validate_config({})
