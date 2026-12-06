@@ -290,5 +290,20 @@ class ReworkRegressionTests(unittest.TestCase):
             self.assertEqual(eff_root.resolve(), project.resolve())
 
 
+    def test_default_skills_link_to_arbitrary_other_not_remapped(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="evil-skills-") as raw:
+            root = Path(raw)
+            home = root / "home"
+            agents = home / ".agents"
+            other = root / "other" / "skills"
+            other.mkdir(parents=True)
+            agents.mkdir(parents=True)
+            (agents / "skills").symlink_to(other)
+            with mock.patch.object(Path, "home", return_value=home):
+                _h, eff, is_def = ds._resolve_sync_roots(codex_root=agents)
+            # Must stay on agents (or fail closed), never silently switch to other/
+            self.assertEqual(eff.resolve(), agents.resolve())
+
+
 if __name__ == "__main__":
     unittest.main()

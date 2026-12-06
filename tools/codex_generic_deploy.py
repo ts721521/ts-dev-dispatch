@@ -82,6 +82,26 @@ def _version_order_key(version: str) -> tuple:
     return (1, core, pre_flag, pre_ids, 1, b_ids)
 
 
+def _canonical_user_skills_dirs(home: Path | None = None) -> set[Path]:
+    home = Path.home() if home is None else home
+    out: set[Path] = set()
+    for name in (".codex", ".agents"):
+        base = home / name
+        try:
+            skills = base / "skills"
+            if skills.is_dir() and not skills.is_symlink():
+                out.add(skills.resolve())
+                continue
+            if base.exists():
+                real_base = base.resolve()
+                real_skills = real_base / "skills"
+                if real_skills.is_dir() and not real_skills.is_symlink():
+                    out.add(real_skills.resolve())
+        except OSError:
+            continue
+    return out
+
+
 def resolve_user_codex_root(codex_root: Path) -> Path:
     """Allow the known ~/.agents/skills -> ~/.codex/skills layout.
 
@@ -96,11 +116,7 @@ def resolve_user_codex_root(codex_root: Path) -> Path:
         default_roots = {(home / ".agents").resolve(), (home / ".codex").resolve()}
         if root.expanduser().resolve() in default_roots and skills.is_symlink():
             real = skills.resolve()
-            allowed = {
-                (home / ".agents" / "skills").resolve(),
-                (home / ".codex" / "skills").resolve(),
-            }
-            if real in allowed and real.is_dir():
+            if real in _canonical_user_skills_dirs(home) and real.is_dir():
                 return real.parent
     except OSError:
         pass

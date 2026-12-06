@@ -184,6 +184,33 @@ def _restore_file_atomically(bak_path: Path, target: Path, *, max_bytes: int = M
                 pass
 
 
+def _canonical_user_skills_dirs(home: Path | None = None) -> set[Path]:
+    """Real `skills` directories for the default user Codex/agents layout only.
+
+    Importantly this does NOT treat `~/.agents/skills` itself as canonical when that
+    path is a symlink — otherwise a link to an arbitrary `other/skills` would whitelist
+    itself. External-disk `~/.codex -> /Volumes/.../codex` is supported when the resolved
+    base contains a non-symlink `skills` directory.
+    """
+    home = Path.home() if home is None else home
+    out: set[Path] = set()
+    for name in (".codex", ".agents"):
+        base = home / name
+        try:
+            skills = base / "skills"
+            if skills.is_dir() and not skills.is_symlink():
+                out.add(skills.resolve())
+                continue
+            if base.exists():
+                real_base = base.resolve()
+                real_skills = real_base / "skills"
+                if real_skills.is_dir() and not real_skills.is_symlink():
+                    out.add(real_skills.resolve())
+        except OSError:
+            continue
+    return out
+
+
 def _resolve_sync_roots(
     home: Path | None = None, codex_root: Path | None = None
 ) -> tuple[Path, Path, bool]:
@@ -205,11 +232,7 @@ def _resolve_sync_roots(
             skills = Path(eff_root).expanduser() / "skills"
             if skills.is_symlink():
                 real_skills = skills.resolve()
-                allowed_skills = {
-                    (home / ".agents" / "skills").resolve(),
-                    (home / ".codex" / "skills").resolve(),
-                }
-                if real_skills in allowed_skills and real_skills.is_dir():
+                if real_skills in _canonical_user_skills_dirs(home) and real_skills.is_dir():
                     eff_root = real_skills.parent
     except OSError:
         pass
@@ -1165,7 +1188,9 @@ def check_status(
                                 / "scripts"
                                 / "config_ui.py"
                             )
-                            desktop_verified = expected_script.is_file()
+                            norm_txt = txt.replace("\\", "/").lower()
+                            norm_script = str(expected_script).replace("\\", "/").lower()
+                            desktop_verified = expected_script.is_file() and norm_script in norm_txt
                     except OSError:
                         desktop_verified = False
                     desktop_synced = bool(desktop_verified and not pinned_exe_sha)
@@ -1774,8 +1799,25 @@ def upgrade_to_latest(
             if desk is not None:
                 desk_st = str(desktop_info.get("status") or "")
                 if desk_st not in ("updated", "up_to_date", "retired_for_legacy"):
+                    prev_ver = None
+                    try:
+                        bak_rel = eff_root / "skills" / ".ts-dev-dispatch.backup" / "RELEASE.json"
+                        if bak_rel.is_file() and not bak_rel.is_symlink():
+                            prev_ver = str(json.loads(bak_rel.read_text(encoding="utf-8")).get("version") or "").strip() or None
+                    except (OSError, ValueError, TypeError):
+                        prev_ver = None
+                    if prev_ver:
+                        try:
+                            codex_generic_deploy.rollback(eff_root, prev_ver, sync_desktop=False, _already_locked=True)
+                        except TypeError:
+                            try:
+                                codex_generic_deploy.rollback(eff_root, prev_ver, sync_desktop=False)
+                            except Exception:
+                                pass
+                        except Exception:
+                            pass
                     raise ValueError(
-                        f"技能已安装至 v{latest_ver}，但桌面入口未就绪（{desk_st}"
+                        f"技能升级已回滚：桌面入口未就绪（{desk_st}"
                         f"{(' / ' + str(desktop_info.get('reason'))) if desktop_info.get('reason') else ''}）"
                     )
             return {
