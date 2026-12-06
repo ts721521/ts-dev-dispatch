@@ -78,7 +78,7 @@ TARGET_EXTS = {".py", ".md", ".cmd", ".vbs", ".ps1"}
 
 # 字符白名单（与 bootstrap.validate_site 同口径；adapt 独立运行时的自卫底线）
 _IDENT = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
-_MODEL = r"^[A-Za-z0-9._:/+-]+$"
+_MODEL = r"^[A-Za-z0-9._:@/+-]+$"
 _BAD_LABEL_CHARS = set('"\'`\n\r;()<>')
 _BAD_PATH_CHARS = set('"\'`\n\r;()<>')
 
@@ -126,10 +126,14 @@ def path_forms_three(p: str) -> list[str]:
 
 
 def _pair3(old_win: str, new_win: str, tag: str) -> list[tuple[str, str, str]]:
-    """old/new 各三形态对齐 → [(规则名, 旧串, 新串)]。"""
-    olds, news = path_forms_three(old_win), path_forms_three(new_win)
+    """old/new 各三形态对齐 → [(规则名, 旧串, 新串)]。目标为 POSIX 绝对路径时三源形态统一映射为 POSIX 形态。"""
+    olds = path_forms_three(old_win)
+    if new_win.startswith("/"):
+        norm = new_win.rstrip("/") or "/"
+        return [(tag, o, norm) for o in olds]
+    news = path_forms_three(new_win)
     if len(olds) != len(news):
-        raise SystemExit(f"[adapt] 路径形态数不一致（目标路径须为盘符+反斜杠形态，如 D:\\work\\x）: "
+        raise SystemExit(f"[adapt] 路径形态数不一致（目标路径须为盘符+反斜杠或 POSIX 绝对形态，如 D:\\work\\x 或 /Users/u/x）: "
                          f"{old_win!r} vs {new_win!r}")
     return [(tag, o, n) for o, n in zip(olds, news)]
 
@@ -149,13 +153,6 @@ def build_rules(site: dict) -> list[tuple[str, str, str]]:
     agent_cli = str(site.get("agent_cli") or "codex").strip().lower()
     if agent_cli != "codex":
         raise SystemExit("Codex 包仅支持 agent_cli=codex")
-    if agent_cli == "claude":
-        rules.append(("SKILL-ROOT", ".agents/skills", ".claude/skills"))
-        rules.append(("SKILL-ROOT-W", ".agents\\skills", ".claude\\skills"))
-    elif agent_cli not in ("codex", "zcode", "manual"):
-        raise SystemExit(f"[adapt] Codex 通用包仅支持 agent_cli=codex: {agent_cli!r}")
-    if agent_cli in ("claude", "manual"):
-        rules.append(("AGENT-CLI", 'AGENT_CLI = "zcode"', f'AGENT_CLI = "{agent_cli}"'))
     # 通用化改写（与源项目解耦）：技能目录名 / schtasks 任务前缀 / HUD 互斥体 / 项目显示名
     # 任务名用**完整 skill_name**（首段作前缀时 alpha-dispatch 与 alpha-ops 会撞名互覆）
     skill = str(site.get("skill_name") or "").strip()
@@ -181,7 +178,15 @@ def build_rules(site: dict) -> list[tuple[str, str, str]]:
     if user != OLD_USER:
         rules.append(("USER", OLD_USER, user))
     # 路径规则先于仓库名（路径串包含旧仓库名）
+    if repo_local.startswith("/"):
+        r_clean = repo_local.rstrip("/") or "/"
+        rules.append(("PATH-REPO-ESC", "C:\\\\Github\\\\" + OLD_REPO, r_clean))
     rules += _pair3(OLD_REPO_LOCAL, repo_local, "PATH-REPO")
+    if workers.startswith("/"):
+        w_clean = workers.rstrip("/") or "/"
+        rules.append(("PATH-WORKERS-DISP", OLD_WORKERS + "\\_dispatch\\", w_clean + "/_dispatch/"))
+        rules.append(("PATH-WORKERS-DISP-ROOT", OLD_WORKERS + "\\_dispatch", w_clean + "/_dispatch"))
+        rules.append(("PATH-WORKERS-MARK", "c:\\\\github\\\\mb-workers", w_clean.lower()))
     rules += _pair3(OLD_WORKERS, workers, "PATH-WORKERS")
     zc = str(site.get("zcode_cjs") or OLD_ZCODE_CJS)
     if zc != OLD_ZCODE_CJS:
@@ -199,7 +204,12 @@ def build_rules(site: dict) -> list[tuple[str, str, str]]:
     # corpus 临时舞台：配了 corpus 而 stage_dir 留空 → 派生到本站工人根下（源缺省
     # C:\MBStage\... 是机器级全局路径，同机多项目并发会互删——E 席 P1）
     if (site.get("corpus_repo") or site.get("corpus_clone")) and not site.get("stage_dir"):
-        rules += _pair3(OLD_STAGE, str(Path(workers) / "_dispatch" / "corpus-stage"), "PATH-STAGE")
+        stage_default = (
+            f"{workers.rstrip('/')}/_dispatch/corpus-stage"
+            if workers.startswith("/")
+            else str(Path(workers) / "_dispatch" / "corpus-stage")
+        )
+        rules += _pair3(OLD_STAGE, stage_default, "PATH-STAGE")
     elif site.get("stage_dir"):
         rules += _pair3(OLD_STAGE, str(site["stage_dir"]), "PATH-STAGE")
     # 用户级 staged 部署（mb-dispatch-any）：技能脚本不在仓库里而在工人根 skill\ 目录，
@@ -221,8 +231,12 @@ def build_rules(site: dict) -> list[tuple[str, str, str]]:
         rules.append(("STAGED-VENV-A",
                       f"{repo_local.replace(chr(92), '/')}/.venv/Scripts/python.exe", "python"))
         rules.append(("STAGED-VENV-AW", repo_local + "\\.venv\\Scripts\\python.exe", "python"))
-        sk_root_fwd = str(Path(workers) / "skill" / "mb-dispatch").replace("\\", "/")
-        sk_root_win = str(Path(workers) / "skill" / "mb-dispatch")
+        if workers.startswith("/"):
+            sk_root_fwd = f"{workers.rstrip('/')}/skill/mb-dispatch"
+            sk_root_win = sk_root_fwd
+        else:
+            sk_root_fwd = str(Path(workers) / "skill" / "mb-dispatch").replace("\\", "/")
+            sk_root_win = str(Path(workers) / "skill" / "mb-dispatch")
         # 绝对形态（正/反斜杠）一律**锚全路径**：裸后缀匹配会把工人根粘在仓库前缀后面
         # （反斜杠形态真机实锤；正斜杠形态审查 N/O 实验复现——虽当前包内不存在，按
         # 规则完备性而非侥幸完备闭合）。裸相对正斜杠（md/py 引用）殿后。
@@ -406,7 +420,7 @@ def cmd_apply(root: Path, site: dict) -> int:
             else:
                 warns.append(f"块改写锚未命中：{name}（{f.name}）——site 对应配置不会生效，"
                              "上游脚本定义形态可能已变")
-        if f.name == "spawn.py":
+        if f.name == "spawn.py" and "AVEVA" in text:
             for name, pat, repl in PROMPT_SCRUB:
                 if pat.search(text):
                     text = pat.sub(lambda _m, _r=repl: _r, text, count=1)
@@ -694,21 +708,19 @@ def self_test() -> tuple[bool, str]:
     ck("㉕HUD 互斥体掺技能名（label 退化仓库名也不跨项目撞）",
        ("HUD-MUTEX", "ModelBridgeHUD-singleton", "dispatch-new-projHUD-singleton")
        in build_rules(siteA))
-    # Cowork 后端：claude 模式技能根连坐 .claude + AGENT_CLI 改写；zcode 模式零触碰
-    rc = dict.fromkeys(["SKILL-ROOT", "SKILL-ROOT-W", "AGENT-CLI"], None)
-    for n, o, nw in build_rules({**siteA, "agent_cli": "claude"}):
-        if n in rc:
-            rc[n] = (o, nw)
+    # Codex 后端单源守卫：非 codex 的 agent_cli 一律拒绝，codex 默认保持零 AGENT_CLI 改写
+    non_codex_rejected = False
+    try:
+        build_rules({**siteA, "agent_cli": "claude"})
+    except SystemExit:
+        non_codex_rejected = True
     zr = build_rules(siteA)
     ck("㉛b local_pools 豁免（本机自用：池 UUID 不中性化，NAS/订阅号仍中性化）",
        not any(n.startswith("SCRUB-UUID") for n, _, _ in build_rules({**siteA, "local_pools": True}))
        and any(n.startswith("SCRUB-UUID") for n, _, _ in build_rules(siteA))
        and any(n == "SCRUB-NAS" for n, _, _ in build_rules({**siteA, "local_pools": True})))
-    ck("㉛Cowork 后端规则（claude：技能根+AGENT_CLI 连坐；zcode：零触碰）",
-       rc["SKILL-ROOT"] == (".agents/skills", ".claude/skills")
-       and rc["SKILL-ROOT-W"] == (".agents\\skills", ".claude\\skills")
-       and rc["AGENT-CLI"] == ('AGENT_CLI = "zcode"', 'AGENT_CLI = "claude"')
-       and not any(n == "AGENT-CLI" for n, _, _ in zr))
+    ck("㉛Codex 后端专属边界（非 codex 显式拒绝；codex 零篡改 AGENT_CLI）",
+       non_codex_rejected and not any(n == "AGENT-CLI" for n, _, _ in zr))
 
     with tempfile.TemporaryDirectory() as td:
         troot = Path(td)

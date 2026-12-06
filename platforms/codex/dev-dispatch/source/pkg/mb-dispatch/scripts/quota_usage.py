@@ -72,6 +72,8 @@ SOURCE_ABBR = {
     quota_state.TEAM1_ARCHIVED_KEY: "BM-Plan",
     quota_state.TEAM2_ARCHIVED_KEY: "BM-Plan",
     "opencodego": "OCG",
+    "magpie": "Magpie",
+    "openai": "OpenAI",
 }
 # HUD 供应商节固定行序（REWORK-1 反馈枚举序：BM-API/BM-Plan/BM-Start/OCG，余者按 tok）
 SOURCE_ORDER = ("BM-API", "BM-Plan", "BM-Start", "OCG")
@@ -86,6 +88,8 @@ _SOURCE_FULL_FALLBACK = {
     quota_state.TEAM1_ARCHIVED_KEY: "BigModel - Coding Plan",
     quota_state.TEAM2_ARCHIVED_KEY: "BigModel - Coding Plan",
     "opencodego": "opencodego",
+    "magpie": "Magpie Local Gateway",
+    "openai": "OpenAI Codex Direct",
 }
 
 # B（显示语言定稿）：用量 Tab 全部标签英文

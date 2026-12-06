@@ -1,49 +1,45 @@
 # dev-dispatch 项目工作流程
 
-本文件是 dev-dispatch 内部工作说明，不是另一个技能入口。先运行 dev-dispatch/anyinit.py ensure，从其输出定位当前项目的工作目录；不得从模板目录直接派工。
+本文件是 `ts-dev-dispatch` 生成现场的内部工作说明，不是另一个公开技能入口。先在目标仓库运行 **`python <技能目录>/anyinit.py ready`** 完成四合一核验与点火就绪，不得从源码模板目录直接派工。
 
-巡检、独立审查、accept 收口和常见异常处置的完整操作手册见同目录 `PATROL-PLAYBOOK.md`。新 AI 应同时阅读该手册与项目 AGENTS.md/HANDOFF.md，不只看命令清单。
+巡检、独立审查、`accept` 收口和异常处置的详细规程见同目录 `PATROL-PLAYBOOK.md`。接手前应同时阅读项目仓库 `AGENTS.md`、`HANDOFF.md`（若有）及实际任务看板。
 
-每次启动先遵循入口 SKILL.md 的模型核对步骤：运行 model_check.py，搜索并打开官方最新目录，与 Codex 可见目录及全局配置交叉核对；发现已验证的新型号先更新分配及生成脚本，再派单。记录日期、来源和变更，保留明确固定模型；不可用或无法核实时说明缺口，不能宣称已是最新。
+## 1. 一键点火与角色边界
 
-读项目 AGENTS.md、最近交接记录和 Gitea 工单/评论，以仓库与工单的实际状态决定下一步。任何具备项目上下文的 AI 都能接续，不依赖某个主对话。
+1. **四合一快速点火**：
+   ```bash
+   python <技能目录>/anyinit.py ready
+   ```
+   一次性自动核验本机模型目录（`magpie` 网关或 `openai` 直连）、刷新隔离现场 `~/mcw/<project>-<hash>`、读取当前模式与编排自动化开关，并输出当前模式的协调者职责守则。若提示模型不在可见目录，引导用户打开可视化配置中心（Windows 双击 `TS-Dispatch-Config.exe`，macOS 双击 `TS-Dispatch-Config.command`，或运行 `anyinit.py config`）调整，绝不在业务会话中联网抓表或改写技能源码。后台巡检采用跨平台随派随起纯 Python 管家（空闲 15 分钟自动退出），无需注册系统计划任务。
+2. **角色分工**：协调席负责澄清边界、派单、终裁与合并；执行席负责有界实现；复杂席负责跨模块与疑难根因（`T3`）；审查席从全新只读会话独立核查代码差异与验证证据。**单文件几分钟可完成的清晰小改直接在主会话完成，不为凑流程拆席。**
 
-## 角色与模式
+## 2. 双轨编排流水线（在本项目脚本目录执行）
 
-协调席负责澄清、拆分边界、派单、验收与合并；执行席负责有界实现；复杂席负责难题与根因；审查席从新会话独立核查实现及验证结果。简单修改不为凑角色额外派人。
+### 轨道 A：远端工单编排（适用于已配 Gitea 远端的仓库）
+- `python api.py board` / `python api.py comments <issue>`：查看工单看板与最新评论。
+- `python spawn.py <issue> [--dry-run] [--rework <反馈文件>] [--escalate] [--auto-review | --no-auto-review]`：拉起隔离工作树执行席。
+  - **自动串联（`auto_review` 默认开启）**：执行席贴完交付回执退出后，后台自动流转 `S-审查`、运行 `precheck.py` 机械预检并拉起全新独立双盲审查席（`review`），无需等待人工轮询或 20 分钟定时任务。
+- `python spawn.py review <issue> [--dual]`：手动拉起或补派全新独立审查席（高敏工具链改动支持 `--dual` 异构双审）。
+- `python api.py accept <issue> <head> <title> <review正文>`：通过机械预检与 `diff-sha256` 指纹核验后自动合并收口并清理终态。
 
-A 分级、B 快速执行/强审查、C 全快速但可返工升级、D 固定单模型。
-配置全局位于 Codex 目录的 dispatch.json 和 dispatch-mode.json，由脚本读取。D 的全部子任务和审查使用 single_model，禁止自动升级或通过 --model 偷换。主会话模型取决于 Codex 当前任务设置，脚本无法改变它；不把“子任务单模型”冒充“主会话也已切换”。
-每次开始调度，先读 mode show，再执行 python codex_runtime.py role-prompt --role coordinator --mode <当前模式> 并遵循输出职责。执行/复杂任务/审查的职责由 spawn 从同一配置加入任务卡；空提示词使用内置职责，不取代项目 AGENTS.md 或任务边界。
+### 轨道 B：免开单本地任务卡编排（适用于无 Gitea 远端或本地快速并行拆解）
+- `python local_task.py create --title "<标题>" [--tier T0|T1|T2|T3] --goal "<目标>" [--files "<范围>"] [--acceptance "<验收判据>"]`：在本地现场创建任务卡（如 `L1`），无需远端建单。
+- `python local_task.py spawn <卡号> [--rework <反馈文件>] [--escalate]`：拉起隔离工作树执行席；`auto_review` 开启时完工自动运行基础门禁并拉起遮蔽原卡答案的独立双盲审查席。
+- `python local_task.py board` / `python local_task.py review <卡号>`：查看本地任务卡看板或手动触发独立双盲审查。
+- `python local_task.py accept <卡号> [--target-branch <分支>]`：校验审查报告 `ACCEPT` 结论与当前分支 `diff-sha256` 指纹一致、跑通通用基础四门后，安全合入主分支并自动卸载临时工作树与分支。
 
-模型分档基线（2026-10-19，后续每次启动重核）：Luna 处理明确的小任务，Sol 6.1（gpt-6.1-sol）承担日常开发，Astra 处理难题；不读取 .zcode，不调用 zcode.cjs，不使用 GLM 池轮换、峰时计费暂停或 ZCode 额度探测。D 缺省为 Sol 6.1，不继承主会话的旧模型。
-T0=边界明确的机械小改，T1=普通开发，T2=跨模块或较高风险，T3=复杂根因/架构/底层问题；不要为了节省单次用量把困难工作错分到低档。A 按难度分级；B/C 执行默认 Luna，已知能力瓶颈可 --escalate，不必先返工多轮。D 保持指定模型，能力不够时报告证据，不偷偷换模。
-普通审查使用 Sol 6.1/medium（B high、C Luna），T2 high，A/B 的 T3 使用 Astra/high。不默认 max/ultra，不把所有任务当架构评审。常规一次独立审查，修复后只复核发现及关联变化；升级后仍无进展则定位缺失证据或缩小任务，不循环重试。协调席配置只是当前主对话的推荐设置，不能冒充自动生效。
+## 3. 模式、路由与门禁智能分级
 
-## 工作命令
+全局配置位于 `~/.codex/` 下的 `dispatch.json`、`dispatch-mode.json`、`dispatch-presets.json`（推荐通过 **`TS-Dispatch-Config.exe`** 可视化管理，支持 **9 套模型组合** 与 **A/B/C/D 阵型**自由搭配）：
+- **A `tier`（阶梯精研）**：按 `T0`–`T3` 难度分级选快速 / 主力 / 强模型（`T2/T3` 审查走强模型）。
+- **B `flash-all`（黄金三角）**：执行走 `fast`（`coding-fast`）、协调走 `standard`（`coding-main`）、全部独立审查走 `strong`（`coding-deep`）。
+- **C `flash-everything`（极速试验）**：全角色优先快速模型，确诊能力瓶颈时显式 `--escalate` 按“快→主力→强”升档。
+- **D `single-model`（固定单模型）**：全角色默认统一使用 `single_model`（可单独覆盖跨家族强审查模型），不自动换模型。
+- **快速查/切多模型组合**：`python spawn.py combos` 查看本机可用组合，或 `python codex_runtime.py config set --combo magpie-triangle`（如 `cross-claude-gpt`、`cross-gpt-claude`、`cn-speed-deep-guard`、`million-context` 等）。
+- **预检门禁分级（`gate_profile`）**：
+  - `auto`（默认）：同时存在 `knowledge/` 与 `tools/check_gate.py` 的重型知识库项目自动启用 `strict` 全量十一门；普通仓库自动使用 `standard` 通用门禁（diff/提交数、语法/ruff、密扫、`diff-sha256` 绑定、合流探针、`file:line` 锚可解析性），不因缺少 3D 截图或知识库条文误报阻断。可通过仓库 `.codex-dispatch.json` 或配置中心显式设定 `standard` / `strict`。
 
-在本项目脚本目录执行：
+## 4. 研发纪律与安全收口
 
-- python api.py board：读取看板；python api.py comments <issue>：读取进展。
-- python spawn.py mode show / mode set tier|flash-all|flash-everything|single-model：全局模式。
-- python codex_runtime.py config show / config set --single-model <模型>：全局模型。
-- python config_ui.py：Codex 全局 A/B/C/D 推荐与个人方案、模型/思考强度/角色提示词编辑。保存只写方案库，应用才改变派单；重复打开复用本地服务。
-- D 编辑区可统一设置四个派单角色的思考强度，也可逐个微调；主会话的模型与思考强度仍由 Codex 任务设置决定。提示词留空使用推荐职责，升级不覆盖自定义文本。
-- python spawn.py <issue> --dry-run：检查项目、分支、角色、模型和 Codex 执行通道。
-- python spawn.py <issue>：启动 Codex 执行席；--rework <反馈文件>：按记录的 Codex thread ID 续跑。
-- python spawn.py <issue> --escalate：明确诊断能力不足后升级本次执行；D 不换模型。--thought auto 与不填写相同，支持显式 low/medium/high/xhigh/max。
-- python spawn.py review <issue>：新会话审查；python spawn.py status <issue>：状态。
-- python api.py accept <issue> <head> <title> <review正文>：按工具要求验收并合并。
-- python patrol.py digest：按需检查进展。定时巡检只在用户要求无人值守时启用。
-
-Codex 使用自己的 CLI 登录态，权限遵循其 workspace-write 设置。启动失败要返回具体原因，不得换成 ZCode、搬运供应商密钥或自动放宽权限。
-
-## 开发与收口
-
-派工给出目标、文件 ownership、验收和必要上下文。遇到不明底层先查项目知识与 s3d-knowledge-corpus 的相关条目；需要逆向时遵守项目授权范围，验证后的发现按知识库约定回写。不要无差别载入全部知识库。
-
-**知识库强制（2026-10-26）**：写代码、审查和排障遇到底层机制、接口契约、字段语义、结构口径不明确时，先查知识库，禁止反复乱测试/盲改参数代替查证。顺序：项目 knowledge/ 按条目 grep → kb-access 三层通道（kb 语义/kb-sym 符号/kb-asm 关系与 IDL）→ 官方文档/反编译证据 → 受控实验。机制/契约/口径类审查断言必须指回知识锚或查询命中；通道故障如实登记后回落 grep；查无覆盖写明“已检索 N 处无覆盖”，不凭猜测定案。
-
-验证与改动风险相称。工作树、构建结果、提交和审查反馈记录在工单中；失败保留可接续的真实状态，不能把 precheck 通过当成模型执行已成功。额度查看使用 Codex 自己的界面或工具，不展示 GLM 额度假数据。
-
-合并前验证目标提交和必要结果，合并后确认 HEAD 可达目标分支、临时工作树干净/未锁定/无活跃任务且非主/当前工作树，使用 git worktree remove <exact-path>、git worktree prune 和 git branch -d <branch>。任一条件不满足则保留并报告原因。不使用强制删除或 git clean。
+- **先查证后动手**：底层机制、接口契约或领域格式不明时，按“项目 `AGENTS.md` / 文档 / `knowledge/` → `kb-access` → 官方文档/源码与反编译证据 → 受控实验”顺序查证并附 `file:line` 锚点，禁止盲目试错。
+- **安全清理**：确认分支已合入目标分支、临时工作树干净、未锁定、无活跃任务且非主工作树后，执行 `git worktree remove <exact-path>`、`git worktree prune` 与 `git branch -d <branch>`；任一条件不满足则保留并如实说明原因。

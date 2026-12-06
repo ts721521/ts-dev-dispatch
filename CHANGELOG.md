@@ -1,5 +1,69 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.41 — 2026-12-05
+
+- Default to B (flash-all, Golden Triangle), including the factory configuration. Refresh OpenAI fallback slots to GPT-6 Luna / GPT-6.2 Sol / GPT-6.2 Astra; keep Magpie coding-fast / coding-main / coding-deep routing and retain explicit legacy model selections. Reserve dev.40 for the separate experimental Neon branch (#92).
+
+## Codex ts-dev-dispatch 0.1.0-dev.39 — 2026-12-03
+
+- Clarify host coordination: the session that invokes the skill is the only coordinator. The `ready` banner and config UI now label the coordinator model slot as CLI-only, and the coordinator brief plus `SKILL.md` require coding, complex work and review to go through the skill's configured model slots instead of host-native coding subagents (ts721521/ts-dev-dispatch#2).
+- Place a desktop config entry in the foreground on `ready` / `ensure`: macOS `TS-Dispatch-Config.command`, and a new Windows `TS-Dispatch-Config.cmd` when no hub-delivered EXE is present. Failures are printed instead of being lost in the detached background sync.
+
+## Codex ts-dev-dispatch 0.1.0-dev.37 — 2026-12-01
+
+- Fix startup preview error on existing `dispatch.json` / `dispatch-presets.json` containing legacy or catalog-drifted reasoning efforts (such as `max` saved on a model whose Magpie catalog now advertises `medium, high`): automatically reconcile out-of-range persisted efforts to the nearest supported effort on UI load (`_local_state`, `load_profiles`), scope `/api/preview` strict effort checks to the currently previewed mode, filter UI effort `<select>` options (`#route-effort-<role>`, `#<role>-reasoning`, `#single-reasoning`) to each role's actual model capabilities, and reconcile inactive-mode efforts when switching combos or presets.
+
+## Codex ts-dev-dispatch 0.1.0-dev.36 — 2026-12-01
+
+- Replace hardcoded `mac/...` Magpie model assumptions with universal live Magpie discovery and dynamic slot/combo inference (`codex_runtime.py`, `model_check.py`, `huddata.py`, `local_task.py`): automatically read live models from `magpie models codex` + `magpie-models.json` + LAN gateway `config.toml` on any client machine (supporting standalone `group/*`, vendor `deepseek/*` / `claude/*` / `auto/*`, and arbitrary remote node prefixes `<node>/*`), infer real `fast`/`standard`/`strong` slots from the client's actual discovered catalog, remove phantom hardcoded `mac/group/*` dropdown entries when a real catalog is present, and sort available combos first.
+- Add sanctioned one-click Magpie ↔ Codex connection and sync (`connect_or_sync_magpie` via official `magpie sync` + `magpie codex <model>`, exposed as `POST /api/connect-magpie` and `#connect-magpie` in `TS-Dispatch-Config`, plus automatic Codex wiring on `POST /api/apply` when a fresh client has Magpie installed locally) without reading or copying any API credentials.
+
+## Codex ts-dev-dispatch 0.1.0-dev.35 — 2026-12-01
+
+- Fix `TS-Dispatch-Config` (`config_ui.html`) personal profile saving UX in default Wizard mode: surface inline **`💾 存为我的方案`** (`#wiz-save-btn` + `#quick-save-open`), inline `#save-box` (`#quick-save-name` with auto-deduped default name, `#quick-save-and-apply`, `#quick-save-only`), Update/Copy/Delete controls in `#personal-bar`, and a fixed bottom-right floating **`#toast`** so save/apply feedback is immediately visible regardless of scroll position.
+- Surface high-frequency runtime controls directly in Wizard Step 3 (`#wiz-sandbox-mode`, `#wiz-auto-review`, `#wiz-gate-profile`, per-role `.route-effort-sel` reasoning selectors) two-way synced with Advanced `#editor`, plus a 3-way LAN Hub switch (`auto` / `custom` / `off`) in both Advanced Mode and the Telemetry tab, and fix `renderQuickScenes` so clicking a quick-scene pill no longer mutates a previously selected personal profile's cached draft.
+- Fix user-selected Issue #79 `P2` items: distinguish custom non-standard T3 model (`P2-19`: `"· 已自定义 T3 模型"` / `"自定义 T3"`) from T3-direct (`"· 已开 T3 直派主力"`), and track `draft._t3AutoHigh` in `setT3Direct` (`P2-20`) so disabling T3-direct preserves manually configured `complex.reasoning === 'high'`.
+
+## Codex ts-dev-dispatch 0.1.0-dev.34 — 2026-12-01
+
+- Redesign `TS-Dispatch-Config` (`config_ui.html`) UX around a calm **3-step Wizard mode** by default (`① 选分工打法 → ② 选上场模型组合 + T3 直派开关 → ③ 核对变更 · 实测 · 应用生效`), with a one-click toggle to **Advanced mode** (`🛠️ 高级模式（全部展开）`) and a dedicated top-level **`📊 使用统计与 AI 复盘` tab** so telemetry never bisects configuration steps.
+- Fix model-combo & quick-scene double-highlighting and "silent T3 click" bugs: eliminate duplicate `magpie-triangle-t3main` card confusion in `#combos` via an explicit `#t3-direct-toggle` checkbox with live plain-Chinese explanation, enforce exact `flash-all.complex.model` parity in `activeQuickScene()`, highlight changed Step-3 roles with `已变更` (`原 → 现`) diff badges, and fix `desktop_app` basename display (`TS-Dispatch-Config-v<version>.exe` instead of `undefined`), stale async `extReqSeq` refresh after install/sync, and telemetry refresh error banner.
+
+## Codex ts-dev-dispatch 0.1.0-dev.33 — 2026-11-29
+
+- Add zero-token mechanical telemetry ledger and lock-free LAN central hub (`dispatch_telemetry.py` -> `<CODEX_HOME>/dispatch-telemetry.jsonl` + `<hub_dir>/09_使用统计/machines/<machine>.jsonl`) for AI meta-review: captures sanitized `run_finished` (tokens, latency, sandbox/policy blocks, 429/402/capacity errors, fallbacks), `review_verdict` (`ACCEPT`/`REWORK`, anchor count), `gate_result` (`red_gates`), `task_closed`, and `probe_finished`, with `digest --scope lan|local` pain-point diagnosis and a live telemetry dashboard (`GET /api/telemetry`) in `TS-Dispatch-Config`.
+- Add automatic versioned Desktop configurator placement and LAN release auto-sync (`desktop_sync.py`): `codex_generic_deploy.py install`, `TS-Dispatch-Config.exe --install-skill`, `anyinit.py ready`/`ensure`, and UI `POST /api/sync-desktop` verify SHA-256 digests, atomically place `TS-Dispatch-Config-v<version>.exe` onto the Windows Desktop, remove superseded Desktop copies, and auto-upgrade from `<hub_dir>/08_正式发布/v<version>/`.
+
+## Codex ts-dev-dispatch 0.1.0-dev.32 — 2026-11-29
+
+- Upgrade `TS-Dispatch-Config.exe` (`config_ui.py` / `config_ui.html`) UX: display current live active Formation (`A/B/C/D`), active Model Combo name, and all 4 roles' active models/efforts in the top dashboard; preserve selected Model Combos when switching Formations (`switchFormation`); add 5 one-click Quick Scene pills (`quick_scenes`) pairing Formation + Combo in one click and an explicit draft sync indicator.
+- Design and bundle a custom emerald-green + Golden Triangle emblem (`assets/logo.svg` + multi-size `assets/app.ico`), wired into PyInstaller (`--icon`), window/browser `/favicon.ico`, and header branding while keeping all API routes token-protected.
+- Replace rate-limited/stalled upstream defaults (`glm-*` 429, `gemini-4-argon` 402, stalled `claude-*`) discovered during live Magpie probes with 15 live-verified healthy models (`coding-fast/main/deep`, `gpt-6.2-astra/sol`, `deepseek-v4.1-flash/v4-pro`, `kimi-k3.1-pro`, `composer-2.5`, `grok-4.7@500k`, `deepseek-v4.1-flash-free`), and add live `codex_runtime.py probe` + UI `POST /api/probe` button.
+
+## Codex ts-dev-dispatch 0.1.0-dev.31 — 2026-11-29
+
+- Upgrade Mode B (`flash-all`) and Mode A (`tier`) reviewer routing in `codex_runtime.py`: in Mode B (Golden Triangle), workers run on `fast_model` (`mac/group/coding-fast`), coordinator stays on `standard_model` (`mac/group/coding-main`), and every independent review (`T0`–`T3`) routes to `strong_model` (`mac/group/coding-deep`); in Mode A, `T2`/`T3` reviews route to `strong_model`.
+- Auto-detect Magpie local-proxy configurations (`openai_base_url = http://127.0.0.1:...` or `mac/` catalog entries) in `validate_config()` so fresh configurations and built-in schemes default to Magpie's `coding-fast` / `coding-main` / `coding-deep` tiers instead of legacy OpenAI slots.
+- Add curated 9-combo multi-model orchestration library (`build_model_combos` / `apply_combo_to_config` / `config set --combo` / `spawn.py combos`) covering Magpie 3-group Golden Triangle, T3-direct variant, cross-family Claude ↔ GPT-6.2 adversarial verification combos, DeepSeek/GLM high-throughput combo, GLM+Kimi+Opus 3-family combo, 1M context combo, zero-cost drill combo, and OpenAI native baseline; surface the combo selector and 4-step pipeline visualizer in `TS-Dispatch-Config.exe` (`config_ui.html`) and 4-role lineup output in `anyinit.py ready`.
+
+## Codex ts-dev-dispatch 0.1.0-dev.30 — 2026-11-29
+
+- Tighten automatic trigger boundaries in `SKILL.md` so trivial single-file edits stay in the main session while multi-module, ticketed, or blind-reviewed work invokes the dispatcher; add `anyinit.py ready` four-in-one quickstart (catalog check + project staging + mode/config summary + coordinator role prompt).
+- Add automatic post-delivery orchestration chaining (`auto_review`, default enabled, configurable in `TS-Dispatch-Config.exe` and `dispatch.json` or via `--auto-review` / `--no-auto-review`): worker completion automatically runs mechanical precheck and launches a fresh blind reviewer without waiting for external 20-minute scheduled tasks.
+- Decouple repository initialization and orchestration from mandatory Gitea remotes: `anyinit.py` adapts local/non-Gitea Git repositories automatically (`local_only`), and `local_task.py` provides full ticketless local task card orchestration (`create`, `spawn`, `review`, `board`, `accept`) with isolated worktrees, blind acceptance masking, `diff-sha256` tamper protection, base gates, and safe worktree cleanup.
+- Split precheck gates into universal `standard` vs corpus-heavy `strict` profiles (`gate_profile` in `.codex-dispatch.json` and `default_gate_profile` in `dispatch.json` / `TS-Dispatch-Config.exe`), and sync HUD model/source display, project scaffold templates, deploy payload checks, and documentation across the whole package.
+
+## Codex ts-dev-dispatch 0.1.0-dev.29 — 2026-11-29
+
+- Support Magpie's `openai_base_url` local-proxy integration mode alongside `model_provider = "magpie"`: detect Magpie catalogs written into `models_cache.json` with epoch-0 (`1970-01-01T00:00:00Z`) sentinel timestamps without triggering false >24h staleness rejections, keep `provider` auto-following `config.toml` on one-click Magpie preset selection, and accept `@`-qualified Magpie model slugs (e.g. `mac/cursor/claude-opus-5-5@1m`).
+
+## Codex ts-dev-dispatch 0.1.0-dev.28 — 2026-11-29
+
+- Support Magpie local gateway models (`model_provider = "magpie"`, `magpie-models.json` / `magpie models codex`, default `mac/group/coding-fast` / `coding-main` / `coding-deep` tiers) alongside OpenAI GPT-6, automatically aligning reasoning effort to each model's supported levels and avoiding cross-provider session resume mismatches.
+- Unify Mode D (`single-model`) so all roles including reviewer default to `single_model` (while keeping explicit reviewer model overrides available), replace hardcoded index escalation with configured slot step-up (`fast` → `standard` → `strong`), and remove the legacy weekday 13:30–18:00 dispatch block on Codex.
+- Streamline `SKILL.md`, `WORKFLOW.md`, and worker/reviewer task prompts: remove self-modifying official-catalog web scraping instructions, deduplicate repeated knowledge-base rules, decouple legacy AVEVA/NAS project text from universal dispatch, and make review checklists proportional to change scope.
+- Upgrade the global Configuration UI (`config_ui.py` / `config_ui.html`) with channel selection, live model refresh, one-click Magpie/OpenAI slot presets, and one-click skill install/upgrade; add `tools/build_codex_config_app.py` to build a portable standalone Windows green executable (`TS-Dispatch-Config.exe`).
+
 ## Codex ts-dev-dispatch 0.1.0-dev.27 — 2026-10-30
 
 - #1511: monitor each new Codex worker every 300 seconds; recover a dead generation without a receipt once, preserving original prompt/session/model/branch, then escalate. Dispatch and ledger locks share stable files across seat TEMP directories.

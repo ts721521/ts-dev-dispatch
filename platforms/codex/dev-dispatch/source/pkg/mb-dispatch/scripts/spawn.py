@@ -11,14 +11,16 @@
   python spawn.py review <issue号> --repo <本地Git仓路径> --branch <远端分支>
   python spawn.py mode set tier|flash-all|flash-everything|single-model
   python spawn.py mode show
+  python spawn.py combos                  # 列出内置多模型黄金组合并标注本机可用性
   python spawn.py status [issue号]
   python spawn.py --self-test
 
-Codex 固定使用 OpenAI provider。模型、角色与思考强度由 codex_runtime.py 和全局
-~/.codex/dispatch.json 路由；A=均衡分级，B=快速执行/重点审查，C=全快速/可显式
-升级，D=固定单模型。省略 --thought 与 --thought auto 完全相同。返工次数、网络错误、
-Git 或配置故障均不触发模型升级；D 执行固定模型、审查按难度分层。
-模型容量错误仅回退 standard_model 一次。审查使用独立新会话。
+Codex 支持 OpenAI 直连与本机 Magpie 网关模型（随 ~/.codex/config.toml 或全局
+~/.codex/dispatch.json 自动识别）。A=均衡分级，B=黄金三角（默认），C=全快速/可显式
+升级，D=固定单模型（执行固定单模型，审查默认跟随单模型，也可在方案中单独指定强审模型）。
+省略 --thought 与 --thought auto 完全相同，并按目标模型实际支持的思考档位自动对齐。
+返工次数、网络错误、Git 或配置故障均不触发模型升级；显式 --escalate 按配置的
+快→主力→强三级台阶升档。审查始终使用独立新会话。
 """
 import argparse
 import json
@@ -102,13 +104,20 @@ PROVIDER_POOL = quota_state.GLM_POOLS
 PEAK_WINDOW = (13 * 60 + 30, 18 * 60)  # 工作日 13:30-18:00（北京时，3x 额度）
 
 
-def is_peak(now=None) -> bool:
-    """#289⑧：峰时判定（工作日 13:30-18:00 北京时，分钟粒度）——与 #284 同窗。"""
+def _in_peak_window(now=None) -> bool:
+    """历史计费峰时窗计算（工作日 13:30-18:00 北京时，分钟粒度）。"""
     from datetime import datetime, timedelta, timezone
     cst = timezone(timedelta(hours=8))
     dt = datetime.now(cst) if now is None else now
     cur = dt.hour * 60 + dt.minute
     return dt.weekday() < 5 and PEAK_WINDOW[0] <= cur < PEAK_WINDOW[1]
+
+
+def is_peak(now=None) -> bool:
+    """Codex 与 Magpie 通道不使用旧 ZCode 峰时停派规则，全天可正常派单。"""
+    if AGENT_CLI == "codex":
+        return False
+    return _in_peak_window(now)
 
 
 def _chat_base(url: str) -> str:
@@ -362,84 +371,37 @@ def prepare_worktree(branch: str, workers_root: Path) -> Path:
 
 
 def build_prompt(issue: dict, num: int, branch: str, turns: int, rework: str | None) -> str:
+    del turns  # Codex 执行不设虚拟轮数吓阻；按实际边界与门禁推进。
     framing = (
-        f"你是 ModelBridge 的执行席（工单 #{num}）。调度席已为你设定模型与预算（最多 {turns} 轮），"
-        f"工作树已就绪：仓库已 clone 到当前目录并切好分支 {branch}——"
-        "**跳过工单卡里的 clone 步骤**，直接执行其余步骤。\n\n"
+        f"你是 ModelBridge 的执行席（工单 #{num}）。"
+        f"工作树已就绪：仓库已准备到当前目录并切好分支 `{branch}`——"
+        "**跳过工单卡里的 clone 步骤**，直接执行目标任务。\n\n"
         f"===== 工单卡（issue #{num} 正文原文）=====\n{issue['body']}\n===== 工单卡结束 =====\n\n"
-        "补充约定（优先级高于卡片原文，冲突时以本节为准）：\n"
-        f"1. 汇报：完成后必须把三件套（自检清单/验证命令与真实输出/产物路径+commit hash）贴为 issue #{num} 的评论。"
-        f"**评论首行必须是标题 `## 工单 #{num} 交付回执`（返工重交付用 `## 工单 #{num} REWORK 回执`）——"
-        "巡检引擎按该标题自动检测交付并流转审查，自拟变体标题（如 T<N> 开头）会漏判、"
-        "被误报「未交」甚至被误续跑（#153 元复盘结论）。**"
-        "方法：git credential fill 取凭据后调 "
-        f"POST {API}/repos/{REPO}/issues/{num}/comments（Basic 认证），密码严禁写入任何文件或终端输出。\n"
-        f"2. 预算：接近 {turns} 轮仍未完成时立即停下，把部分报告与卡点贴到 issue #{num}。\n"
-        "3. 禁止：修改全局 git 配置；触碰 C:/Github/s3d-e3d-modelbridge 主工作树；处理本工单以外的任何 issue；"
-        "使用 mb-dispatch 技能（那是调度席专用）。\n"
-        "4. push 分支即交付，PR 由调度席代开。\n"
-        "5. **排障资料序（搞不懂就查，不要硬猜）**：①本地介质文档——C:\\MBStage（指南/ReadMe/Release Note，"
-        "_extract 有文本版）与 **NAS \\\\192.168.3.4\\ExchangeData\\1_Software\\1_Aveva（全量安装介质+教程+文档："
-        "E3D 3.1/Manuals 全套 CHM 离线手册[AVEVA.chw 索引]、ALS41/Manuals、2026/ 有《AVEVA Unified Engineering "
-        "本地协同演示与管理指南.docx》中文指南）**；已装产品目录文档 → ②本仓 knowledge/ 与 docs/plans/安装计划 → "
-        "③AVEVA 官方文档站 docs.aveva.com（公开，可直接 WebFetch/WebSearch 检索产品手册）→ "
-        "④支持中心 softwaresupport.aveva.com（本机 tools/aveva-support-center/ 的 sc_client.py 已打通登录/"
-        "search/files/get 下载链，凭据在其 .env；密码严禁落任何日志或文件）。"
-        "**铁律：环境搭建与实机操作必须先学后试**——动手前先从上述资料定位依据（章节/页码/命令原文）写进操作计划，"
-        "回执须附「文档依据」栏（引手册章节，或明确声明「已检索 N 处无覆盖」才允许实验）；"
-        "严禁未查文档的直接试错——每次盲试都在烧 token 预算。\n"
-        "**操作 AVEVA GUI 前必开弹窗看门狗**：Start-Process powershell -ArgumentList "
-        "'-File tools\\aveva-gui-driver\\aveva-dialog-watchdog.ps1 -Interval 3' -WindowStyle Hidden "
-        "（3 秒轮询自动检测+记录全文+关闭错误弹窗；日志 C:\\MBStage\\_logs\\dialog_watchdog.csv；操作完毕 taskkill）。"
-        "**禁止让错误弹窗堆积不管——协调人铁令 2026-08-28。**\n"
-        "**AVEVA 报错感知铁律（协调人 2026-08-29：不能反复卡在错误里）**——每次操作 AVEVA 后必须三查："
-        "①窗口截图确认 ②USERDATA/*Error* 日志有无新增 ③退出码/返回值。"
-        "**连续 2 次同类型报错即停止重试**——改为读完整错误日志→分析根因→换方法或标 S-阻塞汇报。"
-        "严禁盲目重试（#114 教训：661 次重试 + E3D 反复崩溃）。\n"
-        "**前置状态确认**——开工前必查：①目标工程/目录可访问 "
-        "②上一步有无错误残留（USERDATA/Error 日志）③有无孤儿 AVEVA 进程。异常先修复再操作。\n"
-        "**错误恢复规程**——E3D 崩溃/Application Error：①读完整错误日志（堆栈+异常类型）"
-        "②判断是操作错误（改参数重试）还是环境问题（标 S-阻塞上报）③清残留进程④重试前确认桌面干净。"
-        "环境问题重试无意义——立即上报。\n"
-        "6. **逆向/研究类守则（协调人 2026-08-28 基本守则）**：动手前必读本仓 knowledge/（sp3d/e3d 研报+"
-        "ssot/GLOSSARY+catalogs），避免重复造轮或踩已知坑；**产出新事实必须双回写**——①本仓 "
-        "knowledge/ssot/GLOSSARY.md 新条目（§<Track>.xx 带证据出处）；②按 R-CORPUS-1 映射同步 corpus 分支"
-        "（C:/Github/s3d-knowledge-corpus，只推分支不开 PR）。缺一即返工。\n"
-        "7. **领域知识速查（协调人 2026-08-28 三次铁令：「积累学习经验形成知识库，不要每次都学」）**："
-        "操作任何 AVEVA/S3D 产品前**必读** `knowledge/aveva-domain-quickref.md`"
-        "（30 秒速查：成品工程 vs 自建/进程常识/常见错误速诊/许可配置/安装介质位置）。"
-        "**发现新领域常识必须追加到该速查卷**（只加不删，引出处）——这是你的义务而非可选项。\n"
-        "8. **交付自检门（B1，#195）**：交付回执必须附三件套**真实输出**——`ruff check <改动目录>`、"
-        "`python tools/check_gate.py`、涉 knowledge/ 时 `python tools/build_kb_index.py --check`；"
-        "缺任一=回执不合格直接返工（收口守卫 api accept 预检已拦，此条把责任前移到工人自查）。\n"
-        "9. **SESSION-HANDOFF（D1，#195 补充卡）**：交付回执**同一条评论**尾部追加 `### SESSION-HANDOFF` 节"
-        "（≤15 行模板）：sessionId / worktree 绝对路径 / 已完成 commit 指针 / 下一步 ≤3 条 / 本单坑 / "
-        "续跑入口（resume sessionId + spawn 命令原文）。定位=给下一棒的续跑说明书，与三件套（给审查的证据）"
-        "同评论不同节，不重复内容；T0 微任务豁免。\n"
-        "10. **定性反证条款（C1，#195）**：宣布 S-阻塞/S-废单/「环境级无解」类结论前，必须列"
-        "「已排除假设清单」（每项附证据指针：文件/命令/日志出处）+至少一次反证尝试记录；"
-        "做不到即降级为「疑似+待验证」，严禁单次现象定生死"
-        "（#121「环境级阻塞」误诊、后被 #150 推翻的教训成文）。\n"
-        "11. **知识锚点前置（程序类单必填；本仓有 knowledge/ 卷宗时适用）**：凡涉领域专用"
-        "格式/接口/二进制结构访问的程序单，实现任何字段/格式访问代码**前**必须先列 knowledge/ "
-        "file:line 锚点（研报/SSoT §条目/catalogs——引用到操作计划，交付回执设"
-        "「知识锚点」节逐条对应）；knowledge/ 查无锚点的访问方式=新黑盒，一律不裸写——"
-        "回执声明「查无覆盖」交调度席登记前置逆向单（先学后试铁律适用于环境实机与"
-        "全部程序单；本仓无 knowledge/ 卷时如实声明即可）。凭猜测写访问代码=直接返工。\n"
-        "12. **不确定点先查库、禁止反复乱试（协调人令 2026-10-26）**：写代码或排障中遇到"
-        "底层机制/接口契约/字段语义/结构口径**不明确**时，**第一时间查知识库**——顺序：本仓 "
-        "knowledge/ 卷 grep → kb-access 三层通道（kb 语义/kb-sym 符号/kb-asm 关系+IDL，"
-        "~/.agents/skills/kb-access/SKILL.md）→ 官方文档/反编译证据 → 才允许动手实验。"
-        "**禁止用反复试错/盲改参数代替查证**（乱测消耗预算且易留错误结论）；查库仍不确定的，"
-        "把不确定点如实写进回执交调度席裁决，不自行猜测定案。命中既有知识须引 file:line 锚；"
-        "通道故障回落 grep 并登记。\n"
+        "执行与交付铁律（优先级高于卡片原文，冲突时以本节为准）：\n"
+        f"1. **交付回执（硬性格式）**：完成后把三件套（自检清单 / 验证命令与真实输出 / 改动文件+commit hash）贴为 issue #{num} 的评论。"
+        f"**评论首行必须是 `## 工单 #{num} 交付回执`（返工重交付用 `## 工单 #{num} REWORK 回执`）**——"
+        "巡检与收口按此标题识别交付，切勿自拟变体标题。"
+        f"方法：`git credential fill` 取凭据后调用 `POST {API}/repos/{REPO}/issues/{num}/comments`（Basic 认证），"
+        "凭据严禁写入任何文件、日志或终端输出。\n"
+        "2. **范围与环境边界**：只处理本工单约定范围；禁止修改全局 git 配置、禁止触碰 C:/Github/s3d-e3d-modelbridge 主工作树、"
+        "禁止递归调用调度技能；push 分支即交付，PR 由调度席统一处理。\n"
+        "3. **先查证后动手，禁止盲试**：遇到底层机制、接口契约、字段语义或专用格式不明确时，严格按顺序查证："
+        "①本仓 `AGENTS.md` / `README` / `docs` / `knowledge/`（按条目检索并引 `file:line` 锚点，不整库盲读）→ "
+        "②项目已接入的 `kb-access` 知识库通道（若不可用则如实登记并回退本地检索）→ "
+        "③官方文档 / 源码或授权反编译证据 → ④仍无覆盖时在回执声明「已检索 N 处无覆盖」后再做受控实验。"
+        "**连续 2 次出现同类型报错必须立即停止盲试**，转读完整错误日志分析根因或上报阻塞。"
+        "产出经实证、可复用且无秘密的新领域事实时，按本仓 `knowledge/` 或知识库规程回写并注明出处。\n"
+        "4. **交付自检门**：回执必须附本仓工具链自检的**真实输出**（工单卡 / `AGENTS.md` / `README` 声明的 linter、门禁脚本、针对性测试或索引校验；"
+        "未配置的项标明「脚本不在树」）；未实际执行的检查严禁报通过。\n"
+        "5. **续跑交接（`### SESSION-HANDOFF`）**：回执评论尾部追加 ≤15 行交接节（worktree 路径 / commit 指针 / 下一步 ≤3 条 / 本单踩坑）；T0 微任务可豁免。\n"
+        "6. **定性反证纪律**：宣布 `S-阻塞` / `S-废单` 或「环境无解」前，必须列出已排除假设清单（附文件/命令/日志证据指针）与至少一次反证记录；"
+        "未完成反证前仅标「疑似+待验证」，严禁凭单次表象定生死。\n"
     )
     if rework:
         framing = (
-            f"调度席对你上一轮交付的审查结论为 REWORK。逐条处理以下反馈，修正后重新完整交付"
-            f"（汇报协议同下）。**重交付前分支须 rebase 到最新 main（若预检报 REBASE-DUE："
-            f"`git fetch origin && git rebase origin/main`，解掉冲突再推）——返工链放老基线"
-            f"会拖到终裁口才爆冲突（#444 教训，precheck ⑩ 合流探针）**：\n\n"
+            "调度席对你上一轮交付的审查结论为 REWORK。逐条处理以下反馈，修正后重新完整交付"
+            "（汇报协议同下）。**重交付前分支须确认合流无冲突（若提示 REBASE-DUE："
+            "`git fetch origin && git rebase origin/main` 解掉冲突再推）**：\n\n"
             f"===== 审查反馈 =====\n{rework}\n===== 反馈结束 =====\n\n" + framing
         )
     return framing
@@ -532,77 +494,49 @@ def build_review_prompt(issue: dict, num: int, branch: str, workdir: Path, turns
                         receipt: dict, diff_sha: str = "", diff_stat: str = "",
                         degraded: bool = False, diff_rng: str = "",
                         target: dict | None = None) -> str:
-    """#195 E2（三席审查重构）：T3 预审席固定审查卡——产物=机器可验证据包（非散文报告）。
-    红队三铁律落地：①首问固定「这份卡的前提哪里可能错？」（#121 误诊防再犯）；
-    ②不给工单卡验收/自检段（回声室防护，strip_card_acceptance 剥离）；
-    ③每条发现必须带锚点（file:line+复算命令+真实输出），证据包绑定 diff-sha256
-    （裁决时 precheck 行⑥按同区间复算不符自动退回）。T3 发现②：卡面标明指纹区间
-    （diff_rng 双口径），预审席按区间复算，杜绝空补丁绑定。"""
+    """独立审查卡：fresh 只读会话 + 剥离验收回声室 + diff-sha256 指纹绑定 + 按风险聚焦。"""
+    del turns
     user = (receipt.get("user") or {}).get("login", "?")
     rid = receipt.get("id", "?")
     at = receipt.get("created_at", "?")
     target = target or {}
     degraded_note = (
-        "**【非独立审标注（E4）】GLM 5.3 池当前不可用，本席由备胎模型执行——本证据包"
-        "按「非独立审」处理：fresh Flash 复读 diff，调度席终审必须自行直读 diff 复核，"
-        "不得冒充独立四层审。**\n\n" if degraded else "")
+        "**【非独立审标注】当前由备用模型执行——按「非独立审」处理，调度席终裁须自行直读 diff 复核。**\n\n"
+        if degraded else ""
+    )
     return (
         degraded_note
-        + f"你是 ModelBridge 的 T3 预审席（工单 #{num}，E1 全链审查）。"
-        "你是 fresh 会话：与编写席无任何共享上下文（协议 R10 口径），"
-        "只依据分支树与 issue 证据独立复核。\n\n"
+        + f"你是 ModelBridge 的独立预审席（工单 #{num}）。"
+        "你是全新独立会话，与编写席无任何共享上下文，只依据冻结代码与实际验证证据独立复核。\n\n"
         f"被审工单：#{num} {issue.get('title', '')}\n"
         f"审查源仓库：`{target.get('repo', REPO)}`；分支：`{branch}`\n"
         f"base_ref: {target.get('base_sha', '')}\nhead_ref: {target.get('head_sha', '')}\n"
         f"本次冻结 HEAD：`{target.get('head_sha', '')}`；本地工作树 `{workdir}` 已按该提交 detached checkout。\n"
-        "先核对 `git rev-parse HEAD`；仅在该工作树按下列不可变区间复算 diff，"
-        "不要切到移动的远端引用。卡内历史 head/指纹不替代本次冻结目标。\n"
-        f"**补丁指纹（E2 绑定，必抄录）**：diff-sha256: `{diff_sha}`\n"
-        f"（=区间 `{diff_rng or ('origin/main...origin/' + branch)}` 全补丁 sha256——"
-        "区间两端均已冻结为 commit SHA。"
-        "证据包必须原样携带该行，裁决时按同区间复算不符自动退回）\n"
+        "先核对 `git rev-parse HEAD`；仅在该工作树按下列不可变区间复算 diff，不要切到移动的远端引用。\n"
+        f"**补丁指纹（必原样抄录）**：diff-sha256: `{diff_sha}`\n"
+        f"（=区间 `{diff_rng or ('origin/main...origin/' + branch)}` 全补丁 sha256；裁决时按同区间复算不符自动退回）\n"
         "补丁概要：\n```\n" + (diff_stat or "（空 diff）") + "\n```\n"
         f"交付回执指针：issue #{num} 评论 id={rid}（作者 {user}，{at}）；"
-        f"用 `python .agents/skills/mb-dispatch/scripts/api.py comments {num} 5` 看近 5 条评论。\n\n"
-        f"===== 工单卡（仅目标——验收/自检段已按 E2 剥离，防回声室照单放行）=====\n"
+        f"可用 `python .agents/skills/mb-dispatch/scripts/api.py comments {num} 5` 读取近 5 条评论。\n\n"
+        f"===== 工单卡（仅目标——验收/自检段已剥离，防照单打勾）=====\n"
         f"{strip_card_acceptance(issue.get('body') or '')}\n===== 工单卡结束 =====\n\n"
-        "**首问（必答，置于证据包首位）**：这份卡的前提哪里可能错？\n\n"
-        "===== 审查清单（协议 §五六项 + E2 证据包规格 + #404 知识库核对，共八项）=====\n"
-        "1. 范围符合（不多不少）。\n"
-        "2. 数据铁律（数值可复算、结构有 file:line、「完成」有产物佐证）。\n"
-        "3. 门禁真实跑过且绿——必须本席真实重跑**本仓工具链**的自检（工单卡/README 声明的"
-        "linter/门禁脚本/索引校验；本仓未配置的项如实标「脚本不在树」并另附主要验证命令真实输出）。\n"
-        "4. 红线（凭据泄漏·knowledge 只读·大文件·零触碰）。\n"
-        "5. 分支卫生。\n"
-        "6. 逆向交付类五步闭环。\n"
-        "7. **证据包规格（E2）**：每条发现必须带锚点=file:line + 复算命令 + 真实输出；"
-        "**无锚点条目=整份退回**（宁可结论只写「无发现」，不可写无锚点断言）。"
-        "数值复算已由 precheck 行⑤在脚本层完成（锚点重跑结果见预检评论）——"
-        "你只做脚本不可代劳的语义判断（E2 架构席分界）。\n"
-        "8. **知识库核对（#404 协调人令 2026-09-03，W7 终局审查设计下沉为每单常规；"
-        "2026-10-26 协调人令升级=kb-access 三层通道强制）**："
-        "审查结论必须指回 knowledge/ file:line（研报/GLOSSARY §条目/catalogs——核对字段/"
-        "格式/口径断言与已知事实一致、无重复造轮、无踩已登记黑盒）；**无锚点的「看起来对」"
-        "不通过**；确无相关知识卷覆盖的，必须明写「已检索 N 处无覆盖」。"
-        "检索方式（2026-10-26 起两级）：①本仓 knowledge/ 卷按条目 grep（§编号/关键词，"
-        "引条目号，禁止整卷读入）；②**凡底层机制/接口契约/字段语义/结构口径类不确定点，"
-        "必须走 kb-access 三层通道查询**（语义层 kb=机制问题 / 符号层 kb-sym=符号定位 / "
-        "关系层 kb-asm=调用关系与 IDL 权威面；技能=~/.agents/skills/kb-access/SKILL.md，"
-        "三层入口决策表在案），把查询与命中（库+条目/行号）写进报告；通道故障才回落纯 grep "
-        "并在报告登记「kb-access 不可用+故障形态」。**禁止对不确定点反复乱试/盲测**——"
-        "先查库、查无覆盖再设计受控实验并声明（先学后试铁律的审查侧落地）。\n\n"
-        f"汇报（硬性格式）：完成后把证据包贴为 issue #{num} 的评论"
-        f"（git credential fill 取凭据 → POST {API}/repos/{REPO}/issues/{num}/comments，"
+        "**首问（必答，置于报告首位）**：这份卡的前提哪里可能错？\n\n"
+        "===== 审查核对要点（按改动复杂度与风险相称执行，不硬凑无关项）=====\n"
+        "1. **范围与正确性**：改动是否贴合目标、无越界顺手改动，边界/异常/兼容性与安全边界是否成立。\n"
+        "2. **真实门禁复核**：本席在只读工作树复跑本仓相关门禁/自检命令（未配置的项如实标「脚本不在树」），不盲信作者自称通过。\n"
+        "3. **红线与分支卫生**：无凭据/私有日志/大体积临时件入库，`knowledge/` 只读快照未被篡改。\n"
+        "4. **证据锚点规格**：每条有效发现必须附 `file:line` + 复算命令 + 真实输出；无问题就直报「无发现」，风格偏好不作阻塞项。\n"
+        "5. **领域知识与逆向核对（按需触发）**：仅当工单涉及底层机制、领域接口/二进制结构或逆向交付时，"
+        "核查逆向闭环与本仓 `knowledge/` 或 `kb-access` 知识锚点（无覆盖写明「已检索 N 处无覆盖」）；"
+        "常规局部小改或通用功能单简要声明「不涉领域黑盒」即可，无需套用重型逆向八股。\n\n"
+        f"汇报（硬性格式）：完成后把报告贴为 issue #{num} 的评论"
+        f"（`git credential fill` 取凭据 → `POST {API}/repos/{REPO}/issues/{num}/comments`，"
         "Basic 认证；密码严禁写入任何文件或终端输出）。**首行必须是**：\n"
         "```\n### T3 预审报告\n```\n"
-        f"结构：首问回答 → 知识库核对（第 8 项：结论逐条指回 knowledge/ file:line，"
-        "无覆盖则声明检索范围）→ 逐条发现（每条三件锚点）→ 门禁复跑输出摘要 → "
+        "结构：首问回答 → 知识/适用范围说明 → 逐条发现（带锚点，或写无发现）→ 门禁复跑摘要 → "
         f"独立一行 `diff-sha256: {diff_sha}` → 末行结论 **建议：ACCEPT** 或 **建议：REWORK**"
         "（分级：阻断/严重/建议 + 理由）。\n"
-        f"预算：最多 {turns} 轮，接近上限立即停手并把已完成复核部分贴出。\n"
-        "纪律：审查只读——禁止 merge/accept/打标签/关单/push/改分支"
-        "（可在工作树跑只读门禁与自检）；机械翻查由你完成，判断留调度席——"
-        "调度席只基于你的证据包做最终裁决（accept 或 rework）。\n"
+        "纪律：审查全程只读——禁止 merge / accept / 打标签 / 关单 / push / 修改被审代码。\n"
     )
 
 
@@ -744,11 +678,19 @@ def _popen_detached(cmd: list[str], cwd: Path, stdout=None,
         子进程可跨工具调用边界长期存活。
       · 明确不加 CREATE_BREAKAWAY_FROM_JOB：在不允许 breakaway 的 Job 里会让
         CreateProcess 直接失败（派单反而炸）；且矩阵已证旗标非病灶，不值得冒险。"""
-    return subprocess.Popen(cmd, cwd=str(cwd), stdin=subprocess.DEVNULL,
-                            stdout=stdout or subprocess.DEVNULL,
-                            stderr=subprocess.STDOUT if stdout else subprocess.DEVNULL,
-                            env=env,
-                            creationflags=_detach_flags())
+    popen_kw: dict = {
+        "cwd": str(cwd),
+        "stdin": subprocess.DEVNULL,
+        "stdout": stdout or subprocess.DEVNULL,
+        "stderr": subprocess.STDOUT if stdout else subprocess.DEVNULL,
+        "env": env,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        popen_kw["creationflags"] = _detach_flags()
+    else:
+        popen_kw["start_new_session"] = True
+    return subprocess.Popen(cmd, **popen_kw)
 
 
 # ---- #271 早期死亡自动重试（防风暴六护栏）——常量与账本文件 ----
@@ -1080,15 +1022,16 @@ def _liveness_api():
 
 def cmd_spawn(num: int, dry: bool, rework_file: str | None, model_override: str | None,
               thought: str | None, provider_override: str | None,
-              explicit_escalate: bool = False) -> None:
+              explicit_escalate: bool = False, *, auto_review: bool | None = None) -> None:
     with codex_runtime._runs_lock(RUNS.with_name(f".spawn-{num}.dispatch")):
         return _cmd_spawn_locked(num, dry, rework_file, model_override, thought,
-                                 provider_override, explicit_escalate)
+                                 provider_override, explicit_escalate, auto_review=auto_review)
 
 
 def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_override: str | None,
               thought: str | None, provider_override: str | None,
-              explicit_escalate: bool = False, *, recovery: bool = False) -> None:
+              explicit_escalate: bool = False, *, recovery: bool = False,
+              auto_review: bool | None = None) -> None:
     # #289⑧：峰时停派守卫（红队#6 兜底）——gate 侧 #284 已抑制 SPAWN-READY 广告，
     # 手动派单/recover 重派不经 gate，spawn 侧最后一道闸。在跑单不受影响（只拒新派）；
     # patrol recover 撞峰被拒=spawn 失败不计数不置 running（下轮非峰时自然重试）。
@@ -1143,16 +1086,23 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
     escalate = repeated_rework_escalate or (
         explicit_escalate and mode_cfg["mode"] != "single-model"
     )
+    resolved_prov = None
+    if AGENT_CLI == "codex":
+        codex_cfg = codex_runtime.load_config(strict_models=False)
+        resolved_prov = provider_override or codex_runtime.resolve_provider(codex_cfg)
+        if not codex_runtime._SAFE_PROVIDER_RE.fullmatch(resolved_prov):
+            print(f"[REFUSE] 非法 Codex provider 标识: {resolved_prov!r}")
+            raise SystemExit(2)
     model, turns, routed_thought = worker_route(tier, mode_cfg["mode"], escalate)
     if AGENT_CLI == "codex" and thought is None:
         thought = routed_thought
     if recovery:
-        model = codex_runtime.validate_model(prev["model"])
+        model = codex_runtime.validate_model(prev["model"], provider=resolved_prov)
     elif model_override and mode_cfg["mode"] == "single-model":
         print(f"[MODE] D 单模型固定为 {model}；忽略 --model {model_override}")
     elif model_override:
         # 在创建工作树/启动进程之前拒绝非 GPT-6 Codex 覆盖，避免留下半成品现场。
-        model = codex_runtime.validate_model(model_override) \
+        model = codex_runtime.validate_model(model_override, provider=resolved_prov) \
             if AGENT_CLI == "codex" else model_override
     if AGENT_CLI == "codex":
         model_check.require_models(codex_runtime.codex_home(), model)
@@ -1165,10 +1115,7 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
     v2cfg = load_v2_providers() if AGENT_CLI == "zcode" else {}
     model_fell_back = False
     if AGENT_CLI == "codex":
-        if provider_override and provider_override != "openai":
-            print(f"[REFUSE] Codex 派单固定使用 provider=openai，不能指定 {provider_override!r}")
-            raise SystemExit(2)
-        provider, via_fallback = "openai", False
+        provider, via_fallback = resolved_prov, False
     elif AGENT_CLI == "zcode":
         try:
             provider, via_fallback, thought = _pick_provider(provider_override, v2cfg, thought,
@@ -1252,31 +1199,51 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
         return
 
     if AGENT_CLI == "codex":
+        prev_entry = runs.get(str(num), {})
+        prev_prov = prev_entry.get("provider")
+        if resume and prev_prov and prev_prov != provider:
+            print(f"[INFO] 通道已从 {prev_prov} 切换为 {provider}；本次返工改用新会话启动，避免跨通道 resume 冲突")
+            resume = None
         prompt_file = WORKERS_ROOT / "_dispatch" / f".mb-prompt-{num}.txt"
         comments = seat_heartbeat.fetch_comments(gitea, REPO, num)
         baseline = max((int(c["id"]) for c in comments), default=0)
         prompt_file.write_text(framing, encoding="utf-8")
-        fallback_model = codex_runtime.load_config()["standard_model"]
+        codex_cfg_run = codex_runtime.load_config()
+        matched_spawn_combo = codex_runtime.match_active_combo(codex_cfg_run, mode_cfg["mode"])
+        spawn_combo_id = matched_spawn_combo["id"] if matched_spawn_combo else "custom"
+        fallback_model = codex_cfg_run["standard_model"] if provider == "openai" else "none"
+        use_auto_review = (
+            prev_entry.get("autoReview", bool(codex_cfg_run.get("auto_review", True)))
+            if recovery
+            else (bool(codex_cfg_run.get("auto_review", True)) if auto_review is None else bool(auto_review))
+        )
         entry = {"branch": branch, "model": run_model, "model_cfg": model_cfg,
-                 "tier": tier, "maxTurns": turns, "channel": "codex-exec",
-                 "thought": thought or routed_thought, "provider": "openai",
+                 "tier": tier, "role": "complex" if tier == "T3" else "worker",
+                 "maxTurns": turns, "channel": "codex-exec",
+                 "thought": thought or routed_thought, "provider": provider,
                  "reasoning": thought or routed_thought, "pid": None,
                  "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
                  "status": "running", "sessionId": resume if ((rework or recovery) and resume) else None,
-                 "dispatchMode": mode_cfg["mode"], "fallback_model": fallback_model,
-                 "recoveryPrompt": str(prompt_file), "receiptBaselineId": baseline}
+                 "dispatchMode": mode_cfg["mode"], "comboId": spawn_combo_id, "fallback_model": fallback_model,
+                 "recoveryPrompt": str(prompt_file), "receiptBaselineId": baseline,
+                 "autoReview": use_auto_review}
+        prev_rework_count = int(prev_entry.get("reworkCount") or 0)
         if escalate:
             entry["escalated"] = True
-        entry = _clear_spawn_liveness({**runs.get(str(num), {}), **entry})
-        for key in ("fallback_from", "fallback_reason", "error"):
+        entry = _clear_spawn_liveness({**prev_entry, **entry})
+        for key in ("fallback_from", "fallback_reason", "error", "autoReviewTriggered"):
             entry.pop(key, None)
         codex_runtime.update_run(RUNS, str(num), entry, replace=True)
         cmd = [sys.executable, str(Path(__file__).with_name("codex_runtime.py")), "run",
                "--cwd", str(workdir), "--model", run_model,
                "--reasoning", thought or routed_thought,
+               "--role", entry["role"],
                "--prompt-file", str(prompt_file), "--log", str(log),
                "--runs", str(RUNS), "--runs-key", str(num),
+               "--provider", provider,
                "--fallback-model", fallback_model]
+        if use_auto_review:
+            cmd += ["--handoff-script", str(Path(__file__).resolve()), "--handoff-target", str(num)]
         if (rework or recovery) and resume:
             cmd += ["--resume", str(resume)]
         # Launch the single-card guardian before any worker can exist unobserved.
@@ -1290,7 +1257,63 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
             codex_runtime.update_run(RUNS, str(num), {"status": "spawn-failed"})
             raise
         entry["pid"] = proc.pid
-        codex_runtime.update_run(RUNS, str(num), {"pid": proc.pid})
+        post_updates: dict[str, object] = {"pid": proc.pid}
+        if rework:
+            new_rc = prev_rework_count + 1
+            entry["reworkCount"] = new_rc
+            post_updates["reworkCount"] = new_rc
+        codex_runtime.update_run(RUNS, str(num), post_updates)
+        if rework:
+            try:
+                import dispatch_telemetry as _dt
+
+                _prev_mode = str(prev_entry.get("dispatchMode") or mode_cfg["mode"])
+                _prev_combo_id = str(prev_entry.get("comboId") or "").strip()
+                if not _prev_combo_id:
+                    _matched_c = codex_runtime.match_active_combo(codex_cfg_run, _prev_mode)
+                    _prev_combo_id = _matched_c["id"] if _matched_c else "custom"
+                _all_r = codex_runtime._read_runs(RUNS) if RUNS.is_file() else {}
+                _cur_rkeys = (
+                    prev_entry.get("review_keys")
+                    if isinstance(prev_entry.get("review_keys"), list) and prev_entry.get("review_keys")
+                    else [f"{num}-review", f"{num}-review-a", f"{num}-review-b"]
+                )
+                _prev_diff = str(prev_entry.get("diff_sha256") or "").strip()
+                _prev_rev = {}
+                if _prev_diff:
+                    for _rk in _cur_rkeys:
+                        _cand = _all_r.get(str(_rk))
+                        if not (isinstance(_cand, dict) and _cand.get("status") == "completed" and bool(_cand.get("model"))):
+                            continue
+                        _c_diff = str(_cand.get("diff_sha256") or "").strip()
+                        if _c_diff != _prev_diff:
+                            continue
+                        _prev_rev = _cand
+                        break
+                if _prev_rev:
+                    _rev_anchor = _prev_diff.lower()[:16]
+                    _dt.record_event(
+                        "review_verdict",
+                        {
+                            "track": "gitea",
+                            "task_id": str(num),
+                            "tier": tier,
+                            "dispatch_mode": _prev_mode,
+                            "combo_id": _prev_combo_id,
+                            "verdict": "REWORK",
+                            "worker_model": str(prev_entry.get("model") or run_model),
+                            "worker_role": str(prev_entry.get("role") or ("complex" if tier == "T3" else "worker")),
+                            "reviewer_model": str(_prev_rev.get("model") or ""),
+                            "anchor_count": len(re.findall(r"[A-Za-z0-9_./-]+:\d+", rework or "")),
+                            "round_key": _rev_anchor,
+                        },
+                        cfg=None,
+                        cwd=workdir,
+                        sync=False,
+                        eid_seed=f"verdict|gitea|{num}|REWORK|{_rev_anchor}",
+                    )
+            except Exception:  # noqa: BLE001
+                pass
     elif thought:
         # ── app-server 通道（#50）：思考档经协议下推，实际生效值由 worker 回写 ──
         prompt_file = WORKERS_ROOT / "_dispatch" / f".mb-prompt-{num}.txt"  # S5：移出工作树防入 PR
@@ -1352,6 +1375,11 @@ def _cmd_spawn_locked(num: int, dry: bool, rework_file: str | None, model_overri
         _ensure_hud()
     except Exception as exc:  # noqa: BLE001 — HUD 故障不阻断派单（worker 已在跑）
         print(f"[WARN] ensure_hud 失败(不影响 worker): {exc}")
+    try:
+        from patrol import ensure_guardian  # noqa: PLC0415
+        ensure_guardian(WORKERS_ROOT)
+    except Exception as exc:  # noqa: BLE001 — 管家拉起失败不阻断派单
+        print(f"[WARN] ensure_guardian 失败(不影响 worker): {exc}")
     if AGENT_CLI == "codex":
         print(f"[SPAWNED] issue #{num} pid={proc.pid} channel=codex-exec "
               f"model={run_model} reasoning={entry['reasoning']} "
@@ -1496,7 +1524,10 @@ def _cmd_review_locked(num: int, dry: bool, provider_override: str | None,
     if thought_override not in (None, "auto", *THOUGHT_LEVELS):
         raise codex_runtime.ConfigError(f"非法 --thought 值：{thought_override!r}")
     if AGENT_CLI == "codex" and model_override is not None:
-        model_override = codex_runtime.validate_model(model_override)
+        rev_prov = provider_override or codex_runtime.resolve_provider(
+            codex_runtime.load_config(strict_models=False)
+        )
+        model_override = codex_runtime.validate_model(model_override, provider=rev_prov)
     if dual and (AGENT_CLI != "codex" or model_override is not None
                  or thought_override not in (None, "auto", "high")):
         raise codex_runtime.ConfigError("--dual 仅支持 Codex 的 strong/standard high 双席；不能指定 --model 或其他深度")
@@ -1547,18 +1578,24 @@ def _cmd_review_locked(num: int, dry: bool, provider_override: str | None,
     if AGENT_CLI == "codex":
         for _, selected_model, _ in routes:
             model_check.require_models(codex_runtime.codex_home(), selected_model)
-    fallback_model = codex_runtime.load_config()["standard_model"] if AGENT_CLI == "codex" else None
+    codex_cfg = codex_runtime.load_config() if AGENT_CLI == "codex" else {}
     v2cfg = load_v2_providers() if AGENT_CLI == "zcode" else {}
     if AGENT_CLI == "codex":
-        if provider_override and provider_override != "openai":
-            print(f"[REFUSE] Codex 派审固定使用 provider=openai，不能指定 {provider_override!r}")
+        resolved_prov = provider_override or codex_runtime.resolve_provider(codex_cfg)
+        if not codex_runtime._SAFE_PROVIDER_RE.fullmatch(resolved_prov):
+            print(f"[REFUSE] 非法 Codex provider 标识: {resolved_prov!r}")
             raise SystemExit(2)
-        provider, via_fallback = "openai", False
+        provider, via_fallback = resolved_prov, False
     elif AGENT_CLI == "zcode":
         provider, via_fallback, thought = _pick_provider(provider_override, v2cfg, thought,
                                                          model=model)  # GLM-5.3 → 53 泳道三池轮流
     else:  # 通用包口径：claude/manual 后端不经 GLM 池
         provider, via_fallback, thought = f"agent:{AGENT_CLI}", False, None
+    fallback_model = (
+        (codex_cfg["standard_model"] if provider == "openai" else "none")
+        if AGENT_CLI == "codex"
+        else None
+    )
     # #301 增补 B：DeepSeek 备胎退场——非独立审路径（备胎顶审）随之消亡，degraded 恒否；
     # 三级 GLM 池皆独立审，review 恒 T3 档 GLM-5.3 经 v2 config 原生承接
     degraded = False
@@ -1660,13 +1697,23 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
         prompt_file = WORKERS_ROOT / "_dispatch" / (f".mb-review-{num}" + (f"-{seat}" if seat else "") + ".txt")
         prompt_file.parent.mkdir(parents=True, exist_ok=True)
         prompt_file.write_text(prompt, encoding="utf-8")
+        prev_w_entry = runs.get(str(num), {})
+        rev_cfg_now = codex_runtime.load_config()
+        rev_matched_c = codex_runtime.match_active_combo(rev_cfg_now, mode) if mode in codex_runtime.MODES else None
+        rev_combo_id = str(
+            prev_w_entry.get("comboId")
+            or (rev_matched_c["id"] if rev_matched_c else "custom")
+        )
         sess = {"branch": branch, "model": run_model, "model_cfg": model_cfg,
-                "tier": "T3", "kind": "t3-review", "maxTurns": turns,
+                "tier": tier, "kind": "t3-review", "maxTurns": turns,
                 "channel": "codex-exec", "thought": thought,
-                "provider": "openai", "reasoning": thought, "pid": None,
+                "provider": provider, "reasoning": thought, "pid": None,
                 "degraded": degraded, "diff_sha256": diff_sha,
+                "repo": REPO,
                 "log": str(log), "startedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "status": "running", "sessionId": None}
+                "status": "running", "sessionId": None,
+                "dispatchMode": str(prev_w_entry.get("dispatchMode") or mode),
+                "comboId": rev_combo_id}
         sess["fallback_model"] = fallback_model
         sess.update({"diff_rng": diff_rng, "review_target": target})
         if seat:
@@ -1677,6 +1724,7 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
                "--reasoning", thought, "--prompt-file", str(prompt_file),
                "--log", str(log), "--runs", str(RUNS),
                "--runs-key", runs_key, "--role", "reviewer",
+               "--provider", provider,
                "--fallback-model", fallback_model]
         try:
             proc = _popen_detached(cmd, workdir)
@@ -1694,6 +1742,11 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
             top_updates.update({"diff_sha256": diff_sha, "diff_rng": diff_rng})
         codex_runtime.update_run(RUNS, str(num), top_updates)
         _mark_dispatched(num)
+        try:
+            from patrol import ensure_guardian  # noqa: PLC0415
+            ensure_guardian(WORKERS_ROOT)
+        except Exception:  # noqa: BLE001
+            pass
         print(f"[REVIEW-SPAWNED] issue #{num} T3 预审席 pid={proc.pid} channel=codex-exec "
               f"model={run_model} log={log}\n"
               f"  报告将以 `### T3 预审报告` 贴回 issue（六项逐项+建议 ACCEPT|REWORK）——"
@@ -1755,7 +1808,9 @@ def _dispatch_review(num: int, dry: bool, issue: dict, branch: str, tier: str,
 
 
 def _ensure_hud() -> None:
-    """派单时保障 HUD 常驻（开发期自动打开，协调人 2026-08-27 需求）。"""
+    """派单时保障 HUD 常驻（Windows 专属悬浮窗；Mac/Linux 静默跳过）。"""
+    if os.name != "nt":
+        return
     import hud
     hud.ensure_hud()
 
@@ -1806,13 +1861,7 @@ def cmd_status(num: int | None) -> None:
                 continue
         elif not k.isdigit() and v.get("kind") != "t3-review":
             continue
-        alive = False
-        try:
-            out = subprocess.run(["tasklist", "/FI", f"PID eq {v.get('pid', '?')}"],
-                                 capture_output=True, text=True).stdout
-            alive = str(v["pid"]) in out
-        except Exception:
-            pass
+        alive = _pid_alive(v.get("pid"), v.get("startedAt")) is True
         tail = ""
         log = Path(v["log"]) if v.get("log") else None
         if log is not None and log.is_file():
@@ -1834,10 +1883,15 @@ def cmd_providers() -> None:
     游标，Flash 交替不变——分账对账入口）。"""
     if AGENT_CLI == "codex":
         cfg = codex_runtime.load_config()
-        print("Codex 模型（provider=openai；配置 ~/.codex/dispatch.json）：")
-        print(f"  fast_model   = {cfg['fast_model']}")
-        print(f"  strong_model = {cfg['strong_model']}")
-        print(f"  single_model = {cfg['single_model']}")
+        prov = codex_runtime.resolve_provider(cfg)
+        _, cat_kind = codex_runtime.resolve_catalog_path(provider=cfg.get("provider", "auto"))
+        print(f"Codex 模型路由（通道={cat_kind}/{prov}；配置 {codex_runtime.config_path()}）：")
+        print(f"  fast_model     = {cfg['fast_model']}")
+        print(f"  standard_model = {cfg['standard_model']}")
+        print(f"  strong_model   = {cfg['strong_model']}")
+        print(f"  single_model   = {cfg['single_model']}")
+        print(f"  auto_review    = {codex_runtime.auto_review_enabled(cfg)}")
+        print(f"  gate_profile   = {codex_runtime.default_gate_profile(cfg)}")
         return
     v2cfg = load_v2_providers()
     lane53_next = _load_lane_next("lane53_next") % max(len(quota_state.LANE_53), 1)
@@ -2069,7 +2123,7 @@ def cmd_mode_report(min_confident: int = 10) -> None:
     lines = _metrics_load()
     groups: dict[str, list[dict]] = {}
     for rec in lines:
-        mode = rec.get("mode") if rec.get("mode") in dispatch_mode.MODES else dispatch_mode.DEFAULT_MODE
+        mode = rec.get("mode") if rec.get("mode") in dispatch_mode.MODES else dispatch_mode.HISTORICAL_MODE
         groups.setdefault(mode, []).append(rec)
     print(f"\n派单模式对照报告（#446 · 账本 {MODE_METRICS} · 总 {len(lines)} 单）")
     print("口径：一次通过率/中位交付时长按已交付单（时长剔除跨轮负样本） · "
@@ -2110,17 +2164,31 @@ def _single_model_routes_match_config(cfg: dict) -> bool:
         selected = roles.get(role, {}).get("reasoning", "auto")
         return default if selected == "auto" else selected
 
+    prov = codex_runtime.resolve_provider(cfg)
     model = cfg["single_model"]
+    rev_model = (
+        model if roles.get("reviewer", {}).get("model", "auto") == "auto"
+        else roles["reviewer"]["model"]
+    )
     return (
-        worker_route("T0", "single-model") == (model, 60, effort("worker", "low"))
-        and worker_route("T3", "single-model") == (model, 120, effort("complex", "high"))
-        and worker_route("T3", "single-model", escalate=True)
-            == (model, 120, effort("complex", "high"))
+        worker_route("T0", "single-model") == (
+            model, 60, codex_runtime.align_effort(model, effort("worker", "low"), explicit=roles.get("worker", {}).get("reasoning", "auto") != "auto", provider=prov)
+        )
+        and worker_route("T3", "single-model") == (
+            model, 120, codex_runtime.align_effort(model, effort("complex", "high"), explicit=roles.get("complex", {}).get("reasoning", "auto") != "auto", provider=prov)
+        )
+        and worker_route("T3", "single-model", escalate=True) == (
+            model, 120, codex_runtime.align_effort(model, effort("complex", "high"), explicit=roles.get("complex", {}).get("reasoning", "auto") != "auto", provider=prov)
+        )
         and all(review_route("single-model", tier) == (
-            cfg["strong_model" if tier == "T3" else "standard_model"]
-            if roles.get("reviewer", {}).get("model", "auto") == "auto"
-            else roles["reviewer"]["model"],
-            turns, effort("reviewer", "high" if tier in ("T2", "T3") else "medium"),
+            rev_model,
+            turns,
+            codex_runtime.align_effort(
+                rev_model,
+                effort("reviewer", "high" if tier in ("T2", "T3") else "medium"),
+                explicit=roles.get("reviewer", {}).get("reasoning", "auto") != "auto",
+                provider=prov,
+            ),
         ) for tier, turns in (("T0", 60), ("T1", 100), ("T2", 160), ("T3", 120)))
         and flash_all_escalate("single-model", True, 2) is False
     )
@@ -2171,12 +2239,13 @@ def self_test() -> tuple[bool, str]:
         return datetime(2026, 9, day, h, m, tzinfo=timezone(timedelta(hours=8)))
     ck("峰时判定：日历自证（2026-09-04=周五/09-05=周六，防内联日期错档假绿）",
        _dt289(4, 0, 0).weekday() == 4 and _dt289(5, 0, 0).weekday() == 5)
-    ck("峰时判定：13:15/13:29 非峰（缓冲带不提前拒）；13:30/13:31/17:59 峰（分钟粒度）",
-       not is_peak(_dt289(4, 13, 15)) and not is_peak(_dt289(4, 13, 29))
-       and is_peak(_dt289(4, 13, 30)) and is_peak(_dt289(4, 13, 31))
-       and is_peak(_dt289(4, 17, 59)))
-    ck("峰时判定：18:00 整恢复；周六 14:00 非峰（工作日口径）",
-       not is_peak(_dt289(4, 18, 0)) and not is_peak(_dt289(5, 14, 0)))
+    ck("峰时判定：Codex 默认全天放行；_in_peak_window 分钟粒度保留",
+       not is_peak(_dt289(4, 13, 30))
+       and not _in_peak_window(_dt289(4, 13, 29))
+       and _in_peak_window(_dt289(4, 13, 30))
+       and _in_peak_window(_dt289(4, 17, 59))
+       and not _in_peak_window(_dt289(4, 18, 0))
+       and not _in_peak_window(_dt289(5, 14, 0)))
     _saved_peak289 = globals()["is_peak"]
     try:
         globals()["is_peak"] = lambda: True
@@ -2919,11 +2988,15 @@ def self_test() -> tuple[bool, str]:
             time.sleep(0.5)
         ck("#359 分离式启动锚：子进程 60s 内经继承句柄写进重定向日志（非空）",
            nonempty)
-        ck("#359 旗标锚：_detach_flags() 含 CREATE_NEW_PROCESS_GROUP|CREATE_NO_WINDOW"
-           "（清杀防御，#359）+ 桩正常退出码",
-           (_detach_flags() & getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)) != 0
-           and (_detach_flags() & getattr(subprocess, "CREATE_NO_WINDOW", 0)) != 0
-           and proc359.poll() in (0, None))
+        if os.name == "nt":
+            ck("#359 旗标锚：_detach_flags() 含 CREATE_NEW_PROCESS_GROUP|CREATE_NO_WINDOW"
+               "（清杀防御，#359）+ 桩正常退出码",
+               (_detach_flags() & getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)) != 0
+               and (_detach_flags() & getattr(subprocess, "CREATE_NO_WINDOW", 0)) != 0
+               and proc359.poll() in (0, None))
+        else:
+            ck("#359 POSIX 脱离锚：start_new_session 独立会话/进程组 + 桩正常退出码",
+               proc359.poll() in (0, None))
         try:
             proc359.wait(timeout=15)  # 清目录前收尸（桩退出后 tmp359 才可删）
         except subprocess.TimeoutExpired:
@@ -2982,7 +3055,7 @@ def self_test() -> tuple[bool, str]:
                == (codex_cfg446["fast_model"], 120)
            and worker_route("T3", "flash-everything", escalate=True)
                == (codex_cfg446["strong_model"], 120, "high"))
-        ck("#446C 审查路由：C 走 Luna；A/B 按风险使用 Sol/Astra",
+        ck("#446C 审查路由：C 走 Luna；A 按风险使用 Sol/Astra；B 全量强审",
            review_route("flash-everything", "T1")
                == (codex_cfg446["fast_model"], 100, "medium")
            and review_route("tier", "T1")
@@ -2990,7 +3063,7 @@ def self_test() -> tuple[bool, str]:
            and review_route("tier", "T3")
                == (codex_cfg446["strong_model"], 120, "high")
            and review_route("flash-all", "T1")
-               == (codex_cfg446["standard_model"], 100, "high"))
+               == (codex_cfg446["strong_model"], 100, "high"))
         ck("D 单模型路由：型号与思考强度读取 dispatch.json；auto 按风险分级",
            _single_model_routes_match_config(codex_cfg446))
         ck("#446C 同样只允许显式 --escalate，不按返工次数自动升级",
@@ -3004,14 +3077,15 @@ def self_test() -> tuple[bool, str]:
            review_route("flash-everything", "T1")[2] == "medium"
            and review_route("flash-everything", "T2")[2] == "high")
         dispatch_mode.MODE_FILE.unlink(missing_ok=True)
-        ck("#446 缺省回退①：文件缺失 → tier（现状零变化）",
-           dispatch_mode.load_mode()["mode"] == "tier")
+        ck("#446 缺省回退①：文件缺失 → flash-all",
+           dispatch_mode.load_mode()["mode"] == "flash-all")
         dispatch_mode.MODE_FILE.write_text("{broken", encoding="utf-8")
-        ck("#446 缺省回退②：JSON 损坏 → tier",
-           dispatch_mode.load_mode()["mode"] == "tier")
+        ck("#446 缺省回退②：JSON 损坏 → flash-all",
+           dispatch_mode.load_mode()["mode"] == "flash-all")
         dispatch_mode.MODE_FILE.write_text(json.dumps({"mode": "yolo"}), encoding="utf-8")
-        ck("#446 缺省回退③：非法 mode 值 → tier（JSON 校验）",
-           dispatch_mode.load_mode()["mode"] == "tier")
+        ck("#446 缺省回退③：非法 mode 值 → flash-all（JSON 校验）",
+           dispatch_mode.load_mode()["mode"] == "flash-all")
+        dispatch_mode.MODE_FILE.write_text(json.dumps({"mode": "tier"}), encoding="utf-8")
         cfg_a = dispatch_mode.set_mode("flash-all", "实验开跑", now="2026-09-04 19:00:00")
         ck("#446 set：flash-all 落盘（mode/since/note 三键齐）+history 起账",
            cfg_a["mode"] == "flash-all" and cfg_a["since"] == "2026-09-04 19:00:00"
@@ -3059,7 +3133,7 @@ def self_test() -> tuple[bool, str]:
                                   now_ep=time.mktime(time.strptime(
                                       "2026-09-04 20:30:00", "%Y-%m-%d %H:%M:%S")))
            == {"mode": "flash-all", "since": "2026-09-04 19:00:00",
-               "label": "B · 快速执行/重点审查· 已跑 1.5h"}
+               "label": "B · 黄金三角· 已跑 1.5h"}
            and dispatch_mode.hud_snap({"mode": "tier", "since": "", "note": "",
                                        "history": []})["label"] == "A · 均衡分级")
         globals()["gitea"] = fake_gitea446
@@ -3121,6 +3195,55 @@ def self_test() -> tuple[bool, str]:
     return all(ok for _, ok in checks), report
 
 
+def cmd_auto_handoff(num: int) -> dict:
+    """Automatically run mechanical precheck and launch a fresh blind reviewer upon worker delivery."""
+    from dispatch_lock import file_lock
+
+    with file_lock(RUNS.with_name(f".handoff-{num}.lock")):
+        runs = load_runs() or {}
+        entry = runs.get(str(num)) or {}
+        if not entry.get("autoReview"):
+            return {"triggered": False, "reason": "auto-review-disabled"}
+        if entry.get("autoReviewTriggered"):
+            return {"triggered": False, "reason": "already-triggered"}
+        for rkey in (f"{num}-review", f"{num}-review-a", f"{num}-review-b"):
+            rev_entry = runs.get(rkey)
+            if isinstance(rev_entry, dict) and rev_entry.get("status") == "running":
+                if seat_heartbeat.alive(_liveness_api(), rev_entry) is not False:
+                    return {"triggered": False, "reason": "reviewer-already-running"}
+
+        issue = gitea("GET", f"/repos/{REPO}/issues/{num}")
+        labels = {x["name"] if isinstance(x, dict) else x for x in issue.get("labels", [])}
+        if issue.get("state") != "open" or (labels & {"S-阻塞", "S-废单", "S-已合"}):
+            return {"triggered": False, "reason": "issue-closed-or-blocked"}
+
+        comments = seat_heartbeat.fetch_comments(gitea, REPO, num)
+        baseline = int(entry.get("receiptBaselineId") or 0)
+        titles = {f"## 工单 #{num} 交付回执", f"## 工单 #{num} REWORK 回执"}
+        has_new_receipt = any(
+            int(c.get("id") or 0) > baseline
+            and bool((c.get("body") or "").splitlines())
+            and (c.get("body") or "").splitlines()[0].strip() in titles
+            for c in comments
+        )
+        if not has_new_receipt:
+            return {"triggered": False, "reason": "no-new-receipt"}
+
+        codex_runtime.update_run(RUNS, str(num), {"status": "delivered", "autoReviewTriggered": True})
+        scripts_dir = Path(__file__).resolve().parent
+        subprocess.run(
+            [sys.executable, str(scripts_dir / "api.py"), "label", str(num), "S-审查"],
+            cwd=str(MAIN_REPO), capture_output=True, text=True, check=False, timeout=30,
+        )
+        subprocess.run(
+            [sys.executable, str(scripts_dir / "precheck.py"), str(num)],
+            cwd=str(MAIN_REPO), capture_output=True, text=True, check=False, timeout=900,
+        )
+        cmd_review(num, False, None)
+        print(f"[AUTO-HANDOFF] #{num} 已自动完成机械预检并拉起全新独立审查席")
+        return {"triggered": True, "issue": num}
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print(__doc__)
@@ -3134,11 +3257,18 @@ def main() -> int:
         from seat_heartbeat import watch
         watch(sys.modules[__name__], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4])
         return 0
+    if sys.argv[1] == "--auto-handoff":
+        res = cmd_auto_handoff(int(sys.argv[2]))
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
     if sys.argv[1] == "status":
         cmd_status(int(sys.argv[2]) if len(sys.argv) > 2 else None)
         return 0
     if sys.argv[1] == "providers":
         cmd_providers()
+        return 0
+    if sys.argv[1] == "combos":
+        print(json.dumps(codex_runtime.build_model_combos(), ensure_ascii=False, indent=2))
         return 0
     if sys.argv[1] == "mode":  # 派单模式切换/查看（A/B/C/D）
         sub = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -3156,11 +3286,11 @@ def main() -> int:
             cfg = dispatch_mode.set_mode(sys.argv[3], note)
             print(f"[MODE] 当前模式：{cfg['mode']}（自 {cfg['since'] or '缺省，未切离默认'}）"
                   + (f" · {cfg['note']}" if cfg["note"] else ""))
-            print("即时生效（下次 spawn 起）；在途单不迁移；A 按难度使用 GPT-6 "
-                  "Luna/Sol/Astra，B 快速执行并重点审查，C 常态全 Luna 且仅显式 "
-                  "--escalate 升档，D 执行固定模型、审查按难度分层；patrol gate "
-                  "[MODE] 横幅可见。"
-                  "验证哪种更优：spawn.py mode-report")
+            print("即时生效（下次 spawn 起）；在途单不迁移；A 阶梯精研选快/主力/强模型，"
+                  "B 黄金三角（fast 干活 + coding-main 协调 + coding-deep 全量严审），"
+                  "C 常态全快速且仅显式 --escalate 按三级台阶升档，"
+                  "D 全角色默认统一单模型（审查可单独覆盖异构模型）；兼容 Magpie 网关与 OpenAI 直连。"
+                  "查看可用多模型组合：spawn.py combos · 切换：codex_runtime.py config set --combo <id>")
             return 0
         print(__doc__)
         return 2
@@ -3187,7 +3317,10 @@ def main() -> int:
         parser.add_argument("--rng")
         parser.add_argument("--repo", help="审查源的本地 Git 仓路径，覆盖卡内重绑定仓库")
         parser.add_argument("--branch", help="审查源远端分支，覆盖卡内重绑定分支")
-        parser.add_argument("--model", choices=codex_runtime.MODELS if AGENT_CLI == "codex" else None)
+        parser.add_argument(
+            "--model",
+            type=codex_runtime._model_arg if AGENT_CLI == "codex" else None,
+        )
         parser.add_argument("--thought", choices=("auto", *THOUGHT_LEVELS))
         parser.add_argument("--dual", action="store_true")
         args = parser.parse_args(sys.argv[2:])
@@ -3228,7 +3361,15 @@ def main() -> int:
     provider = None
     if "--provider" in sys.argv:
         provider = sys.argv[sys.argv.index("--provider") + 1]
-    cmd_spawn(num, dry, rework, model, thought, provider, "--escalate" in sys.argv)
+    auto_rev_arg: bool | None = None
+    if "--auto-review" in sys.argv:
+        auto_rev_arg = True
+    elif "--no-auto-review" in sys.argv:
+        auto_rev_arg = False
+    cmd_spawn(
+        num, dry, rework, model, thought, provider,
+        "--escalate" in sys.argv, auto_review=auto_rev_arg,
+    )
     return 0
 
 

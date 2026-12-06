@@ -455,6 +455,14 @@ def nudge(num: int) -> None:
 
 
 def model_short(model: str) -> str:
+    if "/" in model:
+        parts = [p for p in model.split("/") if p]
+        if parts:
+            return parts[-1]
+    if model.startswith("gpt-6.1-"):
+        return "6.1-" + model[len("gpt-6.1-"):]
+    if model.startswith("gpt-6-"):
+        return model[len("gpt-6-"):]
     return model.replace("GLM-5.3-Flash", "Flash").replace("GLM-5.3", "5.3")
 
 

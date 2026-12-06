@@ -1,14 +1,22 @@
 # Codex `ts-dev-dispatch` 安装、升级与回滚指南
 
-> 适用版本：`0.1.0-dev.24`
-> 目标读者：在其他工作区/机器上使用 Codex 的 AI，不需要本机历史会话或私有台账。
-> 本技能是开发调度工具，不是 ModelBridge 产品本体；产品仓的 AGENTS.md、知识库和构建环境仍需单独准备。
+> 适用版本：`0.1.0-dev.37`
+> 目标读者：在其他工作区/机器上使用 Codex（直连或接入 Magpie 网关）的用户与 AI。
+> 本技能是开发调度工具，不是 ModelBridge 产品本体；支持远端 Gitea 工单与免开单本地任务卡双轨编排。
+
+## 0. 最简方式：使用绿色配置程序（推荐 · 自动投放带版本号桌面图标）
+
+从本仓 Gitea Releases 或局域网发布中心（`Z:\10_Projects\mb-dispatch-maintenance\08_正式发布\v0.1.0-dev.37\`）获取单文件绿色配置程序 **`TS-Dispatch-Config.exe`**（AI 自动安装时可直接运行 `"TS-Dispatch-Config.exe" --install-skill`，或走下方 `codex_generic_deploy.py install`——安装器与 `anyinit.py ready` 会自动校验 SHA-256 并将最新版 **`TS-Dispatch-Config-v0.1.0-dev.37.exe`** 投放到本机桌面、自动清理旧版桌面程序）：
+1. 双击桌面上的 **`TS-Dispatch-Config-v0.1.0-dev.37.exe`** 打开独立窗口；程序会自动读取当前电脑本机 **Magpie** 实时开放的所有模型（不限 `group/`、`auto/`、`deepseek/` 或任意远端节点前缀，不再写死 `mac/`）；若该客户端 Codex 尚未对接本机 Magpie，顶部状态栏会直接显示 **“🔗 一键对接本机 Magpie 到 Codex”**（或在点击“应用此方案”时自动完成对接并刷新 `magpie-models.json`）；若局域网发布中心有更新版本，顶部状态栏会自动提示 **“一键升级至最新版（同步更新技能与桌面程序）”**；
+2. 界面默认打开 **🧭 向导模式（三步引导）**：① 先选协同阵型 A/B/C/D（或点顶部懒人快捷直通车）→ ② 选单选模型组合与 **T3 复杂大单直派主力**开关 → ③ 核对带琥珀色「已变更」标记的最终分配，可直接调整角色思考强度与沙箱/自动送审/门禁规则，既可点击 **“💾 存为我的方案”**（支持仅保存或保存并立即应用），也可直接点 **“应用此方案”**；需要更改 Provider 通道或提示词等全量参数时可切换到 **🛠️ 高级模式（全部展开）**；「📊 使用统计与 AI 复盘」支持三档切换局域网共享账本（自动 / 自定义 / 仅本机 off）；
+3. 进入任意目标 Git 仓库运行 **`python <技能目录>/anyinit.py ready`**，一条命令即可完成「桌面已装版本程序摘要校验/自愈与新版提示 + 模型核验 + 现场铺设 + 协调者守则输出」；
+4. 需要集中复盘全网使用记录优化本技能时，AI 直接运行 **`python <技能脚本目录>/dispatch_telemetry.py digest --scope lan`** 即可读取 `09_使用统计/machines/*.jsonl` 跨机器脱敏汇总与根因处方（共享盘权限建议：`08_正式发布` 仅发布管理员可写、全员只读；`09_使用统计/machines` 允许开发机追加写入各自机器账本）。
 
 ## 1. 支持范围与前置条件
 
-当前验证环境：**Windows + Python 3.11/3.12 + Git + Codex CLI + Gitea**。
+当前验证环境：**Windows + Python 3.11/3.12 + Git + Codex CLI（支持 OpenAI 直连与本机 Magpie 网关）+ Gitea**。
 
-- Codex CLI 已安装、已登录，并能访问目标模型；模型由 Codex 提供，不从 ZCode 配置或供应商池读取。
+- Codex CLI 已安装；若走 Magpie，确保本机 Magpie 网关已启动并连接到 Codex（生成 `~/.codex/magpie-models.json`）；不从 ZCode 配置或旧供应商池读取。
 - 有一个实际工作的 Git 产品仓，且 `origin` 是可访问的 Gitea HTTP(S) 远端；本地目录/`file://`/SSH 专用地址不能直接作为 Gitea API 地址。
 - 已配置 Git 凭据（执行席通过 `git credential fill` 在内存取用）；**不要把 token、密码或 Cookie 写入技能目录、命令记录、文档或工单**。
 - 需要无人值守巡检时才配置机械巡检；普通使用只跑 `anyinit.py ensure` 与按工单派席即可。
@@ -47,11 +55,12 @@ git switch -c codex/local-skill-install
 
 ```bash
 COMMIT=$(git rev-parse HEAD)
+VERSION=$(python -c "import json, subprocess; print(json.loads(subprocess.check_output(['git', 'show', f'{subprocess.check_output([\"git\", \"rev-parse\", \"HEAD\"], text=True).strip()}:platforms/codex/dev-dispatch/source/RELEASE.json'], text=True))['version'])")
 mkdir -p /z/00_temp/skill-release   # 没有 Z 盘时改用本机临时目录
 python tools/build_codex_generic.py \
   --repo-root . \
-  --output /z/00_temp/skill-release/ts-dev-dispatch-0.1.0-dev.24.zip \
-  --version 0.1.0-dev.24 \
+  --output "/z/00_temp/skill-release/ts-dev-dispatch-${VERSION}.zip" \
+  --version "$VERSION" \
   --source-commit "$COMMIT"
 ```
 
@@ -62,8 +71,21 @@ python tools/build_codex_generic.py \
 ```bash
 SHA=<上一步输出的 sha256>
 python tools/codex_generic_deploy.py install \
-  --archive /z/00_temp/skill-release/ts-dev-dispatch-0.1.0-dev.24.zip \
+  --archive "/z/00_temp/skill-release/ts-dev-dispatch-${VERSION}.zip" \
   --sha "$SHA" \
+  --codex-root /c/Users/<你的用户名>/.agents \
+  --execute
+```
+
+若需要离线一键同步放置桌面版绿色配置程序（`TS-Dispatch-Config-v<VERSION>.exe`），请将同版本的 `TS-Dispatch-Config.exe` 放在 ZIP 同目录，并传入已核验的可信 EXE 摘要与强校验开关：
+
+```bash
+EXE_SHA=<与构建清单一致的 TS-Dispatch-Config.exe sha256>
+python tools/codex_generic_deploy.py install \
+  --archive "/z/00_temp/skill-release/ts-dev-dispatch-${VERSION}.zip" \
+  --sha "$SHA" \
+  --exe-sha "$EXE_SHA" \
+  --require-desktop \
   --codex-root /c/Users/<你的用户名>/.agents \
   --execute
 ```
@@ -71,7 +93,7 @@ python tools/codex_generic_deploy.py install \
 安装器会：
 
 1. 校验 ZIP 内容、路径和摘要；
-2. 将版本保存到 `skill-releases/ts-dev-dispatch/0.1.0-dev.24`；
+2. 将版本保存到 `skill-releases/ts-dev-dispatch/<VERSION>`；
 3. 原子替换 `skills/ts-dev-dispatch` 并保留上一版备份；
 4. 对 `SKILL.md`、workflow 和关键脚本做结构/语法检查；
 5. 对确属旧 Codex generic 的 `dev-dispatch` 旧名做退休处理，未知目录不擅自删除。

@@ -1,8 +1,13 @@
-# ModelBridge 巡检与交付收口操作手册
+# 巡检与交付收口操作手册
 
-> 版本：2026-10-27（正文同步巡检模板 v4.2–v4.6 增补；§15 为模板内容摘要）
-> 用途：交给新的 AI 调度席，复用本项目的巡检、派单、审查、收口和异常处置方式。
-> 本手册是操作说明，不替代现行活模板；若条款冲突，以 `C:/Github/mb-workers/_dispatch/patrol-prompt.md` 最新版、仓库 `AGENTS.md` 和 `HANDOFF.md` 为准。
+> 版本：2026-11-29（兼容通用双轨编排 `0.1.0-dev.33` 与重型项目巡检模板 v4.2–v4.6；§15 为历史活模板摘要）
+> 用途：交给 AI 调度席复用巡检、派单、独立审查、收口和异常处置规程。
+> **通用说明（0.1.0-dev.33）**：
+> 1. 日常项目启动优先运行 `anyinit.py ready` 一键完成核验、输出四角色分工矩阵并点火；
+> 2. 在 B（黄金三角）阵型下默认实现「`coding-fast` 隔离执行 → `coding-main` 统筹协调 → `coding-deep` 全量独立盲审」；A/B/C/D 均可通过配置中心或 `--combo` 切换 9 套异构/同构模型组合；
+> 3. 默认开启 `auto_review`（工人交卷退出后自动触发 `precheck.py` 与全新独立审查席），无需依赖 20 分钟 Windows 计划任务即可自动串联到待终裁态；定时巡检（`patrol-gate`）仅在无人值守大盘推进时按需启用；
+> 4. 无 Gitea 远端或免建单场景直接使用 `local_task.py` 本地任务卡完成“隔离分支执行 → 双盲独立审查 → 指纹核验合入”；
+> 5. 普通仓库在 `gate_profile=auto/standard` 下默认启用通用核心门禁（①②③⑥⑦⑩⑪），仅在重型知识库项目（含 `knowledge/` + `tools/check_gate.py` 或显式 `strict`）下强制启用 ⑧ 渲染截图取证与 ⑨ 知识锚点红门。下文保留重型项目全量操作参考。
 
 ## 1. 这套方法解决什么问题
 
@@ -89,7 +94,9 @@ C:/Github/s3d-e3d-modelbridge/.venv/Scripts/python.exe -X utf8 \
   C:/Users/admin/.agents/skills/ts-dev-dispatch/model_check.py
 ```
 
-执行席模型以实时目录为准，不硬编码。**审查席模型档按用户令（2026-10-27）固化：`spawn.py review N --model gpt-6-astra --thought high`，禁用标准档（gpt-6.1-sol）派审；已按标准档在飞的审查席就地停掉重派。** GLM-5.3 仅作为 Codex 配额/通道整体耗尽时的 fallback，卡上留痕，恢复即切回。另两条每轮前置核查（v4.2 实录）：**ts-dev-dispatch 升级/换装后必查 `dispatch.json` 的 `sandbox_mode` 与实际启动参数一致**（本项目显式 `danger-full-access`，`workspace-write` 曾致三席全灭）；**补席后立即 `api.py label N S-执行中`**（机械层 SPAWN-READY 按 Gitea 标签计数，不改标签会持续假报排队）。
+执行席模型以实时目录为准，不硬编码。**B 模式（黄金三角）通用派审：`spawn.py review N --thought high`，不指定 `--model`，审查席跟随当前配置的强审路由（Magpie 默认 `group/coding-deep`，或目录实际提供的带前缀写法）。** 仅在显式 OpenAI 直连且目录确认可用时，才可使用 `spawn.py review N --model gpt-6.2-astra --thought high`。
+
+重型项目历史实录（2026-10-27 用户令，仅适用于当时该项目）：禁止以标准档派审，已按标准档在途的审查席就地停掉重派；GLM-5.3 仅作为 Codex 配额/通道整体耗尽时的 fallback，卡上留痕，恢复即切回。此历史指令不构成通用停止或重派授权。另两条每轮前置核查（v4.2 实录）：**ts-dev-dispatch 升级/换装后必查 `dispatch.json` 的 `sandbox_mode` 与实际启动参数一致**（本项目显式 `danger-full-access`，`workspace-write` 曾致三席全灭）；**补席后立即 `api.py label N S-执行中`**（机械层 SPAWN-READY 按 Gitea 标签计数，不改标签会持续假报排队）。
 
 ## 4. 每轮五步巡检法
 

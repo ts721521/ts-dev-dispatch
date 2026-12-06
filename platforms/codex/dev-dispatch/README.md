@@ -4,13 +4,15 @@ One universal development-dispatch skill for Git projects, including ModelBridge
 Project-specific build, knowledge-base and verification rules come from each project's AGENTS.md and documentation.
 
 - Source: `source/`
-- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.27`.
+- Public source entry: `ts-dev-dispatch` (`TS-dev-dispatch`); source version `0.1.0-dev.37`.
 - Internal `pkg/mb-dispatch/WORKFLOW.md` is supporting documentation, not a second discoverable skill.
 - Canonical install target: `%USERPROFILE%\.agents\skills\ts-dev-dispatch`
 - Releases: `%USERPROFILE%\.agents\skill-releases\ts-dev-dispatch\<version>`
+- Portable green configurator: built on demand via `tools/build_codex_config_app.py` (`TS-Dispatch-Config.exe`), with one-click skill install/upgrade, 9 curated multi-model combos (including Magpie Golden Triangle `coding-fast` + `coding-main` + `coding-deep` and cross-family Claude/GPT/DeepSeek/GLM combinations), live 4-step pipeline preview, automatic post-delivery review handoff (`auto_review`), and default gate profile selection (`default_gate_profile`).
+- Dual-track orchestration: quickstart with `anyinit.py ready`; supports both Gitea ticket workflows (`spawn.py` + `api.py`) and ticketless local task card workflows (`local_task.py`) including repositories without a Gitea remote.
 - Version and package hashes: [catalog](../catalog.json).
 
-A/B/C/D use GPT-6 Luna, GPT-6.1 Sol and GPT-6 Astra, with GPT-6.1 Sol as the balanced development default.
+B (flash-all, Golden Triangle) is the default; A/B/C/D support both Magpie local gateway routing (`mac/group/coding-fast`, `mac/group/coding-main`, `mac/group/coding-deep` and custom `magpie-models.json` entries) and OpenAI GPT-6 (`gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.2-astra`), automatically following `~/.codex/config.toml` or explicit `dispatch.json` provider selection.
 Every invocation first runs `source/model_check.py`, then checks current official model
 guidance against the Codex-visible catalog before dispatch. The read-only helper reports
 stale/missing catalogs, unknown models and old Sol configuration; it never claims global
@@ -39,7 +41,7 @@ Save creates or updates a named personal scheme in `dispatch-presets.json`, with
 changing active dispatch. Apply alone changes future dispatch. Copy creates another
 personal scheme; deleting one never deletes the already-applied configuration.
 Recommendations restore complete factory model slots, role efforts and role prompts.
-Factory reset loads A into a draft and keeps personal schemes. Opening/upgrading never
+Factory reset loads B (flash-all, Golden Triangle) into a draft and keeps personal schemes. Opening/upgrading never
 resets saved preferences. Repeated desktop launches reuse one localhost service per
 Codex home instead of starting more servers. After a skill upgrade, restart an already
 running configuration service once to load the updated Python code.

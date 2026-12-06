@@ -68,8 +68,26 @@ def load_runs() -> dict:
 def pid_alive(pid: int | None) -> bool:
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         raise ValueError("PID 未知——保留目录")
+    if os.name != "nt":
+        try:
+            cp = subprocess.run(
+                ["ps", "-p", str(pid), "-o", "pid=,stat="],
+                capture_output=True, text=True, timeout=15,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError("PID 查询失败——保留目录") from exc
+        lines = [ln.strip() for ln in (cp.stdout or "").splitlines() if ln.strip()]
+        if not lines:
+            if cp.returncode in (0, 1):
+                return False
+            raise ValueError("PID 查询失败——保留目录")
+        parts = lines[0].split()
+        if len(parts) < 2 or not parts[0].isdigit() or int(parts[0]) != pid:
+            raise ValueError("PID 查询结果未知——保留目录")
+        return not parts[1].upper().startswith("Z")
     cp = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                        capture_output=True, text=True, timeout=15)
+                        capture_output=True, text=True, timeout=15,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if cp.returncode != 0:
         raise ValueError("PID 查询失败——保留目录")
     output = cp.stdout.strip()

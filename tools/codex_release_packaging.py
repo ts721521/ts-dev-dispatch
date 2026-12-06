@@ -395,7 +395,12 @@ def _validate_manifest(manifest: Any) -> dict[str, Any]:
         raise PackagingError()
     if type(manifest["schema"]) is not int or manifest["schema"] != 1:
         raise PackagingError()
-    if manifest["platform"] not in {"zcode", "codex"} or manifest["variant"] not in {"native", "generic"}:
+    if (
+        not isinstance(manifest["platform"], str)
+        or manifest["platform"] not in {"zcode", "codex"}
+        or not isinstance(manifest["variant"], str)
+        or manifest["variant"] not in {"native", "generic"}
+    ):
         raise PackagingError()
     if not isinstance(manifest["source_commit"], str) or not COMMIT_RE.fullmatch(
         manifest["source_commit"]
@@ -407,6 +412,8 @@ def _validate_manifest(manifest: Any) -> dict[str, Any]:
     if not isinstance(files, dict):
         raise PackagingError()
     for path, metadata in files.items():
+        if not isinstance(path, str):
+            raise PackagingError()
         validate_archive_path(path)
         if path.casefold() == MANIFEST_NAME.casefold():
             raise PackagingError()

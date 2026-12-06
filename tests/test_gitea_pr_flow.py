@@ -307,6 +307,49 @@ class PullRequestFlowTests(unittest.TestCase):
 
         self.assertFalse(any(call[:2] == ("worktree", "remove") for call in calls))
 
+    def test_run_local_checks_uses_parallel_portable_ci_all_tests_and_ruff(self):
+        calls = []
+
+        def fake_run(cmd, *, cwd, check):
+            calls.append((cmd, cwd, check))
+            return CompletedProcess(cmd, 0)
+
+        with (
+            mock.patch.object(FLOW, "preferred_local_python", return_value="local-py"),
+            mock.patch.object(FLOW, "preferred_ruff", return_value="local-ruff"),
+            mock.patch.object(FLOW.subprocess, "run", side_effect=fake_run),
+        ):
+            FLOW.run_local_checks("main")
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            calls[0][0],
+            ["local-py", "-B", "tools/portable_ci.py", "--base", "origin/main", "--all-tests", "--quiet", "--timings"],
+        )
+        self.assertEqual(
+            calls[1][0],
+            ["local-ruff", "check", "src", "tools", "tests", "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"],
+        )
+
+    def test_preferred_local_python_prefers_e_drive_venv_on_windows(self):
+        e_venv = r"E:\MBStage\_cache\pyinstaller-venv\Scripts\python.exe"
+
+        class FakePath:
+            def __init__(self, raw: str):
+                self._raw = raw
+
+            def is_file(self) -> bool:
+                return self._raw == e_venv
+
+            def __str__(self) -> str:
+                return self._raw
+
+        with (
+            mock.patch.object(FLOW.os, "name", "nt"),
+            mock.patch.object(FLOW, "Path", FakePath),
+        ):
+            self.assertEqual(FLOW.preferred_local_python(), e_venv)
+
 
 if __name__ == "__main__":
     unittest.main()

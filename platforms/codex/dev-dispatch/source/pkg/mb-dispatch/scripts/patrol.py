@@ -866,10 +866,12 @@ v1 缺陷与修复对照：
 """
 import atexit
 import base64
+import contextlib
+import ctypes
 import functools
 import hashlib
+import io
 import json
-import msvcrt  # #289①：Windows 文件区域锁（巡检互斥锁；本项目 Windows-only）
 import os
 import re
 import shutil
@@ -885,6 +887,25 @@ from pathlib import Path
 import dispatch_mode  # #446：派单模式配置单源（gate [MODE] 横幅；零依赖模块）
 import quota_state  # #184：额度真实态账本（gate 报警 + housekeep 半窗恢复探测）
 from review_report import is_review_report
+
+
+class _WindowsOnlyMsvcrtStub:
+    LK_NBLCK = 1
+    LK_UNLCK = 2
+
+    @staticmethod
+    def locking(*_args, **_kwargs) -> None:
+        raise RuntimeError("Windows-only lock stub")
+
+
+try:
+    import msvcrt  # Windows 文件区域锁
+except ImportError:
+    msvcrt = _WindowsOnlyMsvcrtStub  # type: ignore[assignment]
+try:
+    import fcntl  # POSIX BSD flock 文件锁
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 
@@ -957,28 +978,48 @@ def is_peak(now: datetime | None = None) -> bool:
     return False
 
 
+_HELD_PATROL_LOCK_KEYS: set[str] = set()
+_PATROL_FD_KEY: dict[int, str] = {}
+
+
 def patrol_lock_acquire() -> "int | None":
-    """#289①：非阻塞独占文件锁——msvcrt 区域锁 1 字节（LK_NBLCK），同进程新 fd 与
-    异进程一律冲突（实测 errno 13），持锁 fd 关闭/进程退出自动释放（无死锁残留）。
-    返回 fd（调用方退出时 patrol_lock_release）；None=他席持锁（调用方打印跳过行）。
-    锁文件常驻不删（删文件会解锁他人句柄 region，Windows 语义）。"""
+    """#289①：跨平台非阻塞独占文件锁——Windows 用 msvcrt 区域锁，POSIX/macOS 用 fcntl.flock；
+    辅以同进程持锁集合保证同进程二次获取必拒（无死锁残留，进程退出由 OS 自动释放）。
+    返回 fd（调用方退出时 patrol_lock_release）；None=他席持锁（调用方打印跳过行）。"""
     try:
         PATROL_LOCK.parent.mkdir(parents=True, exist_ok=True)
+        lock_key = os.path.normcase(str(PATROL_LOCK.resolve()))
+    except OSError:
+        return None
+    if lock_key in _HELD_PATROL_LOCK_KEYS:
+        return None
+    try:
         fd = os.open(PATROL_LOCK, os.O_CREAT | os.O_RDWR)
     except OSError:
         return None  # 锁文件不可建（目录权限）——按拿不到锁处理，宁跳过不并发
     try:
-        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        if os.name == "nt":
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[union-attr]
+        else:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[union-attr]
     except OSError:
         os.close(fd)
         return None
+    _HELD_PATROL_LOCK_KEYS.add(lock_key)
+    _PATROL_FD_KEY[fd] = lock_key
     return fd
 
 
 def patrol_lock_release(fd: int) -> None:
     """#289①：解锁并关 fd（解锁失败也必须关 fd——关闭即释放本进程全部该文件锁）。"""
+    lock_key = _PATROL_FD_KEY.pop(fd, None)
+    if lock_key is not None:
+        _HELD_PATROL_LOCK_KEYS.discard(lock_key)
     try:
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        if os.name == "nt":
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # type: ignore[union-attr]
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)  # type: ignore[union-attr]
     except OSError:
         pass
     os.close(fd)
@@ -1187,18 +1228,171 @@ def api(method: str, path: str, payload: dict | None = None, timeout: int = 15) 
         return json.loads(body) if body else {}
 
 
+_WIN_EPOCH_DIFF_100NS = 116444736000000000
+_WIN_STILL_ACTIVE = 259
+_WIN_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+class _WinFileTime(ctypes.Structure):
+    _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+
+
+def _filetime_to_int(ft: _WinFileTime) -> int:
+    return (int(ft.dwHighDateTime) << 32) | int(ft.dwLowDateTime)
+
+
+def _win_proc_info(pid: int) -> tuple[bool, float | None, float | None] | None:
+    """Windows 原生毫秒级进程探活+创建时间+CPU时间（零 powershell/tasklist 子进程）。"""
+    if os.name != "nt":
+        return None
+    try:
+        pid_int = int(pid)
+        if pid_int <= 0:
+            return (False, None, None)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        k32.GetExitCodeProcess.restype = ctypes.c_int
+        k32.GetProcessTimes.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(_WinFileTime),
+            ctypes.POINTER(_WinFileTime),
+            ctypes.POINTER(_WinFileTime),
+            ctypes.POINTER(_WinFileTime),
+        ]
+        k32.GetProcessTimes.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
+
+        handle = k32.OpenProcess(_WIN_PROCESS_QUERY_LIMITED_INFORMATION, 0, pid_int)
+        if not handle:
+            err = ctypes.get_last_error()
+            if err == 87:  # ERROR_INVALID_PARAMETER: PID does not exist
+                return (False, None, None)
+            if err == 5:  # ERROR_ACCESS_DENIED: process exists but inaccessible
+                return (True, None, None)
+            return None
+        try:
+            code = ctypes.c_uint32(0)
+            if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return None
+            if int(code.value) != _WIN_STILL_ACTIVE:
+                return (False, None, None)
+            ft_create = _WinFileTime()
+            ft_exit = _WinFileTime()
+            ft_kernel = _WinFileTime()
+            ft_user = _WinFileTime()
+            if not k32.GetProcessTimes(
+                handle,
+                ctypes.byref(ft_create),
+                ctypes.byref(ft_exit),
+                ctypes.byref(ft_kernel),
+                ctypes.byref(ft_user),
+            ):
+                return (True, None, None)
+            create_100ns = _filetime_to_int(ft_create)
+            create_epoch = (
+                (create_100ns - _WIN_EPOCH_DIFF_100NS) / 10_000_000.0
+                if create_100ns > _WIN_EPOCH_DIFF_100NS
+                else None
+            )
+            cpu_sec = round(
+                (_filetime_to_int(ft_kernel) + _filetime_to_int(ft_user)) / 10_000_000.0, 1
+            )
+            return (True, create_epoch, cpu_sec)
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _parse_ps_cputime(raw: str) -> float | None:
+    """Parse POSIX ps cputime (`[DD-]HH:MM:SS[.ss]` or `MM:SS[.ss]`) to seconds."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    days = 0
+    if "-" in text:
+        d_part, _, rest = text.partition("-")
+        if not d_part.isdigit():
+            return None
+        days = int(d_part)
+        text = rest
+    parts = text.split(":")
+    try:
+        if len(parts) == 3:
+            total = days * 86400 + int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+        elif len(parts) == 2:
+            total = days * 86400 + int(parts[0]) * 60 + float(parts[1])
+        else:
+            return None
+    except ValueError:
+        return None
+    return round(total, 1)
+
+
+def _parse_ps_line(line: str) -> tuple[bool, float | None, float | None] | None:
+    """Parse one `ps -o stat=,lstart=,cputime=` output line under LC_ALL=C."""
+    tokens = str(line or "").strip().split()
+    if len(tokens) < 7:
+        return None
+    stat_tok = tokens[0].upper()
+    if stat_tok.startswith("Z"):
+        return (False, None, None)
+    lstart_str = " ".join(tokens[1:6])
+    created_ts: float | None = None
+    try:
+        dt = datetime.strptime(lstart_str, "%a %b %d %H:%M:%S %Y")
+        created_ts = time.mktime(dt.timetuple())
+    except ValueError:
+        created_ts = None
+    cpu_sec = _parse_ps_cputime(tokens[6])
+    return (True, created_ts, cpu_sec)
+
+
+def _posix_proc_info(pid: int, run_fn=None) -> tuple[bool, float | None, float | None] | None:
+    """macOS/Linux 原生进程探活+创建时间+CPU时间（ps -p，零 powershell 依赖）。"""
+    try:
+        pid_int = int(pid)
+    except (TypeError, ValueError):
+        return (False, None, None)
+    if pid_int <= 0:
+        return (False, None, None)
+    runner = run_fn or subprocess.run
+    try:
+        cp = runner(
+            ["ps", "-p", str(pid_int), "-o", "stat=,lstart=,cputime="],
+            env={**os.environ, "LC_ALL": "C"},
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    lines = [ln.strip() for ln in (cp.stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return (False, None, None) if cp.returncode in (0, 1) else None
+    return _parse_ps_line(lines[0])
+
+
+def _proc_info(pid) -> tuple[bool, float | None, float | None] | None:
+    if isinstance(pid, bool) or not pid:
+        return (False, None, None)
+    if os.name == "nt":
+        return _win_proc_info(pid)
+    return _posix_proc_info(pid)
+
+
 @functools.lru_cache(maxsize=64)
 def _proc_start_min(pid) -> str | None:
     """进程创建时刻（本地时间，分钟粒度）；查询失败/格式异常返回 None。"""
+    info = _proc_info(pid)
+    if info is None or not info[0] or info[1] is None:
+        return None
     try:
-        r = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             f"(Get-Process -Id {pid}).StartTime.ToString('yyyy-MM-dd HH:mm')"],
-            capture_output=True, text=True, timeout=10)
-        s = (r.stdout or "").strip()
-        time.strptime(s, "%Y-%m-%d %H:%M")  # 只做格式校验
-        return s
-    except (subprocess.SubprocessError, ValueError):
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(info[1]))
+    except (OSError, ValueError):
         return None
 
 
@@ -1208,14 +1402,10 @@ def _proc_cpu_sec(pid) -> float | None:
     注意「累计」≠「增量」——#473 事故（2026-09-05 首席活挂 3h）调度席以累计值
     判活误报「干活中」；本值只作 liveness_scan 的差分原料，不得直接当活性证据。
     """
-    try:
-        r = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             f"(Get-Process -Id {pid}).TotalProcessorTime.TotalSeconds"],
-            capture_output=True, text=True, timeout=10)
-        return round(float((r.stdout or "").strip()), 1)
-    except (ValueError, OSError, subprocess.SubprocessError):
+    info = _proc_info(pid)
+    if info is None or not info[0]:
         return None
+    return info[2]
 
 
 # #474 M-1：活挂判据两参数（2026-09-05 协调人判据成文：「20min 无产物+CPU 增量
@@ -1289,30 +1479,42 @@ def pid_alive(pid, started_at: str | None = None) -> bool | None:
     """三态：True 活 / False 死 / None 查询失败（调用方不得把 None 当死）。
 
     PID 复用守卫（#128，#96 误报教训）：OS 会把死进程的 pid 发给新进程，仅查
-    tasklist 存在性会把复用者误判成原会话存活。故传 started_at 时用进程
-    CreationDate（Get-Process StartTime，分钟粒度）交叉核验，相差>±2 分钟
-    → 判 pid 已被复用、原会话进程早死 → False（照常走 DEAD-CHECK 分流）。
-    started_at 缺失/不可解析或 CreationDate 查询失败时不否决（不引入新误杀）。
+    存在性会把复用者误判成原会话存活。故传 started_at 时用进程创建时间交叉核验，
+    相差>±2 分钟 → 判 pid 已被复用、原会话进程早死 → False（照常走 DEAD-CHECK 分流）。
+    started_at 缺失/不可解析或创建时间查询失败时不否决（不引入新误杀）。
     """
-    if not pid:
+    if isinstance(pid, bool) or not pid:
         return False
-    try:
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"],
-                             capture_output=True, text=True, timeout=5).stdout
-        if str(pid) not in out:
-            return False
-    except Exception:  # noqa: BLE001 — 查询失败≠进程死亡
-        return None
+    info = _proc_info(pid)
+    if info is None:
+        if os.name == "nt":
+            try:
+                out = subprocess.run(
+                    ["tasklist", "/FI", f"PID eq {pid}"],
+                    capture_output=True, text=True, timeout=5,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                ).stdout
+                if str(pid) not in out:
+                    return False
+                info = (True, None, None)
+            except Exception:  # noqa: BLE001 — 查询失败≠进程死亡
+                return None
+        else:
+            return None
+    if not info[0]:
+        return False
     if not started_at:
         return True
     try:
         start_ts = time.mktime(time.strptime(started_at, "%Y-%m-%d %H:%M:%S"))
     except ValueError:
         return True
-    created = _proc_start_min(pid)
-    if created is None:
-        return True
-    created_ts = time.mktime(time.strptime(created, "%Y-%m-%d %H:%M"))
+    created_ts = info[1]
+    if created_ts is None:
+        created = _proc_start_min(pid)
+        if created is None:
+            return True
+        created_ts = time.mktime(time.strptime(created, "%Y-%m-%d %H:%M"))
     return abs(created_ts - start_ts) <= 120
 
 
@@ -1384,11 +1586,16 @@ def board_state() -> dict:
         batch = api("GET", f"/repos/{REPO}/issues?state=all&type=issues&limit=50&page={page}")
         for iss in batch:
             labels = [lb["name"] if isinstance(lb, dict) else lb for lb in iss.get("labels", [])]
-            st = next((n for n in labels if n.startswith("S-")), "S-未标")
+            s_only = [n for n in labels if isinstance(n, str) and n.startswith("S-")]
+            st = (
+                next((n for n in s_only if n in HOLD_LABELS), None)
+                or next((n for n in s_only if n in FINAL_LABEL_STATUS), None)
+                or (s_only[0] if s_only else "S-未标")
+            )
             tier = next((n for n in labels if n in ("T0", "T1", "T2", "T3")), "")  # #195 A1
             # #261：产品池判据随列表 API 白拿（零额外请求），PLAN-DRAIN 空转检测用
             pool = next((n for n in labels if n in PRODUCT_POOLS), "")
-            out[str(iss["number"])] = {"state": st, "title": iss["title"],
+            out[str(iss["number"])] = {"state": st, "labels": labels, "title": iss["title"],
                                        "closed": iss["state"] == "closed", "lca": "",
                                        "tier": tier, "created": iss.get("created_at", ""),
                                        "pool": pool,
@@ -2466,6 +2673,7 @@ def reconcile_runs(board: dict | None = None) -> tuple[int, str]:
     """
     board = board if board is not None else board_state()
     runs = load_runs()
+    orig_runs = json.loads(json.dumps(runs))
     changed = 0
     details: list[str] = []  # #376 M-1：紧凑明细（#n→终态），随汇总行落痕
     for n, v in runs.items():
@@ -2542,7 +2750,7 @@ def reconcile_runs(board: dict | None = None) -> tuple[int, str]:
         details.append(f"#{n}→{final}")
         print(f"[RECONCILE] #{n} {info.get('state')} + pid 死 → status={final}")
     if changed:
-        save_runs_atomic(runs)
+        _merge_patrol_runs(runs, orig_runs)
     return changed, "、".join(details)
 
 
@@ -3943,6 +4151,7 @@ def cmd_gate() -> None:
         gate_unreachable(exc)
         return
     runs = load_runs()
+    orig_runs = json.loads(json.dumps(runs))
     actions: list[str] = []
     gate_pending_consume(actions)  # #289②：恢复轮消化断网期 pending（可解释落痕）
     # A(#130)：REVIEW-DUE 交付检测先行——输出置顶（优先于 SPAWN-READY 等一切动作）
@@ -4125,7 +4334,7 @@ def cmd_gate() -> None:
             or live_marked or snap_marked):  # live_marked：#474 M-1 liveness 采样落账
         # #187 F：reviewSince 基准 + #195 F1 链级落账 + #227 W-F 限频基准 +
         # t281 F3 dcAnnouncedAt 限频基准（顺带终态修正）
-        save_runs_atomic(runs)
+        _merge_patrol_runs(runs, orig_runs)
     # 空席+排队检测（2026-08-28 元复盘修复：巡检要主动派发而非只报问题）
     running = sum(1 for v in runs.values()
                   if pid_alive(v.get("pid"), v.get("startedAt")))
@@ -4746,14 +4955,19 @@ def cmd_recover(execute: bool) -> None:
         info = board.get(n, {})
         if not info or info.get("closed"):
             continue
-        if info.get("state") in HOLD_LABELS:
+        raw_lbls = info.get("labels")
+        row_labels = set(raw_lbls) if isinstance(raw_lbls, (list, tuple, set)) else set()
+        if info.get("state"):
+            row_labels.add(info["state"])
+        if any(lb in row_labels for lb in HOLD_LABELS):
             continue  # 阻塞/审查/废单绝不自动续跑（B2：#13 类保护）
-        if info.get("state") in FINAL_LABEL_STATUS:
+        final_hit = next((lb for lb in FINAL_LABEL_STATUS if lb in row_labels), None)
+        if final_hit is not None:
             # #392 M-1：终态标签硬守卫——S-已合/S-废单 即已合并/废单落账，自动续跑
             # 通道在此物理截停（#375 实证 2026-09-03：07:20 合入+裁定+「S-已合」在案，
             # 07:47:58 包装器按 gate 误报自动 recover 误续跑；gate 侧 I1 建议行防
             # 「人按误报执行」，本守卫堵「自动执行」本身，部署空窗期互补）
-            print(f"#{n}: 终态标签 {info.get('state')} 在案——不续跑"
+            print(f"#{n}: 终态标签 {final_hit} 在案——不续跑"
                   f"（已合并/废单已落账，提醒调度席关单）")
             continue
         if v.get("turnStatus") == "done":
@@ -4824,11 +5038,16 @@ def cmd_recover(execute: bool) -> None:
             # #400 11 连拒 4h 实证）；成功续跑即清除（下方 success 路径 pop）
             try:
                 runs = _read_runs_strict(required=True)
+                orig_fail = json.loads(json.dumps(runs))
                 v = runs[n]  # Missing target is unknown, never revive an old snapshot.
                 v["recoverFailStreak"] = int(v.get("recoverFailStreak") or 0) + 1
                 v["recoverFailAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
                 v["recoverFailNote"] = _fail
-                save_runs_atomic(runs)
+                _mfn = globals().get("_merge_patrol_runs")
+                if callable(_mfn):
+                    _mfn(runs, orig_fail)
+                else:
+                    save_runs_atomic(runs)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 print(f"[WARN] #{n}: spawn failure known but ledger not updated ({type(exc).__name__}); manual check required")
                 continue
@@ -4837,11 +5056,16 @@ def cmd_recover(execute: bool) -> None:
             continue
         try:
             runs = _read_runs_strict(required=True)
+            orig_ok = json.loads(json.dumps(runs))
             v = runs[n]  # Keep the new PID written by spawn; no old-record fallback.
             for _k in ("recoverFailStreak", "recoverFailAt", "recoverFailNote"):
                 v.pop(_k, None)
             cnt = _note_recovery(v)
-            save_runs_atomic(runs)
+            _mfn = globals().get("_merge_patrol_runs")
+            if callable(_mfn):
+                _mfn(runs, orig_ok)
+            else:
+                save_runs_atomic(runs)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"[WARN] #{n}: spawn returned success but ledger not updated ({type(exc).__name__}); manual check required")
             continue
@@ -8864,6 +9088,559 @@ def self_test() -> tuple[bool, str]:
     return all(ok for _, ok in checks), report
 
 
+# ---- 跨平台按需自启自停项目守护进程（替代 Windows schtasks / .vbs / .cmd）----
+GUARDIAN_INTERVAL_DEFAULT = 180.0   # 默认每 3 分钟巡检一次
+GUARDIAN_IDLE_EXIT_DEFAULT = 900.0  # 连续空闲 15 分钟无在途工单自动退出
+
+
+def _guardian_write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def _append_heartbeat_log(log_path: Path, text: str) -> None:
+    import stat as _stat  # noqa: PLC0415
+    from dispatch_lock import open_verified_local_fd, reject_reparse_chain  # noqa: PLC0415
+
+    try:
+        parent = log_path.parent.resolve()
+        parent.mkdir(parents=True, exist_ok=True)
+        target = parent / log_path.name
+        fd = open_verified_local_fd(
+            target,
+            os.O_CREAT | os.O_WRONLY | os.O_APPEND,
+            check_ancestors=False,
+        )
+        with os.fdopen(fd, "ab") as fh:
+            fh.write(text.encode("utf-8", errors="replace"))
+            fh.flush()
+            size = os.fstat(fh.fileno()).st_size
+        if size > HB_LOG_MAX_BYTES:
+            rfd = open_verified_local_fd(target, os.O_RDONLY, check_ancestors=False)
+            try:
+                fsize = os.fstat(rfd).st_size
+                if fsize <= HB_LOG_MAX_BYTES:
+                    return
+                os.lseek(rfd, max(0, fsize - HB_LOG_MAX_BYTES), os.SEEK_SET)
+                chunks: list[bytes] = []
+                remaining = HB_LOG_MAX_BYTES
+                while remaining > 0:
+                    chunk = os.read(rfd, min(65536, remaining))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+                data = b"".join(chunks)
+            finally:
+                os.close(rfd)
+            nl = data.find(b"\n")
+            if nl != -1 and nl + 1 < len(data):
+                data = data[nl + 1:]
+            tfd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(parent))
+            try:
+                with os.fdopen(tfd, "wb") as tfh:
+                    tfh.write(data)
+                    tfh.flush()
+                reject_reparse_chain(target, stop_at=parent)
+                st_cur = target.lstat()
+                if not _stat.S_ISREG(st_cur.st_mode) or st_cur.st_nlink > 1:
+                    raise ValueError(f"unsafe heartbeat log target: {target}")
+                os.replace(tmp_name, target)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_name)
+                raise
+    except (OSError, ValueError):
+        pass
+
+
+def _read_guardian_info(state_path: Path) -> dict:
+    if state_path.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            parsed = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                return parsed
+    return {}
+
+
+def guardian_status(disp_dir: Path | None = None) -> dict:
+    """非阻塞探测当前项目的纯 Python 守护进程是否存活（以跨平台文件锁为准，不惧僵死 PID）。"""
+    disp = disp_dir if disp_dir is not None else RUNS.parent
+    lock_path = disp / "guardian.lock"
+    state_path = disp / "guardian.json"
+    if not lock_path.exists():
+        info = _read_guardian_info(state_path)
+        return {"running": False, "pid": None, "lastTickAt": info.get("lastTickAt"), "activeSeats": 0}
+    from dispatch_lock import file_lock  # noqa: PLC0415
+
+    try:
+        with file_lock(lock_path, timeout=0):
+            info = _read_guardian_info(state_path)
+            return {"running": False, "pid": None, "lastTickAt": info.get("lastTickAt"), "activeSeats": 0}
+    except TimeoutError:
+        info = _read_guardian_info(state_path)
+        for _ in range(3):
+            if info.get("pid"):
+                break
+            time.sleep(0.02)
+            info = _read_guardian_info(state_path)
+        g_pid = info.get("pid")
+        started_at = info.get("startedAt")
+        verified_pid = (
+            g_pid
+            if (
+                isinstance(g_pid, int)
+                and not isinstance(g_pid, bool)
+                and g_pid > 0
+                and pid_alive(g_pid, started_at) is True
+            )
+            else None
+        )
+        return {
+            "running": True,
+            "pid": verified_pid,
+            "startedAt": started_at if verified_pid is not None else None,
+            "lastTickAt": info.get("lastTickAt"),
+            "activeSeats": info.get("activeSeats", 0),
+        }
+    except OSError:
+        info = _read_guardian_info(state_path)
+        return {"running": False, "pid": None, "lastTickAt": info.get("lastTickAt"), "activeSeats": 0}
+
+
+def _rebind_workers_root(workers_root: Path) -> Path:
+    """将守护进程的模块级账本与锁路径统一切换到显式 workers_root/_dispatch（防未适配或覆盖路径串根）。"""
+    global WORKERS_ROOT, RUNS, CONTINUE_FILE, HISTORY, META_LAST, FP_WAIVERS, SNAPSHOTS
+    global HANDOFF_LAST, PLAN_DRAIN_FILE, RM_SIDECAR, DP_LEDGER, PLAN_STATUS, PLAN_DRIFT_LAST
+    global PATROL_LOCK, GATE_PENDING, DESK_CONFIG, DESK_LEDGER, DESK_RED, GATE_HEARTBEAT_LOG
+    global SENTINEL_LAST, SENTINEL_RED
+
+    root = Path(workers_root).resolve()
+    disp = root / "_dispatch"
+    WORKERS_ROOT = root
+    RUNS = disp / "runs.json"
+    CONTINUE_FILE = disp / "_recover_continue.md"
+    HISTORY = disp / "patrol-history.jsonl"
+    META_LAST = disp / "patrol-meta-last.txt"
+    FP_WAIVERS = disp / "fp-waivers.json"
+    SNAPSHOTS = disp / "snapshots"
+    HANDOFF_LAST = disp / "patrol-handoff-last.txt"
+    PLAN_DRAIN_FILE = disp / "patrol-plan-drain.txt"
+    RM_SIDECAR = disp / "patrol-rm-announced.json"
+    DP_LEDGER = disp / "patrol-decision.json"
+    PLAN_STATUS = disp / "plan_status.json"
+    PLAN_DRIFT_LAST = disp / "plan-drift-last.txt"
+    PATROL_LOCK = disp / "patrol.lock"
+    GATE_PENDING = disp / "gate-pending.txt"
+    DESK_CONFIG = disp / "patrol-desk.json"
+    DESK_LEDGER = disp / "patrol-desk-ledger.json"
+    DESK_RED = disp / "patrol-desk-red.txt"
+    GATE_HEARTBEAT_LOG = disp / "gate-heartbeat.log"
+    SENTINEL_LAST = disp / "patrol-sentinel-last.txt"
+    SENTINEL_RED = disp / "patrol-sentinel-red.txt"
+    return disp
+
+
+def ensure_guardian(
+    workers_root: Path | None = None,
+    *,
+    interval_sec: float | None = None,
+    idle_exit_sec: float | None = None,
+) -> dict:
+    """随派随起：为已初始化项目幂等拉起跨平台单实例巡检管家（已运行或已停机则静默跳过）。"""
+    if os.environ.get("TS_DISPATCH_NO_GUARDIAN", "").strip().lower() in ("1", "true", "yes", "on"):
+        return {"started": False, "running": False, "reason": "disabled"}
+    root = (Path(workers_root) if workers_root is not None else WORKERS_ROOT).resolve()
+    disp = root / "_dispatch"
+    if (disp / "stopped.flag").exists() or not (disp / "site-manifest.json").is_file():
+        return {"started": False, "running": False, "reason": "not-initialized-or-stopped"}
+    st = guardian_status(disp)
+    if st.get("running"):
+        return {"started": False, "running": True, "pid": st.get("pid")}
+    py_exe = sys.executable
+    if os.name == "nt":
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        if pyw.is_file():
+            py_exe = str(pyw)
+    cmd = [py_exe, str(Path(__file__).resolve()), "daemon", "--workers-root", str(root)]
+    if interval_sec is not None:
+        cmd += ["--interval", str(interval_sec)]
+    if idle_exit_sec is not None:
+        cmd += ["--idle-exit", str(idle_exit_sec)]
+    popen_kw: dict = {
+        "cwd": str(Path(__file__).resolve().parent),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        popen_kw["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+    else:
+        popen_kw["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **popen_kw)
+    deadline = time.monotonic() + 0.8
+    while time.monotonic() < deadline:
+        cur = guardian_status(disp)
+        if cur.get("running") and cur.get("pid"):
+            owner_pid = cur.get("pid")
+            return {"started": owner_pid == proc.pid, "running": True, "pid": owner_pid}
+        if proc.poll() is not None:
+            break
+        time.sleep(0.03)
+    cur = guardian_status(disp)
+    if cur.get("running"):
+        owner_pid = cur.get("pid")
+        return {"started": owner_pid == proc.pid, "running": True, "pid": owner_pid}
+    if proc.poll() is not None:
+        return {"started": False, "running": False, "reason": f"exited-{proc.returncode}"}
+    return {"started": True, "running": False, "pid": proc.pid, "reason": "starting"}
+
+
+def _inspect_and_heal_local_cards(disp_dir: Path) -> int:
+    """巡检本地任务卡：发现工人进程已死但状态仍卡在 running/reviewing 时自动交接或加锁重读后标需关注。"""
+    from dispatch_lock import file_lock  # noqa: PLC0415
+
+    cards_dir = disp_dir / "local_cards"
+    if not cards_dir.is_dir():
+        return 0
+    runs_path = disp_dir / "runs.json"
+    runs_data: dict = {}
+    if runs_path.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            parsed = json.loads(runs_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                runs_data = parsed
+    active = 0
+    local_task_py = Path(__file__).with_name("local_task.py")
+    for card_file in sorted(cards_dir.glob("*.json")):
+        if card_file.name.startswith("."):
+            continue
+        try:
+            card = json.loads(card_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(card, dict):
+            continue
+        cid = str(card.get("id") or card_file.stem)
+        status = str(card.get("status") or "")
+        if status == "running":
+            rec = runs_data.get(cid) if isinstance(runs_data.get(cid), dict) else {}
+            w_stat = str(rec.get("status") or "")
+            r_pid = rec.get("pid")
+            r_start = rec.get("startedAt")
+            if w_stat == "running" and r_pid and pid_alive(r_pid, r_start) is False:
+                with contextlib.suppress(Exception):
+                    import codex_runtime as _crt  # noqa: PLC0415
+                    _crt.update_run(runs_path, cid, {"status": "dead"})
+                w_stat = "dead"
+            if w_stat in ("completed", "failed", "dead"):
+                handed = False
+                if w_stat in ("completed", "dead") and rec.get("autoReview") and local_task_py.is_file():
+                    try:
+                        cp = subprocess.run(
+                            [sys.executable, str(local_task_py), "--workers-root", str(disp_dir.parent),
+                             "handoff", cid],
+                            capture_output=True, text=True, timeout=60,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                        if cp.returncode == 0:
+                            reloaded = json.loads(card_file.read_text(encoding="utf-8"))
+                            if isinstance(reloaded, dict) and reloaded.get("status") != "running":
+                                handed = True
+                                if reloaded.get("status") == "reviewing":
+                                    active += 1
+                    except Exception:  # noqa: BLE001
+                        handed = False
+                if not handed and w_stat in ("failed", "dead"):
+                    try:
+                        with file_lock(cards_dir / f".handoff-{cid}.lock", timeout=2.0):
+                            fresh = json.loads(card_file.read_text(encoding="utf-8"))
+                            if isinstance(fresh, dict):
+                                f_stat = str(fresh.get("status") or "")
+                                if f_stat == "running":
+                                    fresh["status"] = "needs-attention"
+                                    _guardian_write_json(card_file, fresh)
+                                elif f_stat == "reviewing":
+                                    active += 1
+                    except TimeoutError:
+                        active += 1  # 另一自动交接正在持锁推进，不覆盖
+                    except (OSError, ValueError):
+                        pass
+                # Completed worker without auto-review awaits human action; do not block idle exit.
+            else:
+                active += 1
+        elif status == "reviewing":
+            rev_key = f"{cid}-review"
+            rec = runs_data.get(rev_key) if isinstance(runs_data.get(rev_key), dict) else {}
+            r_stat = str(rec.get("status") or "")
+            r_pid = rec.get("pid")
+            r_start = rec.get("startedAt")
+            if r_stat == "running":
+                if r_pid and pid_alive(r_pid, r_start) is False:
+                    with contextlib.suppress(Exception):
+                        import codex_runtime as _crt  # noqa: PLC0415
+                        _crt.update_run(runs_path, rev_key, {"status": "dead"})
+                    try:
+                        with file_lock(cards_dir / f".handoff-{cid}.lock", timeout=2.0):
+                            fresh = json.loads(card_file.read_text(encoding="utf-8"))
+                            if isinstance(fresh, dict) and fresh.get("status") == "reviewing":
+                                rep = fresh.get("review_report")
+                                if not (isinstance(rep, str) and rep and Path(rep).is_file()):
+                                    fresh["status"] = "needs-attention"
+                                    _guardian_write_json(card_file, fresh)
+                    except TimeoutError:
+                        active += 1
+                    except (OSError, ValueError):
+                        pass
+                else:
+                    active += 1
+            elif r_stat in ("failed", "dead"):
+                try:
+                    with file_lock(cards_dir / f".handoff-{cid}.lock", timeout=2.0):
+                        fresh = json.loads(card_file.read_text(encoding="utf-8"))
+                        if isinstance(fresh, dict) and fresh.get("status") == "reviewing":
+                            rep = fresh.get("review_report")
+                            if not (isinstance(rep, str) and rep and Path(rep).is_file()):
+                                fresh["status"] = "needs-attention"
+                                _guardian_write_json(card_file, fresh)
+                except TimeoutError:
+                    active += 1
+                except (OSError, ValueError):
+                    pass
+            elif r_stat == "completed":
+                rep_now = card.get("review_report")
+                if not (isinstance(rep_now, str) and rep_now and Path(rep_now).is_file()):
+                    with contextlib.suppress(TimeoutError, OSError, ValueError):
+                        with file_lock(cards_dir / f".handoff-{cid}.lock", timeout=0.5):
+                            fresh = json.loads(card_file.read_text(encoding="utf-8"))
+                            if isinstance(fresh, dict) and fresh.get("status") == "reviewing":
+                                rep = fresh.get("review_report")
+                                if not (isinstance(rep, str) and rep and Path(rep).is_file()):
+                                    fresh["status"] = "needs-attention"
+                                    _guardian_write_json(card_file, fresh)
+                # Completed review awaiting acceptance has no live reviewer process; do not block idle exit.
+    return active
+
+
+def _merge_patrol_runs(updated: dict, baseline: dict) -> None:
+    """Apply only patrol-changed fields under the runtime ledger lock so concurrent dispatches/completions are never lost."""
+    from dispatch_lock import file_lock  # noqa: PLC0415
+
+    with file_lock(RUNS.with_suffix(".json.lock")):
+        fresh = _read_runs_strict(required=False) if RUNS.exists() else {}
+        changed = False
+        for k, new_rec in updated.items():
+            if not isinstance(new_rec, dict):
+                continue
+            old_rec = baseline.get(k) if isinstance(baseline.get(k), dict) else {}
+            if new_rec == old_rec:
+                continue
+            cur_rec = fresh.get(k)
+            if not isinstance(cur_rec, dict):
+                if k not in baseline:
+                    fresh[k] = dict(new_rec)
+                    changed = True
+                continue
+            if (
+                cur_rec.get("pid") != old_rec.get("pid")
+                or cur_rec.get("startedAt") != old_rec.get("startedAt")
+                or cur_rec.get("status") != old_rec.get("status")
+            ):
+                continue  # Worker generation or status changed concurrently; keep newer runtime state.
+            merged = dict(cur_rec)
+            for fk in set(old_rec) - set(new_rec):
+                if fk in merged and merged[fk] == old_rec[fk]:
+                    merged.pop(fk, None)
+                    changed = True
+            for fk, fv in new_rec.items():
+                if old_rec.get(fk) != fv:
+                    merged[fk] = fv
+                    changed = True
+            fresh[k] = merged
+        if changed or not RUNS.exists():
+            save_runs_atomic(fresh)
+
+
+def _count_live_running_seats(disp_dir: Path) -> int:
+    runs_path = disp_dir / "runs.json"
+    if not runs_path.is_file():
+        return 0
+    try:
+        parsed = json.loads(runs_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(parsed, dict):
+        return 0
+    count = 0
+    for rec in parsed.values():
+        if not isinstance(rec, dict) or rec.get("status") != "running":
+            continue
+        r_pid = rec.get("pid")
+        if r_pid is None or pid_alive(r_pid, rec.get("startedAt")) is not False:
+            count += 1
+    return count
+
+
+def cmd_daemon(
+    interval_sec: float = GUARDIAN_INTERVAL_DEFAULT,
+    idle_exit_sec: float = GUARDIAN_IDLE_EXIT_DEFAULT,
+    workers_root: Path | None = None,
+) -> int:
+    """跨平台项目守护循环：单实例文件锁、定时巡检+恢复、无活持续空闲超时自动退出。"""
+    from dispatch_lock import file_lock  # noqa: PLC0415
+
+    disp = _rebind_workers_root(workers_root) if workers_root is not None else RUNS.parent
+    disp.mkdir(parents=True, exist_ok=True)
+    lock_path = disp / "guardian.lock"
+    state_path = disp / "guardian.json"
+    stopped_flag = disp / "stopped.flag"
+    hb_log = disp / "gate-heartbeat.log"
+    manifest_path = disp / "site-manifest.json"
+    interval = max(0.02, float(interval_sec))
+    idle_limit = max(0.05, float(idle_exit_sec))
+
+    try:
+        with file_lock(lock_path, timeout=0):
+            started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+            last_housekeep = 0.0
+            idle_since: float | None = None
+            try:
+                _guardian_write_json(
+                    state_path,
+                    {
+                        "pid": os.getpid(),
+                        "startedAt": started_at,
+                        "lastTickAt": None,
+                        "intervalSec": interval,
+                        "idleExitSec": idle_limit,
+                        "activeSeats": 0,
+                    },
+                )
+                while True:
+                    if stopped_flag.exists():
+                        _append_heartbeat_log(
+                            hb_log,
+                            f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [guardian] 检测到 stopped.flag，干净退出。\n",
+                        )
+                        return 0
+                    active_local = _inspect_and_heal_local_cards(disp)
+                    is_local_only = True
+                    mf_repo = ""
+                    if manifest_path.is_file():
+                        with contextlib.suppress(OSError, ValueError):
+                            mf = json.loads(manifest_path.read_text(encoding="utf-8"))
+                            if isinstance(mf, dict):
+                                is_local_only = bool(mf.get("local_only"))
+                                mf_repo = str(mf.get("repo") or "").strip()
+                    if not is_local_only and mf_repo and mf_repo != REPO:
+                        _append_heartbeat_log(
+                            hb_log,
+                            f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [guardian][fatal] "
+                            f"守护脚本 REPO={REPO} 与现场 {mf_repo} 不匹配，退出。\n",
+                        )
+                        return 1
+                    if not is_local_only:
+                        pfd = patrol_lock_acquire()
+                        if pfd is not None:
+                            try:
+                                buf = io.StringIO()
+                                with contextlib.redirect_stdout(buf):
+                                    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] ==== {ROUND_MARK} ====")
+                                    try:
+                                        cmd_gate()
+                                    except (Exception, SystemExit) as exc:
+                                        print(f"[guardian][gate-err] {type(exc).__name__}: {exc}")
+                                    try:
+                                        cmd_recover(True)
+                                    except (Exception, SystemExit) as exc:
+                                        print(f"[guardian][recover-err] {type(exc).__name__}: {exc}")
+                                    now_m = time.monotonic()
+                                    if now_m - last_housekeep >= 3600.0:
+                                        last_housekeep = now_m
+                                        try:
+                                            cmd_housekeep()
+                                        except (Exception, SystemExit) as exc:
+                                            print(f"[guardian][housekeep-err] {type(exc).__name__}: {exc}")
+                                _append_heartbeat_log(hb_log, buf.getvalue())
+                            finally:
+                                patrol_lock_release(pfd)
+
+                    active_runs = _count_live_running_seats(disp)
+                    active_seats = max(active_runs, active_local)
+                    now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+                    _guardian_write_json(
+                        state_path,
+                        {
+                            "pid": os.getpid(),
+                            "startedAt": started_at,
+                            "lastTickAt": now_str,
+                            "intervalSec": interval,
+                            "idleExitSec": idle_limit,
+                            "activeSeats": active_seats,
+                        },
+                    )
+                    if active_seats == 0:
+                        if idle_since is None:
+                            idle_since = time.monotonic()
+                        elif time.monotonic() - idle_since >= idle_limit:
+                            _append_heartbeat_log(
+                                hb_log,
+                                f"[{now_str}] [guardian] 连续空闲 {int(idle_limit)}s 无在途工单，自动下班退出。\n",
+                            )
+                            return 0
+                    else:
+                        idle_since = None
+
+                    deadline = time.monotonic() + interval
+                    while True:
+                        if stopped_flag.exists():
+                            return 0
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            break
+                        time.sleep(min(0.25, rem))
+            finally:
+                with contextlib.suppress(OSError):
+                    state_path.unlink(missing_ok=True)
+    except TimeoutError:
+        return 0  # 已有同项目守护进程持锁运行，静默退出
+
+
+def _parse_daemon_args(argv: list[str]) -> tuple[float, float, Path | None]:
+    interval = GUARDIAN_INTERVAL_DEFAULT
+    idle_exit = GUARDIAN_IDLE_EXIT_DEFAULT
+    workers_root: Path | None = None
+    idx = 0
+    while idx < len(argv):
+        tok = argv[idx]
+        if tok == "--interval" and idx + 1 < len(argv):
+            interval = float(argv[idx + 1])
+            idx += 2
+        elif tok == "--idle-exit" and idx + 1 < len(argv):
+            idle_exit = float(argv[idx + 1])
+            idx += 2
+        elif tok == "--workers-root" and idx + 1 < len(argv):
+            workers_root = Path(argv[idx + 1])
+            idx += 2
+        else:
+            idx += 1
+    return interval, idle_exit, workers_root
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print(__doc__)
@@ -8874,6 +9651,9 @@ def main() -> int:
         print(report)
         print("SELF-TEST:", "PASS" if ok else "FAIL")
         return 0 if ok else 1
+    if cmd == "daemon":
+        interval, idle_exit, workers_root = _parse_daemon_args(sys.argv[2:])
+        return cmd_daemon(interval_sec=interval, idle_exit_sec=idle_exit, workers_root=workers_root)
     if cmd == "sentinel":  # #289④：本地哨兵——不持 patrol.lock（gate 卡死持锁时恰须能独立报红）
         cmd_sentinel()
         return 0
@@ -8883,7 +9663,7 @@ def main() -> int:
     if cmd == "meta-reset":  # v3.25 M-2：meta-last 重置唯一入口——不持锁（gate 对其只读）
         cmd_meta_reset()
         return 0
-    # #289①：gate/housekeep/recover 全程持互斥锁——双轨并发（schtasks 轨×手动轨）
+    # #289①：gate/housekeep/recover 全程持互斥锁——双轨并发（守护轨×手动轨）
     # 后到者跳过退出，堵 runs.json stale-save→double-spawn（红队#2）
     if cmd not in ("gate", "housekeep", "recover"):
         print(__doc__)

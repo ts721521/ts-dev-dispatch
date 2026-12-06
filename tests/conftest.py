@@ -16,6 +16,7 @@ def pytest_configure() -> None:
     os.environ["TMPDIR"] = str(tmp)
     os.environ["TEMP"] = str(tmp)
     os.environ["TMP"] = str(tmp)
+    os.environ.setdefault("TS_DISPATCH_NO_GUARDIAN", "1")
 
     spec = importlib.util.spec_from_file_location(
         "materialize_canonical_zip",
