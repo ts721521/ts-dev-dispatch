@@ -1,5 +1,13 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.42 — 2026-12-06
+
+- Magpie/openai：席位为 Magpie slug 且存在 `model_providers.magpie` 时自动选 magpie；父进程 spawn 校验；续接 `sessionProvider` 不一致时新开会话保留 worktree/返工反馈（#99/#100）。
+- 配置页：刷新模型文案、灰色不可用卡片不可点、右下角提示降噪、统计/共享目录说明纠偏（#79 P2-26/27/28/33/34/40）。
+- 打包：版本文件夹名不再被误拦（P2-04）；「权限不足」不再记成额度不足（P2-05）。
+- Neon 主编排仍为实验项，出厂默认保持 flash-all（#89）。
+
+
 ## Codex ts-dev-dispatch 0.1.0-dev.41 — 2026-12-05
 
 - Default to B (flash-all, Golden Triangle), including the factory configuration. Refresh OpenAI fallback slots to GPT-6 Luna / GPT-6.2 Sol / GPT-6.2 Astra; keep Magpie coding-fast / coding-main / coding-deep routing and retain explicit legacy model selections. Reserve dev.40 for the separate experimental Neon branch (#92).
