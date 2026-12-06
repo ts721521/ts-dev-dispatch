@@ -16,7 +16,7 @@
   python spawn.py --self-test
 
 Codex 支持 OpenAI 直连与本机 Magpie 网关模型（随 ~/.codex/config.toml 或全局
-~/.codex/dispatch.json 自动识别）。A=均衡分级，B=快速执行/重点审查，C=全快速/可显式
+~/.codex/dispatch.json 自动识别）。A=均衡分级，B=黄金三角（默认），C=全快速/可显式
 升级，D=固定单模型（执行固定单模型，审查默认跟随单模型，也可在方案中单独指定强审模型）。
 省略 --thought 与 --thought auto 完全相同，并按目标模型实际支持的思考档位自动对齐。
 返工次数、网络错误、Git 或配置故障均不触发模型升级；显式 --escalate 按配置的
@@ -2123,7 +2123,7 @@ def cmd_mode_report(min_confident: int = 10) -> None:
     lines = _metrics_load()
     groups: dict[str, list[dict]] = {}
     for rec in lines:
-        mode = rec.get("mode") if rec.get("mode") in dispatch_mode.MODES else dispatch_mode.DEFAULT_MODE
+        mode = rec.get("mode") if rec.get("mode") in dispatch_mode.MODES else dispatch_mode.HISTORICAL_MODE
         groups.setdefault(mode, []).append(rec)
     print(f"\n派单模式对照报告（#446 · 账本 {MODE_METRICS} · 总 {len(lines)} 单）")
     print("口径：一次通过率/中位交付时长按已交付单（时长剔除跨轮负样本） · "
@@ -3055,7 +3055,7 @@ def self_test() -> tuple[bool, str]:
                == (codex_cfg446["fast_model"], 120)
            and worker_route("T3", "flash-everything", escalate=True)
                == (codex_cfg446["strong_model"], 120, "high"))
-        ck("#446C 审查路由：C 走 Luna；A/B 按风险使用 Sol/Astra",
+        ck("#446C 审查路由：C 走 Luna；A 按风险使用 Sol/Astra；B 全量强审",
            review_route("flash-everything", "T1")
                == (codex_cfg446["fast_model"], 100, "medium")
            and review_route("tier", "T1")
@@ -3063,7 +3063,7 @@ def self_test() -> tuple[bool, str]:
            and review_route("tier", "T3")
                == (codex_cfg446["strong_model"], 120, "high")
            and review_route("flash-all", "T1")
-               == (codex_cfg446["standard_model"], 100, "high"))
+               == (codex_cfg446["strong_model"], 100, "high"))
         ck("D 单模型路由：型号与思考强度读取 dispatch.json；auto 按风险分级",
            _single_model_routes_match_config(codex_cfg446))
         ck("#446C 同样只允许显式 --escalate，不按返工次数自动升级",
@@ -3077,14 +3077,15 @@ def self_test() -> tuple[bool, str]:
            review_route("flash-everything", "T1")[2] == "medium"
            and review_route("flash-everything", "T2")[2] == "high")
         dispatch_mode.MODE_FILE.unlink(missing_ok=True)
-        ck("#446 缺省回退①：文件缺失 → tier（现状零变化）",
-           dispatch_mode.load_mode()["mode"] == "tier")
+        ck("#446 缺省回退①：文件缺失 → flash-all",
+           dispatch_mode.load_mode()["mode"] == "flash-all")
         dispatch_mode.MODE_FILE.write_text("{broken", encoding="utf-8")
-        ck("#446 缺省回退②：JSON 损坏 → tier",
-           dispatch_mode.load_mode()["mode"] == "tier")
+        ck("#446 缺省回退②：JSON 损坏 → flash-all",
+           dispatch_mode.load_mode()["mode"] == "flash-all")
         dispatch_mode.MODE_FILE.write_text(json.dumps({"mode": "yolo"}), encoding="utf-8")
-        ck("#446 缺省回退③：非法 mode 值 → tier（JSON 校验）",
-           dispatch_mode.load_mode()["mode"] == "tier")
+        ck("#446 缺省回退③：非法 mode 值 → flash-all（JSON 校验）",
+           dispatch_mode.load_mode()["mode"] == "flash-all")
+        dispatch_mode.MODE_FILE.write_text(json.dumps({"mode": "tier"}), encoding="utf-8")
         cfg_a = dispatch_mode.set_mode("flash-all", "实验开跑", now="2026-09-04 19:00:00")
         ck("#446 set：flash-all 落盘（mode/since/note 三键齐）+history 起账",
            cfg_a["mode"] == "flash-all" and cfg_a["since"] == "2026-09-04 19:00:00"
@@ -3132,7 +3133,7 @@ def self_test() -> tuple[bool, str]:
                                   now_ep=time.mktime(time.strptime(
                                       "2026-09-04 20:30:00", "%Y-%m-%d %H:%M:%S")))
            == {"mode": "flash-all", "since": "2026-09-04 19:00:00",
-               "label": "B · 快速执行/重点审查· 已跑 1.5h"}
+               "label": "B · 黄金三角· 已跑 1.5h"}
            and dispatch_mode.hud_snap({"mode": "tier", "since": "", "note": "",
                                        "history": []})["label"] == "A · 均衡分级")
         globals()["gitea"] = fake_gitea446

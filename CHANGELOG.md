@@ -1,5 +1,9 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.41 — 2026-12-05
+
+- Default to B (flash-all, Golden Triangle), including the factory configuration. Refresh OpenAI fallback slots to GPT-6 Luna / GPT-6.2 Sol / GPT-6.2 Astra; keep Magpie coding-fast / coding-main / coding-deep routing and retain explicit legacy model selections. Reserve dev.40 for the separate experimental Neon branch (#92).
+
 ## Codex ts-dev-dispatch 0.1.0-dev.39 — 2026-12-03
 
 - Clarify host coordination: the session that invokes the skill is the only coordinator. The `ready` banner and config UI now label the coordinator model slot as CLI-only, and the coordinator brief plus `SKILL.md` require coding, complex work and review to go through the skill's configured model slots instead of host-native coding subagents (ts721521/ts-dev-dispatch#2).
