@@ -388,6 +388,113 @@ class CodexGenericReleaseTests(unittest.TestCase):
             with self.assertRaises(builder.packaging.PackagingError):
                 builder.build(repo, temporary / "missing.zip", version="1", source_commit="0" * 40)
 
+    def test_default_install_rolls_back_when_applicable_desktop_fails(self):
+        with tempfile.TemporaryDirectory(dir="/private/tmp" if sys.platform == "darwin" else None) as raw:
+            root = Path(raw)
+            repo, commit = create_source_repo(root, include_desktop_sync=True)
+            archive = root / "v43.zip"
+            manifest = builder.build(repo, archive, version="0.1.0-dev.43", source_commit=commit)
+            codex = root / "codex"
+            desk = root / "Desktop"
+            desk.mkdir()
+            with patch.dict(os.environ, {"TS_DISPATCH_DESKTOP_DIR": str(desk)}), patch.object(
+                deploy, "_run_desktop_sync", return_value={"status": "skipped", "reason": "fixture_failure"}
+            ):
+                with self.assertRaisesRegex(deploy.DeploymentError, "fixture_failure"):
+                    deploy.install(archive, manifest["sha256"], codex)
+                self.assertFalse((codex / "skills" / deploy.SKILL_NAME).exists())
+                # Explicit opt-out remains successful even with a desktop present.
+                result = deploy.install(archive, manifest["sha256"], codex, sync_desktop=False)
+                self.assertEqual(result["desktop"]["status"], "skipped")
+
+    def test_desktop_pin_failure_restores_first_install_and_upgrade(self):
+        with tempfile.TemporaryDirectory(dir="/private/tmp" if sys.platform == "darwin" else None) as raw:
+            root = Path(raw)
+            repo, commit = create_source_repo(root, include_desktop_sync=True)
+            codex = root / "codex"
+            desk = root / "Desktop"
+            desk.mkdir()
+            archive = root / "v43.zip"
+            manifest = builder.build(repo, archive, version="0.1.0-dev.43", source_commit=commit)
+            launcher = desk / "TS-Dispatch-Config.command"
+
+            def place(*args, **kwargs):
+                self.assertEqual(kwargs["desktop_dir"], desk)
+                if launcher.exists():
+                    (desk / "TS-Dispatch-Config-v0.1.0-dev.45.exe").write_bytes(b"concurrent unrelated")
+                launcher.write_bytes(b"new launcher")
+                launcher.chmod(0o755)
+                return {"status": "updated", "path": str(launcher)}
+
+            with patch.dict(os.environ, {"TS_DISPATCH_DESKTOP_DIR": str(desk)}), patch.object(
+                deploy, "_run_desktop_sync", side_effect=place
+            ):
+                with patch.object(deploy, "_persist_independent_tree_pin", side_effect=OSError("pin write failed")):
+                    with self.assertRaisesRegex(OSError, "pin write failed"):
+                        deploy.install(archive, manifest["sha256"], codex)
+                self.assertFalse(launcher.exists())
+                self.assertFalse((codex / "skills" / deploy.SKILL_NAME).exists())
+
+                old = root / "v42.zip"
+                oldmeta = builder.build(repo, old, version="0.1.0-dev.42", source_commit=commit)
+                deploy.install(old, oldmeta["sha256"], codex, sync_desktop=False)
+                launcher.write_bytes(b"old launcher")
+                launcher.chmod(0o700)
+                untouched = desk / "TS-Dispatch-Config-v0.1.0-dev.41.exe"
+                untouched.write_bytes(b"unrelated")
+                untouched_stat = untouched.stat()
+
+                def fail_pin(*args, **kwargs):
+                    # An unrelated file arriving after placement must not be removed.
+                    (desk / "TS-Dispatch-Config-v0.1.0-dev.44.exe").write_bytes(b"new unrelated")
+                    raise OSError("pin write failed")
+
+                with patch.object(deploy, "_persist_independent_tree_pin", side_effect=fail_pin):
+                    with self.assertRaisesRegex(OSError, "pin write failed"):
+                        deploy.install(archive, manifest["sha256"], codex)
+                self.assertEqual(launcher.read_bytes(), b"old launcher")
+                if os.name != "nt":
+                    self.assertEqual(launcher.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(untouched.stat().st_ino, untouched_stat.st_ino)
+                self.assertEqual(untouched.stat().st_mtime_ns, untouched_stat.st_mtime_ns)
+                self.assertTrue((desk / "TS-Dispatch-Config-v0.1.0-dev.44.exe").exists())
+                self.assertTrue((desk / "TS-Dispatch-Config-v0.1.0-dev.45.exe").exists())
+                self.assertEqual(deploy._installed_version_if_any(codex), "0.1.0-dev.42")
+
+    def test_desktop_restore_refuses_replaced_entry_identity(self):
+        with tempfile.TemporaryDirectory() as raw:
+            desk = Path(raw)
+            launcher = desk / "TS-Dispatch-Config.command"
+            launcher.write_bytes(b"original")
+            before = deploy._snapshot_desktop_launchers(desk)
+            launcher.write_bytes(b"placed")
+            after = deploy._snapshot_desktop_launchers(desk)
+            # Rollback must leave independently changed entries alone.
+            replacement = desk / "replacement"
+            replacement.write_bytes(b"unrelated")
+            os.replace(replacement, launcher)
+            with self.assertRaisesRegex(deploy.DeploymentError, "desktop restore failed"):
+                deploy._restore_desktop_launchers(desk, before, after)
+            self.assertEqual(launcher.read_bytes(), b"unrelated")
+
+    @unittest.skipIf(os.name == "nt", "requires local symlink privileges")
+    def test_desktop_restore_rejects_link_entry(self):
+        with tempfile.TemporaryDirectory() as raw:
+            desk = Path(raw)
+            launcher = desk / "TS-Dispatch-Config.command"
+            launcher.write_bytes(b"original")
+            before = deploy._snapshot_desktop_launchers(desk)
+            launcher.write_bytes(b"placed")
+            after = deploy._snapshot_desktop_launchers(desk)
+            fixture = desk / "unrelated-fixture"
+            fixture.write_bytes(b"preserve")
+            launcher.unlink()
+            launcher.symlink_to(fixture)
+            with self.assertRaisesRegex(deploy.DeploymentError, "desktop restore failed"):
+                deploy._restore_desktop_launchers(desk, before, after)
+            self.assertTrue(launcher.is_symlink())
+            self.assertEqual(fixture.read_bytes(), b"preserve")
+
     def test_desktop_sync_upgrade_rollback_and_transactional_publish(self):
         with tempfile.TemporaryDirectory() as raw:
             temporary = Path(raw)

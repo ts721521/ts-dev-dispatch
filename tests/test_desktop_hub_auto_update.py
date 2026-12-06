@@ -385,6 +385,42 @@ class ReworkRegressionTests(unittest.TestCase):
                 chk = ds.verify_desktop_only(codex_root=agents, desktop_dir=desk, home=home, hub_dir=root / "hub")
             self.assertFalse(st.get("desktop_synced"))
             self.assertEqual(chk["desktop"]["status"], "mismatch")
+            with mock.patch.object(sys, "platform", "darwin"):
+                ds.place_macos_desktop_launcher(codex_root=agents, desktop_dir=desk, home=home)
+                self.assertEqual(ds.verify_desktop_only(codex_root=agents, desktop_dir=desk, home=home,
+                    hub_dir=root / "hub")["desktop"]["status"], "up_to_date")
+                stale.write_bytes(b"".join(stale.read_bytes().splitlines(keepends=True)[:4]))
+                self.assertEqual(ds.verify_desktop_only(codex_root=agents, desktop_dir=desk, home=home,
+                    hub_dir=root / "hub")["desktop"]["status"], "mismatch")
+
+    def test_digestless_ui_placement_is_launcher_only(self) -> None:
+        import config_ui as ui
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            home = root / "Research & Development"
+            desk = root / "Desktop"
+            scripts = home / "skills/ts-dev-dispatch/pkg/mb-dispatch/scripts"
+            scripts.mkdir(parents=True)
+            desk.mkdir()
+            (scripts / "config_ui.py").write_text("# fixture", encoding="utf-8")
+            version = "0.1.0-dev.43"
+            (home / "skills/ts-dev-dispatch/RELEASE.json").write_text(
+                json.dumps({"version": version, "platform": "codex", "variant": "generic"}), encoding="utf-8"
+            )
+            with mock.patch.object(ui, "codex_skills_root", return_value=home), mock.patch.object(
+                ui.desktop_sync, "_active_skill_tree_sha", return_value=(True, "a" * 64)
+            ), mock.patch.object(sys, "platform", "win32"), mock.patch.dict(
+                os.environ, {"TS_DISPATCH_DESKTOP_DIR": str(desk)}
+            ), mock.patch.object(ui.desktop_sync, "find_verified_exe_source") as discover:
+                res = ui._handle_desktop_sync_action({"action": "place", "expected_version": version}, {})
+                discover.assert_not_called()
+            self.assertEqual(res["desktop"]["status"], "updated")
+            launcher = desk / "TS-Dispatch-Config.cmd"
+            self.assertIn("Research & Development", launcher.read_text())
+            self.assertFalse(list(desk.glob("*.exe")))
+            self.assertIsNone(ds.load_pinned_release_manifest(home, version))
+
 
 if __name__ == "__main__":
     unittest.main()

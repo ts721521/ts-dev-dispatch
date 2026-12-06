@@ -730,7 +730,8 @@ def _handle_desktop_sync_action(data: dict, cfg: dict, *, on_local_mutation=None
     if action == "place":
         exp_ver = str(data.get("expected_version") or "").strip()
         exp_exe = str(data.get("expected_exe_sha256") or "").strip().lower()
-        # Zip-only / launcher repair may omit EXE digest; only force pin when caller asks.
+        # Absence of a confirmed EXE digest means launcher-only repair unless
+        # explicitly requesting an already pinned EXE.
         require_pinned = bool(data.get("require_pinned"))
         if not exp_ver:
             raise ValueError("桌面投放请求缺少确认的目标版本，请先刷新界面确认后重试")
@@ -752,6 +753,7 @@ def _handle_desktop_sync_action(data: dict, cfg: dict, *, on_local_mutation=None
             expected_version=exp_ver,
             expected_exe_sha256=exp_exe or None,
             only_if_pinned=require_pinned,
+            launcher_only=not exp_exe and not require_pinned,
             codex_root=root,
             cfg=cfg,
             on_local_mutation=on_local_mutation,

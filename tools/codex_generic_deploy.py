@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 from contextlib import contextmanager
 import hashlib
 import json
@@ -15,6 +14,7 @@ import secrets
 import shutil
 import stat
 import sys
+import tempfile
 import threading
 import time
 
@@ -454,7 +454,7 @@ def _find_verified_desktop_helper(
     return None
 
 
-def _load_maintained_desktop_sync():
+def _load_maintained_desktop_sync(helper_tree: Path | None = None):
     """Load desktop_sync from the maintained repo source (next to this deploy tool)."""
     try:
         scripts = (
@@ -462,6 +462,9 @@ def _load_maintained_desktop_sync():
             / "platforms/codex/dev-dispatch/source/pkg/mb-dispatch/scripts"
         )
         path = scripts / "desktop_sync.py"
+        if not path.is_file() and helper_tree is not None:
+            scripts = helper_tree / "pkg/mb-dispatch/scripts"
+            path = scripts / "desktop_sync.py"
         if not path.is_file():
             return None
         import types
@@ -573,23 +576,38 @@ def _run_desktop_sync(
                 sys.path.remove(scripts_dir)
 
 
-def _snapshot_desktop_launchers(desktop_dir: Path | None) -> dict[str, bytes | None]:
-    """Capture preexisting TS-Dispatch-Config* entries (file bytes or None for non-files)."""
-    out: dict[str, bytes | None] = {}
-    if desktop_dir is None or not desktop_dir.is_dir():
-        return out
-    try:
-        for path in desktop_dir.iterdir():
-            if path.is_symlink() or not _is_managed_desktop_launcher_name(path.name):
-                continue
-            if path.is_file():
-                try:
-                    out[path.name] = path.read_bytes()
-                except OSError:
-                    out[path.name] = None
-    except OSError:
-        return out
-    return out
+def _file_identity(info: os.stat_result) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _desktop_entry(path: Path) -> tuple[tuple[int, ...], bytes | None] | None:
+    info = _lstat_if_exists(path)
+    if info is None:
+        return None
+    identity = _file_identity(info)
+    if packaging._is_link_or_reparse(info) or not stat.S_ISREG(info.st_mode):
+        return identity, None
+    with path.open("rb") as fh:
+        if _file_identity(os.fstat(fh.fileno())) != identity:
+            raise DeploymentError(f"desktop entry changed during snapshot: {path}")
+        payload = fh.read()
+    if _file_identity(path.lstat()) != identity:
+        raise DeploymentError(f"desktop entry changed during snapshot: {path}")
+    return identity, payload
+
+
+def _snapshot_desktop_launchers(desktop_dir: Path) -> tuple[tuple[int, int], dict]:
+    """Capture identity, bytes and permissions of managed desktop entries."""
+    _reject_link(desktop_dir)
+    info = desktop_dir.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise DeploymentError(f"desktop is not a directory: {desktop_dir}")
+    entries = {
+        path.name: _desktop_entry(path)
+        for path in desktop_dir.iterdir()
+        if _is_managed_desktop_launcher_name(path.name)
+    }
+    return (info.st_dev, info.st_ino), entries
 
 
 def _is_managed_desktop_launcher_name(name: str) -> bool:
@@ -598,33 +616,57 @@ def _is_managed_desktop_launcher_name(name: str) -> bool:
     return bool(re.fullmatch(r"TS-Dispatch-Config-v[0-9A-Za-z._+-]+\.exe", name, flags=re.IGNORECASE))
 
 
-def _restore_desktop_launchers(desktop_dir: Path | None, before: dict[str, bytes | None] | None) -> None:
-    """Undo only managed launchers created/replaced in this attempt."""
-    if before is None or desktop_dir is None or not desktop_dir.is_dir():
-        return
+def _restore_desktop_launchers(desktop_dir: Path, before: tuple, after: tuple) -> None:
+    """Undo only entries changed by placement, without following replacement links."""
+    desk_id, old = before
+    after_id, new = after
+
+    def check_directory() -> None:
+        _reject_link(desktop_dir)
+        info = desktop_dir.lstat()
+        if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != desk_id or after_id != desk_id:
+            raise DeploymentError(f"desktop identity changed: {desktop_dir}")
+
     try:
-        current = list(desktop_dir.iterdir())
-    except OSError:
-        return
-    for path in current:
-        if path.is_symlink() or not _is_managed_desktop_launcher_name(path.name):
-            continue
-        if path.name not in before:
-            try:
-                if path.is_file():
-                    path.unlink()
-            except OSError:
-                continue
-    for name, payload in before.items():
-        if payload is None or not _is_managed_desktop_launcher_name(name):
+        check_directory()
+    except (OSError, DeploymentError) as exc:
+        raise DeploymentError(f"desktop restore failed: {exc}") from exc
+    failures = []
+    for name in sorted(old.keys() | new.keys()):
+        prior, placed = old.get(name), new.get(name)
+        if prior == placed:
             continue
         path = desktop_dir / name
+        tmp_name = None
         try:
-            if path.exists() and not path.is_file():
-                continue
-            path.write_bytes(payload)
-        except OSError:
-            continue
+            check_directory()
+            if (prior is not None and prior[1] is None) or (placed is not None and placed[1] is None):
+                raise DeploymentError("refusing to restore a non-regular desktop entry")
+            if _desktop_entry(path) != placed:
+                raise DeploymentError("desktop entry identity changed after placement")
+            if prior is None:
+                path.unlink()
+            else:
+                fd, tmp_name = tempfile.mkstemp(prefix=".TS-Dispatch-restore.", suffix=".tmp", dir=desktop_dir)
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(prior[1])
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.chmod(tmp_name, stat.S_IMODE(prior[0][2]))
+                check_directory()
+                if _desktop_entry(path) != placed:
+                    raise DeploymentError("desktop entry identity changed during restore")
+                os.replace(tmp_name, path)
+        except (OSError, DeploymentError) as exc:
+            failures.append(f"{name}: {exc}")
+        finally:
+            if tmp_name is not None:
+                try:
+                    Path(tmp_name).unlink(missing_ok=True)
+                except OSError as exc:
+                    failures.append(f"{name}: temporary file cleanup failed: {exc}")
+    if failures:
+        raise DeploymentError("desktop restore failed: " + "; ".join(failures))
 
 
 def _persist_independent_tree_pin(
@@ -969,43 +1011,65 @@ def _install_unlocked(
     prior_baks: list[Path] = []
     previous: Path | None = None
     published = False
+    eff_desk: Path | None = None
+    desk_snap = desk_after = None
+    desktop_changes: set[str] | None = None
     try:
         previous = _publish_release(release, codex_root, _prior_backup_out=prior_baks)
         published = True
         active_skill = skills / SKILL_NAME
 
         desktop_info: dict[str, object] = {"status": "skipped"}
-        desk_snap: dict[str, bytes | None] | None = None
         if sync_desktop or require_desktop:
-            # Resolve the same desktop the helpers will use when caller omitted desktop_dir.
-            eff_desk = desktop_dir
-            if eff_desk is None:
-                cur = _load_maintained_desktop_sync()
-                if cur is not None and hasattr(cur, "resolve_desktop_dir"):
-                    with contextlib.suppress(Exception):
-                        eff_desk = cur.resolve_desktop_dir(None, codex_root=codex_root)
-            desk_snap = _snapshot_desktop_launchers(eff_desk)
             target_has_desktop_sync = (active_skill / "pkg/mb-dispatch/scripts/desktop_sync.py").is_file()
             helper = _find_verified_desktop_helper(
                 codex_root, active_skill, previous, trusted_tree=active_skill
             )
-            if helper is not None:
-                desktop_info = _run_desktop_sync(
-                    helper,
-                    version,
-                    archive=archive,
-                    codex_root=codex_root,
-                    desktop_dir=eff_desk if desktop_dir is None else desktop_dir,
-                    pinned_exe_sha256=exe_sha256,
-                    expected_zip_sha256=archive_sha,
-                    expected_tree_sha256=str(manifest["tree_sha256"]),
-                    allow_downgrade=is_downgrade or not forbid_downgrade,
-                    retire_newer_only=is_downgrade and not target_has_desktop_sync,
-                )
-            elif require_desktop:
-                desktop_info = {"status": "unavailable"}
-            if require_desktop and desktop_info.get("status") not in ("updated", "up_to_date", "retired_for_legacy"):
-                _restore_desktop_launchers(eff_desk if desktop_dir is None else desktop_dir, desk_snap)
+            # Resolve once using the maintained or verified bundled helper. Explicit
+            # desktop requests must not silently succeed when the directory is invalid.
+            cur = _load_maintained_desktop_sync(helper)
+            if cur is not None and hasattr(cur, "resolve_desktop_dir"):
+                eff_desk = cur.resolve_desktop_dir(desktop_dir, codex_root=codex_root)
+            elif desktop_dir is not None and desktop_dir.is_dir():
+                eff_desk = desktop_dir
+            elif helper is not None and cur is None:
+                raise DeploymentError("desktop resolver unavailable")
+            if desktop_dir is not None and eff_desk is None:
+                raise DeploymentError(f"desktop directory unavailable: {desktop_dir}")
+            if eff_desk is None:
+                desktop_info = {"status": "skipped", "reason": "desktop_unavailable"}
+            else:
+                desk_snap = _snapshot_desktop_launchers(eff_desk)
+                try:
+                    if helper is not None:
+                        desktop_info = _run_desktop_sync(
+                            helper,
+                            version,
+                            archive=archive,
+                            codex_root=codex_root,
+                            desktop_dir=eff_desk,
+                            pinned_exe_sha256=exe_sha256,
+                            expected_zip_sha256=archive_sha,
+                            expected_tree_sha256=str(manifest["tree_sha256"]),
+                            allow_downgrade=is_downgrade or not forbid_downgrade,
+                            retire_newer_only=is_downgrade and not target_has_desktop_sync,
+                        )
+                    else:
+                        desktop_info = {"status": "unavailable", "reason": "no_verified_helper"}
+                    # Successful helpers report exactly what they placed/retired.
+                    # Leave unrelated desktop entries alone even if they arrived
+                    # during the helper call.
+                    if desktop_info.get("status") in ("updated", "up_to_date", "retired_for_legacy"):
+                        desktop_changes = set()
+                        if desktop_info.get("path"):
+                            desktop_changes.add(Path(str(desktop_info["path"])).name)
+                        for key in ("removed_old", "removed_newer"):
+                            desktop_changes.update(str(name) for name in desktop_info.get(key, []))
+                finally:
+                    desk_after = _snapshot_desktop_launchers(eff_desk)
+            if (require_desktop or eff_desk is not None) and desktop_info.get("status") not in (
+                "updated", "up_to_date", "retired_for_legacy"
+            ):
                 raise DeploymentError(f"desktop sync failed or unavailable: {desktop_info}")
         # Write independent tree pin only after desktop step succeeds (or is skipped),
         # so historical in-package desktop_sync readers that require EXE pins are not broken mid-install.
@@ -1019,13 +1083,30 @@ def _install_unlocked(
     except BaseException as orig_exc:
         active_skill = skills / SKILL_NAME
         backup_slot = skills / f".{SKILL_NAME}.backup"
+        skill_restore_error = None
         if published:
-            _restore_active_skill_after_failure(
-                skills, active_skill, previous, backup_slot, prior_baks, orig_exc
-            )
-            # Pin/desktop failures after launcher placement must not leave a dead entry.
-            if previous is None:
-                _restore_desktop_launchers(desktop_dir, locals().get("desk_snap"))
+            try:
+                _restore_active_skill_after_failure(
+                    skills, active_skill, previous, backup_slot, prior_baks, orig_exc
+                )
+            except (DeploymentError, OSError) as rb_exc:
+                skill_restore_error = rb_exc
+        desktop_restore_error = None
+        if eff_desk is not None and desk_snap is not None:
+            try:
+                if desk_after is None:
+                    raise DeploymentError("desktop restore failed: placement snapshot unavailable")
+                if desktop_changes is not None:
+                    # Compare only names the helper actually reported mutating.
+                    desk_snap = (desk_snap[0], {k: v for k, v in desk_snap[1].items() if k in desktop_changes})
+                    desk_after = (desk_after[0], {k: v for k, v in desk_after[1].items() if k in desktop_changes})
+                _restore_desktop_launchers(eff_desk, desk_snap, desk_after)
+            except (DeploymentError, OSError) as rb_exc:
+                desktop_restore_error = rb_exc
+        if skill_restore_error is not None:
+            if desktop_restore_error is not None:
+                raise DeploymentError(f"{skill_restore_error}; {desktop_restore_error}") from orig_exc
+            raise skill_restore_error from orig_exc
         if created_new_release and _lstat_if_exists(release) is not None:
             try:
                 _remove_directory(release, store)
@@ -1033,6 +1114,8 @@ def _install_unlocked(
                 pass
         elif replaced_pin_only and pin_only_manifest is not None and _lstat_if_exists(release) is not None:
             _restore_pin_only_release(store, version, release, pin_only_manifest)
+        if desktop_restore_error is not None:
+            raise DeploymentError(f"{orig_exc}; {desktop_restore_error}") from orig_exc
         raise
 
     # Post-commit cleanup: legacy retirement and stale backup deletion never roll back a committed install.

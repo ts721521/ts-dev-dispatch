@@ -1206,17 +1206,11 @@ def check_status(
             if mac_cmd.is_file() and not _is_link(mac_cmd):
                 desktop_app = str(mac_cmd)
                 try:
-                    mode_bits = mac_cmd.stat().st_mode
-                    txt = mac_cmd.read_text(encoding="utf-8", errors="replace")
-                    expected_skill = (eff_root / "skills" / "ts-dev-dispatch").as_posix()
-                    expected_script = f"{expected_skill}/pkg/mb-dispatch/scripts/config_ui.py"
-                    skill_m = re.search(r"(?m)^SKILL_DIR='([^']*)'\s*$", txt)
+                    expected_script = eff_root / "skills/ts-dev-dispatch/pkg/mb-dispatch/scripts/config_ui.py"
                     desktop_verified = (
-                        bool(mode_bits & 0o111)
-                        and skill_m is not None
-                        and skill_m.group(1) == expected_skill
-                        and Path(expected_script).is_file()
-                        and 'SCRIPT="$SKILL_DIR/pkg/mb-dispatch/scripts/config_ui.py"' in txt
+                        bool(mac_cmd.stat().st_mode & stat.S_IXUSR)
+                        and mac_cmd.read_bytes() == _macos_launcher_content(eff_root).encode("utf-8")
+                        and expected_script.is_file()
                     )
                     desktop_synced = desktop_verified
                 except OSError:
@@ -1619,6 +1613,7 @@ def place_for_active_skill(
     expected_exe_sha256: str | None = None,
     archive_path: Path | None = None,
     only_if_pinned: bool = False,
+    launcher_only: bool = False,
     codex_root: Path | None = None,
     desktop_dir: Path | None = None,
     cfg: dict | None = None,
@@ -1667,6 +1662,23 @@ def place_for_active_skill(
 
     if sys.platform == "darwin":
         dres = place_macos_desktop_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
+        return {
+            "ok": dres.get("status") in ("updated", "up_to_date"),
+            "version": inst_ver,
+            "skill_upgraded": False,
+            "desktop": dres,
+        }
+
+    if launcher_only:
+        mut_ctx = on_local_mutation() if on_local_mutation is not None else nullcontext()
+        with mut_ctx, file_lock(eff_root / ".deploy.lock"):
+            if _detect_installed_version(eff_root, strict_io=True) != inst_ver:
+                raise ValueError("本机技能版本已变更，请刷新后重试")
+            if _active_skill_tree_sha(eff_root, inst_ver) != (healthy, tree_sha):
+                raise ValueError("本机技能文件完整性校验未通过")
+            dres = place_windows_cmd_launcher(
+                codex_root=eff_root, desktop_dir=desk, home=eff_home, launcher_only=True
+            )
         return {
             "ok": dres.get("status") in ("updated", "up_to_date"),
             "version": inst_ver,
@@ -1984,6 +1996,31 @@ def _self_test() -> tuple[bool, str]:
     return True, "SemVer 2.0, atomic placement, rollback, and pin isolation passed"
 
 
+def _macos_launcher_content(eff_root: Path) -> str:
+    skill_dir = eff_root / "skills" / "ts-dev-dispatch"
+    skill_posix = skill_dir.as_posix().replace("'", "'\"'\"'")
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        f"SKILL_DIR='{skill_posix}'\n"
+        'SCRIPT="$SKILL_DIR/pkg/mb-dispatch/scripts/config_ui.py"\n'
+        'if [[ ! -f "$SCRIPT" ]]; then\n'
+        '  echo "TS-dev-dispatch not found at $SCRIPT" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'for py in /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.13 '
+        "/opt/homebrew/bin/python3 /usr/local/bin/python3 python3.12 python3.13 python3; do\n"
+        '  if command -v "$py" >/dev/null 2>&1; then\n'
+        '    if "$py" -c \'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)\' 2>/dev/null; then\n'
+        '      exec "$py" "$SCRIPT" --desktop\n'
+        "    fi\n"
+        "  fi\n"
+        "done\n"
+        'echo "Python 3.11+ is required (brew install python@3.12)." >&2\n'
+        "exit 1\n"
+    )
+
+
 def place_macos_desktop_launcher(
     codex_root: Path | None = None,
     *,
@@ -2013,40 +2050,16 @@ def place_macos_desktop_launcher(
 
     launcher_path = target_desk / "TS-Dispatch-Config.command"
     dispatch_telemetry.reject_reparse_chain(launcher_path, stop_at=target_desk)
-    skill_dir = eff_root / "skills" / "ts-dev-dispatch"
-    skill_posix = skill_dir.as_posix().replace("'", "'\"'\"'")
-    content = (
-        "#!/usr/bin/env bash\n"
-        "set -euo pipefail\n"
-        f"SKILL_DIR='{skill_posix}'\n"
-        'SCRIPT="$SKILL_DIR/pkg/mb-dispatch/scripts/config_ui.py"\n'
-        'if [[ ! -f "$SCRIPT" ]]; then\n'
-        '  echo "TS-dev-dispatch not found at $SCRIPT" >&2\n'
-        "  exit 1\n"
-        "fi\n"
-        'for py in /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.13 '
-        "/opt/homebrew/bin/python3 /usr/local/bin/python3 python3.12 python3.13 python3; do\n"
-        '  if command -v "$py" >/dev/null 2>&1; then\n'
-        '    if "$py" -c \'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)\' 2>/dev/null; then\n'
-        '      exec "$py" "$SCRIPT" --desktop\n'
-        "    fi\n"
-        "  fi\n"
-        "done\n"
-        'echo "Python 3.11+ is required (brew install python@3.12)." >&2\n'
-        "exit 1\n"
-    )
-    existing = ""
+    content = _macos_launcher_content(eff_root)
     if launcher_path.is_file():
         try:
-            existing = launcher_path.read_text(encoding="utf-8")
+            existing = launcher_path.read_bytes()
         except OSError:
-            existing = ""
-    if existing == content:
-        try:
-            os.chmod(launcher_path, 0o755)
-        except OSError:
-            pass
-        return {"status": "up_to_date", "path": str(launcher_path)}
+            existing = b""
+        if existing == content.encode("utf-8"):
+            if stat.S_IMODE(launcher_path.stat().st_mode) != 0o755:
+                os.chmod(launcher_path, 0o755)
+            return {"status": "up_to_date", "path": str(launcher_path)}
 
     fd, tmp_name = tempfile.mkstemp(prefix=".TS-Dispatch-Config.", suffix=".tmp", dir=str(target_desk))
     try:
@@ -2054,10 +2067,7 @@ def place_macos_desktop_launcher(
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
-        try:
-            os.chmod(tmp_name, 0o755)
-        except OSError:
-            pass
+        os.chmod(tmp_name, 0o755)
         os.replace(tmp_name, launcher_path)
     except BaseException:
         try:
@@ -2074,6 +2084,7 @@ def place_windows_cmd_launcher(
     desktop_dir: Path | None = None,
     home: Path | None = None,
     python_exe: str | None = None,
+    launcher_only: bool = False,
 ) -> dict[str, object]:
     """Place a `TS-Dispatch-Config.cmd` that runs the Python config UI when no Desktop EXE exists.
 
@@ -2086,7 +2097,7 @@ def place_windows_cmd_launcher(
         return {"status": "skipped", "reason": "desktop_not_applicable"}
     # Only a verified same-version EXE satisfies the desktop entry; stale/other EXEs must not block CMD.
     inst_ver = _detect_installed_version(eff_root)
-    if inst_ver:
+    if inst_ver and not launcher_only:
         try:
             ver = validate_version(inst_ver)
             expected = target_desk / desktop_exe_name(ver)
@@ -2098,7 +2109,7 @@ def place_windows_cmd_launcher(
             )
             if expected.is_file() and not _is_link(expected) and pin_sha:
                 if _sha256_file(expected) == pin_sha:
-                    return {"status": "skipped", "reason": "desktop_exe_present", "path": str(expected)}
+                    return {"status": "up_to_date", "reason": "desktop_exe_present", "path": str(expected)}
         except (OSError, ValueError):
             pass
     launcher_path = target_desk / "TS-Dispatch-Config.cmd"
@@ -2116,10 +2127,13 @@ def place_windows_cmd_launcher(
         if not found:
             return {"status": "skipped", "reason": "no_python_interpreter"}
         py = found
-    if any(ch in f"{py}{script}" for ch in '"%&|<>^\r\n'):
+    # Quoted paths can contain ampersands and carets; percent expansion is
+    # still rejected and delayed expansion disabled for literal exclamation marks.
+    if any(ch in f"{py}{script}" for ch in '"%|<>\r\n'):
         return {"status": "skipped", "reason": "unsafe_path"}
     content = (
         "@echo off\r\n"
+        "setlocal DisableDelayedExpansion\r\n"
         "chcp 65001 >nul\r\n"
         f'set "SCRIPT={script}"\r\n'
         'if not exist "%SCRIPT%" (echo TS-dev-dispatch config_ui.py not found. & pause & exit /b 1)\r\n'
