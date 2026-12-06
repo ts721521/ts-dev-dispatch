@@ -262,6 +262,12 @@ def _run_desktop_and_hub_sync_impl() -> None:
                 only_if_pinned=True,
             )
             dres = p_res.get("desktop") if isinstance(p_res.get("desktop"), dict) else {}
+            if dres.get("status") not in ("updated", "up_to_date"):
+                # Zip-only / unpinned releases: still refresh the platform launcher.
+                if sys.platform == "darwin":
+                    dres = _ds.place_macos_desktop_launcher(eff_codex_root, home=eff_home)
+                elif os.name == "nt":
+                    dres = _ds.place_windows_cmd_launcher(eff_codex_root, home=eff_home)
             if dres.get("status") == "updated":
                 print(f"  [desktop] 已自动投放/修复配置中心至桌面：{dres.get('path')}")
         elif st.get("installed_version"):

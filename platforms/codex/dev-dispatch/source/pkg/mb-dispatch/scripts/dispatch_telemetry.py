@@ -32,6 +32,11 @@ from dispatch_lock import file_lock, open_verified_local_fd as _lock_open_verifi
 TELEMETRY_SUBDIR = "09_使用统计"
 MACHINES_SUBDIR = "machines"
 DEFAULT_Z_HUB = r"Z:\10_Projects\mb-dispatch-maintenance"
+# macOS LAN mounts of the same ExchangeData share used as Z: on Windows.
+DEFAULT_MAC_HUB_CANDIDATES = (
+    "/Volumes/ExchangeData/10_Projects/mb-dispatch-maintenance",
+    "/Volumes/团队文件-ExchangeData/10_Projects/mb-dispatch-maintenance",
+)
 LOCAL_LEDGER_NAME = "dispatch-telemetry.jsonl"
 SYNC_STATE_NAME = "dispatch-telemetry.sync.json"
 HUB_CONFIG_NAME = "dispatch-hub.json"
@@ -444,9 +449,47 @@ def _read_local_hub_intent(
                     if is_explicit_hub_path_str(t_mem)
                     else ("disabled", None, "hub_unconfigured")
                 )
-    if not _is_default_codex_home(eff_home) or os.name != "nt":
+    if not _is_default_codex_home(eff_home):
         return "disabled", None, "hub_unconfigured"
-    return "auto_default", None, None
+    # Windows Z: share and macOS ExchangeData mounts share the same LAN hub layout.
+    if os.name == "nt" or sys.platform == "darwin":
+        return "auto_default", None, None
+    return "disabled", None, "hub_unconfigured"
+
+
+def _looks_like_release_hub(path: Path) -> bool:
+    """True when `path` has the official `08_正式发布` layout (zip/exe version folders)."""
+    try:
+        rel = path / "08_正式发布"
+        return rel.is_dir() and not _is_link_or_reparse(rel)
+    except OSError:
+        return False
+
+
+def _resolve_auto_default_hub() -> Path | None:
+    """Resolve the LAN maintenance hub for auto mode (Windows Z: or macOS ExchangeData mounts)."""
+    if os.name == "nt":
+        resolved = _resolve_windows_unc(DEFAULT_Z_HUB)
+        try:
+            if resolved.is_dir() and not _is_link_or_reparse(resolved) and _looks_like_release_hub(resolved):
+                return resolved
+        except OSError:
+            return None
+        return None
+    if sys.platform == "darwin":
+        for raw in DEFAULT_MAC_HUB_CANDIDATES:
+            cand = Path(raw)
+            try:
+                if (
+                    cand.is_absolute()
+                    and cand.is_dir()
+                    and not _is_link_or_reparse(cand)
+                    and _looks_like_release_hub(cand)
+                ):
+                    return cand
+            except OSError:
+                continue
+    return None
 
 
 def resolve_hub_dir(cfg: dict | None = None, home: Path | None = None) -> Path | None:
@@ -454,13 +497,8 @@ def resolve_hub_dir(cfg: dict | None = None, home: Path | None = None) -> Path |
     intent, exp_p, _ = _read_local_hub_intent(eff_home, cfg=cfg)
     if intent == "explicit" and exp_p is not None and exp_p.is_absolute():
         return exp_p
-    if intent == "auto_default" and os.name == "nt":
-        resolved = _resolve_windows_unc(DEFAULT_Z_HUB)
-        try:
-            if resolved.is_dir() and not _is_link_or_reparse(resolved):
-                return resolved
-        except OSError:
-            pass
+    if intent == "auto_default":
+        return _resolve_auto_default_hub()
     return None
 
 
@@ -1391,9 +1429,8 @@ def sync_to_hub(
             init_intent, init_exp, init_err = _locked_intent()
             if init_intent == "explicit" and init_exp is not None:
                 target_hub: Path | None = init_exp
-            elif init_intent == "auto_default" and os.name == "nt":
-                cand = _resolve_windows_unc(DEFAULT_Z_HUB)
-                target_hub = cand if (cand.is_dir() and not _is_link_or_reparse(cand)) else None
+            elif init_intent == "auto_default":
+                target_hub = _resolve_auto_default_hub()
             else:
                 target_hub = None
             if target_hub is None or not target_hub.is_absolute():

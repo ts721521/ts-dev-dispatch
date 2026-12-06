@@ -15,12 +15,22 @@ def _is_link_or_reparse_stat(st: os.stat_result) -> bool:
 
 def reject_reparse_chain(path: Path, *, stop_at: Path | None = None) -> None:
     """Reject symlinks or Windows reparse points on `path` and existing ancestors up to `stop_at`."""
-    stop_key = os.path.normcase(str(stop_at.resolve())) if stop_at is not None else None
+    stop_keys: set[str] = set()
+    if stop_at is not None:
+        stop_keys.add(os.path.normcase(str(stop_at)))
+        try:
+            stop_keys.add(os.path.normcase(str(stop_at.resolve())))
+        except OSError:
+            pass
     cur = path
     chain: list[Path] = []
     while True:
-        cur_key = os.path.normcase(str(cur))
-        if stop_key is not None and cur_key == stop_key:
+        cur_keys = {os.path.normcase(str(cur))}
+        try:
+            cur_keys.add(os.path.normcase(str(cur.resolve())))
+        except OSError:
+            pass
+        if stop_keys and (cur_keys & stop_keys):
             break
         chain.append(cur)
         parent = cur.parent
