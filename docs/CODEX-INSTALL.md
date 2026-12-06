@@ -115,7 +115,7 @@ python /c/Users/<你的用户名>/.agents/skills/ts-dev-dispatch/anyinit.py ensu
 - 脚本目录；
 - 应阅读的 `skill/mb-dispatch/WORKFLOW.md` 位置。
 
-**现场中的 `skill/` 是每次 ensure 重铺的生成物，不要手工修改；应改维护源后重新构建安装。**
+**现场中的 `skill/` 是 ensure 重铺的生成物；ready 只新建或复用，不自动覆盖已有项目现场。不要手工修改。**
 
 ### 3.5 安装后自检
 
@@ -142,14 +142,14 @@ python /c/Users/<你的用户名>/mcw/<project>-<hash>/skill/mb-dispatch/scripts
 
 ## 5. 升级
 
-从 dev.44 起，已装新版客户端在 `anyinit.py ready` 时自动查询私有 GitHub 仓 `ts721521/ts-dev-dispatch` 的正式发行包；GitHub 不可用（例如未安装或未登录 `gh`）时尝试已配置的局域网发布中心。只安装更高版本、非草稿发行，复用现有 SHA-256 校验、包清单校验、原子部署和回滚。首次接入需手动安装一次支持自动更新的包；每台机器使用自己的 GitHub 登录态，勿共享 token。不会修改本地模型/模式配置，也不会在工人或巡检仍运行时重铺当前项目现场。
+从 dev.44 起，已装新版客户端在 `anyinit.py ready` 时自动查询私有 GitHub 仓 `ts721521/ts-dev-dispatch` 的正式发行包；GitHub 不可用（例如未安装或未登录 `gh`）时尝试已配置的局域网发布中心。只安装更高版本、非草稿发行，复用现有 SHA-256 校验、包清单校验、原子部署和回滚。首次接入需手动安装一次支持自动更新的包；每台机器使用自己的 GitHub 登录态，勿共享 token。不会修改本地模型/模式配置，自动更新不会重铺任何既有项目现场。
 
 ```bash
 python <技能目录>/anyinit.py check-update   # 只查询，不安装
 python <技能目录>/anyinit.py upgrade        # 显式升级已安装技能
 ```
 
-设置环境变量 `TS_DISPATCH_AUTO_UPDATE=off` 可关闭 `ready` 自动更新，显式 `upgrade` 仍可使用；离线或升级失败保留原版本。升级后下次 `ready` 重铺闲置现场。桌面配置程序的发布/同步仍使用现有机制，本次仅分发技能 ZIP。
+设置环境变量 `TS_DISPATCH_AUTO_UPDATE=off` 可关闭 `ready` 自动更新，显式 `upgrade` 仍可使用；离线或升级失败保留原版本。升级后的 `ready` 只创建新现场或复用已有现场；已有项目要升级现场脚本时，等待任务结束，停止巡检后显式执行 `ensure`。桌面配置程序的发布/同步仍使用现有机制，本次仅分发技能 ZIP。
 
 ### 发布维护者：发布一次，客户端随后自动发现
 

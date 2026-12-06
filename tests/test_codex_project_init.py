@@ -20,8 +20,8 @@ def load(name, path):
 
 
 class CodexProjectTests(unittest.TestCase):
-    def test_busy_scene_reuses_only_same_checkout(self):
-        init = load("codex_busy_scene_test", SOURCE / "anyinit.py")
+    def test_ready_reuses_only_registered_scene_without_replacing_it(self):
+        init = load("codex_reuse_scene_test", SOURCE / "anyinit.py")
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             repo = root / "r"
@@ -34,11 +34,19 @@ class CodexProjectTests(unittest.TestCase):
             disp.mkdir(parents=True)
             manifest = disp / "site-manifest.json"
             manifest.write_text(json.dumps({"repo_local_path": str(repo)}), encoding="utf-8")
+            scripts = workers / "skill/mb-dispatch/scripts"
+            scripts.mkdir(parents=True)
+            for name in ("spawn.py", "codex_runtime.py", "dispatch_mode.py"):
+                (scripts / name).write_text("# existing", encoding="utf-8")
             with patch.object(init, "_place_config_launcher"), patch.object(init, "_sync_desktop_and_hub"), \
-                 patch.object(init, "_scene_busy", return_value=True), patch("shutil.rmtree") as remove:
-                self.assertEqual(init.ensure(site), 0)
+                 patch("shutil.rmtree") as remove:
+                self.assertEqual(init.ensure(site, create_only=True), 0)
+                self.assertEqual((scripts / "spawn.py").read_text(), "# existing")
                 manifest.write_text(json.dumps({"repo_local_path": str(root / "other")}), encoding="utf-8")
-                self.assertEqual(init.ensure(site), 1)
+                self.assertEqual(init.ensure(site, create_only=True), 1)
+                manifest.write_text("broken", encoding="utf-8")
+                self.assertEqual(init.ensure(site, create_only=True), 1)
+                self.assertEqual(manifest.read_text(), "broken")
                 remove.assert_not_called()
 
     def test_generate_project_without_provider_config(self):

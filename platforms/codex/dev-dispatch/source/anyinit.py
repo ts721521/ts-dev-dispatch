@@ -373,7 +373,7 @@ def _place_config_launcher() -> None:
 
 
 # ---------- 现场落位（幂等；硬错即拒） ----------
-def ensure(site: dict) -> int:
+def ensure(site: dict, *, create_only: bool = False) -> int:
     _place_config_launcher()
     _sync_desktop_and_hub()
     root = Path(site["repo_local_path"])
@@ -403,34 +403,18 @@ def ensure(site: dict) -> int:
         print(f"[anyinit] 另一 ensure 正在本工人根运行（并发激活）——稍候几秒重跑即可，现场不会损坏；"
               f"若持续失败请人工核查锁 {lock.path} 是否可删（原主长眠/ACL 异常时删后重跑）。")
         return 1
-    ledger_lock = contextlib.ExitStack()
     try:
-        scripts_src = str(PKG / "mb-dispatch" / "scripts")
-        sys.path.insert(0, scripts_src)
-        try:
-            from dispatch_lock import file_lock
-        finally:
-            sys.path.remove(scripts_src)
-        try:
-            # Codex worker/reviewer registration uses this same runs ledger lock.
-            ledger_lock.enter_context(file_lock(disp / "runs.json.lock", timeout=0))
-        except TimeoutError:
-            print("[anyinit] 派工账本正在更新，保留现场，稍后重试 ready。")
-            return 1
-        if manifest.is_file() and _scene_busy(site):
-            registered = json.loads(manifest.read_text(encoding="utf-8"))
-            if os.path.normcase(str(Path(registered.get("repo_local_path", "")).resolve())) != os.path.normcase(str(root.resolve())):
-                print(f"[anyinit] 现场仍被其他工作树占用：{registered.get('repo_local_path')}；拒绝复用。")
-                return 1
-            print(f"[anyinit] 现场仍在工作，复用已有脚本：{workers / 'skill' / 'mb-dispatch' / 'scripts'}")
-            return 0
+        if create_only and ((workers / "skill").exists() or manifest.exists()):
+            # A concurrent first initialization may have completed before we acquired the lock.
+            return reuse_scene(site)
         # 1) 干净重铺 staging：技能树 + machine-ops 一并进适配树（iter_targets 扫两目录）
         stage_skill = workers / "skill" / "mb-dispatch"
         stage_mops = workers / "skill" / "machine-ops"
-        if stage_skill.exists():
-            shutil.rmtree(stage_skill)
-        if stage_mops.exists():
-            shutil.rmtree(stage_mops)
+        if not create_only:
+            if stage_skill.exists():
+                shutil.rmtree(stage_skill)
+            if stage_mops.exists():
+                shutil.rmtree(stage_mops)
         shutil.copytree(PKG / "mb-dispatch", stage_skill,
                         ignore=shutil.ignore_patterns("__pycache__"))
         if (SKILL_DIR / "RELEASE.json").is_file():
@@ -518,29 +502,49 @@ def ensure(site: dict) -> int:
             "tool": "dev-dispatch(user-level)"}, ensure_ascii=False, indent=2),
             encoding="utf-8")
     except (OSError, shutil.Error) as exc:
-        with contextlib.suppress(OSError):
-            manifest.unlink(missing_ok=True)   # 中途崩作废旧登记——防半损现场"声称就绪"（O 席 P2；suppress 防占用时二次抛，Q 席 P3）
+        if not create_only:
+            with contextlib.suppress(OSError):
+                manifest.unlink(missing_ok=True)   # 中途崩作废旧登记，防半损现场声称就绪
         print(f"[anyinit] 现场落位失败（{type(exc).__name__}: {exc}）——若与并发 ensure 撞车，"
               "稍候重跑即自愈（已作废旧占用登记）。")
         return 1
     finally:
-        ledger_lock.close()
         lock.release()
 
     scripts_dir = workers / "skill" / "mb-dispatch" / "scripts"
     print("== 现场就绪 ==")
     if site.get("local_only"):
         print(f"  项目：{root.name}（纯本地 Git 模式 · 免远端工单）")
-        print(f"  工人根：{workers}（skill\\ 为生成物，每次 ensure/ready 重铺——手改会丢）")
+        print(f"  工人根：{workers}（skill\\ 为生成物，ensure 重铺——手改会丢；ready 仅新建或复用）")
         print(f"  脚本：{scripts_dir}")
         print(f"  编排入口：python {scripts_dir / 'local_task.py'} create / spawn / board / accept")
     else:
         print(f"  项目：{sig}（{site['gitea_base']}）")
-        print(f"  工人根：{workers}（skill\\ 为生成物，每次 ensure/ready 重铺——手改会丢）")
+        print(f"  工人根：{workers}（skill\\ 为生成物，ensure 重铺——手改会丢；ready 仅新建或复用）")
         print(f"  脚本：{scripts_dir}")
         print(f"  双轨编排：远端工单走 spawn.py + api.py；免开单本地拆解走 local_task.py；流程见 {workers / 'skill' / 'mb-dispatch' / 'WORKFLOW.md'}")
         print("  后台巡检管家：随派单自动拉起，空闲 15 分钟自动退出（跨平台纯 Python，无需注册系统计划任务）")
     return 0
+
+
+def reuse_scene(site: dict) -> int:
+    """Reuse only a complete scene registered to this checkout; never modify it."""
+    workers = Path(site["workers_root"])
+    try:
+        registration = json.loads((workers / "_dispatch/site-manifest.json").read_text(encoding="utf-8"))
+        actual = Path(registration["repo_local_path"]).resolve()
+        expected = Path(site["repo_local_path"]).resolve()
+        if actual != expected:
+            print(f"[anyinit] 现场登记在其他工作树：{actual}；拒绝复用。")
+            return 1
+        scripts = workers / "skill/mb-dispatch/scripts"
+        if not all((scripts / name).is_file() for name in ("spawn.py", "codex_runtime.py", "dispatch_mode.py")):
+            raise ValueError("现场脚本不完整")
+        print(f"[anyinit] 复用已有现场：{scripts}；如需刷新，任务结束后运行 ensure。")
+        return 0
+    except (OSError, ValueError, KeyError, TypeError):
+        print("[anyinit] 现场登记或脚本不完整，已保留；确认空闲后运行 ensure 修复。")
+        return 1
 
 
 def cmd_ready(site: dict) -> int:
@@ -571,7 +575,10 @@ def cmd_ready(site: dict) -> int:
     finally:
         sys.path.remove(str(scripts_src))
 
-    rc = ensure(site)
+    if (Path(site["workers_root"]) / "skill").exists() or (Path(site["workers_root"]) / "_dispatch/site-manifest.json").exists():
+        rc = reuse_scene(site)
+    else:
+        rc = ensure(site, create_only=True)
     if rc != 0:
         return rc
 
@@ -965,15 +972,6 @@ def cmd_config() -> int:
     return subprocess.run([sys.executable, str(cfg_ui), "--desktop"]).returncode
 
 
-def _scene_busy(site: dict) -> bool:
-    workers = Path(site["workers_root"])
-    try:
-        patrol = _load_staged_patrol(workers)
-        return bool(patrol.guardian_status(workers / "_dispatch").get("running") or _runtime_procs(site, patrol))
-    except Exception:  # noqa: BLE001 — uncertain liveness must not trigger restaging
-        return True
-
-
 def cmd_skill_update(*, check: bool = False, automatic: bool = False) -> dict:
     home, root, installed = _resolve_anyinit_home()
     if not installed or root is None:
@@ -1021,12 +1019,7 @@ def main() -> int:
         return 1
     site = derive_site(root)
     if args.cmd == "ready":
-        # A staged scene is separate from the installed skill. Never replace its scripts
-        # while the guardian or workers still use them.
-        disp = Path(site["workers_root"]) / "_dispatch"
-        if (disp / "site-manifest.json").is_file() and _scene_busy(site):
-            print("[anyinit] 现场仍在工作，跳过更新，复用已有现场。")
-            return cmd_ready(site)
+        # Skill installation is independent of the staged project; ready only creates or reuses that scene.
         if os.environ.get("TS_DISPATCH_UPDATE_RESTARTED") != "1":
             result = cmd_skill_update(automatic=True)
             if result["status"] == "updated":
