@@ -13,6 +13,23 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+def _ensure_import_paths() -> None:
+    """Make sibling scripts (and repo src) importable under ``python -I`` (#96)."""
+    scripts = Path(__file__).resolve().parent
+    ordered: list[Path] = [scripts]
+    for parent in scripts.parents:
+        candidate = parent / "src"
+        if (candidate / "mb_dispatch_core").is_dir():
+            ordered.append(candidate)
+            break
+    for path in ordered:
+        text = str(path)
+        if text not in sys.path:
+            sys.path.insert(0, text)
+
+
+_ensure_import_paths()
+
 import dispatch_config
 
 from mb_dispatch_core import provider_routing
@@ -79,6 +96,42 @@ class WorkerCommandError(NativeDispatchError):
     def __init__(self) -> None:
         RuntimeError.__init__(self, WORKER_COMMAND_ERROR)
 
+
+
+def _safe_reported(stdout_text: str) -> dict:
+    lines = stdout_text.splitlines()
+    if not lines:
+        return {}
+    try:
+        value = json.loads(lines[-1])
+    except (TypeError, json.JSONDecodeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _print_reconciliation(
+    *,
+    issue: int,
+    role: str,
+    worktree: Path,
+    session_id: str,
+    stage: str,
+    summary: str | None = None,
+) -> None:
+    """Emit a machine-readable receipt when the worker ran but final result is missing (#97)."""
+    payload: dict[str, object] = {
+        "action": "spawn",
+        "error": NATIVE_ERROR,
+        "issue": issue,
+        "role": role,
+        "session_id": session_id,
+        "stage": stage,
+        "status": "needs-reconciliation",
+        "worktree": str(worktree),
+    }
+    if summary:
+        payload["summary"] = summary
+    print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
 
 def _worker_env(
     input_json: str, *, default_bridge: bool, site_key: str | None = None
@@ -528,32 +581,70 @@ def main(argv: list[str] | None = None) -> int:
         )
         stdout_text = _decode_stream(completed.stdout)
         stderr_text = _decode_stream(completed.stderr)
-        reported = (
-            json.loads(stdout_text.splitlines()[-1])
-            if stdout_text.splitlines()
-            else {}
+        reported = _safe_reported(stdout_text)
+        session_id = reported.get("session_id")
+        route_mismatch = any(
+            reported.get(name) != expected[name] for name in safe_names
+        ) or (
+            not using_default_bridge
+            and "api" in expected
+            and reported.get("api") != expected["api"]
         )
         if (
             completed.returncode != 0
-            or not isinstance(reported, dict)
-            or not isinstance(reported.get("session_id"), str)
-            or any(
-                reported.get(name) != expected[name]
-                for name in safe_names
-            )
-            or (
-                not using_default_bridge
-                and "api" in expected
-                and reported.get("api") != expected["api"]
-            )
+            or not isinstance(session_id, str)
+            or not session_id
+            or route_mismatch
         ):
+            if completed.returncode != 0:
+                stage = "worker-exit"
+            elif not isinstance(session_id, str) or not session_id:
+                stage = "worker-receipt"
+            elif route_mismatch:
+                stage = "route-mismatch"
+            else:
+                stage = "worker-receipt"
+            summary = None
             if using_default_bridge:
                 safe_error = stderr_text.strip()
                 if safe_error.startswith(BRIDGE_ERROR_PREFIX):
-                    print(safe_error.splitlines()[0], file=sys.stderr)
+                    summary = safe_error.splitlines()[0]
+                    print(summary, file=sys.stderr)
+                    if isinstance(session_id, str) and session_id:
+                        _print_reconciliation(
+                            issue=args.issue,
+                            role=role,
+                            worktree=cwd,
+                            session_id=session_id,
+                            stage=stage,
+                            summary=summary,
+                        )
                     return 2
+            if isinstance(session_id, str) and session_id:
+                print(NATIVE_ERROR, file=sys.stderr)
+                _print_reconciliation(
+                    issue=args.issue,
+                    role=role,
+                    worktree=cwd,
+                    session_id=session_id,
+                    stage=stage,
+                    summary=summary,
+                )
+                return 2
             raise NativeDispatchError()
-        result = _result(reported)
+        try:
+            result = _result(reported)
+        except NativeDispatchError:
+            # Worker produced a session but no usable business receipt (#97).
+            print(NATIVE_ERROR, file=sys.stderr)
+            _print_reconciliation(
+                issue=args.issue,
+                role=role,
+                worktree=cwd,
+                session_id=session_id,
+                stage="worker-receipt",
+            )
+            return 2
         print(
             json.dumps(
                 {

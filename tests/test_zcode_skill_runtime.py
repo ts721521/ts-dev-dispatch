@@ -747,6 +747,99 @@ class LeanZCodeRuntimeTests(unittest.TestCase):
             self.assertEqual(self.spawn.main(argv), 2)
         self.assertEqual(stderr.getvalue().strip(), self.spawn.NATIVE_ERROR)
 
+    def test_launch_failure_with_session_emits_needs_reconciliation(self):
+        task = {
+            "role": "reviewer",
+            "task": "review only",
+            "ownership": ["src/example.py"],
+            "acceptance": ["review json exists"],
+        }
+        argv = [
+            "launch",
+            "750",
+            "--branch",
+            "t750-review",
+            "--worktrees-root",
+            str(ROOT),
+            "--repository-root",
+            str(ROOT),
+            "--site-key",
+            "a" * 64,
+            "--task-json",
+            json.dumps(task),
+            "--worker-argv-json",
+            json.dumps(["fake-worker"]),
+            "--provider",
+            "provider-a",
+            "--model",
+            "model-a",
+            "--api",
+            "https://api.example/v1",
+            "--reasoning-effort",
+            "high",
+            "--service-tier",
+            "standard",
+        ]
+        reported = {
+            "session_id": "sess_ffc60b69-8289-44cc-904b-7c2aa7259fd6",
+            "provider": "provider-a",
+            "model": "model-a",
+            "reasoning_effort": "high",
+            "service_tier": "standard",
+        }
+        stderr = io.StringIO()
+        stdout = io.StringIO()
+        completed = SimpleNamespace(
+            returncode=2,
+            stdout=(json.dumps(reported) + "\n").encode(),
+            stderr=b"",
+        )
+        with (
+            patch.object(self.spawn, "verified_worktree", return_value=ROOT),
+            patch.object(
+                self.spawn.dispatch_config,
+                "load",
+                return_value=(self.config.default_config(), "default"),
+            ),
+            patch.object(self.spawn.subprocess, "run", return_value=completed),
+            patch("sys.stderr", stderr),
+            patch("sys.stdout", stdout),
+        ):
+            self.assertEqual(self.spawn.main(argv), 2)
+        self.assertEqual(stderr.getvalue().strip(), self.spawn.NATIVE_ERROR)
+        envelope = json.loads(stdout.getvalue().strip())
+        self.assertEqual(envelope["status"], "needs-reconciliation")
+        self.assertEqual(envelope["stage"], "worker-exit")
+        self.assertEqual(envelope["session_id"], reported["session_id"])
+        self.assertEqual(envelope["role"], "reviewer")
+        self.assertEqual(envelope["issue"], 750)
+
+    def test_api_help_stays_offline(self):
+        stderr = io.StringIO()
+        stdout = io.StringIO()
+        with (
+            patch.object(self.api, "_load_client", side_effect=AssertionError("must stay offline")),
+            patch("sys.stdout", stdout),
+            patch("sys.stderr", stderr),
+        ):
+            with self.assertRaises(SystemExit) as raised:
+                self.api.main(["--help"])
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("board", stdout.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_isolated_spawn_entry_imports_under_dash_I(self):
+        completed = __import__("subprocess").run(
+            [sys.executable, "-I", str(SCRIPTS / "spawn.py"), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertNotIn("ModuleNotFoundError", completed.stderr)
+        self.assertIn("launch", completed.stdout)
+
+
     def test_result_with_endpoint_metadata_is_rejected(self):
         secret_values = (
             "endpoint=https://must-not-leak.example",
