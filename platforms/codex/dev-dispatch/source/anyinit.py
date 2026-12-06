@@ -279,22 +279,50 @@ def _run_desktop_and_hub_sync_impl() -> None:
             )
         hint_file = eff_home / "dispatch-update-hint.json"
         if st.get("skill_update_available") and st.get("hub_latest_version"):
-            hint_payload = json.dumps(
-                {
-                    "installed_version": str(st.get("installed_version") or ""),
-                    "hub_latest_version": str(st["hub_latest_version"]),
-                    "skill_update_available": True,
-                },
-                ensure_ascii=False,
-            )
-            try:
-                _dt.reject_reparse_chain(hint_file)
-                eff_home.mkdir(parents=True, exist_ok=True)
-                tmp_hint = eff_home / f".dispatch-update-hint.{os.getpid()}.tmp"
-                tmp_hint.write_text(hint_payload, encoding="utf-8")
-                os.replace(tmp_hint, hint_file)
-            except (OSError, ValueError):
-                pass
+            upgraded = False
+            zip_sha = str(st.get("hub_latest_zip_sha256") or "").strip().lower()
+            has_exe = bool(st.get("hub_latest_has_config_app"))
+            exe_sha = str(st.get("hub_latest_exe_sha256") or "").strip().lower() if has_exe else ""
+            if zip_sha and (not has_exe or exe_sha):
+                try:
+                    up = _ds.upgrade_to_latest(
+                        expected_version=str(st["hub_latest_version"]),
+                        expected_zip_sha256=zip_sha,
+                        expected_exe_sha256=exe_sha or None,
+                        codex_root=eff_codex_root,
+                        cfg=cfg,
+                        home=eff_home,
+                    )
+                    if up.get("ok"):
+                        upgraded = True
+                        print(
+                            f"  [desktop] 已自动升级技能至 v{up.get('version')}"
+                            f"（桌面：{(up.get('desktop') or {}).get('status')}）"
+                        )
+                except Exception as up_exc:  # noqa: BLE001
+                    print(f"  [desktop][warn] 自动升级未完成：{up_exc}")
+            if upgraded:
+                try:
+                    hint_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            else:
+                hint_payload = json.dumps(
+                    {
+                        "installed_version": str(st.get("installed_version") or ""),
+                        "hub_latest_version": str(st["hub_latest_version"]),
+                        "skill_update_available": True,
+                    },
+                    ensure_ascii=False,
+                )
+                try:
+                    _dt.reject_reparse_chain(hint_file)
+                    eff_home.mkdir(parents=True, exist_ok=True)
+                    tmp_hint = eff_home / f".dispatch-update-hint.{os.getpid()}.tmp"
+                    tmp_hint.write_text(hint_payload, encoding="utf-8")
+                    os.replace(tmp_hint, hint_file)
+                except (OSError, ValueError):
+                    pass
         else:
             try:
                 hint_file.unlink(missing_ok=True)

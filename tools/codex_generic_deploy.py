@@ -82,6 +82,25 @@ def _version_order_key(version: str) -> tuple:
     return (1, core, pre_flag, pre_ids, 1, b_ids)
 
 
+def resolve_user_codex_root(codex_root: Path) -> Path:
+    """Allow the known ~/.agents/skills -> ~/.codex/skills layout.
+
+    When `codex_root/skills` is a symlink whose target is a real `skills` directory
+    under `.codex` or `.agents`, operate on that parent so install/status/deploy share
+    one root. Other link layouts remain rejected by `_reject_link`.
+    """
+    root = Path(codex_root)
+    skills = root / "skills"
+    try:
+        if skills.is_symlink():
+            real = skills.resolve()
+            if real.name == "skills" and real.is_dir() and real.parent.name in {".codex", ".agents"}:
+                return real.parent
+    except OSError:
+        pass
+    return root
+
+
 def _reject_link(path: Path) -> None:
     if not path.exists() and not path.is_symlink():
         return
@@ -677,6 +696,7 @@ def _install_unlocked(
     desktop_dir: Path | None = None,
     forbid_downgrade: bool = True,
 ) -> dict[str, object]:
+    codex_root = resolve_user_codex_root(codex_root)
     skills = codex_root / "skills"
     release_root = codex_root / "skill-releases"
     store = release_root / SKILL_NAME
@@ -855,7 +875,7 @@ def install(
     forbid_downgrade: bool = True,
     _already_locked: bool = False,
 ) -> dict[str, object]:
-    codex_root = codex_root.resolve()
+    codex_root = resolve_user_codex_root(codex_root).resolve()
     if _already_locked:
         return _install_unlocked(
             archive,
@@ -971,7 +991,7 @@ def rollback(
     sync_desktop: bool = True,
     desktop_dir: Path | None = None,
 ) -> dict[str, object]:
-    codex_root = codex_root.resolve()
+    codex_root = resolve_user_codex_root(codex_root).resolve()
     with _deploy_lock(codex_root):
         release: Path | None = None
         for store_name in (SKILL_NAME, PREVIOUS_SKILL_NAME):

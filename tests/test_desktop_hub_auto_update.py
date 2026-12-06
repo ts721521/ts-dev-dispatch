@@ -67,21 +67,34 @@ class HubDiscoveryTests(unittest.TestCase):
             home.mkdir()
             hub = Path(raw) / "ExchangeData" / "10_Projects" / "mb-dispatch-maintenance"
             (hub / "08_正式发布").mkdir(parents=True)
+            env = {"TS_DISPATCH_HUB_DIR": "auto"}
             with mock.patch.object(dt, "_is_default_codex_home", return_value=True), mock.patch.object(
                 dt, "DEFAULT_MAC_HUB_CANDIDATES", (str(hub),)
-            ), mock.patch.object(sys, "platform", "darwin"), mock.patch.object(os, "name", "posix"):
+            ), mock.patch.object(sys, "platform", "darwin"), mock.patch.object(
+                os, "name", "posix"
+            ), mock.patch.dict(os.environ, env, clear=False):
                 intent, _, err = dt._read_local_hub_intent(home)
                 self.assertEqual(intent, "auto_default")
                 self.assertIsNone(err)
                 resolved = dt.resolve_hub_dir(home=home)
                 self.assertEqual(resolved, hub)
 
+    def test_hub_dir_off_disables_auto_default(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mac-hub-off-") as raw:
+            home = Path(raw) / "codex"
+            home.mkdir()
+            with mock.patch.object(dt, "_is_default_codex_home", return_value=True), mock.patch.dict(
+                os.environ, {"TS_DISPATCH_HUB_DIR": "off"}, clear=False
+            ), mock.patch.object(sys, "platform", "darwin"):
+                intent, _, err = dt._read_local_hub_intent(home)
+                self.assertEqual(intent, "disabled")
+
     def test_agents_skills_symlink_resolves_installed_version_and_desktop(self) -> None:
         if sys.platform != "darwin":
             self.skipTest("symlink layout check is macOS-oriented")
         with tempfile.TemporaryDirectory(prefix="agents-link-") as raw:
             root = Path(raw)
-            real_codex = root / "real-codex"
+            real_codex = root / ".codex"
             agents = root / ".agents"
             desk = root / "Desktop"
             for p in (real_codex / "skills", agents, desk):
@@ -118,6 +131,94 @@ class HubDiscoveryTests(unittest.TestCase):
                 )
                 self.assertIn(placed.get("status"), ("updated", "up_to_date"))
                 self.assertTrue((desk / "TS-Dispatch-Config.command").is_file())
+
+
+
+class ReworkRegressionTests(unittest.TestCase):
+    def test_mac_sync_prefers_command_even_when_exe_present(self) -> None:
+        if sys.platform != "darwin":
+            self.skipTest("macOS launcher preference")
+        with tempfile.TemporaryDirectory(prefix="mac-exe-") as raw:
+            root = Path(raw)
+            home = root / ".codex"
+            desk = root / "Desktop"
+            skills = home / "skills" / "ts-dev-dispatch" / "pkg" / "mb-dispatch" / "scripts"
+            skills.mkdir(parents=True)
+            (skills / "config_ui.py").write_text("# config_ui.py fixture\n", encoding="utf-8")
+            (home / "skills" / "ts-dev-dispatch" / "RELEASE.json").write_text(
+                json.dumps({"platform": "codex", "variant": "generic", "version": "0.1.0-dev.42"}),
+                encoding="utf-8",
+            )
+            desk.mkdir()
+            hub = root / "hub"
+            _write_release(hub, "0.1.0-dev.42", zip_bytes=b"ZIP42", exe_bytes=b"EXE42")
+            real_reject = dt.reject_reparse_chain
+
+            def _reject(path: Path, *, stop_at=None):  # type: ignore[no-untyped-def]
+                try:
+                    Path(path).resolve().relative_to(root.resolve())
+                    return None
+                except ValueError:
+                    return real_reject(path, stop_at=stop_at)
+
+            with mock.patch.object(dt, "reject_reparse_chain", side_effect=_reject), mock.patch.object(
+                ds.dispatch_telemetry, "reject_reparse_chain", side_effect=_reject
+            ):
+                out = ds.sync_desktop_for_version(
+                    "0.1.0-dev.42",
+                    codex_root=home,
+                    desktop_dir=desk,
+                    home=home,
+                    hub_dir=hub,
+                )
+            self.assertIn(out.get("status"), ("updated", "up_to_date"))
+            names = sorted(p.name for p in desk.iterdir())
+            self.assertIn("TS-Dispatch-Config.command", names)
+            self.assertFalse(any(n.endswith(".exe") for n in names))
+
+    def test_windows_cmd_not_blocked_by_stale_exe(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="win-cmd-") as raw:
+            root = Path(raw)
+            home = root / ".codex"
+            desk = root / "Desktop"
+            scripts = home / "skills" / "ts-dev-dispatch" / "pkg" / "mb-dispatch" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "config_ui.py").write_text("# config_ui.py\n", encoding="utf-8")
+            (home / "skills" / "ts-dev-dispatch" / "RELEASE.json").write_text(
+                json.dumps({"platform": "codex", "variant": "generic", "version": "0.1.0-dev.42"}),
+                encoding="utf-8",
+            )
+            desk.mkdir()
+            (desk / "TS-Dispatch-Config-v0.1.0-dev.37.exe").write_bytes(b"OLD")
+            real_reject = dt.reject_reparse_chain
+
+            def _reject(path: Path, *, stop_at=None):  # type: ignore[no-untyped-def]
+                try:
+                    Path(path).resolve().relative_to(root.resolve())
+                    return None
+                except ValueError:
+                    return real_reject(path, stop_at=stop_at)
+
+            with mock.patch.object(Path, "home", return_value=root), mock.patch.object(
+                dt, "reject_reparse_chain", side_effect=_reject
+            ), mock.patch.object(
+                ds.dispatch_telemetry, "reject_reparse_chain", side_effect=_reject
+            ), mock.patch.object(sys, "platform", "win32"):
+                placed = ds.place_windows_cmd_launcher(codex_root=home, desktop_dir=desk, home=home)
+                self.assertIn(placed.get("status"), ("updated", "up_to_date"))
+                self.assertTrue((desk / "TS-Dispatch-Config.cmd").is_file())
+                st = ds.check_status(codex_root=home, desktop_dir=desk, home=home, hub_dir=root / "nohub")
+            self.assertTrue(st["desktop_synced"])
+            self.assertTrue(str(st["desktop_app"]).endswith("TS-Dispatch-Config.cmd"))
+
+    def test_read_recent_eids_no_nameerror(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="eid-") as raw:
+            root = Path(raw)
+            path = root / "dispatch-recent-eids.json"
+            path.write_text('["abc"]', encoding="utf-8")
+            # Should not raise NameError on undefined stop_at
+            got = dt._read_recent_eids(path)
+            self.assertEqual(got, ["abc"])
 
 
 if __name__ == "__main__":

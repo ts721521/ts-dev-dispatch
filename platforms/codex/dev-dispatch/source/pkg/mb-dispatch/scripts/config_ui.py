@@ -105,7 +105,13 @@ TEMPLATE = _asset_template()
 
 def codex_skills_root() -> Path:
     configured = os.environ.get("CODEX_SKILLS_ROOT")
-    return Path(configured).expanduser() if configured else Path.home() / ".agents"
+    logical = Path(configured).expanduser() if configured else Path.home() / ".agents"
+    # Resolve ~/.agents/skills -> ~/.codex/skills so status/install share desktop_sync roots.
+    try:
+        _, eff, _ = desktop_sync._resolve_sync_roots(codex_root=logical)
+        return eff
+    except Exception:
+        return logical
 
 
 def _bundled_release_dir() -> Path | None:
@@ -751,14 +757,14 @@ def _handle_desktop_sync_action(data: dict, cfg: dict, *, on_local_mutation=None
         )
     if action == "upgrade":
         exp_ver = str(data.get("expected_version") or "").strip()
-        exp_exe = str(data.get("expected_exe_sha256") or "").strip()
-        exp_zip = str(data.get("expected_zip_sha256") or "").strip()
-        if not (exp_ver and exp_exe and exp_zip):
-            raise ValueError("升级请求缺少用户确认的目标版本或校验摘要，请先刷新界面确认")
+        exp_exe = str(data.get("expected_exe_sha256") or "").strip().lower()
+        exp_zip = str(data.get("expected_zip_sha256") or "").strip().lower()
+        if not (exp_ver and exp_zip):
+            raise ValueError("升级请求缺少用户确认的目标版本或技能包摘要，请先刷新界面确认")
         return desktop_sync.upgrade_to_latest(
             installed_version=None,
             expected_version=exp_ver,
-            expected_exe_sha256=exp_exe,
+            expected_exe_sha256=exp_exe or None,
             expected_zip_sha256=exp_zip,
             codex_root=root,
             cfg=cfg,

@@ -201,7 +201,10 @@ def _resolve_sync_roots(
         if skills.is_symlink():
             real_skills = skills.resolve()
             if real_skills.name == "skills" and real_skills.is_dir():
-                eff_root = real_skills.parent
+                parent = real_skills.parent
+                # Only known user layouts: ~/.agents/skills -> ~/.codex/skills (or .agents).
+                if parent.name in {".codex", ".agents"}:
+                    eff_root = parent
     except OSError:
         pass
     is_default_root = False
@@ -1133,6 +1136,16 @@ def check_status(
                         desktop_synced = desktop_verified
                     except (OSError, ValueError):
                         desktop_verified = False
+            if not desktop_synced:
+                win_cmd = desk / "TS-Dispatch-Config.cmd"
+                if win_cmd.is_file() and not _is_link(win_cmd):
+                    desktop_app = str(win_cmd)
+                    try:
+                        txt = win_cmd.read_text(encoding="utf-8", errors="replace")
+                        desktop_verified = "config_ui.py" in txt
+                        desktop_synced = desktop_verified
+                    except OSError:
+                        desktop_verified = False
 
     latest = find_latest_hub_release(hub_dir=hub_dir, cfg=cfg, home=eff_home)
     hub_ver = str(latest["version"]) if latest else None
@@ -1279,6 +1292,10 @@ def sync_desktop_for_version(
     if pin_sha and eff_exp and pin_sha != eff_exp:
         raise ValueError(f"v{ver} 预期 EXE 摘要与本机固定摘要不一致")
 
+    # Mac desktop entry is always the official .command launcher — never drop a Windows EXE here.
+    if sys.platform == "darwin":
+        return place_macos_desktop_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
+
     src = find_verified_exe_source(
         ver,
         expected_exe_sha256=eff_exp or None,
@@ -1294,8 +1311,6 @@ def sync_desktop_for_version(
     if src is None:
         # No verified green EXE for this version: still place the official platform launcher
         # so AI install/upgrade never leaves the desktop on a stale or missing configurator.
-        if sys.platform == "darwin":
-            return place_macos_desktop_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
         if os.name == "nt":
             return place_windows_cmd_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
         return {"status": "unavailable", "version": ver, "desktop_dir": str(desk)}
@@ -1631,11 +1646,13 @@ def upgrade_to_latest(
 
     if expected_version and validate_version(expected_version) != latest_ver:
         raise ValueError(f"发布中心最新版本已变更为 v{latest_ver}，请刷新确认")
-    if expected_exe_sha256:
-        if not has_exe:
-            raise ValueError("发布中心最新版尚未提供配置程序 EXE，与确认值不符")
+    if has_exe:
+        if not expected_exe_sha256:
+            raise ValueError("发布中心最新版含配置程序 EXE，请刷新确认摘要后再升级")
         if expected_exe_sha256.strip().lower() != latest_exe_sha:
             raise ValueError("发布中心 EXE 摘要与确认值不符")
+    elif expected_exe_sha256:
+        raise ValueError("发布中心最新版尚未提供配置程序 EXE，与确认值不符")
     if expected_zip_sha256 and expected_zip_sha256.strip().lower() != latest_zip_sha:
         raise ValueError("发布中心技能包摘要与确认值不符")
 
@@ -1690,11 +1707,19 @@ def upgrade_to_latest(
                     desktop_info = place_macos_desktop_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
                 elif os.name == "nt":
                     desktop_info = place_windows_cmd_launcher(codex_root=eff_root, desktop_dir=desk, home=eff_home)
+            desktop_info = desktop_info or {"status": "skipped"}
+            if desk is not None:
+                desk_st = str(desktop_info.get("status") or "")
+                if desk_st not in ("updated", "up_to_date", "retired_for_legacy"):
+                    raise ValueError(
+                        f"技能已安装至 v{latest_ver}，但桌面入口未就绪（{desk_st}"
+                        f"{(' / ' + str(desktop_info.get('reason'))) if desktop_info.get('reason') else ''}）"
+                    )
             return {
                 "ok": True,
                 "version": latest_ver,
                 "skill_upgraded": True,
-                "desktop": desktop_info or {"status": "skipped"},
+                "desktop": desktop_info,
                 "hub_has_config_app": has_exe,
             }
     finally:
@@ -1871,8 +1896,23 @@ def place_windows_cmd_launcher(
     target_desk = resolve_desktop_dir(desktop_dir, codex_root=codex_root, home=home)
     if target_desk is None:
         return {"status": "skipped", "reason": "desktop_not_applicable"}
-    if any(DESKTOP_APP_RE.match(p.name) for p in target_desk.iterdir() if p.is_file()):
-        return {"status": "skipped", "reason": "desktop_exe_present"}
+    # Only a verified same-version EXE satisfies the desktop entry; stale/other EXEs must not block CMD.
+    inst_ver = _detect_installed_version(eff_root)
+    if inst_ver:
+        try:
+            ver = validate_version(inst_ver)
+            expected = target_desk / desktop_exe_name(ver)
+            pinned = load_pinned_release_manifest(eff_root, ver)
+            pin_sha = (
+                str((pinned.get("config_app") or {}).get("sha256") or "").strip().lower()
+                if isinstance(pinned, dict)
+                else ""
+            )
+            if expected.is_file() and not _is_link(expected) and pin_sha:
+                if _sha256_file(expected) == pin_sha:
+                    return {"status": "skipped", "reason": "desktop_exe_present", "path": str(expected)}
+        except (OSError, ValueError):
+            pass
     launcher_path = target_desk / "TS-Dispatch-Config.cmd"
     dispatch_telemetry.reject_reparse_chain(launcher_path, stop_at=target_desk)
     script = eff_root / "skills" / "ts-dev-dispatch" / "pkg" / "mb-dispatch" / "scripts" / "config_ui.py"

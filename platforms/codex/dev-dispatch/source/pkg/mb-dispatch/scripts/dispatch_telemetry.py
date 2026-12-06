@@ -1113,7 +1113,7 @@ MAX_RECENT_EIDS = 512
 
 def _read_recent_eids(path: Path) -> list[str]:
     try:
-        fd = open_verified_local_fd(path, os.O_RDONLY, stop_at=stop_at or path.parent)
+        fd = open_verified_local_fd(path, os.O_RDONLY, stop_at=path.parent)
     except FileNotFoundError:
         return []
     except (OSError, ValueError):
@@ -2319,7 +2319,8 @@ def summarize_telemetry(
 
 
 def atomic_write_export_json(output_path: Path, summary: dict[str, object]) -> None:
-    reject_reparse_chain(output_path, stop_at=output_path.parent)
+    # Keep full ancestor checks for user-chosen export paths (do not stop at parent).
+    reject_reparse_chain(output_path)
     if _is_link_or_reparse(output_path):
         raise ValueError("导出目标路径不能是符号链接或重解析点")
     protected_names = {

@@ -1365,11 +1365,18 @@ if($('sync-desktop'))$('sync-desktop').addEventListener('click',()=>{
   const ds=state.desktop_sync||{};
   let payload={action:'verify'};
   if(ds.skill_update_available&&ds.hub_latest_version){
-    const exeShort=String(ds.hub_latest_exe_sha256||'').slice(0,12);
+    const exeSha=String(ds.hub_latest_exe_sha256||'');
     const zipShort=String(ds.hub_latest_zip_sha256||'').slice(0,12);
-    if(!exeShort||!zipShort){message('未获取到完整的新版本摘要，请刷新页面后重试。',true);return;}
-    if(!confirm('确认从受控局域网发布中心（08_正式发布）升级本机技能与桌面程序至 v'+ds.hub_latest_version+'？\nEXE 摘要前缀：'+exeShort+'\n技能包摘要前缀：'+zipShort))return;
-    payload={action:'upgrade',expected_version:ds.hub_latest_version,expected_exe_sha256:ds.hub_latest_exe_sha256,expected_zip_sha256:ds.hub_latest_zip_sha256};
+    const hasExe=!!(ds.hub_latest_has_config_app&&exeSha);
+    const exeShort=exeSha.slice(0,12);
+    if(!zipShort){message('未获取到完整的新版本技能包摘要，请刷新页面后重试。',true);return;}
+    if(ds.hub_latest_has_config_app&&!exeShort){message('发布中心标明含配置程序，但未拿到 EXE 摘要，请刷新页面后重试。',true);return;}
+    const confirmMsg=hasExe
+      ?('确认从受控局域网发布中心（08_正式发布）升级本机技能与桌面程序至 v'+ds.hub_latest_version+'？\nEXE 摘要前缀：'+exeShort+'\n技能包摘要前缀：'+zipShort)
+      :('确认从受控局域网发布中心（08_正式发布）升级本机技能至 v'+ds.hub_latest_version+'？\n本版暂无 Windows 配置程序 EXE，将同步技能包并刷新本机桌面启动器。\n技能包摘要前缀：'+zipShort);
+    if(!confirm(confirmMsg))return;
+    payload={action:'upgrade',expected_version:ds.hub_latest_version,expected_zip_sha256:ds.hub_latest_zip_sha256};
+    if(hasExe) payload.expected_exe_sha256=exeSha;
   }else if(!ds.desktop_synced){
     if(ds.desktop_kind==='macos_command'){
       if(!ds.installed_version){message('请先安装本机技能后再生成桌面启动脚本。',true);return;}
