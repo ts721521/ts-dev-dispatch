@@ -1,5 +1,10 @@
 # Changelog
 
+## Codex ts-dev-dispatch 0.1.0-dev.46 — 2026-12-07
+
+- Windows 上审查席与执行席并发写 `runs.json` 时，对短暂的 WinError 5/32/33 做有限短间隔重试，保持原子替换；耗尽后再抛真实错误，避免仍在进行的审查被账本瞬时竞争标成失败（Gitea #109 / PR #110）。
+- 不覆盖已发布的 0.1.0-dev.42 / .43 / .44 / .45。本版无新的 Windows EXE。
+
 ## Codex ts-dev-dispatch 0.1.0-dev.45 — 2026-12-06
 
 - 合并已发布的 0.1.0-dev.44（GitHub Release 自动升级与共享盘离线镜像，#10 / Gitea #108）与本分支「技能升级时同步桌面配置程序」（#101 / ts721521/ts-dev-dispatch#7）。不得覆盖已发布的 0.1.0-dev.42 / .43 / .44。

@@ -421,7 +421,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
             def place(*args, **kwargs):
                 self.assertEqual(kwargs["desktop_dir"], desk)
                 if launcher.exists():
-                    (desk / "TS-Dispatch-Config-v0.1.0-dev.45.exe").write_bytes(b"concurrent unrelated")
+                    (desk / "TS-Dispatch-Config-v0.1.0-dev.46.exe").write_bytes(b"concurrent unrelated")
                 launcher.write_bytes(b"new launcher")
                 launcher.chmod(0o755)
                 return {"status": "updated", "path": str(launcher)}
@@ -458,7 +458,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 self.assertEqual(untouched.stat().st_ino, untouched_stat.st_ino)
                 self.assertEqual(untouched.stat().st_mtime_ns, untouched_stat.st_mtime_ns)
                 self.assertTrue((desk / "TS-Dispatch-Config-v0.1.0-dev.44.exe").exists())
-                self.assertTrue((desk / "TS-Dispatch-Config-v0.1.0-dev.45.exe").exists())
+                self.assertTrue((desk / "TS-Dispatch-Config-v0.1.0-dev.46.exe").exists())
                 self.assertEqual(deploy._installed_version_if_any(codex), "0.1.0-dev.42")
 
     def test_helper_exception_does_not_delete_unrelated_desktop_entry(self):
@@ -466,11 +466,11 @@ class CodexGenericReleaseTests(unittest.TestCase):
             root = Path(raw)
             repo, commit = create_source_repo(root, include_desktop_sync=True)
             archive = root / "v45.zip"
-            manifest = builder.build(repo, archive, version="0.1.0-dev.45", source_commit=commit)
+            manifest = builder.build(repo, archive, version="0.1.0-dev.46", source_commit=commit)
             codex = root / "codex"
             desk = root / "Desktop"
             desk.mkdir()
-            unrelated = desk / "TS-Dispatch-Config-v0.1.0-dev.45.exe"
+            unrelated = desk / "TS-Dispatch-Config-v0.1.0-dev.46.exe"
 
             def boom(*args, **kwargs):
                 unrelated.write_bytes(b"concurrent unrelated")
@@ -495,7 +495,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
             root = Path(raw)
             repo, commit = create_source_repo(root, include_desktop_sync=True)
             archive = root / "v45.zip"
-            manifest = builder.build(repo, archive, version="0.1.0-dev.45", source_commit=commit)
+            manifest = builder.build(repo, archive, version="0.1.0-dev.46", source_commit=commit)
             codex = root / "codex"
             desk = root / "Desktop"
             desk.mkdir()
@@ -528,7 +528,7 @@ class CodexGenericReleaseTests(unittest.TestCase):
                 desktop.mkdir()
                 src = root / "source.exe"
                 src.write_bytes(b"official fixture")
-                version = "0.1.0-dev.45"
+                version = "0.1.0-dev.46"
                 target = desktop / ds.desktop_exe_name(version)
 
                 def pin():
