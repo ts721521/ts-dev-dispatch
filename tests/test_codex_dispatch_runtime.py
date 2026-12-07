@@ -580,6 +580,60 @@ class CodexDispatchRuntimeTests(unittest.TestCase):
                 "1435-review-b": {"pid": 2, "status": "running"},
             })
 
+    def test_run_update_retries_transient_windows_replace_errors(self):
+        with tempfile.TemporaryDirectory() as raw:
+            ledger = Path(raw) / "runs.json"
+            original = b'{"peer":{"pid":17}}'
+            ledger.write_bytes(original)
+            real_replace = os.replace
+            sources = []
+
+            def blocked_then_replace(source, target):
+                sources.append(source)
+                self.assertEqual(ledger.read_bytes(), original)
+                self.assertEqual(json.loads(Path(source).read_text(encoding="utf-8")), {
+                    "peer": {"pid": 17}, "review": {"status": "completed"},
+                })
+                if len(sources) <= 3:
+                    error = PermissionError("synthetic sharing failure")
+                    error.winerror = (5, 32, 33)[len(sources) - 1]
+                    raise error
+                real_replace(source, target)
+
+            with (
+                mock.patch.object(self.runtime.os, "replace", side_effect=blocked_then_replace),
+                mock.patch.object(self.runtime.time, "sleep") as sleep,
+            ):
+                self.runtime.update_run(ledger, "review", {"status": "completed"})
+            self.assertEqual(len(sources), 4)
+            self.assertEqual(len(set(sources)), 1)
+            self.assertEqual(sleep.call_args_list, [mock.call(0.1)] * 3)
+            self.assertEqual(json.loads(ledger.read_text(encoding="utf-8")), {
+                "peer": {"pid": 17}, "review": {"status": "completed"},
+            })
+            self.assertEqual(list(ledger.parent.glob("*.tmp")), [])
+
+    def test_run_update_replace_failure_preserves_ledger_and_original_error(self):
+        for winerror, attempts in ((5, 6), (87, 1), (None, 1)):
+            with self.subTest(winerror=winerror), tempfile.TemporaryDirectory() as raw:
+                ledger = Path(raw) / "runs.json"
+                original = b'{"peer":{"pid":17}}'
+                ledger.write_bytes(original)
+                error = PermissionError("synthetic replace failure")
+                if winerror is not None:
+                    error.winerror = winerror
+                with (
+                    mock.patch.object(self.runtime.os, "replace", side_effect=error) as replace,
+                    mock.patch.object(self.runtime.time, "sleep") as sleep,
+                    self.assertRaises(PermissionError) as caught,
+                ):
+                    self.runtime.update_run(ledger, "review", {"status": "completed"})
+                self.assertIs(caught.exception, error)
+                self.assertEqual(replace.call_count, attempts)
+                self.assertEqual(sleep.call_args_list, [mock.call(0.1)] * (attempts - 1))
+                self.assertEqual(ledger.read_bytes(), original)
+                self.assertEqual(list(ledger.parent.glob("*.tmp")), [])
+
     def test_run_update_serializes_concurrent_read_modify_write(self):
         with tempfile.TemporaryDirectory() as raw:
             ledger = Path(raw) / "runs.json"
