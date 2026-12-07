@@ -2409,7 +2409,16 @@ def update_run(path: Path, key: str, updates: dict, *, replace: bool = False) ->
             ) as handle:
                 json.dump(data, handle, ensure_ascii=False, indent=2)
                 temp_name = handle.name
-            os.replace(temp_name, path)
+            # Windows readers can briefly deny replacement even under the writer lock.
+            # Retry the same atomic rename, without releasing the lock or rewriting data.
+            for attempt in range(6):
+                try:
+                    os.replace(temp_name, path)
+                    break
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 5:
+                        raise
+                    time.sleep(0.1)
         finally:
             if temp_name:
                 try:

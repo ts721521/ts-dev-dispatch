@@ -221,7 +221,7 @@ class ReworkRegressionTests(unittest.TestCase):
             script = scripts / "config_ui.py"
             script.write_text("# config_ui.py\n", encoding="utf-8")
             (home / "skills" / "ts-dev-dispatch" / "RELEASE.json").write_text(
-                json.dumps({"platform": "codex", "variant": "generic", "version": "0.1.0-dev.45"}),
+                json.dumps({"platform": "codex", "variant": "generic", "version": "0.1.0-dev.46"}),
                 encoding="utf-8",
             )
             desk.mkdir()
